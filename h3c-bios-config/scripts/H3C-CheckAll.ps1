@@ -91,6 +91,22 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
+    # 1b. 服务器标识（写入 CSV"服务器SN"列）：优先 ComputerSystem.SerialNumber，
+    #     回退 Chassis/1.SerialNumber，仍无则"未知"；读取失败不中止
+    $serverSn = ''
+    try {
+        $sys = Get-Rf '/redfish/v1/Systems/1'
+        if ($sys -and $sys.SerialNumber) { $serverSn = [string]$sys.SerialNumber }
+    } catch { }
+    if (-not $serverSn) {
+        try {
+            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            if ($ch -and $ch.SerialNumber) { $serverSn = [string]$ch.SerialNumber }
+        } catch { }
+    }
+    if (-not $serverSn) { $serverSn = '未知' }
+    Write-Host "服务器 SN：$serverSn"
+
     # 2. 清单
     if (-not (Test-Path -LiteralPath $ManifestPath)) {
         $cand = Join-Path $PSScriptRoot $ManifestPath
@@ -394,6 +410,12 @@ try {
         while (Test-Path -LiteralPath $OutCsv) {
             $OutCsv = Join-Path $outDir ($baseName + '-' + $i + '.csv')
             $i++
+        }
+    }
+    # 服务器SN 列：每行标注所属服务器，便于 37 台区分与合并
+    $script:results | ForEach-Object {
+        if (-not $_.PSObject.Properties.Name.Contains('服务器SN')) {
+            $_ | Add-Member -MemberType NoteProperty -Name '服务器SN' -Value $serverSn -Force
         }
     }
     $script:results | Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8

@@ -73,6 +73,22 @@ try {
     $current = $biosDoc.Attributes
     $settings = $settingsDoc.Attributes
 
+    # 2b. 服务器标识（写入 CSV 的"服务器SN"列，方便 37 台区分）：优先 ComputerSystem.SerialNumber，
+    #     回退 Chassis/1.SerialNumber，再回退 FQDN/HostName，仍无则"未知"；读取失败不中止
+    $serverSn = ''
+    try {
+        $sys = Get-Rf '/redfish/v1/Systems/1'
+        if ($sys -and $sys.SerialNumber) { $serverSn = [string]$sys.SerialNumber }
+    } catch { }
+    if (-not $serverSn) {
+        try {
+            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            if ($ch -and $ch.SerialNumber) { $serverSn = [string]$ch.SerialNumber }
+        } catch { }
+    }
+    if (-not $serverSn) { $serverSn = '未知' }
+    Write-Host "服务器 SN：$serverSn"
+
     # 3. 清单 + 允许值装配（注册表优先、参考表兜底，设计 4.3）：
     #    注册表含该字段 → 只用注册表允许值；注册表缺失/字段不在注册表 → 回退内置参考表。
     #    不做并集：参考表对 RDSEEDandRDRANDControl 恒含 Enabled，并集会掩盖注册表更严的取值 → 盲 400。
@@ -282,6 +298,12 @@ try {
     $results += [pscustomobject]@{
         类型 = '安全提醒'; 字段 = '密码明文'; 当前值 = ''; 目标值 = ''
         结果 = '注意'; 说明 = '本 CSV 的"目标值"列含 admin/taobao 明文密码，请妥善保管/加密存储，避免外泄'
+    }
+    # 服务器SN 列：每行标注所属服务器，37 台合并/筛选时一目了然
+    $results | ForEach-Object {
+        if (-not $_.PSObject.Properties.Name.Contains('服务器SN')) {
+            $_ | Add-Member -MemberType NoteProperty -Name '服务器SN' -Value $serverSn -Force
+        }
     }
     $results | Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8
     Write-Host "结果已写入 CSV：$OutCsv"

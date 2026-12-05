@@ -317,6 +317,11 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
     }
 
+    # GET /redfish/v1/Systems/1（ComputerSystem，含 SerialNumber，供 CSV 服务器标识）
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1') {
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Name":"Computer System","SerialNumber":"210235A566526BN0006V","UUID":"00000000-0000-0000-0000-000000000001"}'; Headers = @{}; WriteOp = $false }
+    }
+
     # GET/PATCH /redfish/v1/Systems/1/Bios/Settings
     if ($lower -eq '/redfish/v1/systems/1/bios/settings') {
         if ($Method -eq 'GET') {

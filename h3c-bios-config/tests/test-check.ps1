@@ -46,13 +46,14 @@ try {
     $log = Get-Content $script:MockLogFile -Encoding UTF8
     Assert-AllGet $log '全流程'
 
-    # CSV：存在 + 8 列齐全
+    # CSV：存在 + 9 列齐全（含服务器SN）
     Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg 'CSV 应生成'
     $csv = Import-Csv -LiteralPath $tmpCsv
     $hdr = @($csv[0].PSObject.Properties.Name)
-    foreach ($col in @('Category', 'Item', 'Field', 'Expected', 'Actual', 'Pending', 'Verdict', 'Note')) {
+    foreach ($col in @('Category', 'Item', 'Field', 'Expected', 'Actual', 'Pending', 'Verdict', 'Note', '服务器SN')) {
         Assert-Equal ($hdr -contains $col) $true -Msg "CSV 应含列 $col"
     }
+    Assert-Equal @($csv | Where-Object { $_.服务器SN -eq '210235A566526BN0006V' }).Count $csv.Count -Msg 'CSV 每行应含服务器SN=210235A566526BN0006V'
 
     # 当前已满足 → 通过行（AESMode 确认项）
     Assert-Equal @($csv | Where-Object { $_.Item -eq 'aes' -and $_.Verdict -eq '通过' }).Count 1 -Msg 'AESMode 当前=目标应通过'

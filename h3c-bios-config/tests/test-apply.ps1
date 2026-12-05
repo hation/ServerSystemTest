@@ -77,6 +77,9 @@ try {
     $adminRow = @($csv | Where-Object { $_.字段 -eq 'admin' })
     Assert-Equal $adminRow[0].目标值 'p1' -Msg 'CSV admin 行目标值应为明文密码 p1（落盘核对）'
     Assert-Equal @($csv | Where-Object { $_.类型 -eq '安全提醒' }).Count 1 -Msg 'CSV 应含密码明文安全提醒行'
+
+    # 服务器SN 列：每行应标注所属服务器（来自 Mock Systems/1.SerialNumber）
+    Assert-Equal @($csv | Where-Object { $_.服务器SN -eq '210235A566526BN0006V' }).Count $csv.Count -Msg 'CSV 每行应含服务器SN=210235A566526BN0006V'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

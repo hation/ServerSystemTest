@@ -469,8 +469,9 @@ function Get-AccountList {
 }
 
 # 关闭密码复杂度校验：按候选端点顺序探测（AccountService 响应内字段 → /AccountService/PasswordPolicy），
-# 找到可写字段即 PATCH 关闭并返回 $true；全部不可用返回 $false（手动步骤提示由调用方输出）。
-# 探测 404 用 try/catch 容错，绝不 throw。
+# 找到可写字段即 PATCH 关闭并返回 $true；字段存在但 PATCH 被拒（400/403/405 等）视为该候选不可用，
+# 继续尝试下一候选；全部候选均不可用（GET 404 或 PATCH 被拒）返回 $false（手动步骤提示由调用方输出）。
+# 探测与写入全程 try/catch 容错，绝不 throw。
 function Disable-PasswordComplexity {
     # 候选 1：AccountService 响应内的复杂度字段
     $as = $null
@@ -478,13 +479,21 @@ function Disable-PasswordComplexity {
     if ($null -ne $as) {
         # Oem.Public.PasswordComplexityCheck
         if ($null -ne $as.Oem -and $null -ne $as.Oem.Public -and $null -ne $as.Oem.Public.PasswordComplexityCheck) {
-            $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"Oem":{"Public":{"PasswordComplexityCheck":false}}}'
-            return $true
+            try {
+                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"Oem":{"Public":{"PasswordComplexityCheck":false}}}'
+                return $true
+            } catch {
+                # PATCH 被拒 → 该候选不可用，继续下一候选
+            }
         }
         # 顶层 PasswordComplexityCheck
         if ($null -ne $as.PasswordComplexityCheck) {
-            $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"PasswordComplexityCheck":false}'
-            return $true
+            try {
+                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"PasswordComplexityCheck":false}'
+                return $true
+            } catch {
+                # PATCH 被拒 → 该候选不可用，继续下一候选
+            }
         }
         # 内嵌 PasswordPolicy 对象（Enabled/RequireComplexity/PasswordComplexityCheck）
         if ($null -ne $as.PasswordPolicy) {
@@ -492,8 +501,12 @@ function Disable-PasswordComplexity {
             $ppPath = if ($pp.'@odata.id') { [string]$pp.'@odata.id' } else { '/redfish/v1/AccountService/PasswordPolicy' }
             foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
                 if ($pp.PSObject.Properties.Name -contains $f) {
-                    $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
-                    return $true
+                    try {
+                        $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                        return $true
+                    } catch {
+                        # PATCH 被拒 → 该字段不可用，继续下一候选字段
+                    }
                 }
             }
         }
@@ -504,8 +517,12 @@ function Disable-PasswordComplexity {
     if ($null -ne $pp) {
         foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
             if ($pp.PSObject.Properties.Name -contains $f) {
-                $null = Patch-Rf -Path '/redfish/v1/AccountService/PasswordPolicy' -Json (@{ $f = $false } | ConvertTo-Json -Compress)
-                return $true
+                try {
+                    $null = Patch-Rf -Path '/redfish/v1/AccountService/PasswordPolicy' -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                    return $true
+                } catch {
+                    # PATCH 被拒 → 该字段不可用，继续下一候选字段
+                }
             }
         }
     }

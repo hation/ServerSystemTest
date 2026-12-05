@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -19,7 +19,7 @@
 #   GET  /redfish/v1/AccountService /AccountService/Accounts
 #   GET  /redfish/v1/AccountService/Accounts/{id}
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
-#   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404
+#   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200
 # 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
@@ -31,7 +31,8 @@ param(
     [string]$LogFile = '',
     [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
     [switch]$NoRegistry,
-    [switch]$NoComplexity
+    [switch]$NoComplexity,
+    [switch]$RejectComplexityPatch
 )
 
 # ---- 通用内部工具 ----
@@ -130,6 +131,7 @@ function Start-Mock {
         [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
         [switch]$NoRegistry,
         [switch]$NoComplexity,
+        [switch]$RejectComplexityPatch,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -155,6 +157,7 @@ function Start-Mock {
                  '-Port', "$Port", '-StateFile', $StateFile, '-LogFile', $LogFile, '-AuthMode', $AuthMode)
     if ($NoRegistry) { $argList += '-NoRegistry' }
     if ($NoComplexity) { $argList += '-NoComplexity' }
+    if ($RejectComplexityPatch) { $argList += '-RejectComplexityPatch' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -197,7 +200,8 @@ function Resolve-MockRoute {
         $Db,
         [string]$AuthMode,
         [bool]$NoRegistry,
-        [bool]$NoComplexity
+        [bool]$NoComplexity,
+        [bool]$RejectComplexityPatch
     )
     $lower = $Path.ToLowerInvariant()
 
@@ -265,6 +269,10 @@ function Resolve-MockRoute {
 
     # AccountService
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/accountservice') {
+        # -RejectComplexityPatch：响应内嵌 PasswordPolicy 对象（字段存在但 PATCH 会被拒），用于测试候选 PATCH 失败回退
+        if ($RejectComplexityPatch) {
+            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","PasswordPolicy":{"@odata.id":"/redfish/v1/AccountService/PasswordPolicy","Enabled":true},"Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'; Headers = @{}; WriteOp = $false }
+        }
         return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'; Headers = @{}; WriteOp = $false }
     }
 
@@ -325,13 +333,16 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
-    # PasswordPolicy：-NoComplexity → 404
+    # PasswordPolicy：-NoComplexity → 404；-RejectComplexityPatch → PATCH 400（GET 正常）
     if ($lower -eq '/redfish/v1/accountservice/passwordpolicy') {
         if ($NoComplexity) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
         if ($Method -eq 'GET') {
             return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
         }
         if ($Method -eq 'PATCH') {
+            if ($RejectComplexityPatch) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
+            }
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
             $patch = $BodyText | ConvertFrom-Json
             foreach ($prop in $patch.PSObject.Properties) {
@@ -375,7 +386,8 @@ function Start-MockServer {
         [string]$LogFile,
         [string]$AuthMode,
         [bool]$NoRegistry,
-        [bool]$NoComplexity
+        [bool]$NoComplexity,
+        [bool]$RejectComplexityPatch
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -409,7 +421,7 @@ function Start-MockServer {
             $writeOp = $false
             try {
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
-                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity
+                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -446,10 +458,10 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch
 }

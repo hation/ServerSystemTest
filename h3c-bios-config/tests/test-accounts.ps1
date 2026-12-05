@@ -60,4 +60,18 @@ try {
     Stop-Mock
 }
 
+# ==== 3. -RejectComplexityPatch：候选字段存在但 PATCH 400 → 返回 $false 且不 throw，继续尝试下一候选 ====
+Start-Mock -AuthMode Basic -RejectComplexityPatch
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    # 候选 1（AccountService 内嵌 PasswordPolicy.Enabled）PATCH 被拒 → 继续；候选 2（独立资源 PasswordComplexityCheck）也被拒 → $false
+    $result = Disable-PasswordComplexity
+    Assert-Equal $result $false -Msg '候选字段 PATCH 被拒时应返回 $false（不 throw）'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    $patches = @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/AccountService/PasswordPolicy 400' })
+    Assert-Equal $patches.Count 2 -Msg '首个候选 PATCH 失败后应继续尝试下一候选（共 2 次 PATCH 尝试）'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-accounts.ps1 全部通过'

@@ -40,7 +40,7 @@ h3c-bios-config/
 
 ## 2. 字段说明总表（核心章节）
 
-> 列说明：**是否需要改**取值为 改 / 已满足 / 等价 / 不适用 / 需确认 / 字段找错；
+> 列说明：**是否需要改**取值为 改 / 已满足 / 等价 / 不适用 / 需确认；
 > **允许值**以 H3C 官方文档核实值（注册表优先，内置参考表 `Get-ReferenceAllowed` 回退）为准，脚本 PATCH 前会做允许值校验。
 
 ### 2.1 BIOS 项（修改/确认项，按执行清单顺序）
@@ -48,7 +48,7 @@ h3c-bios-config/
 | 字段名 | 含义 | 目标值及意义 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
 |---|---|---|---|---|---|---|---|
 | `IOMMU` | IO 内存管理单元，SR-IOV 与虚拟机直通依赖 IOMMU 地址翻译 | **Enabled**：开启 IO 虚拟化，满足虚拟机/容器对 IOMMU 的要求 | Auto（缺省）/ Enabled / Disabled | Disabled | **改**（mode=change） | 开启后系统 IOMMU 生效，DMA 重映射；一般不影响既有业务，个别老驱动需留意 | 目标值合法（H3C 文档核实）；改后需重启生效 |
-| `Memoryinterleaving` | 内存交叉存取（Interleaving）粒度，影响跨插槽内存带宽均衡 | **Socket（插槽）**：跨 CPU 插槽交叉，提升多插槽内存带宽利用率（**Die 模式**另见 3.7） | 自动 Auto（缺省）/ 插槽 Socket / 裸片 Die / 通道 Channel / 没有 None | Auto | **改**（mode=change） | 内存访问在插槽间交叉，对 NUMA 感知应用带宽有正收益；对全插槽装满内存的机器收益最大 | "插槽"对应枚举值 Socket（**实测生效**）；改后需重启生效。**Die 模式（MongoDB 机器）需三字段配合 + 16/32 条内存，见陷阱 3.7** |
+| `Memoryinterleaving` | 内存交叉存取（Interleaving）粒度，影响跨插槽内存带宽均衡 | **Socket（插槽）**：跨 CPU 插槽交叉，提升多插槽内存带宽利用率（**Die 模式**另见 3.6） | 自动 Auto（缺省）/ 插槽 Socket / 裸片 Die / 通道 Channel / 没有 None | Auto | **改**（mode=change） | 内存访问在插槽间交叉，对 NUMA 感知应用带宽有正收益；对全插槽装满内存的机器收益最大 | "插槽"对应枚举值 Socket（**实测生效**）；改后需重启生效。**Die 模式（MongoDB 机器）需三字段配合 + 16/32 条内存，见陷阱 3.6** |
 | `TerminalType` | 串口重定向终端类型（SOL/Console Redirection 显示协议） | **VT100**：需求要求的标准终端类型，兼容多数终端软件 | AUTO / VT100 / ANSI / VT-UTF8（H3C/AMI 标准枚举） | AUTO | **改**（mode=change） | 重定向终端按 VT100 协议解释控制字符；与终端软件（如 PuTTY）兼容性更稳定 | AUTO 为自适应，需求明确要 VT100；改后需重启生效 |
 | `DeterminismSlider` | CPU 确定性/性能档位（AMD 平台"确定性滑块"），决定 CPU 是否在高位频率稳定运行 | **Performance**：需求"P0 performance"的落地体现（H3C 官方调优文档明确：P0 + Determinism Slider=Performance + cTDP 上调 = 高性能场景三件套） | Auto（缺省）/ Power / Performance | Auto | **改**（mode=change） | 性能档下 CPU 频率维持高位、波动小、性能稳定；功耗略高 | **前置**：H3C 文档说明该选项需 `DeterminismControl=Manual` 才显示并生效；本机 Attributes 中无 `DeterminismControl` 属性，脚本检测到"前置字段不存在"即直接修改，改后由核对脚本验证 |
 | `P-stateControl` | CPU P-state 控制开关（AMD CPB/P-state 电源管理） | **Enabled 确认**（需求原目标，实际已满足）；需求"P0 performance"由上方 `DeterminismSlider=Performance` 体现 | 以注册表为准 | Enabled | **已满足**（mode=confirm，只核对不改） | 无需改动 | 需求项 p_state 落在两个字段：P-stateControl（已满足）+ DeterminismSlider（需改），勿只看一个 |
@@ -77,12 +77,6 @@ h3c-bios-config/
 | `SVMControl` | 安全虚拟机（AMD SVM，虚拟机嵌套）开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 svm_mode |
 | `SerialPortBaudrate` | 串口重定向波特率 | **115200 确认** | 以注册表为准 | 115200 | **已满足** | 无 | 需求项 terminal_bit_rate |
 | `FlowControl` | 串口流控 | **None 确认** | 以注册表为准 | None | **已满足** | 无 | 需求项 terminal_flow_control |
-
-### 2.1-ter 字段找错项（usb_3_0 原需求字段）
-
-| 字段名 | 含义 | 目标值 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
-|---|---|---|---|---|---|---|---|
-| ~~`OCP3.0`~~ | **OCP 3.0 网卡槽位开关，不是 USB 3.0** | （错误字段，不修改） | 以注册表为准 | Enabled | **字段找错** | 无（不动该字段） | **陷阱 3**：OCP3.0 ≠ USB 3.0。USB 3.0 由 XHCI 控制器 ×3（见 2.1 前三项）控制。需求 usb_3_0 的落点 = `XHCIController1enable(Die1)` / `XHCI2enable(MCM1/Die0)` / `XHCI3enable(MCM1/Die1)` 置 Enabled |
 
 ### 2.2 BMC 项
 
@@ -127,27 +121,23 @@ h3c-bios-config/
 - 需求"HDD>Network>USB"由"**Hard Disk（含 USB）> Network**"满足；BootOrder3 填 USB 会 400。
 - 当前 BootOrder1..4 = Hard Disk>Network>CD/DVD>Other Device，保持现状即可，仅核对。
 
-### 3.3 OCP3.0 ≠ USB 3.0
-需求 usb_3_0 字段最初写 `OCP3.0`（当前值 Enabled），**字段找错**：`OCP3.0` 是 OCP 3.0 网卡槽位开关，与 USB 3.0 无关。
-- USB 3.0 的正确落点 = **XHCI 控制器 ×3**：`XHCIController1enable(Die1)` / `XHCI2enable(MCM1/Die0)` / `XHCI3enable(MCM1/Die1)`，当前均为 Auto，需逐一置 **Enabled**。
-
-### 3.4 DeterminismSlider 前置条件（DeterminismControl=Manual）
+### 3.3 DeterminismSlider 前置条件（DeterminismControl=Manual）
 H3C 文档：`DeterminismSlider` 在 `DeterminismControl=Manual` 时才显示并生效。
 - 本机 Attributes **无 `DeterminismControl` 属性** → 前置字段不存在，脚本检测后**直接修改 DeterminismSlider=Performance**，改后由核对脚本验证实际生效。
 - 若现场某台注册表/属性中存在 `DeterminismControl`，脚本会先置 Manual 再改 Slider（prereq 逻辑仅在前置字段真实存在时生效）。
 
-### 3.5 BMC eth1 改 DHCP 会断连（必须独立执行）
+### 3.4 BMC eth1 改 DHCP 会断连（必须独立执行）
 改 DHCP 会立刻让 BMC 重新取址、**当前会话断开**；DHCP 配置失败则长时间失联。因此：
 - DHCP **不进一键脚本**，由独立脚本 `H3C-SetBmcDhcp.ps1` 执行，且必须**在其他设置确认生效后**再做；
 - 执行前三选一保底：**方案 A（推荐）** 在 DHCP 服务器按 eth1 MAC `7C:6A:D7:E3:6C:A4` 做地址保留（保留后每次下发同一固定 IP，永远可访问）；**方案 B** 先给 eth0（共享口）配静态 IP 再改；**方案 C** 保持 HDM 远程/物理控制台连接。
 - 脚本 PATCH `eth1 IPv4Addresses[0].{AddressOrigin=DHCP, Address/Gateway/SubnetMask=0.0.0.0}`，随后打印恢复指引（到 DHCP 服务器查新地址）。
 
-### 3.6 允许值校验机制（改前必查，判不了就标"需确认"）
+### 3.5 允许值校验机制（改前必查，判不了就标"需确认"）
 - 脚本 PATCH 前一律做允许值校验：**注册表优先**（`Get-BiosRegistry` 动态发现 `/redfish/v1/Registries/{id}` 等候选 URI，失败不中止），**回退内置参考表**（`Get-ReferenceAllowed`，值来源于 H3C 文档核实）。
 - 目标值不在允许值内 → 用 `fallback`（如 RDSEED→Auto）；无 fallback → 跳过该项并提示等价值。
 - **判定不了（注册表与参考表都没有）→ 标记"需确认"，不盲目 PATCH**（核对脚本输出 `需确认` 判定）。
 
-### 3.7 Die 内存交织（MongoDB 机器）：必须三字段配合 + 16/32 条内存
+### 3.6 Die 内存交织（MongoDB 机器）：必须三字段配合 + 16/32 条内存
 需求 `memory_interleaving` 除 Socket（其他机器，实测生效）外，MongoDB 机器要求 **Die（裸片）模式**。但**只改 `Memoryinterleaving=Die` 一项不会生效**（2026-12-06 现场实测）——H3C NPD 部署文档（S11）明确 Die 模式需要：
 
 | 步骤 | BIOS 菜单 | Redfish 字段 | 值 |
@@ -284,7 +274,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -
 | smt_mode | 2.1-bis `SMTMode` |
 | sr_io_v | 2.1-bis `SRIOVSupport` |
 | svm_mode | 2.1-bis `SVMControl` |
-| usb_3_0 | 2.1-ter `OCP3.0`（字段找错）+ 2.1 `XHCI ×3` |
+| usb_3_0 | 2.1 `XHCI ×3` |
 | bmc_ip_source | 2.2 `bmc_ip_source` |
 | bmc_mgmt_port | 2.2 `bmc_mgmt_port` |
 | terminal_bit_rate | 2.1-bis `SerialPortBaudrate` |
@@ -296,11 +286,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -
 | CorePerformanceBoost | 2.1（允许值 Auto/Disabled；陷阱 3.1） |
 | IOMMU | 2.1（允许值 Auto/Enabled/Disabled） |
 | Memoryinterleaving | 2.1（允许值 Auto/Socket/Die/Channel/None） |
-| DeterminismSlider | 2.1（允许值 Auto/Power/Performance；陷阱 3.4） |
+| DeterminismSlider | 2.1（允许值 Auto/Power/Performance；陷阱 3.3） |
 | TerminalType | 2.1（允许值 AUTO/VT100/ANSI/VT-UTF8） |
 | BootOrder1..4 | 2.1（允许值无 USB；陷阱 3.2） |
 | XHCI* | 2.1（允许值 Auto/Enabled/Disabled） |
-| RDSEEDandRDRANDControl | 2.1（允许值以注册表为准，参考 Auto/Enabled/Disabled；陷阱 3.6） |
+| RDSEEDandRDRANDControl | 2.1（允许值以注册表为准，参考 Auto/Enabled/Disabled；陷阱 3.5） |
 
 | 设计 2.3 行 | 本表位置 |
 |---|---|

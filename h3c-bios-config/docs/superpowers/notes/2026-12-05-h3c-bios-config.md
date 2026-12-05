@@ -19,7 +19,7 @@
 ## 核实结论要点（联网核实 + 现场证据）
 
 - `CorePerformanceBoost` 无 `Enabled` 值，仅 Auto/Disabled；需求"Enabled"等价 **Auto**（缺省即开启）。
-- `OCP3.0` 是 OCP 网卡槽位，**不是** USB 3.0；USB 3.0 正确字段 = XHCI 控制器 ×3。
+- `OCP3.0Pxe` 是 OCP 网卡槽位 PXE 启动开关（pxe_boot 项）；USB 3.0 正确字段 = XHCI 控制器 ×3（XHCIController1enable(Die1)/XHCI2enable(MCM1/Die0)/XHCI3enable(MCM1/Die1)）。
 - BootOrder 的 `USB` 不可独立设项（H3C 文档：硬盘=硬盘和 USB 的启动项），需求"HDD>Network>USB"由 Hard Disk 含 USB 满足。
 - `DeterminismSlider=Performance` 合法；`DeterminismControl` 本机不存在则无需前置。
 - IOMMU=Enabled / Memoryinterleaving=Socket / TerminalType=VT100 / XHCI×3=Enabled 均合法。

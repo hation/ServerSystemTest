@@ -25,6 +25,7 @@ function Invoke-CheckAll {
 }
 
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                    '-MemoryInterleave', 'Socket',
                     '-ManifestPath', $script:manifestPath)
 
 # 校验 LogFile 全为 GET（本脚本只读，无任何 PATCH/POST）
@@ -187,6 +188,7 @@ Start-Mock -AuthMode Basic
 try {
     $tmpCsv = Join-Path $env:TEMP ('check-equiv-' + [guid]::NewGuid().ToString('N') + '.csv')
     $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-MemoryInterleave', 'Socket',
                            '-ManifestPath', $tempManifest, '-OutCsv', $tmpCsv)
     Assert-Equal $r.ExitCode 0 -Msg '等价语义场景应正常退出(0)'
     $log = Get-Content $script:MockLogFile -Encoding UTF8

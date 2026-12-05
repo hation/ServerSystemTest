@@ -31,7 +31,9 @@ param(
     [string]$User,
     [string]$Pass,
     [string]$OutCsv,
-    [string]$ManifestPath = 'scripts/bios-targets.json'
+    [string]$ManifestPath = 'scripts/bios-targets.json',
+    [ValidateSet('Socket', 'Die')]
+    [string]$MemoryInterleave
 )
 
 $ErrorActionPreference = 'Stop'
@@ -114,6 +116,22 @@ try {
         else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
     }
     $manifest = Get-Manifest -Path $ManifestPath
+
+    # 2b. 内存交错模式选择（Die=MongoDB / Socket=其他，默认），按模式过滤清单（与一键脚本一致）
+    if (-not $MemoryInterleave) {
+        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+    }
+    $isDie = ($MemoryInterleave -ieq 'Die')
+    if ($isDie) {
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+        })
+    } else {
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+        })
+    }
 
     # 3. 读当前值 / 待生效值（Settings 读取失败不中止：整节按字段缺失判定）
     $biosDoc = $null

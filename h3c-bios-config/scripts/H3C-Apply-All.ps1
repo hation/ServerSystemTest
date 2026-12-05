@@ -29,7 +29,9 @@ param(
     [switch]$NoReboot,
     [switch]$IncludeConfirm,
     [string]$OutCsv,
-    [string]$ManifestPath = 'scripts/bios-targets.json'
+    [string]$ManifestPath = 'scripts/bios-targets.json',
+    [ValidateSet('Socket', 'Die')]
+    [string]$MemoryInterleave
 )
 
 $ErrorActionPreference = 'Stop'
@@ -98,6 +100,29 @@ try {
         else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
     }
     $manifest = Get-Manifest -Path $ManifestPath
+
+    # 3b. 内存交错模式选择（先选择再执行）：
+    #     Die（MongoDB 机器，需 16/32 条内存，三字段配合）/ Socket（其他机器，默认）
+    #     清单中 dieMode=true 的行 = Die 模式（Memoryinterleaving=Die + Channelinterleavinghash=Disabled + Memoryinterleavingsize=2KB）；
+    #     dieMode=false 的行 = Socket 模式（Memoryinterleaving=Socket）；无 dieMode 标记的行两种模式都执行。
+    if (-not $MemoryInterleave) {
+        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+    }
+    $isDie = ($MemoryInterleave -ieq 'Die')
+    if ($isDie) {
+        # Die 模式：保留 dieMode=true（Die+两配套）行与无标记行；排除 dieMode=false（Socket）行
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+        })
+    } else {
+        # Socket 模式：保留无标记行与 dieMode=false 行；排除 dieMode=true（Die 配套）行
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+        })
+    }
+    Write-Host ("内存交错模式：{0}" -f $(if ($isDie) { 'Die（MongoDB，三字段配合，需 16/32 条内存）' } else { 'Socket（其他机器）' }))
+
     $allowed = @{}
     $needFields = [System.Collections.Generic.List[string]]::new()
     foreach ($item in @($manifest.bios)) {

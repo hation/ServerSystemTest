@@ -23,7 +23,11 @@ $manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
 
 # ---- Get-Manifest：解析 + 各段齐全 + 失败分支 ----
 $manifest = Get-Manifest -Path $manifestPath
-Assert-Equal @($manifest.bios).Count 11 -Msg '清单 bios 段应有 11 项'
+# 与脚本一致：Socket 模式过滤（排除 dieMode=true 的 Die 配套行），清单其余断言基于过滤后集合
+$manifest.bios = @($manifest.bios | Where-Object {
+    (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+})
+Assert-Equal @($manifest.bios).Count 11 -Msg '清单 bios 段应 11 项（Socket 模式过滤后）'
 Assert-Equal @($manifest.accounts).Count 2 -Msg '清单 accounts 段应有 2 项'
 Assert-Equal @($manifest.bmc_network).Count 1 -Msg '清单 bmc_network 段应有 1 项'
 Assert-Equal $manifest.account_policy.password_complexity_check $false -Msg 'account_policy.password_complexity_check 应为 false'

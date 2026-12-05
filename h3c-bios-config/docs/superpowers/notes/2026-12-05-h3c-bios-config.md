@@ -52,6 +52,8 @@
 
 CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 台不覆盖；**每行含"服务器SN"列**，取自 `Systems/1.SerialNumber`，读取失败标"未知"）。**2026-12-06 变更：账号密码落盘**——一键脚本结果 CSV 的"目标值"列含 admin/taobao 明文密码（便于核对），CSV 末尾含安全提醒行；密码不落清单、不落屏幕，但请妥善保管/加密存储 outputs/ 下的 CSV。
 
+**2026-12-06 追加变更：内存交错双模式**——一键/单步/核对脚本新增 `-MemoryInterleave Die|Socket`（缺省交互选择 1=Die(MongoDB) 2=Socket(其他)）。Die 模式（用户现场实测"只改 Die 一项不生效"）按 H3C NPD 文档（S11）提交三字段：`Memoryinterleaving=Die` + `Channelinterleavinghash=Disabled` + `Memoryinterleavingsize=2KB`，且需 16/32 条内存；Socket 模式仅 `Memoryinterleaving=Socket`（实测生效）。清单新增 3 个 dieMode 标记行（dieMode=true/false/无标记，脚本按模式过滤）。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

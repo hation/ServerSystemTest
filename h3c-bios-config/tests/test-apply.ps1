@@ -28,6 +28,7 @@ function Invoke-ApplyAll {
 
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
                     '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                    '-MemoryInterleave', 'Socket',
                     '-ManifestPath', $script:manifestPath)
 
 # ==== 1. 全流程：7 必改项 + RDSEED 条件项 PATCH → 复杂度先于账号 → taobao POST → admin PATCH → Reset → CSV ====
@@ -124,6 +125,29 @@ try {
     Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '注册表缺失场景不应有 400'
     $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $db2.settings.Attributes.RDSEEDandRDRANDControl 'Enabled' -Msg '参考表含 Enabled → rdrand 按目标 Enabled 提交'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 1d. Die 模式（MongoDB）：三字段配合（Memoryinterleaving=Die + Channelinterleavinghash=Disabled + Memoryinterleavingsize=2KB），不提交 Socket ====
+Start-Mock -AuthMode Basic
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-die-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $dieArgs = $script:stdArgs -replace 'Socket', 'Die'   # 把 -MemoryInterleave Socket 换成 Die
+    $r = Invoke-ApplyAll @($dieArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'Die 模式应正常退出(0)'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db2.settings.Attributes.Memoryinterleaving 'Die' -Msg 'Die 模式应提交 Memoryinterleaving=Die'
+    Assert-Equal $db2.settings.Attributes.Channelinterleavinghash 'Disabled' -Msg 'Die 模式应提交 Channelinterleavinghash=Disabled'
+    Assert-Equal $db2.settings.Attributes.Memoryinterleavingsize '2KB' -Msg 'Die 模式应提交 Memoryinterleavingsize=2KB'
+    Assert-Equal $db2.settings.Attributes.Memoryinterleaving 'Die' -Msg '不应提交 Socket（待生效值应为 Die 而非 Socket）'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg 'Die 模式不应有 400'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Memoryinterleaving' -and $_.目标值 -eq 'Die' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含 Die 行成功'
+    Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Channelinterleavinghash' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含信道交错哈希行成功'
+    Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Memoryinterleavingsize' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含交错大小行成功'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

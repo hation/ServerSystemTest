@@ -33,6 +33,10 @@ function Invoke-Step {
 
 # 菜单号从 manifest 的 bios 数组顺序生成：5..5+N-1 逐项修改；N+1 账号；N+2 DHCP；N+3 重启；0 退出
 $script:manifest = Get-Manifest -Path $script:manifestPath
+# 与脚本一致：Socket 模式过滤（排除 dieMode=true 的 Die 配套行），保证菜单号一致
+$script:manifest.bios = @($script:manifest.bios | Where-Object {
+    (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+})
 $script:biosCount = @($script:manifest.bios).Count
 $script:menuBase = 5
 $script:accountsMenu = $script:menuBase + $script:biosCount
@@ -41,7 +45,10 @@ $script:rebootMenu = $script:accountsMenu + 2
 
 function Get-MenuNumber {
     param([string]$Field)
-    $fields = @($script:manifest.bios | ForEach-Object { [string]$_.field })
+    # 与脚本一致：Socket 模式过滤（排除 dieMode=true 的 Die 配套行）后计算菜单号
+    $fields = @($script:manifest.bios | Where-Object {
+        (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+    } | ForEach-Object { [string]$_.field })
     $idx = [Array]::IndexOf($fields, $Field)
     if ($idx -lt 0) { throw "字段 $Field 不在清单中" }
     return ($script:menuBase + $idx)
@@ -49,6 +56,7 @@ function Get-MenuNumber {
 
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
                     '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                    '-MemoryInterleave', 'Socket',
                     '-ManifestPath', $script:manifestPath)
 
 # ==== 1. 选 IOMMU 修改项 → 该 PATCH 且仅 1 次 ====

@@ -29,7 +29,9 @@ param(
     [string]$Pass,
     [string]$AdminPassword,
     [string]$TaobaoPassword,
-    [string]$ManifestPath = 'scripts/bios-targets.json'
+    [string]$ManifestPath = 'scripts/bios-targets.json',
+    [ValidateSet('Socket', 'Die')]
+    [string]$MemoryInterleave
 )
 
 $ErrorActionPreference = 'Stop'
@@ -297,6 +299,23 @@ try {
         else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
     }
     $manifest = Get-Manifest -Path $ManifestPath
+
+    # 2b. 内存交错模式选择（先选择再执行）：Die（MongoDB）/ Socket（其他，默认）
+    if (-not $MemoryInterleave) {
+        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+    }
+    $isDie = ($MemoryInterleave -ieq 'Die')
+    if ($isDie) {
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+        })
+    } else {
+        $manifest.bios = @($manifest.bios | Where-Object {
+            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+        })
+    }
+
     $biosCount = @($manifest.bios).Count
     $menuBase = 5
     $accountsMenu = $menuBase + $biosCount

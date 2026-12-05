@@ -243,6 +243,8 @@ function Get-ReferenceAllowed {
     switch ($Name) {
         'CorePerformanceBoost'   { return @('Auto', 'Disabled') }
         'Memoryinterleaving'     { return @('Auto', 'Socket', 'Die', 'Channel', 'None') }
+        'Channelinterleavinghash' { return @('Auto', 'Enabled', 'Disabled') }
+        'Memoryinterleavingsize' { return @('Auto', '256 Bytes', '512 Bytes', '1KB', '2KB', '4KB', '8KB', '16KB', '32KB', '64KB', '128KB', '256KB', '512KB', '1MB', '2MB', '4MB', '8MB', '16MB', '32MB', '64MB', '128MB', '256MB', '512MB', '1GB', '2GB', '4GB', '8GB') }
         'DeterminismSlider'      { return @('Auto', 'Power', 'Performance') }
         'TerminalType'           { return @('AUTO', 'VT100', 'ANSI', 'VT-UTF8') }
         'IOMMU'                  { return @('Auto', 'Enabled', 'Disabled') }

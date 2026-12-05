@@ -48,7 +48,7 @@ h3c-bios-config/
 | 字段名 | 含义 | 目标值及意义 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
 |---|---|---|---|---|---|---|---|
 | `IOMMU` | IO 内存管理单元，SR-IOV 与虚拟机直通依赖 IOMMU 地址翻译 | **Enabled**：开启 IO 虚拟化，满足虚拟机/容器对 IOMMU 的要求 | Auto（缺省）/ Enabled / Disabled | Disabled | **改**（mode=change） | 开启后系统 IOMMU 生效，DMA 重映射；一般不影响既有业务，个别老驱动需留意 | 目标值合法（H3C 文档核实）；改后需重启生效 |
-| `Memoryinterleaving` | 内存交叉存取（Interleaving）粒度，影响跨插槽内存带宽均衡 | **Socket（插槽）**：跨 CPU 插槽交叉，提升多插槽内存带宽利用率 | 自动 Auto（缺省）/ 插槽 Socket / 裸片 Die / 通道 Channel / 没有 None | Auto | **改**（mode=change） | 内存访问在插槽间交叉，对 NUMA 感知应用带宽有正收益；对全插槽装满内存的机器收益最大 | "插槽"对应枚举值 Socket；改后需重启生效 |
+| `Memoryinterleaving` | 内存交叉存取（Interleaving）粒度，影响跨插槽内存带宽均衡 | **Socket（插槽）**：跨 CPU 插槽交叉，提升多插槽内存带宽利用率（**Die 模式**另见 3.7） | 自动 Auto（缺省）/ 插槽 Socket / 裸片 Die / 通道 Channel / 没有 None | Auto | **改**（mode=change） | 内存访问在插槽间交叉，对 NUMA 感知应用带宽有正收益；对全插槽装满内存的机器收益最大 | "插槽"对应枚举值 Socket（**实测生效**）；改后需重启生效。**Die 模式（MongoDB 机器）需三字段配合 + 16/32 条内存，见陷阱 3.7** |
 | `TerminalType` | 串口重定向终端类型（SOL/Console Redirection 显示协议） | **VT100**：需求要求的标准终端类型，兼容多数终端软件 | AUTO / VT100 / ANSI / VT-UTF8（H3C/AMI 标准枚举） | AUTO | **改**（mode=change） | 重定向终端按 VT100 协议解释控制字符；与终端软件（如 PuTTY）兼容性更稳定 | AUTO 为自适应，需求明确要 VT100；改后需重启生效 |
 | `DeterminismSlider` | CPU 确定性/性能档位（AMD 平台"确定性滑块"），决定 CPU 是否在标称频率下稳定运行 | **Performance**：需求"P0 performance"的落地体现——CPU 固定在高性能档运行，性能优先 | Auto（缺省）/ Power / Performance | Auto | **改**（mode=change） | 性能优先档下 CPU 波动小、性能稳定；功耗略高 | **前置**：H3C 文档说明该选项需 `DeterminismControl=Manual` 才显示并生效；本机 Attributes 中无 `DeterminismControl` 属性，脚本检测到"前置字段不存在"即直接修改，改后由核对脚本验证 |
 | `P-stateControl` | CPU P-state 控制开关（AMD CPB/P-state 电源管理） | **Enabled 确认**（需求原目标，实际已满足）；需求"P0 performance"由上方 `DeterminismSlider=Performance` 体现 | 以注册表为准 | Enabled | **已满足**（mode=confirm，只核对不改） | 无需改动 | 需求项 p_state 落在两个字段：P-stateControl（已满足）+ DeterminismSlider（需改），勿只看一个 |
@@ -146,6 +146,19 @@ H3C 文档：`DeterminismSlider` 在 `DeterminismControl=Manual` 时才显示并
 - 目标值不在允许值内 → 用 `fallback`（如 RDSEED→Auto）；无 fallback → 跳过该项并提示等价值。
 - **判定不了（注册表与参考表都没有）→ 标记"需确认"，不盲目 PATCH**（核对脚本输出 `需确认` 判定）。
 
+### 3.7 Die 内存交织（MongoDB 机器）：必须三字段配合 + 16/32 条内存
+需求 `memory_interleaving` 除 Socket（其他机器，实测生效）外，MongoDB 机器要求 **Die（裸片）模式**。但**只改 `Memoryinterleaving=Die` 一项不会生效**（2026-12-06 现场实测）——H3C NPD 部署文档（S11）明确 Die 模式需要：
+
+| 步骤 | BIOS 菜单 | Redfish 字段 | 值 |
+|---|---|---|---|
+| 1 | 内存交错 → 裸片(DIE) | `Memoryinterleaving` | **Die** |
+| 2 | 禁用信道交错哈希 | `Channelinterleavinghash` | **Disabled**（当前 Auto） |
+| 3 | 内存交错大小 → 2KB | `Memoryinterleavingsize` | **2KB**（当前 Auto） |
+
+**硬性前提**（S11 3.1.1 原文）：海光 CPU 的"基于 DIE 的内存交织"（每 CPU 1 NUMA 模式）**必须配备 16 或 32 条内存**，条数不满足则 Die 模式无法生效；Socket 模式无此限制。
+- **工具支持**：一键/单步/核对脚本均带 `-MemoryInterleave Die|Socket` 参数（缺省交互选择：1=Die（MongoDB） 2=Socket（其他））。选 Die 时自动提交上述三字段；选 Socket 时仅提交 `Memoryinterleaving=Socket`。
+- **核对**：改后重启用 `H3C-CheckAll.ps1 -MemoryInterleave Die` 核对，若 `Memoryinterleaving` 仍为 Auto 则说明内存条数不满足（不是 16/32），需加内存或改用 Socket。
+
 ---
 
 ## 4. 37 台操作流程建议（每台）
@@ -153,6 +166,8 @@ H3C 文档：`DeterminismSlider` 在 `DeterminismControl=Manual` 时才显示并
 > 单台逐次执行（用户已确认不做多台批量）。账号密码每台不同，运行期输入。每台结果 CSV 自动落 `outputs/`（时间戳防覆盖），**CSV 每行含"服务器SN"列**（来自 Redfish `Systems/1.SerialNumber`，读取失败标"未知"），37 台全部完成后按 SN 筛选/合并 CSV 即为全量审计留档。
 
 每台按以下顺序（命令见第 5 节，可直接复制）：
+
+> **内存交错模式先选择再执行**：脚本缺省交互提示 `1=Die（MongoDB） 2=Socket（其他，默认）`；也可直接用 `-MemoryInterleave Die|Socket` 参数指定（MongoDB 机器用 Die，其余用 Socket）。
 
 1. **演练**：`H3C-Apply-All.ps1 -NoReboot -Confirm` —— 列出变更清单（字段 当前→目标）并确认；**不重启、零 PATCH 直至你输 Y**。第一次跑建议直接输 N 先看清单。
 2. **核对现状**：`H3C-CheckAll.ps1` —— 只读，确认演练前后"需改项"与"确认项"判定符合预期（特别是 rdrand 是否走 fallback、DeterminismSlider 是否可改）。
@@ -241,6 +256,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -
 | S8 | **H3C UniServer R4930 G5 H3 服务器 软硬件用户手册** | R4930 G5 平台 BIOS 界面参数（Core Performance Boost 内核超频、SVM/SMT 等） | https://www.h3c.com/cn/Service/Document_Software/Document_Center/Server/Catalog/Rack_server/R4930_G5_H3_PKG/Installation/Installation_Manual/H3C_UM-10049/?CHID=1067426 |
 | S9 | **HPE Managing HPE BIOS（Redfish 文档）** | BIOS 属性注册表（RegistryStore）的 URI 形态与检索方式——H3C HDM 注册表端点动态发现策略的依据 | https://redfish-proto.redocly.app/docs/redfishservices/ilos/supplementdocuments/biosdoc |
 | S10 | **AMD EPYC HPC Tuning Guide** | NPS/内存交织概念背景（Socket/Die 交织与 NUMA 关系） | https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc7003-series-processors.pdf |
+| S11 | **H3C NPD 安装部署指导 5.2/3.1.1（2026-08）** | **Die 内存交织三字段配置步骤**（内存交错=裸片DIE + 禁用信道交错哈希 + 交错大小 2KB）与**16/32 条内存硬性前提**（用户现场实测"只改 Die 一项不生效"与之一致） | https://www.h3c.com/cn/d_202608/2892536_30005_0.htm |
 
 **使用说明**：
 - H3C 官网链接为当前检索到的文档入口页；官网路径随版本更新，如链接失效，请在 [H3C 文档中心](https://www.h3c.com/cn/Service/Document_Software/Document_Center/Home/Server/) 检索对应文档名（勿用第三方转载）。

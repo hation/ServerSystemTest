@@ -225,16 +225,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -
 
 ---
 
-## 6. H3C 官方文档出处
+## 6. 数据来源与参考链接（逐项可追溯）
 
-本文"允许值/枚举/等价语义"结论均依据以下 H3C 官方文档核实（设计阶段完成，见设计文档第 2 章；脚本内置参考表与之一致）：
+> 每一行的"允许值/当前值/结论"都可以追溯到下面四种证据之一：**①服务器快照** `input/06_4.txt`（字段名的唯一事实源，本文所有"当前值"）、**②现场失败证据** `input/err-step(1).txt`（CorePerformanceBoost=Enabled 与 BootOrder3=USB 被 HDM 以 400 拒绝的实测记录）、**③H3C 官方文档**（下方链接）、**④脚本内置参考表/运行时注册表**（PATCH 前校验）。**字段名和当前值以①为准；允许值以③④为准；等价结论由②+③交叉印证**。
 
-- **H3C UniServer R4930 G5 AMD EPYC ROM BIOS 用户指南**（含 CorePerformanceBoost 仅 Auto/Disabled、BootOrder 枚举、DeterminismSlider 前置条件、Memoryinterleaving 枚举等）
-- **H3C UniServer R4930 G5 Hygon ROM BIOS 用户指南**（Hygon 平台同源 BIOS 项核对）
-- **H3C HDM 用户指南 / HDM RESTful API（Redfish）文档**（eth0/eth1 管理口、ManagementNetworkPort、NetworkProtocol、KvmService、AccountService 端点）
-- **H3C HDM 命令行/Web 运维手册**（factory_default_configuration_accounts、密码策略等 HDM Web 操作项）
+| 编号 | 文档/证据 | 支撑的结论 | 链接 |
+|---|---|---|---|
+| S1 | **服务器快照**（Redfish GET 输出） | 全部字段名、当前值、eth0/eth1、NetworkProtocol、KvmService、Storage(HBA) | 本地文件 `input/06_4.txt`（仓库内） |
+| S2 | **现场失败证据**（err-step 日志） | CorePerformanceBoost 无 Enabled、BootOrder3 无 USB、注册表 URI 需动态发现 | 本地文件 `input/err-step(1).txt`（仓库内） |
+| S3 | **H3C 服务器 AMD EPYC(Rome)处理器 BIOS 用户指南** | CorePerformanceBoost 仅 Auto/Disabled（缺省 Auto=开启）；IOMMU 允许 Auto/Enabled/Disabled；Determinism Control/Slider（Auto/Power/Performance，前置 Manual）；启动顺序枚举（Hard Disk=硬盘和 USB 启动项 / Network / CD/DVD / Other Device / Disabled） | https://www.h3c.com/cn/d_202203/1573302_30005_0.htm |
+| S4 | **H3C 服务器 Hygon(海光)处理器 BIOS 用户指南 3.07.XX** | Memoryinterleaving 枚举=自动(缺省)/插槽(Socket)/裸片(Die)/通道(Channel)/没有(None)；启动项含义 | https://www.h3c.com/cn/d_202402/2056261_30005_0.htm |
+| S5 | **H3C 服务器 海光处理器 BIOS 用户指南（5.51+）** | 启动项表"硬盘=硬盘和 USB 的启动项"；BIOS 界面参数结构 | https://www.h3c.com/cn/d_202503/2372385_30005_0.htm |
+| S6 | **H3C HDM Redfish API Reference** | HDM 的 Redfish 接口面（BIOS 配置、账号、网络、NetworkProtocol、KvmService 等端点） | https://www.h3c.com/en/Support/Resource_Center/EN/Home/Public/00-Public/Technical_Documents/Developer_Documents/API_References/H3C_HDM_Re-13774/202401/2017521_294551_0.htm |
+| S7 | **H3C HDM Redfish 技术白皮书** | HDM Redfish 支持范围（BIOS 配置管理、账号管理、网络配置） | https://www.h3c.com/cn/Service/Document_Software/Document_Center/Home/Public/00-Public/Learn_Technologies/White_Paper/H3C_HDM_Redfish_WP-15784/?CHID=951940 |
+| S8 | **H3C UniServer R4930 G5 H3 服务器 软硬件用户手册** | R4930 G5 平台 BIOS 界面参数（Core Performance Boost 内核超频、SVM/SMT 等） | https://www.h3c.com/cn/Service/Document_Software/Document_Center/Server/Catalog/Rack_server/R4930_G5_H3_PKG/Installation/Installation_Manual/H3C_UM-10049/?CHID=1067426 |
+| S9 | **HPE Managing HPE BIOS（Redfish 文档）** | BIOS 属性注册表（RegistryStore）的 URI 形态与检索方式——H3C HDM 注册表端点动态发现策略的依据 | https://redfish-proto.redocly.app/docs/redfishservices/ilos/supplementdocuments/biosdoc |
+| S10 | **AMD EPYC HPC Tuning Guide** | NPS/内存交织概念背景（Socket/Die 交织与 NUMA 关系） | https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc7003-series-processors.pdf |
 
-获取方式：H3C 官网文档中心检索对应产品与文档名（域名 `h3c.com`，路径随版本更新，以官网检索结果为准，勿用第三方转载），建议下载与现场固件版本匹配的版本核对。若现场注册表输出与本文参考表存在差异（如 RDSEED/XHCI 枚举），以真机注册表为准并回填更新参考表。
+**使用说明**：
+- H3C 官网链接为当前检索到的文档入口页；官网路径随版本更新，如链接失效，请在 [H3C 文档中心](https://www.h3c.com/cn/Service/Document_Software/Document_Center/Home/Server/) 检索对应文档名（勿用第三方转载）。
+- **允许值以真机注册表为准**（脚本运行时动态发现，见 3.6）：本文表内允许值为 H3C 文档核实值；若某台真机注册表枚举与本文不同（如 RDSEED/XHCI），脚本按真机注册表校验并可在结果 CSV 中体现，回填更新本文。
 
 ---
 

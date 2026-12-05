@@ -28,8 +28,12 @@ New-Item -ItemType Directory -Force -Path $inner | Out-Null
 New-Item -ItemType Directory -Force -Path (Join-Path $inner 'docs') | Out-Null
 # scripts 目录用"目标不存在"方式复制，避免嵌套成 scripts\scripts\
 Copy-Item -Path (Join-Path $root 'scripts') -Destination (Join-Path $inner 'scripts') -Recurse
-foreach ($doc in @('使用手册-命令版.md', '使用手册-详细讲解版.md', 'BIOS-BMC-参数说明.md', 'BIOS-BMC-参数对照表.xlsx', 'cmd.txt')) {
+foreach ($doc in @('使用手册-命令版.md', '使用手册-详细讲解版.md', 'BIOS-BMC-参数说明.md', 'BIOS-BMC-参数对照表.xlsx')) {
     Copy-Item (Join-Path $root ("docs\" + $doc)) -Destination (Join-Path $inner 'docs') -Force
+}
+# cmd.txt 位于工具根目录，打包到 zip 根目录（与源目录一致）
+if (Test-Path (Join-Path $root 'cmd.txt')) {
+    Copy-Item (Join-Path $root 'cmd.txt') -Destination (Join-Path $inner 'cmd.txt') -Force
 }
 Copy-Item (Join-Path $root 'VERSION') -Destination (Join-Path $inner 'VERSION')
 

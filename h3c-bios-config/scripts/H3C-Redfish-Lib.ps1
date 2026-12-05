@@ -449,6 +449,23 @@ function New-BiosPlan {
     return @($rows)
 }
 
+# 只读核对判定（设计 4.8）：返回 通过 | 已提交待重启 | 不符合 | 查询失败。
+# 规则：Current 为 $null 或空字符串（字段不存在/资源不可读）→ 查询失败；
+#       Current -ieq Target → 通过；Pending -ieq Target → 已提交待重启；否则 不符合。
+# 注：PS5.1 中 [AllowNull()][string] 绑定 $null 会转为空串，故 $null 与空串一并判定为缺失。
+# 需确认 / 不适用 由调用方按业务上下文判定，不在此函数内。
+function Get-Verdict {
+    param(
+        [AllowNull()][string]$Current,
+        [AllowNull()][string]$Pending,
+        [Parameter(Mandatory = $true)][string]$Target
+    )
+    if ($null -eq $Current -or ([string]$Current).Length -eq 0) { return '查询失败' }
+    if ($Current -ieq $Target) { return '通过' }
+    if ($null -ne $Pending -and ([string]$Pending).Length -gt 0 -and $Pending -ieq $Target) { return '已提交待重启' }
+    return '不符合'
+}
+
 # 账号列表：GET /redfish/v1/AccountService/Accounts 读集合，逐个 GET 成员取 {Id,UserName,RoleId,Enabled}。
 function Get-AccountList {
     $coll = Get-Rf '/redfish/v1/AccountService/Accounts'

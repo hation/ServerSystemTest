@@ -1,0 +1,201 @@
+﻿# tests/test-check.ps1
+# Task 6 测试：只读核对脚本 H3C-CheckAll.ps1（全流程 + 判定分支），走 Mock
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-check.ps1
+#
+# 注意：脚本以子进程方式运行（powershell -File），避免 param 块与测试脚本冲突；
+#       -Base/-User/-Pass 一律显式传参；断言基于 Mock LogFile / CSV / 子进程输出。
+
+$ErrorActionPreference = 'Stop'
+$script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $script:testRoot 'test-helpers.ps1')
+. (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
+. (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
+
+$script:rootDir = Split-Path -Parent $script:testRoot
+$script:checkScript = Join-Path $script:rootDir 'scripts\H3C-CheckAll.ps1'
+$script:manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
+$MockBase = 'http://127.0.0.1:19080'
+
+# 以子进程运行核对脚本，返回 {ExitCode, Output}
+function Invoke-CheckAll {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:checkScript) + $ArgList
+    $out = (& powershell.exe @psArgs | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
+
+$script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                    '-ManifestPath', $script:manifestPath)
+
+# 校验 LogFile 全为 GET（本脚本只读，无任何 PATCH/POST）
+function Assert-AllGet {
+    param($LogLines, [string]$Msg)
+    $nonGet = @($LogLines | Where-Object { $_ -notmatch '^GET ' })
+    Assert-Equal $nonGet.Count 0 -Msg "LogFile 应全为 GET，无 PATCH/POST（$Msg）"
+    Assert-Equal ($LogLines.Count -gt 0) $true -Msg "LogFile 应有请求记录（$Msg）"
+}
+
+# ==== 1. 全流程（默认 sample）：通过行 / 不符合行 / HBA 不适用 / C-State 回归 / 账号 admin / 只读 ====
+Start-Mock -AuthMode Basic
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-full-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '全流程应正常退出(0)'
+
+    # 只读：LogFile 全为 GET
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log '全流程'
+
+    # CSV：存在 + 8 列齐全
+    Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg 'CSV 应生成'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $hdr = @($csv[0].PSObject.Properties.Name)
+    foreach ($col in @('Category', 'Item', 'Field', 'Expected', 'Actual', 'Pending', 'Verdict', 'Note')) {
+        Assert-Equal ($hdr -contains $col) $true -Msg "CSV 应含列 $col"
+    }
+
+    # 当前已满足 → 通过行（AESMode 确认项）
+    Assert-Equal @($csv | Where-Object { $_.Item -eq 'aes' -and $_.Verdict -eq '通过' }).Count 1 -Msg 'AESMode 当前=目标应通过'
+
+    # 未修改项（IOMMU 当前≠目标且待生效≠目标）→ 不符合
+    $row = $csv | Where-Object { $_.Item -eq 'iommu' }
+    Assert-Equal @($row).Count 1 -Msg 'IOMMU 应恰有 1 行'
+    Assert-Equal $row.Verdict '不符合' -Msg 'IOMMU 当前/待生效均≠目标应不符合'
+    Assert-Equal $row.Actual 'Disabled' -Msg 'IOMMU 当前值应为 Disabled'
+    Assert-Equal $row.Pending 'Disabled' -Msg 'IOMMU 待生效值应为 Disabled'
+
+    # 旧 bug 回归：GlobalC-stateControl（真实属性名，非 Global-c-stateControl）→ 通过
+    $row = $csv | Where-Object { $_.Field -eq 'GlobalC-stateControl' }
+    Assert-Equal @($row).Count 1 -Msg 'GlobalC-stateControl 应恰有 1 行'
+    Assert-Equal $row.Verdict '通过' -Msg 'GlobalC-stateControl 当前 Disabled=目标 Disabled 应通过（旧 bug 回归）'
+    Assert-Equal $row.Actual 'Disabled' -Msg 'GlobalC-stateControl 应读到真实字段值 Disabled'
+
+    # 语义等价：CorePerformanceBoost=Auto（目标 Auto）→ 通过且 Note 含等价说明
+    $row = $csv | Where-Object { $_.Field -eq 'CorePerformanceBoost' }
+    Assert-Equal @($row).Count 1 -Msg 'CorePerformanceBoost 应恰有 1 行'
+    Assert-Equal $row.Verdict '通过' -Msg 'CorePerformanceBoost Auto=目标 Auto 应通过'
+    Assert-Equal ($row.Note -match 'Auto≡Enabled') $true -Msg 'CorePerformanceBoost Note 应说明 Auto≡Enabled'
+
+    # BootOrder 整体判定 → 通过且 Note 含 USB 归 Hard Disk
+    $row = $csv | Where-Object { $_.Item -eq 'boot_order' }
+    Assert-Equal $row.Verdict '通过' -Msg 'BootOrder 前两类满足应通过'
+    Assert-Equal ($row.Note -match 'USB 归 Hard Disk') $true -Msg 'BootOrder Note 应说明 USB 归 Hard Disk 类'
+
+    # 存储 HBA → 5 项 I/O policy 不适用 + raid_level 无卷通过
+    Assert-Equal @($csv | Where-Object { $_.Category -eq '存储' -and $_.Verdict -eq '不适用' }).Count 5 -Msg 'HBA 下应有 5 项不适用（auto_rebuild/read/write/disk_cache/boot_drive）'
+    $row = $csv | Where-Object { $_.Item -eq 'raid_level' }
+    Assert-Equal $row.Verdict '通过' -Msg 'raid_level 无卷应通过'
+    Assert-Equal $row.Actual '卷数量=0' -Msg 'raid_level 实际应为卷数量=0'
+
+    # 账号：admin 在 CSV 中（需确认），输出文本含 admin，且确实读取了 AccountService
+    Assert-Equal @($csv | Where-Object { $_.Item -eq 'admin' -and $_.Verdict -eq '需确认' }).Count 1 -Msg 'admin 账号行应需确认（密码需人工确认）'
+    Assert-Equal ($r.Output -match 'admin') $true -Msg '屏幕输出应含 admin 账号信息'
+    Assert-Equal ($log -contains 'GET /redfish/v1/AccountService/Accounts 200') $true -Msg 'LogFile 应含 AccountService 账号列表读取'
+
+    # BMC：bmc_ip_source（eth1 Static≠DHCP）→ 不符合；bmc_mgmt_port → 通过
+    $row = $csv | Where-Object { $_.Item -eq 'bmc_ip_source' }
+    Assert-Equal $row.Verdict '不符合' -Msg '活动地址来源 Static≠DHCP 应不符合'
+    Assert-Equal $row.Actual 'Static' -Msg 'bmc_ip_source 实际应为 Static'
+    $row = $csv | Where-Object { $_.Item -eq 'bmc_mgmt_port' }
+    Assert-Equal $row.Verdict '通过' -Msg 'eth1 管理口类型 Dedicated 应通过'
+
+    # 待定项：ikvm / ipmi_lan_access / factory_default_configuration_accounts → 需确认
+    foreach ($item in @('ikvm', 'ipmi_lan_access', 'factory_default_configuration_accounts')) {
+        Assert-Equal @($csv | Where-Object { $_.Item -eq $item -and $_.Verdict -eq '需确认' }).Count 1 -Msg "$item 应需确认（待定项）"
+    }
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 2. 已提交待重启：Settings 中 IOMMU=Enabled（当前 Disabled）→ 该行"已提交待重启" ====
+$statePath = Join-Path $env:TEMP ('check-pending-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.settings.Attributes.IOMMU = 'Enabled'
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-pending-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '已提交待重启场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log '已提交待重启场景'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $row = $csv | Where-Object { $_.Item -eq 'iommu' }
+    Assert-Equal $row.Verdict '已提交待重启' -Msg '当前≠目标但待生效=目标应已提交待重启'
+    Assert-Equal $row.Actual 'Disabled' -Msg 'IOMMU 当前值应为 Disabled'
+    Assert-Equal $row.Pending 'Enabled' -Msg 'IOMMU 待生效值应为 Enabled'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 3. rdrand 特殊判定：注册表允许值仅 Auto（不含 Enabled）且当前 Auto → 需确认 ====
+$statePath = Join-Path $env:TEMP ('check-rdrand-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.registry.RegistryEntries.Attributes.'RDSEEDandRDRANDControl' = @(@{ ValueName = 'Auto' })
+$db.allowed.'RDSEEDandRDRANDControl' = @('Auto')
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-rdrand-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'rdrand 特殊判定场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log 'rdrand 特殊判定场景'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $row = $csv | Where-Object { $_.Item -eq 'rdrand' }
+    Assert-Equal $row.Verdict '需确认' -Msg '当前 Auto 且注册表允许值不含 Enabled 应需确认'
+    Assert-Equal ($row.Note -match 'Auto 即默认启用') $true -Msg 'rdrand Note 应说明 Auto 即默认启用'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 4. 查询失败容错：当前 Attributes 缺 FlowControl → 该行查询失败，其余行正常 ====
+$statePath = Join-Path $env:TEMP ('check-missing-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.bios.Attributes.PSObject.Properties.Remove('FlowControl')
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-missing-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '字段缺失场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log '字段缺失场景'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $row = $csv | Where-Object { $_.Field -eq 'FlowControl' }
+    Assert-Equal $row.Verdict '查询失败' -Msg '字段不存在于当前 Attributes 应查询失败'
+    Assert-Equal @($csv | Where-Object { $_.Item -eq 'aes' -and $_.Verdict -eq '通过' }).Count 1 -Msg '字段缺失不影响其余行判定'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 5. 不指定 -OutCsv → 默认 outputs/H3C-check-<时间戳>.csv ====
+$outputsDir = Join-Path $script:rootDir 'outputs'
+if (-not (Test-Path -LiteralPath $outputsDir)) { New-Item -ItemType Directory -Path $outputsDir | Out-Null }
+$beforeFiles = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-check-*.csv' -File | ForEach-Object { $_.FullName })
+$newFiles = @()
+Start-Mock -AuthMode Basic
+try {
+    $r = Invoke-CheckAll $script:stdArgs
+    Assert-Equal $r.ExitCode 0 -Msg '默认 CSV 应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log '默认 CSV 场景'
+    $after = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-check-*.csv' -File)
+    $newFiles = @($after | Where-Object { $beforeFiles -notcontains $_.FullName })
+    Assert-Equal $newFiles.Count 1 -Msg '默认路径应新增 1 个 H3C-check-<时间戳>.csv'
+    Assert-Equal ($newFiles[0].Name -match '^H3C-check-\d{8}-\d{6}\.csv$') $true -Msg '默认文件名应为 H3C-check-YYYYMMDD-HHmmss.csv'
+    $lastCsv = Import-Csv -LiteralPath $newFiles[0].FullName
+    Assert-Equal (@($lastCsv | Where-Object { $_.Verdict -eq '通过' }).Count -ge 1) $true -Msg '默认 CSV 应含通过行'
+} finally {
+    Stop-Mock
+    foreach ($f in $newFiles) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+}
+
+Write-Output 'PASS: test-check.ps1 全部通过'

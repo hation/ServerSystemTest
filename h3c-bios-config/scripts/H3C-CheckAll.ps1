@@ -1,0 +1,384 @@
+﻿# scripts/H3C-CheckAll.ps1
+# H3C UniServer R4930 G5 修改结果核对脚本（只读，不发 PATCH/POST）
+#
+# 用途：
+#   逐项比对"当前值 / 待生效值" vs 目标值，判定：通过 / 已提交待重启 / 不符合 / 需确认 / 不适用 / 查询失败，
+#   输出屏幕分组汇总 + CSV（列：Category, Item, Field, Expected, Actual, Pending, Verdict, Note）。
+#
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-CheckAll.ps1 `
+#       -Base http://<hdm-ip> -User admin -Pass <pwd> [-OutCsv <path>] [-ManifestPath <path>]
+#
+# 行为：
+#   - 只读：仅 GET（连接可能走 Session 登录 POST，属认证步骤；全程无任何写操作）；
+#   - 判定语义（设计 4.8）：通过=当前值=目标值；已提交待重启=当前≠目标但待生效值=目标值；
+#     不符合=当前值与待生效值均≠目标值；需确认=允许值无法判定/语义等价存疑/待定项（ikvm、ipmi_lan_access、
+#     factory_default_configuration_accounts）；不适用=HBA 直通不支持 RAID 策略等；查询失败=字段缺失/资源不可读；
+#   - 修复旧脚本 bug：C-State 属性名用真实字段 GlobalC-stateControl（旧脚本误用 Global-c-stateControl）；
+#   - manifest.bios 每项逐项判定，confirm 项与 change 项一视同仁（确认项也显示当前是否符合）；
+#   - 语义等价：CorePerformanceBoost=Auto≡Enabled（Note 说明）；BootOrder 整体判定（USB 归 Hard Disk 类）；
+#     rdrand 当前 Auto 且注册表允许值不含 Enabled → 需确认（Auto 即默认启用）；
+#   - BMC：eth0/eth1 活动地址来源（bmc_ip_source）、eth1 Oem 管理口类型（bmc_mgmt_port）、
+#     NetworkProtocol（ikvm / ipmi_lan_access 待定项）、factory_default_configuration_accounts 需 HDM Web 确认；
+#   - 账号：Get-AccountList 只读列表，密码无法经 API 验证 → 需确认；
+#   - 存储：StorageControllers[0].Model 含 HBA → 6 个 I/O policy 项不适用、raid_level 无卷通过；
+#   - 单项资源读取失败 → 该行 查询失败，继续其余项；
+#   - 不指定 -OutCsv 时默认 outputs/H3C-check-YYYYMMDD-HHmmss.csv（时间戳防覆盖）。
+
+[CmdletBinding()]
+param(
+    [string]$Base,
+    [string]$User,
+    [string]$Pass,
+    [string]$OutCsv,
+    [string]$ManifestPath = 'scripts/bios-targets.json'
+)
+
+$ErrorActionPreference = 'Stop'
+# 注意：lib 顶层 $script:Base 与脚本 param $Base 同名同作用域（dot-source 后会被重置为 $null），先保存后恢复
+$paramBase = $Base
+. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+$Base = $paramBase
+
+$script:results = New-Object System.Collections.Generic.List[object]
+
+# 结果行收集（列顺序：Category, Item, Field, Expected, Actual, Pending, Verdict, Note）
+function Add-CheckRow {
+    param(
+        [string]$Category,
+        [string]$Item,
+        [string]$Field,
+        [string]$Expected,
+        $Actual,
+        $Pending,
+        [string]$Verdict,
+        [string]$Note
+    )
+    $script:results.Add([pscustomobject]@{
+        Category = $Category
+        Item     = $Item
+        Field    = $Field
+        Expected = $Expected
+        Actual   = $Actual
+        Pending  = $Pending
+        Verdict  = $Verdict
+        Note     = $Note
+    })
+}
+
+# 安全取值：字段不存在 → $null
+function Get-Attr {
+    param($Obj, [string]$Name)
+    if ($null -ne $Obj -and $Obj.PSObject.Properties.Name -contains $Name) { return $Obj.$Name }
+    return $null
+}
+
+# SecureString → 明文（内存中即时使用，不落盘）
+function Get-PlainText {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+# ---- 主流程 ----
+try {
+    # 1. 参数补全 + 连接 HDM（Basic → Session）
+    if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
+    if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
+    if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
+    Connect-HDM -Base $Base -User $User -Pass $Pass
+    Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
+
+    # 2. 清单
+    if (-not (Test-Path -LiteralPath $ManifestPath)) {
+        $cand = Join-Path $PSScriptRoot $ManifestPath
+        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+    }
+    $manifest = Get-Manifest -Path $ManifestPath
+
+    # 3. 读当前值 / 待生效值（Settings 读取失败不中止：整节按字段缺失判定）
+    $biosDoc = $null
+    $biosErr = ''
+    try { $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios' } catch { $biosErr = $_.Exception.Message }
+    if ($null -eq $biosDoc) { throw "读取 BIOS 当前值失败：$biosErr" }
+    $current = $biosDoc.Attributes
+    $settings = $null
+    try { $settings = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes } catch { $settings = $null }
+
+    # 4. 允许值合并（注册表优先 + 参考表补齐），供 Note 与 rdrand 特殊判定
+    $allowed = @{}
+    foreach ($item in @($manifest.bios)) {
+        $f = [string]$item.field
+        if (-not $allowed.ContainsKey($f)) {
+            $list = @(Get-AllowedValues -Name $f) + @(Get-ReferenceAllowed -Name $f)
+            $allowed[$f] = @($list | Select-Object -Unique)
+        }
+    }
+
+    # ---- 5. manifest.bios 逐项判定 ----
+    foreach ($item in @($manifest.bios)) {
+        $field = [string]$item.field
+        $target = [string]$item.target
+        $mode = if ($null -ne $item.mode) { [string]$item.mode } else { 'change' }
+        $curVal = Get-Attr $current $field
+        $penVal = Get-Attr $settings $field
+        $allowList = if ($allowed.ContainsKey($field)) { @($allowed[$field]) } else { @() }
+        $allowText = if ($allowList.Count -gt 0) { '允许值：' + ($allowList -join ' | ') } else { '允许值：未知' }
+
+        $noteParts = @()
+        $actualShow = $curVal
+        $pendingShow = $penVal
+        $verdict = $null
+
+        # boot_order：清单字段 BootOrder 不是真实属性，按 BootOrder1..4 整体判定（USB 归 Hard Disk 类）
+        if ($field -eq 'BootOrder') {
+            $bo1 = Get-Attr $current 'BootOrder1'
+            $bo2 = Get-Attr $current 'BootOrder2'
+            $bo3 = Get-Attr $current 'BootOrder3'
+            $bo4 = Get-Attr $current 'BootOrder4'
+            $actualShow = "$bo1 > $bo2 > $bo3 > $bo4"
+            $pendingShow = ''
+            if ($bo1 -ieq 'Hard Disk' -and $bo2 -ieq 'Network') {
+                $verdict = '通过'
+                $noteParts += 'USB 归 Hard Disk 类，BootOrder3 不能填 USB；前两类顺序已满足'
+            } else {
+                $verdict = '不符合'
+                $noteParts += 'USB 归 Hard Disk 类，不能单独设项；前两类应为 Hard Disk>Network'
+            }
+        }
+        # rdrand：注册表为权威允许值来源（设计 2.2）；当前 Auto 且允许值不含 Enabled → Auto 即默认启用
+        elseif ($field -eq 'RDSEEDandRDRANDControl' -and $curVal -ieq 'Auto') {
+            $regAllowed = @(Get-AllowedValues -Name $field)
+            if ($regAllowed.Count -gt 0 -and -not ($regAllowed -contains 'Enabled')) {
+                $verdict = '需确认'
+                $noteParts += 'Auto 即默认启用（注册表允许值不含 Enabled，目标 Enabled 无法精确判定；注册表允许值：' + ($regAllowed -join ' | ') + '）'
+            } else {
+                $verdict = Get-Verdict -Current $curVal -Pending $penVal -Target $target
+                if ($verdict -eq '查询失败') { $noteParts += '字段不存在于当前 Attributes，或资源不可读' }
+            }
+        }
+        else {
+            $verdict = Get-Verdict -Current $curVal -Pending $penVal -Target $target
+            if ($verdict -eq '查询失败') { $noteParts += '字段不存在于当前 Attributes，或资源不可读' }
+        }
+
+        # 语义等价说明
+        if ($field -eq 'CorePerformanceBoost') {
+            $noteParts += 'Auto≡Enabled（等价语义：Auto 即开启核心性能加速）'
+        }
+        # 允许值说明（BootOrder 为复合判定，不带允许值）
+        if ($field -ne 'BootOrder' -and $allowText -ne '允许值：未知') { $noteParts += $allowText }
+        if ($item.note) { $noteParts += [string]$item.note }
+        if ($mode -eq 'confirm') { $noteParts += 'mode=confirm（确认项，与修改项同等核对）' }
+
+        Add-CheckRow -Category 'BIOS' -Item $item.key -Field $field -Expected $target `
+            -Actual $actualShow -Pending $pendingShow -Verdict $verdict -Note ($noteParts -join '；')
+    }
+
+    # ---- 6. 内置确认项（设计 2.1，不在清单中，仅核对；含 C-State 属性名 bug 修复）----
+    $builtIns = @(
+        @{ Item = '启动模式';     Field = 'BootMode';            Target = 'UEFI' },
+        @{ Item = 'C-State';      Field = 'GlobalC-stateControl'; Target = 'Disabled' },
+        @{ Item = '控制台重定向'; Field = 'ConsoleRedirection';  Target = 'Enabled' },
+        @{ Item = 'SMT';          Field = 'SMTMode';             Target = 'Enabled' },
+        @{ Item = 'SR-IOV';       Field = 'SRIOVSupport';        Target = 'Enabled' },
+        @{ Item = 'SVM';          Field = 'SVMControl';          Target = 'Enabled' },
+        @{ Item = '串口波特率';   Field = 'SerialPortBaudrate';  Target = '115200' },
+        @{ Item = '串口流控';     Field = 'FlowControl';         Target = 'None' }
+    )
+    foreach ($bi in $builtIns) {
+        $curVal = Get-Attr $current $bi.Field
+        $penVal = Get-Attr $settings $bi.Field
+        $v = Get-Verdict -Current $curVal -Pending $penVal -Target $bi.Target
+        $note = if ($v -eq '查询失败') { '字段不存在于当前 Attributes' } else { '允许值：未知' }
+        Add-CheckRow -Category 'BIOS' -Item $bi.Item -Field $bi.Field -Expected $bi.Target `
+            -Actual $curVal -Pending $penVal -Verdict $v -Note $note
+    }
+    # PXE 启动（复合：OCP3.0Pxe + NetworkBoot 均 Enabled）
+    $pxe1 = Get-Attr $current 'OCP3.0Pxe'
+    $pxe2 = Get-Attr $current 'NetworkBoot'
+    $pxeActual = "OCP3.0Pxe=$pxe1, NetworkBoot=$pxe2"
+    if ($pxe1 -ieq 'Enabled' -and $pxe2 -ieq 'Enabled') {
+        Add-CheckRow -Category 'BIOS' -Item 'PXE 启动' -Field 'OCP3.0Pxe/NetworkBoot' -Expected 'Enabled' -Actual $pxeActual -Pending '' -Verdict '通过' -Note 'OCP3.0Pxe 与 NetworkBoot 均开启'
+    } else {
+        Add-CheckRow -Category 'BIOS' -Item 'PXE 启动' -Field 'OCP3.0Pxe/NetworkBoot' -Expected 'Enabled' -Actual $pxeActual -Pending '' -Verdict '不符合' -Note 'OCP3.0Pxe 与 NetworkBoot 需均开启'
+    }
+
+    # ---- 7. BMC 网络（单项读取失败 → 对应行 查询失败，继续）----
+    $eth0 = $null
+    $eth1 = $null
+    $np = $null
+    try { $eth0 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth0' } catch { $eth0 = $null }
+    try { $eth1 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1' } catch { $eth1 = $null }
+    try { $np = Get-Rf '/redfish/v1/Managers/1/NetworkProtocol' } catch { $np = $null }
+
+    # bmc_ip_source：当前活动地址来源 vs 目标（清单 bmc_network）
+    foreach ($bm in @($manifest.bmc_network)) {
+        $target = [string]$bm.addressOrigin
+        $active = $null
+        $activeFrom = ''
+        foreach ($e in @($eth0, $eth1)) {
+            if ($null -eq $e) { continue }
+            foreach ($ip in @($e.IPv4Addresses)) {
+                if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $e.Id; break }
+            }
+            if ($active) { break }
+        }
+        if ($null -eq $active) {
+            Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
+                -Actual '无活动 IPv4' -Pending '' -Verdict '查询失败' -Note 'eth0/eth1 均无有效 IPv4 地址'
+        } else {
+            $origin = [string]$active.AddressOrigin
+            $v = if ($origin -ieq $target) { '通过' } else { '不符合' }
+            $note = "当前活动地址来源为 $origin（$activeFrom $($active.Address)）；目标 $target；改 DHCP 由 H3C-SetBmcDhcp.ps1 单独执行（本脚本只读）"
+            Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
+                -Actual $origin -Pending '' -Verdict $v -Note $note
+        }
+    }
+
+    # bmc_mgmt_port：eth1 Oem.ManagementNetworkPort[].Type = Dedicated
+    $portType = $null
+    if ($null -ne $eth1 -and $null -ne $eth1.Oem -and $null -ne $eth1.Oem.Public -and $null -ne $eth1.Oem.Public.ManagementNetworkPort) {
+        $portType = @($eth1.Oem.Public.ManagementNetworkPort)[0].Type
+    }
+    if ($null -eq $eth1) {
+        Add-CheckRow -Category 'BMC' -Item 'bmc_mgmt_port' -Field 'eth1.Oem.ManagementNetworkPort[].Type' -Expected 'Dedicated' `
+            -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'eth1 资源不可读'
+    } elseif ($portType -ieq 'Dedicated') {
+        Add-CheckRow -Category 'BMC' -Item 'bmc_mgmt_port' -Field 'eth1.Oem.ManagementNetworkPort[].Type' -Expected 'Dedicated' `
+            -Actual $portType -Pending '' -Verdict '通过' -Note 'eth1 管理口类型=Dedicated'
+    } elseif ($null -eq $portType) {
+        Add-CheckRow -Category 'BMC' -Item 'bmc_mgmt_port' -Field 'eth1.Oem.ManagementNetworkPort[].Type' -Expected 'Dedicated' `
+            -Actual '无 Oem 字段' -Pending '' -Verdict '需确认' -Note '无 Oem.ManagementNetworkPort 字段，需在 HDM Web 确认'
+    } else {
+        Add-CheckRow -Category 'BMC' -Item 'bmc_mgmt_port' -Field 'eth1.Oem.ManagementNetworkPort[].Type' -Expected 'Dedicated' `
+            -Actual $portType -Pending '' -Verdict '不符合' -Note "当前管理口类型为 $portType"
+    }
+
+    # ikvm / ipmi_lan_access（待定项：仅核对现状，需确认）
+    $kvmVal = if ($null -ne $np -and $null -ne $np.KVMIP) { $np.KVMIP.ProtocolEnabled } else { $null }
+    $ipmiVal = if ($null -ne $np -and $null -ne $np.IPMI) { $np.IPMI.ProtocolEnabled } else { $null }
+    if ($null -eq $np) {
+        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
+        Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
+    } else {
+        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual $kvmVal -Pending '' -Verdict '需确认' -Note '待定项：仅核对现状；License 是否激活需另查'
+        Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual $ipmiVal -Pending '' -Verdict '需确认' -Note '待定项：LAN 访问权限需在 HDM 的 IPMI 配置中另确认'
+    }
+
+    # factory_default_configuration_accounts（待定项：无标准字段，需 HDM Web 确认）
+    Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '无标准字段' `
+        -Expected 'Enabled（BMC/IPMI LAN/SOL）' -Actual '无标准字段' -Pending '' -Verdict '需确认' `
+        -Note '需在 HDM Web 的账号/服务配置或 OEM 资源中确认'
+
+    # ---- 8. 账号（只读列表；密码无法验证 → 需确认）----
+    $accErr = ''
+    $accList = @()
+    try { $accList = @(Get-AccountList) } catch { $accErr = $_.Exception.Message }
+    foreach ($accItem in @($manifest.accounts)) {
+        $uname = [string]$accItem.username
+        if ($accErr) {
+            Add-CheckRow -Category '账号' -Item $uname -Field '存在' -Expected '存在' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "AccountService 读取失败：$accErr"
+            continue
+        }
+        $found = @($accList | Where-Object { $_.UserName -ieq $uname })
+        if ($found.Count -gt 0) {
+            $a = $found[0]
+            Add-CheckRow -Category '账号' -Item $uname -Field 'UserName/RoleId/Enabled' -Expected '存在（密码需人工确认）' `
+                -Actual "$($a.UserName)($($a.RoleId),Enabled=$($a.Enabled))" -Pending '' -Verdict '需确认' `
+                -Note '密码无法经 API 验证，需人工确认'
+        } else {
+            Add-CheckRow -Category '账号' -Item $uname -Field '存在' -Expected '存在' -Actual '不存在' -Pending '' -Verdict '不符合' -Note '账号不存在于 AccountService'
+        }
+    }
+
+    # ---- 9. 存储（HBA 直通 → I/O policy 不适用；raid_level 无卷通过）----
+    $ctrlModel = ''
+    $volCount = $null
+    $storageErr = ''
+    try {
+        $coll = Get-Rf '/redfish/v1/Systems/1/Storages'
+        $member = @($coll.Members)[0]
+        if ($member) {
+            $storage = Get-Rf ([string]$member.'@odata.id')
+            if ($null -ne $storage) {
+                $ctrl = @($storage.StorageControllers)[0]
+                if ($ctrl) { $ctrlModel = [string]$ctrl.Model }
+                if ($null -ne $storage.Volumes -and $storage.Volumes.'@odata.id') {
+                    $vols = Get-Rf ([string]$storage.Volumes.'@odata.id')
+                    $volCount = if ($null -ne $vols) { @($vols.Members).Count } else { $null }
+                }
+            }
+        }
+    } catch { $storageErr = $_.Exception.Message }
+
+    # 需求 I/O_policy 段 6 项：5 项 RAID 策略（含 boot_drive）→ HBA 不适用；raid_level 单独按卷数判定
+    $policyItems = @(
+        @{ Item = 'auto_rebuild';      Expected = '-' },
+        @{ Item = 'read_policy';       Expected = '-' },
+        @{ Item = 'write_policy';      Expected = '-' },
+        @{ Item = 'disk_cache_policy'; Expected = 'enable' },
+        @{ Item = 'boot_drive';        Expected = 'PD:0,boot tag' }
+    )
+    function Add-RaidLevelRow {
+        param([string]$ModelText, $VolCount, [string]$FailNote)
+        if ($null -eq $VolCount) {
+            Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual '卷数量未知' -Pending '' -Verdict '查询失败' -Note "卷列表读取失败（$FailNote）"
+        } elseif ($VolCount -eq 0) {
+            Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual '卷数量=0' -Pending '' -Verdict '通过' -Note '当前无 RAID 卷，与 HBA 直通一致（目标 No）'
+        } else {
+            Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual "卷数量=$VolCount" -Pending '' -Verdict '不符合' -Note "存在 $VolCount 个逻辑卷，请核对 RAID 级别"
+        }
+    }
+    if ($storageErr -or $ctrlModel -eq '') {
+        foreach ($p in $policyItems) {
+            Add-CheckRow -Category '存储' -Item $p.Item -Field $p.Item -Expected $p.Expected -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "存储资源读取失败：$storageErr"
+        }
+        Add-RaidLevelRow -ModelText '' -VolCount $null -FailNote $storageErr
+    } elseif ($ctrlModel -match 'HBA') {
+        foreach ($p in $policyItems) {
+            Add-CheckRow -Category '存储' -Item $p.Item -Field $p.Item -Expected $p.Expected -Actual "控制器：$ctrlModel" -Pending '' -Verdict '不适用' -Note "HBA 直通（$ctrlModel），不支持 RAID 策略"
+        }
+        Add-RaidLevelRow -ModelText $ctrlModel -VolCount $volCount -FailNote ''
+    } else {
+        foreach ($p in $policyItems) {
+            Add-CheckRow -Category '存储' -Item $p.Item -Field $p.Item -Expected $p.Expected -Actual "控制器：$ctrlModel" -Pending '' -Verdict '需确认' -Note "控制器 $ctrlModel；需在控制器 Oem.Public 或 HDM 中逐项确认"
+        }
+        Add-RaidLevelRow -ModelText $ctrlModel -VolCount $volCount -FailNote ''
+    }
+
+    # ---- 10. 输出：屏幕（逐行 + 分组计数）+ CSV ----
+    Write-Host ''
+    Write-Host "=== 核对结果（共 $($script:results.Count) 项）==="
+    foreach ($row in $script:results) {
+        Write-Host ("  [{0}] {1}/{2}（{3}）：当前={4} 待生效={5} 目标={6}" -f $row.Verdict, $row.Category, $row.Item, $row.Field, $row.Actual, $row.Pending, $row.Expected)
+    }
+    Write-Host ''
+    Write-Host '=== 汇总（按判定分组）==='
+    $script:results | Group-Object Verdict | Sort-Object Name | ForEach-Object {
+        Write-Host ("  {0}：{1} 项" -f $_.Name, $_.Count)
+    }
+
+    # CSV（默认 outputs/H3C-check-<时间戳>.csv，时间戳防覆盖；同名则追加序号）
+    if (-not $OutCsv) {
+        $outDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'outputs'
+        if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
+        $baseName = 'H3C-check-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $OutCsv = Join-Path $outDir ($baseName + '.csv')
+        $i = 1
+        while (Test-Path -LiteralPath $OutCsv) {
+            $OutCsv = Join-Path $outDir ($baseName + '-' + $i + '.csv')
+            $i++
+        }
+    }
+    $script:results | Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8
+    Write-Host ''
+    Write-Host "核对结果已写入 CSV：$OutCsv"
+    Write-Host '说明：本脚本只读，没有修改任何参数。'
+} catch {
+    Write-Host "错误：$($_.Exception.Message)"
+    exit 1
+}

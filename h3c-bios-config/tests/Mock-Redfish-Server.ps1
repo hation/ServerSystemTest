@@ -21,7 +21,9 @@
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
-#   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200
+#   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
+#   GET  /redfish/v1/Managers/1/NetworkProtocol 200（IPMI/KVMIP）
+#   GET  /redfish/v1/Systems/1/Storages /Storages/1 /Storages/1/Volumes 200（HBA 直通样本）
 # 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
 
 [CmdletBinding()]
@@ -101,6 +103,19 @@ function Set-MockDb {
         Oem                      = [ordered]@{ Public = [ordered]@{ PasswordComplexityEnabled = $true } }
     }
 
+    $eth0 = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Managers/1/EthernetInterfaces/eth0'
+        Id                     = 'eth0'
+        Name                   = 'Ethernet Interface eth0'
+        MACAddress             = '7C:6A:D7:E3:6C:A0'
+        PermanentMACAddress    = '7C:6A:D7:E3:6C:A0'
+        SpeedMbps              = 1000
+        InterfaceEnabled       = $true
+        IPv4Addresses          = @(
+            [ordered]@{ Address = '0.0.0.0'; AddressOrigin = 'Static'; Gateway = '0.0.0.0'; SubnetMask = '255.255.255.0' }
+        )
+    }
+
     $eth1 = [ordered]@{
         '@odata.id'            = '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
         Id                     = 'eth1'
@@ -112,6 +127,53 @@ function Set-MockDb {
         IPv4Addresses          = @(
             [ordered]@{ Address = '192.168.1.2'; AddressOrigin = 'Static'; Gateway = '0.0.0.0'; SubnetMask = '255.255.255.0' }
         )
+        Oem                      = [ordered]@{
+            Public = [ordered]@{
+                ManagementNetworkPort = @(
+                    [ordered]@{ Type = 'Dedicated'; Port = 'shared' }
+                )
+            }
+        }
+    }
+
+    # NetworkProtocol：IPMI / KVMIP 协议开关（核对脚本 ikvm / ipmi_lan_access 用）
+    $networkProtocol = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Managers/1/NetworkProtocol'
+        Id                     = 'NetworkProtocol'
+        Name                   = 'Network Protocol'
+        IPMI                   = [ordered]@{ ProtocolEnabled = $true }
+        KVMIP                  = [ordered]@{ ProtocolEnabled = $true }
+    }
+
+    # 存储：HBA-LSI-9500-LP-8i 直通卡（核对脚本 HBA → I/O policy 不适用、raid_level 无卷通过）
+    $storages = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Systems/1/Storages'
+        Name                   = 'Storage Collection'
+        'Members@odata.count'  = 1
+        Members                = @(
+            [ordered]@{ '@odata.id' = '/redfish/v1/Systems/1/Storages/1' }
+        )
+    }
+    $storage1 = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Systems/1/Storages/1'
+        Id                     = '1'
+        Name                   = 'Storage 1'
+        StorageControllers     = @(
+            [ordered]@{
+                '@odata.id'          = '/redfish/v1/Systems/1/Storages/1#/StorageControllers/0'
+                MemberId             = '0'
+                Model                = 'HBA-LSI-9500-LP-8i'
+                SupportedRAIDLevels  = @()
+            }
+        )
+        Volumes                = [ordered]@{ '@odata.id' = '/redfish/v1/Systems/1/Storages/1/Volumes' }
+    }
+    $volumes = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Systems/1/Storages/1/Volumes'
+        Id                     = 'Volumes'
+        Name                   = 'Volume Collection'
+        'Members@odata.count'  = 0
+        Members                = @()
     }
 
     $db = [ordered]@{
@@ -121,7 +183,12 @@ function Set-MockDb {
         registry        = $registry
         accounts        = $accounts
         password_policy = $passwordPolicy
+        eth0            = $eth0
         eth1            = $eth1
+        networkprotocol = $networkProtocol
+        storages        = $storages
+        storage1        = $storage1
+        volumes         = $volumes
     }
     $db | ConvertTo-Json -Depth 20 | Set-Content -Path $Path -Encoding UTF8
 }
@@ -377,7 +444,13 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
-    # eth1：GET / PATCH
+    # eth0 / eth1：GET / PATCH（eth0 仅 GET 供核对脚本用）
+    if ($lower -eq '/redfish/v1/managers/1/ethernetinterfaces/eth0') {
+        if ($Method -eq 'GET') {
+            return [pscustomobject]@{ Status = 200; Body = ($Db.eth0 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
     if ($lower -eq '/redfish/v1/managers/1/ethernetinterfaces/eth1') {
         if ($Method -eq 'GET') {
             return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
@@ -391,6 +464,22 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # NetworkProtocol：GET（核对脚本 ikvm / ipmi_lan_access 用）
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers/1/networkprotocol') {
+        return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+    }
+
+    # 存储：Storages 集合 / 首成员 / Volumes（核对脚本 HBA 判定用）
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/storages') {
+        return [pscustomobject]@{ Status = 200; Body = ($Db.storages | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/storages/1') {
+        return [pscustomobject]@{ Status = 200; Body = ($Db.storage1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/storages/1/volumes') {
+        return [pscustomobject]@{ Status = 200; Body = ($Db.volumes | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
     }
 
     return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }

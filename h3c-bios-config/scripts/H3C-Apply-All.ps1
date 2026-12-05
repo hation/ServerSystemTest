@@ -1,0 +1,267 @@
+﻿# scripts/H3C-Apply-All.ps1
+# H3C UniServer R4930 G5 一键全改脚本（BIOS 修改项 + 账号管理 + 默认重启）
+#
+# 范围：仅 BIOS 修改项 + 账号管理 + 重启。不含 BMC 改 DHCP（独立脚本 H3C-SetBmcDhcp.ps1）。
+#
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Apply-All.ps1 `
+#       -Base http://<hdm-ip> -User admin -Pass <pwd> `
+#       -AdminPassword <a> -TaobaoPassword <b> [-Confirm] [-NoReboot] [-IncludeConfirm] [-OutCsv <path>]
+#
+# 行为：
+#   - 默认直接改全部 mode=change 项、末尾 ForceRestart 重启；
+#   - -Confirm：先列变更清单（字段 当前→目标）再 Read-YesNo 确认；N 则打印"已取消"退出，零 PATCH；
+#   - -NoReboot：跳过重启，提示后续核对步骤；
+#   - -IncludeConfirm：把 mode=confirm 项也写入（默认只处理 mode=change 项）；
+#   - 账号密码每台不同：-AdminPassword / -TaobaoPassword 参数，缺省交互式 Read-Host -AsSecureString 两次确认；
+#   - 逐项单独 PATCH /Systems/1/Bios/Settings，单项失败（400/网络异常）记录该行失败原因并继续其余项；
+#   - 不指定 -OutCsv 时默认 outputs/H3C-apply-YYYYMMDD-HHmmss.csv（脚本所在项目 outputs/ 目录，时间戳防覆盖）。
+
+[CmdletBinding()]
+param(
+    [string]$Base,
+    [string]$User,
+    [string]$Pass,
+    [string]$AdminPassword,
+    [string]$TaobaoPassword,
+    [switch]$Confirm,
+    [switch]$NoReboot,
+    [switch]$IncludeConfirm,
+    [string]$OutCsv,
+    [string]$ManifestPath = 'scripts/bios-targets.json'
+)
+
+$ErrorActionPreference = 'Stop'
+# 注意：lib 顶层 $script:Base 与脚本 param $Base 同名同作用域（dot-source 后会被重置为 $null），先保存后恢复
+$paramBase = $Base
+. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+$Base = $paramBase
+
+# ---- 工具 ----
+
+# SecureString → 明文（内存中即时使用，不落盘）
+function Get-PlainText {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+# 交互式两次输入密码（SecureString 读取，确认一致后返回明文）
+function Read-PasswordTwice {
+    param([string]$Prompt)
+    $p1 = Get-PlainText (Read-Host -AsSecureString -Prompt "$Prompt（输入）")
+    $p2 = Get-PlainText (Read-Host -AsSecureString -Prompt "$Prompt（再次输入确认）")
+    if ($p1 -cne $p2) { throw "$Prompt 两次输入不一致" }
+    return $p1
+}
+
+# ---- 主流程 ----
+try {
+    # 1. 参数补全 + 连接 HDM（Basic → Session）
+    if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
+    if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
+    if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
+    Connect-HDM -Base $Base -User $User -Pass $Pass
+    Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
+
+    # 2. 读当前值 / 待生效值
+    $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
+    $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+    $current = $biosDoc.Attributes
+    $settings = $settingsDoc.Attributes
+
+    # 3. 清单 + 允许值合并（注册表优先，参考表补齐；每个清单字段至少一份，保证计划可判定）
+    if (-not (Test-Path -LiteralPath $ManifestPath)) {
+        $cand = Join-Path $PSScriptRoot $ManifestPath
+        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+    }
+    $manifest = Get-Manifest -Path $ManifestPath
+    $allowed = @{}
+    $needFields = [System.Collections.Generic.List[string]]::new()
+    foreach ($item in @($manifest.bios)) {
+        if (-not $needFields.Contains([string]$item.field)) { $needFields.Add([string]$item.field) }
+        if ($null -ne $item.prereq -and -not $needFields.Contains([string]$item.prereq.field)) {
+            $needFields.Add([string]$item.prereq.field)
+        }
+    }
+    foreach ($f in $needFields) {
+        $list = @(Get-AllowedValues -Name $f) + @(Get-ReferenceAllowed -Name $f)
+        $allowed[$f] = @($list | Select-Object -Unique)
+    }
+
+    # 4. 变更计划
+    $plan = New-BiosPlan -Manifest $manifest -Current $current -Settings $settings -Allowed $allowed
+
+    # 5. -Confirm：先列清单（字段 当前→目标）再确认
+    #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）
+    $writeRows = @($plan | Where-Object {
+        $_.Action -eq 'change' `
+            -and -not ($null -ne $_.Current -and $_.Current -ieq $_.Target) `
+            -and ($_.Mode -ne 'confirm' -or $IncludeConfirm)
+    })
+    if ($Confirm -and $writeRows.Count -gt 0) {
+        Write-Host ''
+        Write-Host "=== 变更清单（共 $($writeRows.Count) 项）==="
+        foreach ($row in $writeRows) {
+            $noteSuffix = ''
+            if ($row.Note) { $noteSuffix = "（$($row.Note))" }
+            Write-Host ("  {0}：{1} → {2}{3}" -f $row.Field, $row.Current, $row.Target, $noteSuffix)
+        }
+        $skipConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and $_.Mode -eq 'confirm' -and -not $IncludeConfirm }).Count
+        if ($skipConfirmCount -gt 0) {
+            Write-Host ("（另有 {0} 项 mode=confirm 未启用 -IncludeConfirm，不写入）" -f $skipConfirmCount)
+        }
+        if (-not (Read-YesNo -Prompt '确认执行上述修改？(Y/N)')) {
+            Write-Host '已取消'
+            exit 0
+        }
+    }
+
+    # 6. 逐项 PATCH（单项失败记录失败原因，继续其余项，不中止）
+    $results = @()
+    foreach ($row in @($plan)) {
+        if ($row.Action -ne 'change') {
+            # skip-satisfied / skip-unsupported / skip-invalid
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '跳过'; 说明 = $row.Note
+            }
+            continue
+        }
+        if ($row.Mode -eq 'confirm' -and -not $IncludeConfirm) {
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '跳过'; 说明 = 'mode=confirm 项，未启用 -IncludeConfirm，不写入'
+            }
+            continue
+        }
+        if ($null -ne $row.Current -and $row.Current -ieq $row.Target) {
+            # Target 已解析为 fallback 且与当前值相同 → 无操作，但仍计入结果
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '已满足'; 说明 = '目标值已解析为当前值（如 fallback），无需提交'
+            }
+            continue
+        }
+        $attrs = @{}
+        $attrs[$row.Field] = $row.Target
+        $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
+        try {
+            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '成功'; 说明 = $row.Note
+            }
+            Write-Host ("[BIOS] {0}：{1} → {2} 成功" -f $row.Field, $row.Current, $row.Target)
+        } catch {
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '失败'; 说明 = $_.Exception.Message
+            }
+            Write-Host ("[BIOS] {0}：{1} → {2} 失败：{3}" -f $row.Field, $row.Current, $row.Target, $_.Exception.Message)
+        }
+    }
+
+    # 7. 账号管理：先关密码复杂度校验，再逐账号建号/重置密码（密码运行期输入）
+    if (-not $AdminPassword) { $AdminPassword = Read-PasswordTwice -Prompt 'admin 密码' }
+    if (-not $TaobaoPassword) { $TaobaoPassword = Read-PasswordTwice -Prompt 'taobao 密码' }
+
+    $complexityOk = Disable-PasswordComplexity
+    if ($complexityOk) {
+        $results += [pscustomobject]@{
+            类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
+            结果 = '成功'; 说明 = '已通过 API 关闭'
+        }
+        Write-Host '[账号] 密码复杂度校验已关闭'
+    } else {
+        $results += [pscustomobject]@{
+            类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
+            结果 = '跳过'; 说明 = '无法通过 API 关闭，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验），否则简单密码可能被拒'
+        }
+        Write-Host '[账号] 警告：无法通过 API 关闭密码复杂度校验，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验）'
+    }
+    foreach ($acc in @($manifest.accounts)) {
+        $uname = [string]$acc.username
+        if ($uname -eq 'admin') { $pw = $AdminPassword }
+        elseif ($uname -eq 'taobao') { $pw = $TaobaoPassword }
+        else { throw "清单账号 '$uname' 无对应密码参数（仅支持 admin/taobao）" }
+        try {
+            $action = Ensure-Account -Username $uname -Password $pw
+            $results += [pscustomobject]@{
+                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = '******'
+                结果 = '成功'; 说明 = $action
+            }
+            Write-Host ("[账号] {0}：{1} 成功" -f $uname, $action)
+        } catch {
+            $results += [pscustomobject]@{
+                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = '******'
+                结果 = '失败'; 说明 = $_.Exception.Message
+            }
+            Write-Host ("[账号] {0} 失败：{1}" -f $uname, $_.Exception.Message)
+        }
+    }
+
+    # 8. 重启前打印"待生效值汇总"
+    $settingsAfter = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes
+    Write-Host ''
+    Write-Host '=== 待生效值汇总（重启后生效）==='
+    foreach ($row in $writeRows) {
+        $pending = ''
+        if ($null -ne $settingsAfter -and $settingsAfter.PSObject.Properties.Name -contains $row.Field) {
+            $pending = $settingsAfter.$($row.Field)
+        }
+        Write-Host ("  {0}：当前 {1} → 待生效 {2}（目标 {3}）" -f $row.Field, $row.Current, $pending, $row.Target)
+    }
+
+    # 9. 默认重启（ForceRestart）；-NoReboot 跳过并提示后续核对步骤
+    if ($NoReboot) {
+        $results += [pscustomobject]@{
+            类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
+            结果 = '跳过'; 说明 = '-NoReboot 已指定，跳过重启；请重启后用 H3C-CheckAll.ps1 核对"待生效值→生效值"，确认生效后再单独执行 H3C-SetBmcDhcp.ps1'
+        }
+        Write-Host '[重启] 已跳过（-NoReboot）。请重启后用 H3C-CheckAll.ps1 核对"待生效值→生效值"；确认生效后再单独执行 H3C-SetBmcDhcp.ps1'
+    } else {
+        try {
+            $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+            $results += [pscustomobject]@{
+                类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
+                结果 = '成功'; 说明 = 'ForceRestart 指令已发出'
+            }
+            Write-Host '[重启] ForceRestart 指令已发出。重启完成后请用原静态地址核对；确认生效后再单独执行 H3C-SetBmcDhcp.ps1'
+        } catch {
+            $results += [pscustomobject]@{
+                类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
+                结果 = '失败'; 说明 = $_.Exception.Message
+            }
+            Write-Host ("[重启] 失败：{0}" -f $_.Exception.Message)
+        }
+    }
+
+    # 10. 写 CSV（默认 outputs/H3C-apply-<时间戳>.csv，多台多次不覆盖；同名则追加序号）
+    if (-not $OutCsv) {
+        $outDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'outputs'
+        if (-not (Test-Path -LiteralPath $outDir)) { New-Item -ItemType Directory -Path $outDir | Out-Null }
+        $baseName = 'H3C-apply-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+        $OutCsv = Join-Path $outDir ($baseName + '.csv')
+        $i = 1
+        while (Test-Path -LiteralPath $OutCsv) {
+            $OutCsv = Join-Path $outDir ($baseName + '-' + $i + '.csv')
+            $i++
+        }
+    }
+    $results | Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8
+    Write-Host "结果已写入 CSV：$OutCsv"
+
+    # 11. 汇总
+    $okCount = @($results | Where-Object { $_.结果 -eq '成功' }).Count
+    $failCount = @($results | Where-Object { $_.结果 -eq '失败' }).Count
+    Write-Host ("完成：成功 {0} 项，失败 {1} 项，其余跳过/已满足。详见 CSV。" -f $okCount, $failCount)
+    if ($failCount -gt 0) { Write-Host '存在失败项，请查看 CSV 的"说明"列并排查。' }
+} catch {
+    Write-Host "错误：$($_.Exception.Message)"
+    exit 1
+}
+

@@ -17,6 +17,7 @@
 #         值不在允许值内→400（Redfish 风格 PropertyValueNotInList）；合法→合并进 db.settings，200
 #   GET  /redfish/v1/Registries 与 /Registries/{id}(含尾斜杠)  -NoRegistry→404，否则返回 sample-registry
 #   GET  /redfish/v1/AccountService /AccountService/Accounts
+#   GET  /redfish/v1/AccountService/Accounts/{id}
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
@@ -74,9 +75,20 @@ function Set-MockDb {
         $allowed[$p.Name] = @($p.Value | ForEach-Object { $_.ValueName })
     }
 
-    $accounts = @(
-        [ordered]@{ Id = '1'; UserName = 'admin'; RoleId = 'Administrator'; Enabled = $true }
-    )
+    # 账号记录来自 sample-accounts.json（集合响应 Members，含 admin、无 taobao）
+    $accountsDoc = Get-Content -Path (Join-Path $sampleDir 'sample-accounts.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $accounts = @()
+    foreach ($m in @($accountsDoc.Members)) {
+        $oid = [string]$m.'@odata.id'
+        $id = ($oid -split '/')[-1]
+        if (-not $id) { $id = $m.Id }
+        $accounts += [ordered]@{
+            Id       = $id
+            UserName = $m.UserName
+            RoleId   = $m.RoleId
+            Enabled  = $m.Enabled
+        }
+    }
 
     $passwordPolicy = [ordered]@{
         '@odata.id'              = '/redfish/v1/AccountService/PasswordPolicy'
@@ -284,16 +296,28 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
-    # PATCH /redfish/v1/AccountService/Accounts/{id}
+    # GET/PATCH /redfish/v1/AccountService/Accounts/{id}
     if ($lower -match '^/redfish/v1/accountservice/accounts/[^/]+$') {
+        $id = ($Path -split '/')[-1]
+        if ($Method -eq 'GET') {
+            $target = @($Db.accounts) | Where-Object { $_.Id -eq $id }
+            if ($null -eq $target) {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($target | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
         if ($Method -eq 'PATCH') {
-            $id = ($Path -split '/')[-1]
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
             $patch = $BodyText | ConvertFrom-Json
             $target = @($Db.accounts) | Where-Object { $_.Id -eq $id }
             if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
             foreach ($prop in $patch.PSObject.Properties) {
-                $target.$($prop.Name) = $prop.Value
+                if ($target.PSObject.Properties.Name -contains $prop.Name) {
+                    $target.$($prop.Name) = $prop.Value
+                } else {
+                    # PSCustomObject 不能直接赋值新属性（如账号 PATCH Password），用 Add-Member 补上
+                    $target | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                }
             }
             $body = $target | ConvertTo-Json -Depth 10
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }

@@ -1,0 +1,23 @@
+{
+  "bios": [
+    { "key": "aes", "field": "AESMode", "target": "Enabled", "mode": "confirm", "note": "AES 指令集" },
+    { "key": "iommu", "field": "IOMMU", "target": "Enabled", "mode": "change", "note": "IO 虚拟化" },
+    { "key": "memory_interleaving", "field": "Memoryinterleaving", "target": "Socket", "mode": "change" },
+    { "key": "terminal_type", "field": "TerminalType", "target": "VT100", "mode": "change" },
+    { "key": "p_state", "field": "DeterminismSlider", "target": "Performance", "mode": "change", "prereq": { "field": "DeterminismControl", "target": "Manual" } },
+    { "key": "usb_3_0", "field": "XHCIController1enable(Die1)", "target": "Enabled", "mode": "change" },
+    { "key": "usb_3_0", "field": "XHCI2enable(MCM1/Die0)", "target": "Enabled", "mode": "change" },
+    { "key": "usb_3_0", "field": "XHCI3enable(MCM1/Die1)", "target": "Enabled", "mode": "change" },
+    { "key": "rdrand", "field": "RDSEEDandRDRANDControl", "target": "Enabled", "mode": "change", "fallback": "Auto", "fallbackNote": "Auto 即默认启用" },
+    { "key": "core_performance_boost", "field": "CorePerformanceBoost", "target": "Auto", "mode": "confirm", "equivalent": "Enabled（本机仅支持 Auto/Disabled，Auto=开启）" },
+    { "key": "boot_order", "field": "BootOrder", "target": "Hard Disk>Network>CD/DVD", "mode": "confirm", "note": "USB 归入 Hard Disk 类，不单独设项" }
+  ],
+  "accounts": [
+    { "username": "admin",  "mode": "reset-if-exists" },
+    { "username": "taobao", "mode": "create-or-reset" }
+  ],
+  "account_policy": { "password_complexity_check": false },
+  "bmc_network": [
+    { "key": "bmc_ip_source", "interface": "eth1", "addressOrigin": "DHCP" }
+  ]
+}

@@ -8,6 +8,8 @@
 #   Get-Rf -Path <string> / Patch-Rf -Path -Json / Post-Rf -Path [-Json]
 #   Get-BiosRegistry / Get-AllowedValues -Name / Test-ValueAllowed -Name -Value / Get-ReferenceAllowed -Name
 #   Read-YesNo [-Prompt]
+#   Get-Manifest -Path / New-BiosPlan -Manifest -Current -Settings -Allowed
+#   Get-AccountList / Disable-PasswordComplexity / Ensure-Account -Username -Password
 #
 # 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
 #       超时 connect 10 / max 30；响应 >=400 时 throw（含响应体）。
@@ -274,4 +276,255 @@ function Read-YesNo {
     }
     $answer = Read-Host -Prompt $Prompt
     return ($answer -match '^(?i:Y|YES)$')
+}
+
+# 加载共享清单 bios-targets.json（单一事实源）。
+# 返回 manifest 对象 {bios, accounts, account_policy, bmc_network}；
+# 文件不存在 / JSON 解析失败 / 缺必需字段 → throw（带清晰消息）。
+function Get-Manifest {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "清单文件不存在：$Path"
+    }
+    $json = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    $manifest = $null
+    try {
+        $manifest = $json | ConvertFrom-Json
+    } catch {
+        throw "清单 JSON 解析失败：$Path（$($_.Exception.Message)）"
+    }
+    if ($null -eq $manifest) {
+        throw "清单内容为空：$Path"
+    }
+    foreach ($k in @('bios', 'accounts', 'account_policy', 'bmc_network')) {
+        if ($null -eq $manifest.$k) {
+            throw "清单 $Path 缺少必需字段 '$k'"
+        }
+    }
+    $bios = @($manifest.bios)
+    for ($i = 0; $i -lt $bios.Count; $i++) {
+        foreach ($f in @('field', 'target', 'mode')) {
+            if ($null -eq $bios[$i].$f) {
+                throw "清单 $Path bios[$i] 缺少必需字段 '$f'"
+            }
+        }
+        if ($null -ne $bios[$i].prereq) {
+            foreach ($f in @('field', 'target')) {
+                if ($null -eq $bios[$i].prereq.$f) {
+                    throw "清单 $Path bios[$i].prereq 缺少必需字段 '$f'"
+                }
+            }
+        }
+    }
+    $accs = @($manifest.accounts)
+    for ($i = 0; $i -lt $accs.Count; $i++) {
+        foreach ($f in @('username', 'mode')) {
+            if ($null -eq $accs[$i].$f) {
+                throw "清单 $Path accounts[$i] 缺少必需字段 '$f'"
+            }
+        }
+    }
+    return $manifest
+}
+
+# 生成变更计划：PSCustomObject[]，每行 {Key,Field,Current,Target,Action,Note,Mode}。
+# 判定规则（顺序）：
+#   1. 当前值取 $Current.$field（字段不存在时看 $Settings）；
+#   2. 字段在 Current 中不存在 → skip-unsupported（若 Settings 中该字段=目标值则 skip-satisfied）；
+#   3. prereq：前置字段真实存在且允许值含目标值、且尚未满足 → 先插入一行前置项（Key=prereq-<field>，Action=change）；
+#   4. target 合法性：允许值非空且不含 target → 用 fallback（否则 skip-invalid）；允许值空 → 按目标提交（Note 标注）；
+#   5. 当前值 = 目标值（大小写不敏感，对比原始 target）→ skip-satisfied；Settings 待生效值=目标值 → skip-satisfied；
+#   6. 其余 → change。
+# 每行带 Mode（=manifest 的 mode）；mode=confirm 的行在 Note 标注"默认不写入（-IncludeConfirm 时写入）"。
+function New-BiosPlan {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)]$Current,
+        [Parameter(Mandatory = $true)]$Settings,
+        [Parameter(Mandatory = $true)][hashtable]$Allowed
+    )
+    $rows = @()
+    foreach ($item in @($Manifest.bios)) {
+        $field = [string]$item.field
+        $mode = if ($null -ne $item.mode) { [string]$item.mode } else { 'change' }
+        $origTarget = [string]$item.target
+        $target = $origTarget
+        $hasInCurrent = ($null -ne $Current -and $Current.PSObject.Properties.Name -contains $field)
+        $hasInSettings = ($null -ne $Settings -and $Settings.PSObject.Properties.Name -contains $field)
+        $curVal = $null
+        if ($hasInCurrent) { $curVal = $Current.$field }
+        elseif ($hasInSettings) { $curVal = $Settings.$field }
+
+        $allowedKnown = ($null -ne $Allowed -and $Allowed.ContainsKey($field) -and @($Allowed[$field]).Count -gt 0)
+        $allowedList = @()
+        if ($allowedKnown) { $allowedList = @($Allowed[$field]) }
+
+        $noteParts = @()
+
+        # rule 2：字段不在 Current → skip-unsupported
+        if (-not $hasInCurrent) {
+            if ($hasInSettings -and ($Settings.$field -ieq $origTarget)) {
+                $rows += [pscustomobject]@{
+                    Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
+                    Action = 'skip-satisfied'; Note = "当前 Attributes 无该字段，待生效值已满足（$($Settings.$field) = $origTarget）"; Mode = $mode
+                }
+            } else {
+                $rows += [pscustomobject]@{
+                    Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
+                    Action = 'skip-unsupported'; Note = "字段 $field 不存在于当前 Attributes，无法判定"; Mode = $mode
+                }
+            }
+            continue
+        }
+
+        # rule 3：prereq（仅当前置字段真实存在且允许值含目标值时才生效）
+        if ($null -ne $item.prereq) {
+            $pf = [string]$item.prereq.field
+            $pt = [string]$item.prereq.target
+            $pfInCurrent = $Current.PSObject.Properties.Name -contains $pf
+            $pfInSettings = ($null -ne $Settings -and $Settings.PSObject.Properties.Name -contains $pf)
+            $pfAllowedKnown = ($null -ne $Allowed -and $Allowed.ContainsKey($pf) -and @($Allowed[$pf]).Count -gt 0)
+            $pfTargetAllowed = ($pfAllowedKnown -and (@($Allowed[$pf]) -contains $pt))
+            $pfCur = $null
+            if ($pfInCurrent) { $pfCur = $Current.$pf }
+            elseif ($pfInSettings) { $pfCur = $Settings.$pf }
+            $pfSatisfied = ($null -ne $pfCur -and $pfCur -ieq $pt) -or ($pfInSettings -and $Settings.$pf -ieq $pt)
+            if (($pfInCurrent -or $pfInSettings -or $pfAllowedKnown) -and $pfTargetAllowed -and -not $pfSatisfied) {
+                $rows += [pscustomobject]@{
+                    Key = "prereq-$pf"; Field = $pf; Current = $pfCur; Target = $pt
+                    Action = 'change'; Note = "前置项：$pf 需先置为 $pt"; Mode = $mode
+                }
+            }
+        }
+
+        # rule 4：target 合法性与 fallback
+        if ($allowedKnown -and -not ($allowedList -contains $target)) {
+            if ($null -ne $item.fallback -and ([string]$item.fallback).Length -gt 0) {
+                $target = [string]$item.fallback
+                $noteParts += "目标值 $origTarget 不在允许值内，已用 fallback $target"
+                if ($item.fallbackNote) { $noteParts += [string]$item.fallbackNote }
+            } else {
+                $rows += [pscustomobject]@{
+                    Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
+                    Action = 'skip-invalid'
+                    Note = "目标值 $origTarget 不合法（不在允许值内：$($allowedList -join ' | ')）；无 fallback，跳过，建议调整清单目标值或配置 fallback"
+                    Mode = $mode
+                }
+                continue
+            }
+        } elseif (-not $allowedKnown) {
+            $noteParts += '允许值未知，按目标提交'
+        }
+
+        # rule 5：当前值 = 原始目标 → skip-satisfied；Settings 待生效值 = 目标值 → 不重复提交
+        if ($null -ne $curVal -and $curVal -ieq $origTarget) {
+            $rows += [pscustomobject]@{
+                Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
+                Action = 'skip-satisfied'; Note = "当前值已满足（$curVal = $origTarget）"; Mode = $mode
+            }
+            continue
+        }
+        if ($hasInSettings -and ($Settings.$field -ieq $origTarget)) {
+            $rows += [pscustomobject]@{
+                Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
+                Action = 'skip-satisfied'; Note = "待生效值已为目标值（$($Settings.$field) = $origTarget），等待重启生效"; Mode = $mode
+            }
+            continue
+        }
+
+        # rule 6：change
+        $rows += [pscustomobject]@{
+            Key = $item.key; Field = $field; Current = $curVal; Target = $target
+            Action = 'change'; Note = ($noteParts -join '；'); Mode = $mode
+        }
+    }
+    # confirm 标注：confirm 项默认不写入，仅 -IncludeConfirm 时写入（Task 4 据此决定）
+    foreach ($r in $rows) {
+        if ($r.Mode -eq 'confirm') {
+            $suffix = 'confirm 项默认不写入（-IncludeConfirm 时写入）'
+            if ($r.Action -eq 'change') { $suffix = 'mode=confirm：' + $suffix }
+            if ($r.Note) { $r.Note = $r.Note + '；' + $suffix } else { $r.Note = $suffix }
+        }
+    }
+    return @($rows)
+}
+
+# 账号列表：GET /redfish/v1/AccountService/Accounts 读集合，逐个 GET 成员取 {Id,UserName,RoleId,Enabled}。
+function Get-AccountList {
+    $coll = Get-Rf '/redfish/v1/AccountService/Accounts'
+    if ($null -eq $coll) { return @() }
+    $result = @()
+    foreach ($m in @($coll.Members)) {
+        $oid = $m.'@odata.id'
+        if (-not $oid) { continue }
+        $acc = Get-Rf ([string]$oid)
+        $result += [pscustomobject]@{
+            Id       = $acc.Id
+            UserName = $acc.UserName
+            RoleId   = $acc.RoleId
+            Enabled  = $acc.Enabled
+        }
+    }
+    return $result
+}
+
+# 关闭密码复杂度校验：按候选端点顺序探测（AccountService 响应内字段 → /AccountService/PasswordPolicy），
+# 找到可写字段即 PATCH 关闭并返回 $true；全部不可用返回 $false（手动步骤提示由调用方输出）。
+# 探测 404 用 try/catch 容错，绝不 throw。
+function Disable-PasswordComplexity {
+    # 候选 1：AccountService 响应内的复杂度字段
+    $as = $null
+    try { $as = Get-Rf '/redfish/v1/AccountService' } catch { $as = $null }
+    if ($null -ne $as) {
+        # Oem.Public.PasswordComplexityCheck
+        if ($null -ne $as.Oem -and $null -ne $as.Oem.Public -and $null -ne $as.Oem.Public.PasswordComplexityCheck) {
+            $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"Oem":{"Public":{"PasswordComplexityCheck":false}}}'
+            return $true
+        }
+        # 顶层 PasswordComplexityCheck
+        if ($null -ne $as.PasswordComplexityCheck) {
+            $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"PasswordComplexityCheck":false}'
+            return $true
+        }
+        # 内嵌 PasswordPolicy 对象（Enabled/RequireComplexity/PasswordComplexityCheck）
+        if ($null -ne $as.PasswordPolicy) {
+            $pp = $as.PasswordPolicy
+            $ppPath = if ($pp.'@odata.id') { [string]$pp.'@odata.id' } else { '/redfish/v1/AccountService/PasswordPolicy' }
+            foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
+                if ($pp.PSObject.Properties.Name -contains $f) {
+                    $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                    return $true
+                }
+            }
+        }
+    }
+    # 候选 2：独立 PasswordPolicy 资源
+    $pp = $null
+    try { $pp = Get-Rf '/redfish/v1/AccountService/PasswordPolicy' } catch { $pp = $null }
+    if ($null -ne $pp) {
+        foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
+            if ($pp.PSObject.Properties.Name -contains $f) {
+                $null = Patch-Rf -Path '/redfish/v1/AccountService/PasswordPolicy' -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+# 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（RoleId=Administrator，'created'）。
+function Ensure-Account {
+    param(
+        [Parameter(Mandatory = $true)][string]$Username,
+        [Parameter(Mandatory = $true)][string]$Password
+    )
+    $existing = @(Get-AccountList | Where-Object { $_.UserName -eq $Username })
+    if ($existing.Count -gt 0) {
+        $acc = $existing[0]
+        $null = Patch-Rf -Path "/redfish/v1/AccountService/Accounts/$($acc.Id)" -Json (@{ Password = $Password } | ConvertTo-Json -Compress)
+        return 'reset'
+    }
+    $body = @{ UserName = $Username; Password = $Password; RoleId = 'Administrator' } | ConvertTo-Json -Compress
+    $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json $body
+    return 'created'
 }

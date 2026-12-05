@@ -1,0 +1,291 @@
+# H3C UniServer R4930 G5 BIOS/BMC 参数说明
+
+日期：2026-12-05
+状态：与设计文档 `docs/superpowers/specs/2026-12-05-h3c-bios-config-design.md` 2.x 核实结论一致
+
+## 1. 文档说明
+
+### 1.1 适用服务器
+
+- **H3C UniServer R4930 G5**（AMD EPYC / Hygon 平台），HDM/BMC 管理口支持 Redfish 接口（`https://<hdm-ip>/redfish/v1`）。
+- 本文所有"当前值"均来自真实服务器快照 `input/06_4.txt`（Redfish `GET /redfish/v1/Systems/1/Bios`、EthernetInterfaces、NetworkProtocol、KvmService、Storage 输出），是字段名的唯一事实源。
+
+### 1.2 文档用途
+
+1. 逐字段解释每个 BIOS/BMC 参数：**含义 / 目标值及意义 / 允许值 / 当前值 / 是否需要改 / 改动影响 / 注意事项**，作为运维操作与决策依据；
+2. 说明"等价值与陷阱"（需求目标与实际字段/取值不一致的地方），避免误改、漏改；
+3. 给出 37 台服务器的单台操作流程建议与真机联调清单（命令可直接复制执行）。
+
+### 1.3 配套工具目录结构
+
+```
+h3c-bios-config/
+├── input/                       # 原始资料（只读，不动）
+├── scripts/
+│   ├── bios-targets.json        # 共享修改清单（单一事实源，字段/目标值/模式在此定义）
+│   ├── H3C-Apply-All.ps1        # 一键全改（BIOS 修改项 + 账号管理 + 默认重启；不含 DHCP）
+│   ├── H3C-Step.ps1             # 单步修改（菜单逐项人工修改，等价实现同一清单）
+│   ├── H3C-CheckAll.ps1         # 只读核对（当前值/待生效值 vs 目标值，输出 CSV）
+│   ├── H3C-SetBmcDhcp.ps1       # BMC eth1→DHCP 独立脚本（安全提示 + 保底建议）
+│   └── H3C-Redfish-Lib.ps1      # 公共库（连接/请求/注册表发现/允许值判定/清单/账号）
+├── outputs/                     # 一键/核对脚本的 CSV 结果（时间戳文件名，防覆盖）
+└── docs/
+    └── BIOS-BMC-参数说明.md      # 本文档
+```
+
+- 5 个脚本 + 共享清单 `bios-targets.json` 为全部可执行件；`outputs/` 为一键/核对脚本的 CSV 输出目录。
+- **账号密码不在清单中**：37 台每台密码不同，运行期由 `-AdminPassword`/`-TaobaoPassword` 参数传入或交互式输入，不落盘、不写死。
+
+---
+
+## 2. 字段说明总表（核心章节）
+
+> 列说明：**是否需要改**取值为 改 / 已满足 / 等价 / 不适用 / 需确认 / 字段找错；
+> **允许值**以 H3C 官方文档核实值（注册表优先，内置参考表 `Get-ReferenceAllowed` 回退）为准，脚本 PATCH 前会做允许值校验。
+
+### 2.1 BIOS 项（修改/确认项，按执行清单顺序）
+
+| 字段名 | 含义 | 目标值及意义 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
+|---|---|---|---|---|---|---|---|
+| `IOMMU` | IO 内存管理单元，SR-IOV 与虚拟机直通依赖 IOMMU 地址翻译 | **Enabled**：开启 IO 虚拟化，满足虚拟机/容器对 IOMMU 的要求 | Auto（缺省）/ Enabled / Disabled | Disabled | **改**（mode=change） | 开启后系统 IOMMU 生效，DMA 重映射；一般不影响既有业务，个别老驱动需留意 | 目标值合法（H3C 文档核实）；改后需重启生效 |
+| `Memoryinterleaving` | 内存交叉存取（Interleaving）粒度，影响跨插槽内存带宽均衡 | **Socket（插槽）**：跨 CPU 插槽交叉，提升多插槽内存带宽利用率 | 自动 Auto（缺省）/ 插槽 Socket / 裸片 Die / 通道 Channel / 没有 None | Auto | **改**（mode=change） | 内存访问在插槽间交叉，对 NUMA 感知应用带宽有正收益；对全插槽装满内存的机器收益最大 | "插槽"对应枚举值 Socket；改后需重启生效 |
+| `TerminalType` | 串口重定向终端类型（SOL/Console Redirection 显示协议） | **VT100**：需求要求的标准终端类型，兼容多数终端软件 | AUTO / VT100 / ANSI / VT-UTF8（H3C/AMI 标准枚举） | AUTO | **改**（mode=change） | 重定向终端按 VT100 协议解释控制字符；与终端软件（如 PuTTY）兼容性更稳定 | AUTO 为自适应，需求明确要 VT100；改后需重启生效 |
+| `DeterminismSlider` | CPU 确定性/性能档位（AMD 平台"确定性滑块"），决定 CPU 是否在标称频率下稳定运行 | **Performance**：需求"P0 performance"的落地体现——CPU 固定在高性能档运行，性能优先 | Auto（缺省）/ Power / Performance | Auto | **改**（mode=change） | 性能优先档下 CPU 波动小、性能稳定；功耗略高 | **前置**：H3C 文档说明该选项需 `DeterminismControl=Manual` 才显示并生效；本机 Attributes 中无 `DeterminismControl` 属性，脚本检测到"前置字段不存在"即直接修改，改后由核对脚本验证 |
+| `P-stateControl` | CPU P-state 控制开关（AMD CPB/P-state 电源管理） | **Enabled 确认**（需求原目标，实际已满足）；需求"P0 performance"由上方 `DeterminismSlider=Performance` 体现 | 以注册表为准 | Enabled | **已满足**（mode=confirm，只核对不改） | 无需改动 | 需求项 p_state 落在两个字段：P-stateControl（已满足）+ DeterminismSlider（需改），勿只看一个 |
+| `XHCIController1enable(Die1)` | XHCI（USB 3.0 控制器）开关，Die1 上的控制器 | **Enabled**：开启对应 XHCI 控制器 = USB 3.0 生效（对应需求 usb_3_0） | Auto（缺省）/ Enabled / Disabled | Auto | **改**（mode=change） | 开启后对应控制器上的 USB 3.0 口全速运行 | 字段名含括号，脚本用字符串成员访问取值，正常读写 |
+| `XHCI2enable(MCM1/Die0)` | XHCI 控制器，MCM1 封装 Die0 | **Enabled**：同上 | Auto（缺省）/ Enabled / Disabled | Auto | **改**（mode=change） | 同上 | 同左；三个 XHCI 项逐一修改，逐项独立 PATCH |
+| `XHCI3enable(MCM1/Die1)` | XHCI 控制器，MCM1 封装 Die1 | **Enabled**：同上 | Auto（缺省）/ Enabled / Disabled | Auto | **改**（mode=change） | 同上 | 同左 |
+| `RDSEEDandRDRANDControl` | RDSEED/RDRAND 安全随机数指令开关（AMD 加密指令集） | **Enabled**：开启硬件随机数指令（需求确认项） | 以注册表为准；参考表 Auto / Enabled / Disabled | Auto | **改（条件性）**（mode=change，允许值含 Enabled 则改；否则 fallback=Auto） | 开启后系统可用硬件随机数指令；Auto 即默认启用，功能不缺 | **允许值校验机制**：脚本改前查注册表；允许值不含 Enabled 时自动回退 Auto（等价"默认启用"），并在结果中注明 |
+| `CorePerformanceBoost` | 核心性能加速（AMD CPB，类似 Intel 睿频） | **Enabled 确认**（需求原文），但**本机仅支持 Auto/Disabled** | Auto（缺省）/ Disabled | Auto | **等价**（mode=confirm，目标值按等价 Auto 处理，不 PATCH） | 无需改动 | **陷阱 1**：需求"Enabled"→ 本机无 Enabled 枚举；Auto=开启（缺省即开启核心性能加速），**等价 Auto**。脚本与核对脚本均按 Auto≡Enabled 判定 |
+| `BootOrder1` | BIOS 启动顺序第 1 项 | **Hard Disk**（需求 HDD>Network>USB 的第 1 位） | Hard Disk / Network / CD/DVD / Other Device / Disabled | Hard Disk | **已满足**（mode=confirm，保持现状） | 无需改动 | **陷阱 2**：需求第 3 位"USB"不可单独设项，H3C 文档明确"硬盘=硬盘和 USB 的启动项"，USB 归入 Hard Disk 类 |
+| `BootOrder2` | BIOS 启动顺序第 2 项 | **Network** | 同左 | Network | **已满足** | 无需改动 | 同上 |
+| `BootOrder3` | BIOS 启动顺序第 3 项 | 需求写"USB"，**不合法**；保持现状 | 同左（无 USB 枚举） | CD/DVD | **已满足**（提示：USB 归 Hard Disk，需求已由"Hard Disk 含 USB"满足） | 无需改动 | **陷阱 2**：BootOrder3 不能填 USB |
+| `BootOrder4` | BIOS 启动顺序第 4 项 | 保持现状 | 同左 | Other Device | **已满足** | 无需改动 | 同上 |
+
+### 2.1-bis BIOS 项（纯确认项，当前值均已满足目标，只核对不改）
+
+| 字段名 | 含义 | 目标值及意义 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
+|---|---|---|---|---|---|---|---|
+| `AESMode` | AES 加密指令集开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 aes |
+| `BootMode` | 启动模式（UEFI/Legacy） | **UEFI 确认** | 以注册表为准 | UEFI | **已满足** | 无 | 需求项 boot_mode |
+| `GlobalC-stateControl` | 全局 C-state（CPU 节能睡眠态）控制 | **Disabled 确认**（关闭 C-state 节能） | 以注册表为准 | Disabled | **已满足** | 无 | 字段名连字符位置为 `GlobalC-stateControl`（旧脚本误写 `Global-c-stateControl` 已修复） |
+| `ConsoleRedirection` | 串口重定向（SOL）总开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 console_redirection |
+| `OCP3.0Pxe` | OCP 3.0 网卡槽位 PXE 启动开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 pxe_boot（与 NetworkBoot 共同确认） |
+| `NetworkBoot` | 网络启动（PXE/HTTP Boot）开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 同上 |
+| `SMTMode` | 同步多线程（多核超线程）开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 smt_mode |
+| `SRIOVSupport` | SR-IOV 单根虚拟化支持 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 sr_io_v |
+| `SVMControl` | 安全虚拟机（AMD SVM，虚拟机嵌套）开关 | **Enabled 确认** | 以注册表为准 | Enabled | **已满足** | 无 | 需求项 svm_mode |
+| `SerialPortBaudrate` | 串口重定向波特率 | **115200 确认** | 以注册表为准 | 115200 | **已满足** | 无 | 需求项 terminal_bit_rate |
+| `FlowControl` | 串口流控 | **None 确认** | 以注册表为准 | None | **已满足** | 无 | 需求项 terminal_flow_control |
+
+### 2.1-ter 字段找错项（usb_3_0 原需求字段）
+
+| 字段名 | 含义 | 目标值 | 允许值 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
+|---|---|---|---|---|---|---|---|
+| ~~`OCP3.0`~~ | **OCP 3.0 网卡槽位开关，不是 USB 3.0** | （错误字段，不修改） | 以注册表为准 | Enabled | **字段找错** | 无（不动该字段） | **陷阱 3**：OCP3.0 ≠ USB 3.0。USB 3.0 由 XHCI 控制器 ×3（见 2.1 前三项）控制。需求 usb_3_0 的落点 = `XHCIController1enable(Die1)` / `XHCI2enable(MCM1/Die0)` / `XHCI3enable(MCM1/Die1)` 置 Enabled |
+
+### 2.2 BMC 项
+
+| 字段/资源 | 含义 | 目标值及意义 | 允许值/取值说明 | 当前值 | 是否需要改 | 改动影响 | 注意事项 |
+|---|---|---|---|---|---|---|---|
+| `bmc_ip_source`（eth1 `IPv4Addresses[0].AddressOrigin`） | BMC 专用管理口 eth1 的 IP 来源方式 | **DHCP**（需求 DynamicBmcDhcp）：由 DHCP 服务器下发地址，统一纳管 | Static / DHCP | Static（Address=192.168.1.2，掩码 255.255.255.0） | **改**（**独立脚本** H3C-SetBmcDhcp.ps1 执行，不进一键） | 改 DHCP 后 BMC 立即重新取址，**当前会话断开**；若 DHCP 不可达可能长时间失联 | **陷阱 5**：先做 MAC 地址保留（eth1 MAC `7C:6A:D7:E3:6C:A4`）/ eth0 静态保底 / 控制台兜底，确认其他设置全部生效后再单独执行 |
+| `bmc_mgmt_port`（eth1 `Oem.Public.ManagementNetworkPort[].Type`） | eth1 管理口类型 | **Dedicated 确认**：专用管理口（与业务网隔离） | Dedicated / Shared（共享口为 eth0，`NcsiEnabled=true`） | Dedicated | **已满足** | 无 | eth0 为共享口（当前 DHCP、0.0.0.0、10M），改 eth1 前可先给 eth0 配静态 IP 作保底（方案 B） |
+| `default_account`（admin / taobao） | HDM 本地账号 | 每台设 admin + taobao 两个账号；**已存在则重置密码，不存在则创建**；密码每台不同、运行期输入 | 账号名固定 admin/taobao；角色 Administrator | admin 存在（现状）；taobao 无 | **改（账号管理）** | 改 admin 密码后 Session 连接不受影响，Basic Auth 失效（脚本优先 Session） | **执行顺序**：先关密码复杂度校验再建号/改密，否则简单密码被拒；复杂度校验若 API 关不掉，先在 HDM Web 手动关（设置/安全 → 密码策略）。需求清单里的 admin/admin、taobao/9ijn0okm 仅为现场初值示例，正式执行按"每台自定义密码、运行期输入"（用户已确认） |
+| `password_complexity_check`（AccountService 密码策略） | HDM 密码复杂度校验开关 | **关闭**：允许简单密码（需求允许 taobao/9ijn0okm 这类简单密码） | 开 / 关 | 开 | **改（条件性）**：API 可关则关；不可关则 HDM Web 手动关并提示 | 关闭后弱密码可设置；安全性由现场管理策略负责 | 候选端点：`/redfish/v1/AccountService`（Oem/PasswordPolicy）、`/AccountService/PasswordPolicy`，存在性探测取第一个可用 |
+| `factory_default_configuration_accounts` | 出厂默认账号（BMC、IPMI LAN、SOL 三类默认账号）开关 | 需求"Enabled 确认"为**待定项** | 以 HDM 为准 | 快照无此资源 | **需确认**（脚本只读核对现状；操作请走 HDM Web） | 不自动改 | 设计定为待定项，脚本仅核对 + 文档给出手动指引，不盲目 PATCH |
+| `ikvm`（KvmService + NetworkProtocol KVMIP） | 远程 KVM 控制台服务与许可 | 需求"enable, activate a license if any"为**待定项** | ProtocolEnabled 开/关 | KVMIP ProtocolEnabled=true（Port 7578）；KvmService：PersistentUSBConnectionEnabled=true、Number 会话 0/4、SessionTimeoutMinutes=30 | **需确认**（现状已开启；license 激活需 HDM Web/许可文件，脚本不做） | 无自动改动 | 服务已启用；"activate a license"超出脚本范围，现场按 HDM Web 提示操作 |
+| `ipmi_lan_access`（NetworkProtocol IPMI） | IPMI LAN 通道访问开关 | 需求"Enabled 确认"为**待定项** | ProtocolEnabled 开/关 | IPMI ProtocolEnabled=true（Port 623） | **需确认**（现状已开启，只读核对） | 无自动改动 | 与 IPMI 直连管理相关，脚本不修改 |
+
+### 2.3 I/O policy 项（全部 HBA 不适用）
+
+服务器存储控制器为 **HBA-LSI-9500-LP-8i 直通卡**（`input/06_4.txt` StorageControllers[0].Model=HBA-LSI-9500-LP-8i，Volumes 集合为空，磁盘 FirmwareStatus=JBOD）。直通卡不做 RAID，所有 RAID/缓存/重建策略字段**不适用**，仅核对提示，一律不改：
+
+| 字段 | 需求目标 | 当前值 | 是否需要改 | 说明 |
+|---|---|---|---|---|
+| `auto_rebuild` | 待定 | —（HBA 无 RAID 卷） | **不适用** | 直通卡无 RAID 卷可重建；卷集合为空 |
+| `boot_drive`（PD:0, boot tag） | 待定 | — | **不适用** | HBA 直通模式无逻辑盘/启动标签概念 |
+| `disk_cache_policy` | enable 待定 | — | **不适用** | 直通卡无缓存策略（无 CacheCade/控制器缓存，Oem 中 Cache 相关字段为 null） |
+| `raid_level` | No 待定 | — | **不适用** | HBA 不支持 RAID 级别；核对脚本对"raid_level 无卷"判通过 |
+| `read_policy` | 待定 | — | **不适用** | 读策略属 RAID 控制器概念 |
+| `write_policy` | 待定 | — | **不适用** | 写策略（WriteBack/WriteThrough）属 RAID 控制器概念 |
+
+> 若现场某些机器实际装有 RAID 卡（非 HBA），上述字段才需另行评估；本文按快照 HBA 型号为准。
+
+---
+
+## 3. 等价值与陷阱（决策依据）
+
+以下 6 点是需求原文与真实字段/取值不一致的地方，**先看这里再动手**：
+
+### 3.1 CorePerformanceBoost：需求 Enabled ≡ 本机 Auto
+需求 `core_performance_boost:Enabled 确认`，但本机（H3C AMD/Hygon BIOS）`CorePerformanceBoost` 仅支持 **Auto（缺省）/ Disabled** 两个枚举，**无 Enabled**。Auto=开启（缺省即开启核心性能加速），**等价于需求想要的 Enabled**。
+- 脚本处理：目标值按等价 Auto 写入清单（mode=confirm 只核对）；`-IncludeConfirm` 也不得写入 Enabled（值不合法，PATCH 必 400）。
+
+### 3.2 BootOrder：USB 归入 Hard Disk 类
+需求 `boot_order:HDD > Network > USB 确认`，但 H3C 文档明确 **"硬盘 = 硬盘和 USB 的启动项"**，启动顺序枚举为 Hard Disk / Network / CD/DVD / Other Device / Disabled，**USB 不可单独设项**。
+- 需求"HDD>Network>USB"由"**Hard Disk（含 USB）> Network**"满足；BootOrder3 填 USB 会 400。
+- 当前 BootOrder1..4 = Hard Disk>Network>CD/DVD>Other Device，保持现状即可，仅核对。
+
+### 3.3 OCP3.0 ≠ USB 3.0
+需求 usb_3_0 字段最初写 `OCP3.0`（当前值 Enabled），**字段找错**：`OCP3.0` 是 OCP 3.0 网卡槽位开关，与 USB 3.0 无关。
+- USB 3.0 的正确落点 = **XHCI 控制器 ×3**：`XHCIController1enable(Die1)` / `XHCI2enable(MCM1/Die0)` / `XHCI3enable(MCM1/Die1)`，当前均为 Auto，需逐一置 **Enabled**。
+
+### 3.4 DeterminismSlider 前置条件（DeterminismControl=Manual）
+H3C 文档：`DeterminismSlider` 在 `DeterminismControl=Manual` 时才显示并生效。
+- 本机 Attributes **无 `DeterminismControl` 属性** → 前置字段不存在，脚本检测后**直接修改 DeterminismSlider=Performance**，改后由核对脚本验证实际生效。
+- 若现场某台注册表/属性中存在 `DeterminismControl`，脚本会先置 Manual 再改 Slider（prereq 逻辑仅在前置字段真实存在时生效）。
+
+### 3.5 BMC eth1 改 DHCP 会断连（必须独立执行）
+改 DHCP 会立刻让 BMC 重新取址、**当前会话断开**；DHCP 配置失败则长时间失联。因此：
+- DHCP **不进一键脚本**，由独立脚本 `H3C-SetBmcDhcp.ps1` 执行，且必须**在其他设置确认生效后**再做；
+- 执行前三选一保底：**方案 A（推荐）** 在 DHCP 服务器按 eth1 MAC `7C:6A:D7:E3:6C:A4` 做地址保留（保留后每次下发同一固定 IP，永远可访问）；**方案 B** 先给 eth0（共享口）配静态 IP 再改；**方案 C** 保持 HDM 远程/物理控制台连接。
+- 脚本 PATCH `eth1 IPv4Addresses[0].{AddressOrigin=DHCP, Address/Gateway/SubnetMask=0.0.0.0}`，随后打印恢复指引（到 DHCP 服务器查新地址）。
+
+### 3.6 允许值校验机制（改前必查，判不了就标"需确认"）
+- 脚本 PATCH 前一律做允许值校验：**注册表优先**（`Get-BiosRegistry` 动态发现 `/redfish/v1/Registries/{id}` 等候选 URI，失败不中止），**回退内置参考表**（`Get-ReferenceAllowed`，值来源于 H3C 文档核实）。
+- 目标值不在允许值内 → 用 `fallback`（如 RDSEED→Auto）；无 fallback → 跳过该项并提示等价值。
+- **判定不了（注册表与参考表都没有）→ 标记"需确认"，不盲目 PATCH**（核对脚本输出 `需确认` 判定）。
+
+---
+
+## 4. 37 台操作流程建议（每台）
+
+> 单台逐次执行（用户已确认不做多台批量）。账号密码每台不同，运行期输入。每台结果 CSV 自动落 `outputs/`（时间戳防覆盖），37 台全部完成后汇总 CSV 即为全量审计留档。
+
+每台按以下顺序（命令见第 5 节，可直接复制）：
+
+1. **演练**：`H3C-Apply-All.ps1 -NoReboot -Confirm` —— 列出变更清单（字段 当前→目标）并确认；**不重启、零 PATCH 直至你输 Y**。第一次跑建议直接输 N 先看清单。
+2. **核对现状**：`H3C-CheckAll.ps1` —— 只读，确认演练前后"需改项"与"确认项"判定符合预期（特别是 rdrand 是否走 fallback、DeterminismSlider 是否可改）。
+3. **正式一键**：`H3C-Apply-All.ps1`（默认末尾自动重启；建议加 `-Confirm` 再确认一次）—— 逐项 PATCH BIOS + 账号管理（先关复杂度校验再建号/改密）→ 写 CSV → ForceRestart。
+4. **重启后核对**：等机器起来后重跑 `H3C-CheckAll.ps1` —— 确认"已提交待重启"项全部转为"通过"（待生效值已生效）。
+5. **确认生效后**：单独执行 `H3C-SetBmcDhcp.ps1`（先做 eth1 MAC 地址保留）—— 改 DHCP，断连后到 DHCP 服务器查新地址重新连接。
+6. 本台完成 → 进入下一台；两台之间的关键参数（账号密码、静态 IP）每台单独输入。
+
+**37 台注意点**：
+- 每台 BMC 静态 IP 不同，`-Base` 填对应地址；密码交互输入，勿写进命令历史（避免明文落盘）。
+- 若某台允许值判定异常（如 rdrand 注册表无 Enabled、DeterminismControl 存在），按脚本输出提示人工判断，**不要强行 PATCH**。
+- 一键脚本默认重启：确认业务窗口后再执行正式一键；`-NoReboot` 可先只改不重启，核对待生效值后再手动重启。
+
+---
+
+## 5. 真机联调清单（命令可直接复制执行）
+
+> 以快照机器 eth1 静态地址 `192.168.1.2` 为例（每台换成该台实际 BMC 地址即可）；密码一律**交互输入**，命令内不含密码。请在 `h3c-bios-config` 目录下执行。
+
+```powershell
+# 0. 进入工具目录（如尚未进入）
+cd C:\Users\ganxin01\Documents\trae-work\ServerSystemTest\h3c-bios-config
+```
+
+**① 连接测试**（菜单选 1）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Step.ps1 -Base http://192.168.1.2 -User admin
+```
+
+**② 查询允许值**（同一脚本，菜单选 4；观察注册表/参考表返回的枚举，确认 rdrand、DeterminismSlider、XHCI 是否可改）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Step.ps1 -Base http://192.168.1.2 -User admin
+```
+
+**③ 演练**（列变更清单 + 确认，**不重启**；首次直接输 N 看清单）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -Confirm -NoReboot
+```
+
+**④ 核对（演练前后各一次）**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 -Base http://192.168.1.2 -User admin
+```
+
+**⑤ 正式一键**（确认业务窗口；默认末尾重启，`-Confirm` 再确认一次；账号密码交互输入）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -Confirm
+```
+
+**⑥ 重启后核对**（待生效值 → 生效值，确认全部"通过"）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 -Base http://192.168.1.2 -User admin
+```
+
+**⑦ 确认全部生效后，单独执行 DHCP**（先做 eth1 MAC `7C:6A:D7:E3:6C:A4` 地址保留；脚本会打印三方案并等 Y 确认）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -Base http://192.168.1.2 -User admin
+```
+
+**⑧ 断连恢复**：到 DHCP 服务器查询 eth1 保留地址，重新用新地址执行 `H3C-CheckAll.ps1` 做最终确认。
+
+> 说明：所有脚本均支持参数缺省时交互补全（HDM 地址/用户名/密码、admin/taobao 密码均为运行时输入），因此以上命令无占位符、可直接复制；每台机器把 `192.168.1.2` 换成该台 BMC 实际静态地址即可（该地址为快照机器 eth1 的当前值）。
+
+---
+
+## 6. H3C 官方文档出处
+
+本文"允许值/枚举/等价语义"结论均依据以下 H3C 官方文档核实（设计阶段完成，见设计文档第 2 章；脚本内置参考表与之一致）：
+
+- **H3C UniServer R4930 G5 AMD EPYC ROM BIOS 用户指南**（含 CorePerformanceBoost 仅 Auto/Disabled、BootOrder 枚举、DeterminismSlider 前置条件、Memoryinterleaving 枚举等）
+- **H3C UniServer R4930 G5 Hygon ROM BIOS 用户指南**（Hygon 平台同源 BIOS 项核对）
+- **H3C HDM 用户指南 / HDM RESTful API（Redfish）文档**（eth0/eth1 管理口、ManagementNetworkPort、NetworkProtocol、KvmService、AccountService 端点）
+- **H3C HDM 命令行/Web 运维手册**（factory_default_configuration_accounts、密码策略等 HDM Web 操作项）
+
+获取方式：H3C 官网文档中心检索对应产品与文档名（域名 `h3c.com`，路径随版本更新，以官网检索结果为准，勿用第三方转载），建议下载与现场固件版本匹配的版本核对。若现场注册表输出与本文参考表存在差异（如 RDSEED/XHCI 枚举），以真机注册表为准并回填更新参考表。
+
+---
+
+## 附录：设计文档 2.1/2.2/2.3 对照（自检）
+
+| 设计 2.1 行 | 本表位置 |
+|---|---|
+| aes | 2.1-bis `AESMode` |
+| boot_mode | 2.1-bis `BootMode` |
+| boot_order | 2.1 `BootOrder1..4`（+ 陷阱 3.2） |
+| c_state | 2.1-bis `GlobalC-stateControl` |
+| console_redirection | 2.1-bis `ConsoleRedirection` |
+| core_performance_boost | 2.1 `CorePerformanceBoost`（+ 陷阱 3.1） |
+| iommu | 2.1 `IOMMU` |
+| memory_interleaving | 2.1 `Memoryinterleaving` |
+| p_state | 2.1 `P-stateControl` + `DeterminismSlider` |
+| pxe_boot | 2.1-bis `OCP3.0Pxe` + `NetworkBoot` |
+| rdrand | 2.1 `RDSEEDandRDRANDControl` |
+| smt_mode | 2.1-bis `SMTMode` |
+| sr_io_v | 2.1-bis `SRIOVSupport` |
+| svm_mode | 2.1-bis `SVMControl` |
+| usb_3_0 | 2.1-ter `OCP3.0`（字段找错）+ 2.1 `XHCI ×3` |
+| bmc_ip_source | 2.2 `bmc_ip_source` |
+| bmc_mgmt_port | 2.2 `bmc_mgmt_port` |
+| terminal_bit_rate | 2.1-bis `SerialPortBaudrate` |
+| terminal_flow_control | 2.1-bis `FlowControl` |
+| terminal_type | 2.1 `TerminalType` |
+
+| 设计 2.2 行 | 本表位置 |
+|---|---|
+| CorePerformanceBoost | 2.1（允许值 Auto/Disabled；陷阱 3.1） |
+| IOMMU | 2.1（允许值 Auto/Enabled/Disabled） |
+| Memoryinterleaving | 2.1（允许值 Auto/Socket/Die/Channel/None） |
+| DeterminismSlider | 2.1（允许值 Auto/Power/Performance；陷阱 3.4） |
+| TerminalType | 2.1（允许值 AUTO/VT100/ANSI/VT-UTF8） |
+| BootOrder1..4 | 2.1（允许值无 USB；陷阱 3.2） |
+| XHCI* | 2.1（允许值 Auto/Enabled/Disabled） |
+| RDSEEDandRDRANDControl | 2.1（允许值以注册表为准，参考 Auto/Enabled/Disabled；陷阱 3.6） |
+
+| 设计 2.3 行 | 本表位置 |
+|---|---|
+| IOMMU→Enabled | 2.1 |
+| Memoryinterleaving→Socket | 2.1 |
+| TerminalType→VT100 | 2.1 |
+| DeterminismSlider→Performance（前置 Manual） | 2.1 |
+| XHCI ×3→Enabled | 2.1 |
+| RDSEED→Enabled（若允许） | 2.1 |
+| eth1→DHCP | 2.2（独立脚本） |
+| admin（重置密码） | 2.2 `default_account` |
+| taobao（创建/重置） | 2.2 `default_account` |
+| 密码复杂度校验关闭 | 2.2 `password_complexity_check` |
+| 确认项（只核对） | 2.1-bis + `CorePerformanceBoost`/`BootOrder`（等价） |
+
+I/O policy 六项（auto_rebuild / boot_drive / disk_cache_policy / raid_level / read_policy / write_policy）全部"不适用"：见 2.3。

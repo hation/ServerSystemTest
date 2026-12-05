@@ -311,21 +311,43 @@ try {
             -Actual $portType -Pending '' -Verdict '不符合' -Note "当前管理口类型为 $portType"
     }
 
-    # ikvm / ipmi_lan_access（待定项：仅核对现状，需确认）
+    # ikvm / ipmi_lan_access（ikvm 需确认 license；ipmi_lan_access 按真实状态判定）
     $kvmVal = if ($null -ne $np -and $null -ne $np.KVMIP) { $np.KVMIP.ProtocolEnabled } else { $null }
     $ipmiVal = if ($null -ne $np -and $null -ne $np.IPMI) { $np.IPMI.ProtocolEnabled } else { $null }
     if ($null -eq $np) {
-        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
-        Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
+        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
+        Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled' -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note 'NetworkProtocol 资源不可读'
     } else {
-        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual $kvmVal -Pending '' -Verdict '需确认' -Note '待定项：仅核对现状；License 是否激活需另查'
-        Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled（待定）' -Actual $ipmiVal -Pending '' -Verdict '需确认' -Note '待定项：LAN 访问权限需在 HDM 的 IPMI 配置中另确认'
+        $ikvmVerdict = '需确认'; $ikvmNote = '服务状态：License 是否激活需另查（HDM Web 许可管理）'
+        if ($kvmVal -eq $true) { $ikvmVerdict = '通过'; $ikvmNote = 'KVMIP 已启用；License 激活状态另查（HDM Web 许可管理）' }
+        Add-CheckRow -Category 'BMC' -Item 'ikvm' -Field 'KVMIP.ProtocolEnabled' -Expected 'Enabled' -Actual $kvmVal -Pending '' -Verdict $ikvmVerdict -Note $ikvmNote
+        if ($ipmiVal -eq $true) {
+            Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled' -Actual $ipmiVal -Pending '' -Verdict '通过' -Note 'IPMI LAN 已启用（HDM Web 访问设置→IPMI/DCMI）'
+        } else {
+            Add-CheckRow -Category 'BMC' -Item 'ipmi_lan_access' -Field 'IPMI.ProtocolEnabled' -Expected 'Enabled' -Actual $ipmiVal -Pending '' -Verdict '不符合' -Note 'IPMI LAN 未启用（HDM Web 访问设置→IPMI/DCMI）'
+        }
     }
 
-    # factory_default_configuration_accounts（待定项：无标准字段，需 HDM Web 确认）
-    Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '无标准字段' `
-        -Expected 'Enabled（BMC/IPMI LAN/SOL）' -Actual '无标准字段' -Pending '' -Verdict '需确认' `
-        -Note '需在 HDM Web 的账号/服务配置或 OEM 资源中确认'
+    # factory_default_configuration_accounts：组合判定 = 账号启用 + IPMI LAN 开 + SOL（ConsoleRedirection）开
+    $fdAcc = $null; $fdAccName = ''
+    try {
+        $fdList = @(Get-AccountList)
+        $fdAdmin = @($fdList | Where-Object { $_.UserName -ieq 'admin' })
+        if ($fdAdmin.Count -gt 0) { $fdAcc = [bool]$fdAdmin[0].Enabled; $fdAccName = [string]$fdAdmin[0].UserName }
+    } catch { $fdAcc = $null }
+    $fdIpmi = if ($null -eq $np) { $null } else { [bool]$ipmiVal }
+    $fdSol = if ($null -eq $current) { $null } else { ([string]$current.ConsoleRedirection -ieq 'Enabled') }
+    $fdAccText = if ($null -eq $fdAcc) { '未知' } elseif ($fdAcc) { "启用($fdAccName)" } else { "禁用($fdAccName)" }
+    $fdIpmiText = if ($null -eq $fdIpmi) { '未知' } else { $(if ($fdIpmi) { '开' } else { '关' }) }
+    $fdSolText = if ($null -eq $fdSol) { '未知' } else { $(if ($fdSol) { '开' } else { '关' }) }
+    $fdActual = "账号=$fdAccText；IPMI LAN=$fdIpmiText；SOL=$fdSolText"
+    if ($null -eq $fdAcc -or $null -eq $fdIpmi -or $null -eq $fdSol) {
+        Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '账号/IPMI/SOL 组合' -Expected '三项均启用' -Actual $fdActual -Pending '' -Verdict '需确认' -Note "组合判定部分不可读：$fdActual"
+    } elseif ($fdAcc -and $fdIpmi -and $fdSol) {
+        Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '账号/IPMI/SOL 组合' -Expected '三项均启用' -Actual $fdActual -Pending '' -Verdict '通过' -Note '账号启用 + IPMI LAN 开 + SOL 开，三项均满足'
+    } else {
+        Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '账号/IPMI/SOL 组合' -Expected '三项均启用' -Actual $fdActual -Pending '' -Verdict '不符合' -Note "组合判定未全满足：$fdActual"
+    }
 
     # ---- 8. 账号（只读列表；密码无法验证 → 需确认）----
     $accErr = ''

@@ -102,9 +102,10 @@ try {
     $row = $csv | Where-Object { $_.Item -eq 'bmc_mgmt_port' }
     Assert-Equal $row.Verdict '通过' -Msg 'eth1 管理口类型 Dedicated 应通过'
 
-    # 待定项：ikvm / ipmi_lan_access / factory_default_configuration_accounts → 需确认
+    # ikvm / ipmi_lan_access / factory_default_configuration_accounts：默认 mock 下应为 通过
+    # （ikvm=KVMIP 已启用；ipmi=IPMI 已启用；factory_default=账号启用+IPMI LAN 开+SOL 开 组合满足）
     foreach ($item in @('ikvm', 'ipmi_lan_access', 'factory_default_configuration_accounts')) {
-        Assert-Equal @($csv | Where-Object { $_.Item -eq $item -and $_.Verdict -eq '需确认' }).Count 1 -Msg "$item 应需确认（待定项）"
+        Assert-Equal @($csv | Where-Object { $_.Item -eq $item -and $_.Verdict -eq '通过' }).Count 1 -Msg "$item 默认应通过"
     }
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {

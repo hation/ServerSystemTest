@@ -14,6 +14,7 @@
 #   - -NoReboot：跳过重启，提示后续核对步骤；
 #   - -IncludeConfirm：把 mode=confirm 项也写入（默认只处理 mode=change 项）；
 #   - 账号密码每台不同：-AdminPassword / -TaobaoPassword 参数，缺省交互式 Read-Host -AsSecureString 两次确认；
+#   - 账号密码写入结果 CSV（目标值列明文，便于核对，CSV 末尾含安全提醒）；不落清单、不落屏幕输出；
 #   - 逐项单独 PATCH /Systems/1/Bios/Settings，单项失败（400/网络异常）记录该行失败原因并继续其余项；
 #   - 不指定 -OutCsv 时默认 outputs/H3C-apply-YYYYMMDD-HHmmss.csv（脚本所在项目 outputs/ 目录，时间戳防覆盖）。
 
@@ -194,13 +195,13 @@ try {
         try {
             $action = Ensure-Account -Username $uname -Password $pw
             $results += [pscustomobject]@{
-                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = '******'
+                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
                 结果 = '成功'; 说明 = $action
             }
             Write-Host ("[账号] {0}：{1} 成功" -f $uname, $action)
         } catch {
             $results += [pscustomobject]@{
-                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = '******'
+                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
                 结果 = '失败'; 说明 = $_.Exception.Message
             }
             Write-Host ("[账号] {0} 失败：{1}" -f $uname, $_.Exception.Message)
@@ -277,8 +278,14 @@ try {
             $i++
         }
     }
+    # 账号密码落盘提醒行：CSV 含 admin/taobao 明文密码，提醒妥善保管
+    $results += [pscustomobject]@{
+        类型 = '安全提醒'; 字段 = '密码明文'; 当前值 = ''; 目标值 = ''
+        结果 = '注意'; 说明 = '本 CSV 的"目标值"列含 admin/taobao 明文密码，请妥善保管/加密存储，避免外泄'
+    }
     $results | Export-Csv -LiteralPath $OutCsv -NoTypeInformation -Encoding UTF8
     Write-Host "结果已写入 CSV：$OutCsv"
+    Write-Host '注意：CSV 含 admin/taobao 明文密码（用于核对），请妥善保管。' -ForegroundColor Yellow
 
     # 11. 汇总
     $okCount = @($results | Where-Object { $_.结果 -eq '成功' }).Count

@@ -50,7 +50,7 @@
 4. 重启后核对（确认生效）：`powershell -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 ...`
 5. 确认生效后，单独执行 DHCP：`powershell -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -Base https://<BMC地址> -User admin`（先做 MAC 地址保留）
 
-CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 台不覆盖）。
+CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 台不覆盖）。**2026-12-06 变更：账号密码落盘**——一键脚本结果 CSV 的"目标值"列含 admin/taobao 明文密码（便于核对），CSV 末尾含安全提醒行；密码不落清单、不落屏幕，但请妥善保管/加密存储 outputs/ 下的 CSV。
 
 ## 提交
 

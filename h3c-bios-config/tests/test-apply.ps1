@@ -69,6 +69,14 @@ try {
     Assert-Equal $taobao[0].Password 'p2' -Msg 'taobao 密码应为 p2'
     $admin = @($db.accounts | Where-Object { $_.UserName -eq 'admin' })
     Assert-Equal $admin[0].Password 'p1' -Msg 'admin 密码应重置为 p1'
+
+    # 密码落盘：CSV 账号行目标值应为明文密码（便于核对），并含安全提醒行
+    $taobaoRow = @($csv | Where-Object { $_.字段 -eq 'taobao' })
+    Assert-Equal $taobaoRow.Count 1 -Msg 'CSV 应含 taobao 账号行'
+    Assert-Equal $taobaoRow[0].目标值 'p2' -Msg 'CSV taobao 行目标值应为明文密码 p2（落盘核对）'
+    $adminRow = @($csv | Where-Object { $_.字段 -eq 'admin' })
+    Assert-Equal $adminRow[0].目标值 'p1' -Msg 'CSV admin 行目标值应为明文密码 p1（落盘核对）'
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '安全提醒' }).Count 1 -Msg 'CSV 应含密码明文安全提醒行'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

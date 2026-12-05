@@ -1,0 +1,431 @@
+﻿# tests/Mock-Redfish-Server.ps1
+# H3C R4930 G5 HDM Redfish 本地 Mock 服务器（PowerShell HttpListener，后台进程运行）
+#
+# 独立运行（后台进程）：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity]
+#
+# 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
+#   Set-MockDb / Start-Mock / Stop-Mock
+#
+# 端点契约：
+#   GET  /redfish/v1/                          AuthMode=Basic→200；Session401→401
+#   POST /redfish/v1/SessionService/Sessions  201 + 响应头 X-Auth-Token: testtoken
+#   GET  /redfish/v1/Systems/1/Bios            StateFile 里的 bios 文档
+#   GET  /redfish/v1/Systems/1/Bios/Settings  settings 文档
+#   PATCH /redfish/v1/Systems/1/Bios/Settings body.Attributes 逐字段对照 db.allowed；
+#         值不在允许值内→400（Redfish 风格 PropertyValueNotInList）；合法→合并进 db.settings，200
+#   GET  /redfish/v1/Registries 与 /Registries/{id}(含尾斜杠)  -NoRegistry→404，否则返回 sample-registry
+#   GET  /redfish/v1/AccountService /AccountService/Accounts
+#   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
+#   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404
+#   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
+#   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200
+# 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
+
+[CmdletBinding()]
+param(
+    [int]$Port = 19080,
+    [string]$StateFile = '',
+    [string]$LogFile = '',
+    [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+    [switch]$NoRegistry,
+    [switch]$NoComplexity
+)
+
+# ---- 通用内部工具 ----
+
+# PS5.1 的 ConvertTo-Json 会把单元素数组折叠成对象；此函数保证输出为 JSON 数组。
+function ConvertTo-MockJsonArray {
+    param($Items, [int]$Depth = 10)
+    if ($null -eq $Items) { return '[]' }
+    $arr = @($Items)
+    if ($arr.Count -eq 0) { return '[]' }
+    if ($arr.Count -eq 1) { return '[' + ($arr[0] | ConvertTo-Json -Depth $Depth) + ']' }
+    return ($arr | ConvertTo-Json -Depth $Depth)
+}
+
+# 从 db.allowed（PSCustomObject 或 hashtable）取字段的允许值表；字段未知返回 $null。
+function Get-MockAllowed {
+    param($Allowed, [string]$Name)
+    if ($Allowed -is [System.Collections.IDictionary]) {
+        if (-not $Allowed.ContainsKey($Name)) { return $null }
+        return $Allowed[$Name]
+    }
+    if ($Allowed.PSObject.Properties.Name -notcontains $Name) { return $null }
+    return $Allowed.$Name
+}
+
+# ---- 测试辅助函数（dot-source 使用）----
+
+# 由 sample-data 组装 StateFile：bios / settings / allowed(从注册表派生) / registry / accounts / password_policy / eth1
+function Set-MockDb {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path
+    )
+    $sampleDir = Join-Path $PSScriptRoot 'sample-data'
+    $bios = Get-Content -Path (Join-Path $sampleDir 'sample-bios.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($null -eq $bios.Attributes) { throw 'sample-bios.json 缺少 Attributes' }
+    $settings = Get-Content -Path (Join-Path $sampleDir 'sample-settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $registry = Get-Content -Path (Join-Path $sampleDir 'sample-registry.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    $allowed = @{}
+    foreach ($p in $registry.RegistryEntries.Attributes.PSObject.Properties) {
+        $allowed[$p.Name] = @($p.Value | ForEach-Object { $_.ValueName })
+    }
+
+    $accounts = @(
+        [ordered]@{ Id = '1'; UserName = 'admin'; RoleId = 'Administrator'; Enabled = $true }
+    )
+
+    $passwordPolicy = [ordered]@{
+        '@odata.id'              = '/redfish/v1/AccountService/PasswordPolicy'
+        Id                       = 'PasswordPolicy'
+        Name                     = 'Password Policy'
+        MinPasswordLength        = 8
+        PasswordComplexityCheck  = $true
+        Oem                      = [ordered]@{ Public = [ordered]@{ PasswordComplexityEnabled = $true } }
+    }
+
+    $eth1 = [ordered]@{
+        '@odata.id'            = '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
+        Id                     = 'eth1'
+        Name                   = 'Ethernet Interface eth1'
+        MACAddress             = '7C:6A:D7:E3:6C:A4'
+        PermanentMACAddress    = '7C:6A:D7:E3:6C:A4'
+        SpeedMbps              = 1000
+        InterfaceEnabled       = $true
+        IPv4Addresses          = @(
+            [ordered]@{ Address = '192.168.1.2'; AddressOrigin = 'Static'; Gateway = '0.0.0.0'; SubnetMask = '255.255.255.0' }
+        )
+    }
+
+    $db = [ordered]@{
+        bios            = $bios
+        settings        = $settings
+        allowed         = $allowed
+        registry        = $registry
+        accounts        = $accounts
+        password_policy = $passwordPolicy
+        eth1            = $eth1
+    }
+    $db | ConvertTo-Json -Depth 20 | Set-Content -Path $Path -Encoding UTF8
+}
+
+# 启动后台 Mock 进程（默认用临时 StateFile/LogFile；给定 -StateFile 则复用不复位）
+function Start-Mock {
+    param(
+        [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+        [switch]$NoRegistry,
+        [switch]$NoComplexity,
+        [int]$Port = 19080,
+        [string]$StateFile = '',
+        [string]$LogFile = ''
+    )
+    Stop-Mock
+    if (-not $StateFile) {
+        $StateFile = Join-Path $env:TEMP ('mock-redfish-state-' + [guid]::NewGuid().ToString('N') + '.json')
+        Set-MockDb -Path $StateFile
+    }
+    if (-not $LogFile) {
+        $LogFile = Join-Path $env:TEMP ('mock-redfish-log-' + [guid]::NewGuid().ToString('N') + '.txt')
+    }
+    $script:MockStateFile = $StateFile
+    $script:MockLogFile = $LogFile
+    $script:MockPort = $Port
+    $script:MockAuthMode = $AuthMode
+    $script:MockBase = "http://127.0.0.1:$Port"
+
+    $serverScript = Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1'
+    $stdOut = Join-Path $env:TEMP ('mock-out-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $stdErr = Join-Path $env:TEMP ('mock-err-' + [guid]::NewGuid().ToString('N') + '.txt')
+    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $serverScript,
+                 '-Port', "$Port", '-StateFile', $StateFile, '-LogFile', $LogFile, '-AuthMode', $AuthMode)
+    if ($NoRegistry) { $argList += '-NoRegistry' }
+    if ($NoComplexity) { $argList += '-NoComplexity' }
+    $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
+    $script:MockPid = $p.Id
+    $script:MockStdOut = $stdOut
+    $script:MockStdErr = $stdErr
+
+    $deadline = (Get-Date).AddSeconds(20)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ($p.HasExited) { break }
+        $code = (& curl.exe -sk --http1.1 --noproxy * --connect-timeout 2 --max-time 3 -o NUL -w '%{http_code}' "$script:MockBase/redfish/v1/") 2>$null
+        if ($code -eq '200' -or $code -eq '401') { $ready = $true; break }
+        Start-Sleep -Milliseconds 300
+    }
+    if (-not $ready) {
+        $diag = ''
+        if (Test-Path $stdErr) { $diag = [IO.File]::ReadAllText($stdErr) }
+        if (Test-Path $stdOut) { $diag += [IO.File]::ReadAllText($stdOut) }
+        Stop-Mock
+        throw "Mock 服务器启动失败（Port $Port）。诊断：$diag"
+    }
+}
+
+# 停止后台 Mock 进程
+function Stop-Mock {
+    if ($script:MockPid) {
+        Stop-Process -Id $script:MockPid -Force -ErrorAction SilentlyContinue
+        Wait-Process -Id $script:MockPid -Timeout 5 -ErrorAction SilentlyContinue
+        $script:MockPid = $null
+    }
+}
+
+# ---- 路由（仅在服务器进程内使用）----
+
+function Resolve-MockRoute {
+    param(
+        [string]$Method,
+        [string]$Path,
+        [string]$BodyText,
+        $Db,
+        [string]$AuthMode,
+        [bool]$NoRegistry,
+        [bool]$NoComplexity
+    )
+    $lower = $Path.ToLowerInvariant()
+
+    # GET /redfish/v1/ —— Basic 200 / Session401 401
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
+        if ($AuthMode -eq 'Session401') {
+            return [pscustomobject]@{ Status = 401; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service"}'; Headers = @{}; WriteOp = $false }
+    }
+
+    # POST /redfish/v1/SessionService/Sessions → 201 + X-Auth-Token
+    if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/sessionservice/sessions') {
+        return [pscustomobject]@{ Status = 201; Body = '{"token":"testtoken"}'; Headers = @{ 'X-Auth-Token' = 'testtoken' }; WriteOp = $false }
+    }
+
+    # GET /redfish/v1/Systems/1/Bios
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/bios') {
+        return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+    }
+
+    # GET/PATCH /redfish/v1/Systems/1/Bios/Settings
+    if ($lower -eq '/redfish/v1/systems/1/bios/settings') {
+        if ($Method -eq 'GET') {
+            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'PATCH') {
+            $patch = $null
+            try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+            if ($null -eq $patch -or $null -eq $patch.Attributes) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Attributes 缺失"}}'; Headers = @{}; WriteOp = $false }
+            }
+            # 逐字段对照 db.allowed；值不在允许值内 → 400 PropertyValueNotInList
+            foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                $name = $prop.Name
+                $vals = Get-MockAllowed -Allowed $Db.allowed -Name $name
+                if ($null -ne $vals) {
+                    if ($vals -cnotcontains $prop.Value) {
+                        $errBody = '{"error":{"@Message.ExtendedInfo":[{"Message":"The value ' + $prop.Value + ' for the property ' + $name + ' is not in the list of acceptable values.","MessageId":"Base.1.0.PropertyValueNotInList","MessageArgs":["' + $prop.Value + '","' + $name + '"]}]}}'
+                        return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                    }
+                }
+            }
+            # 合法 → 合并进 db.settings
+            $attrs = $Db.settings.Attributes
+            foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                $attrs.$($prop.Name) = $prop.Value
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # /redfish/v1/Registries 集合 与 /redfish/v1/Registries/{id}(含尾斜杠)
+    if ($lower -eq '/redfish/v1/registries') {
+        if ($NoRegistry) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+        $id = $Db.registry.Id
+        $body = '{"@odata.id":"/redfish/v1/Registries","Name":"Registry Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/Registries/' + $id + '"}]}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+    if ($lower -match '^/redfish/v1/registries/[^/]+/?$') {
+        if ($NoRegistry) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+        return [pscustomobject]@{ Status = 200; Body = ($Db.registry | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+    }
+
+    # AccountService
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/accountservice') {
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'; Headers = @{}; WriteOp = $false }
+    }
+
+    # Accounts 集合：GET / POST(201)
+    if ($lower -eq '/redfish/v1/accountservice/accounts') {
+        if ($Method -eq 'GET') {
+            $accounts = @($Db.accounts)
+            $members = @($accounts | ForEach-Object { [ordered]@{ '@odata.id' = "/redfish/v1/AccountService/Accounts/$($_.Id)" } })
+            $membersJson = ConvertTo-MockJsonArray -Items $members
+            $body = '{"@odata.id":"/redfish/v1/AccountService/Accounts","Name":"Accounts Collection","Members@odata.count":' + $accounts.Count + ',"Members":' + $membersJson + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'POST') {
+            if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            $patch = $BodyText | ConvertFrom-Json
+            $accounts = @($Db.accounts)
+            $maxId = 0
+            foreach ($a in $accounts) {
+                $n = 0
+                [void][int]::TryParse($a.Id, [ref]$n)
+                if ($n -gt $maxId) { $maxId = $n }
+            }
+            $newAccount = [ordered]@{ Id = ($maxId + 1).ToString(); UserName = $patch.UserName; RoleId = $patch.RoleId; Enabled = $true }
+            if ($patch.PSObject.Properties.Name -contains 'Password') { $newAccount['Password'] = $patch.Password }
+            $Db.accounts = $accounts + @($newAccount)
+            $body = $newAccount | ConvertTo-Json -Depth 10
+            return [pscustomobject]@{ Status = 201; Body = $body; Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # PATCH /redfish/v1/AccountService/Accounts/{id}
+    if ($lower -match '^/redfish/v1/accountservice/accounts/[^/]+$') {
+        if ($Method -eq 'PATCH') {
+            $id = ($Path -split '/')[-1]
+            if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            $patch = $BodyText | ConvertFrom-Json
+            $target = @($Db.accounts) | Where-Object { $_.Id -eq $id }
+            if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+            foreach ($prop in $patch.PSObject.Properties) {
+                $target.$($prop.Name) = $prop.Value
+            }
+            $body = $target | ConvertTo-Json -Depth 10
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # PasswordPolicy：-NoComplexity → 404
+    if ($lower -eq '/redfish/v1/accountservice/passwordpolicy') {
+        if ($NoComplexity) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+        if ($Method -eq 'GET') {
+            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'PATCH') {
+            if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            $patch = $BodyText | ConvertFrom-Json
+            foreach ($prop in $patch.PSObject.Properties) {
+                $Db.password_policy.$($prop.Name) = $prop.Value
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # Reset → 204
+    if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/systems/1/actions/computersystem.reset') {
+        return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    # eth1：GET / PATCH
+    if ($lower -eq '/redfish/v1/managers/1/ethernetinterfaces/eth1') {
+        if ($Method -eq 'GET') {
+            return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'PATCH') {
+            if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            $patch = $BodyText | ConvertFrom-Json
+            foreach ($prop in $patch.PSObject.Properties) {
+                $Db.eth1.$($prop.Name) = $prop.Value
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
+    return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+}
+
+# ---- 服务器主循环（独立运行时调用）----
+
+function Start-MockServer {
+    param(
+        [int]$Port,
+        [string]$StateFile,
+        [string]$LogFile,
+        [string]$AuthMode,
+        [bool]$NoRegistry,
+        [bool]$NoComplexity
+    )
+    if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
+    $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+
+    $listener = New-Object System.Net.HttpListener
+    $listener.Prefixes.Add("http://127.0.0.1:$Port/")
+    try {
+        $listener.Start()
+    } catch {
+        Write-Error "HttpListener 启动失败：$($_.Exception.Message)"
+        exit 1
+    }
+    Write-Output "MOCK READY port=$Port auth=$AuthMode"
+
+    try {
+        while ($true) {
+            $ctx = $listener.GetContext()
+            $req = $ctx.Request
+            $res = $ctx.Response
+            $method = $req.HttpMethod
+            $path = $req.Url.AbsolutePath
+            $bodyText = ''
+            if ($req.HasEntityBody) {
+                $reader = New-Object System.IO.StreamReader($req.InputStream, [Text.Encoding]::UTF8)
+                $bodyText = $reader.ReadToEnd()
+                $reader.Dispose()
+            }
+            $status = 404
+            $body = $null
+            $extraHeaders = @{}
+            $writeOp = $false
+            try {
+                $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
+                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity
+                $status = $r.Status
+                $body = $r.Body
+                $extraHeaders = $r.Headers
+                $writeOp = $r.WriteOp
+            } catch {
+                $status = 500
+                $body = '{"error":{"code":"Mock.InternalError","message":"' + ($_.Exception.Message -replace '"', '\"') + '"}}'
+            }
+            # 日志：每个请求一行 METHOD PATH STATUS
+            Add-Content -Path $LogFile -Value "$method $path $status" -Encoding UTF8
+            # 写操作先持久化 StateFile，再响应
+            if ($writeOp) {
+                $db | ConvertTo-Json -Depth 20 | Set-Content -Path $StateFile -Encoding UTF8
+            }
+            $res.StatusCode = $status
+            foreach ($h in $extraHeaders.Keys) {
+                $res.Headers.Add($h, $extraHeaders[$h])
+            }
+            if ($null -ne $body) {
+                $bytes = [Text.Encoding]::UTF8.GetBytes([string]$body)
+                $res.ContentType = 'application/json'
+                $res.ContentLength64 = $bytes.Length
+                $res.OutputStream.Write($bytes, 0, $bytes.Length)
+            }
+            $res.Close()
+        }
+    } finally {
+        $listener.Stop()
+    }
+}
+
+# ---- 独立运行（-File 执行）时启动服务器；被 dot-source 时仅导出辅助函数 ----
+$isDotSourced = ($MyInvocation.InvocationName -eq '.')
+if ($isDotSourced) {
+    # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
+    # 删除它们以免污染共享的 $script:AuthMode 等变量
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity -Scope Script -ErrorAction SilentlyContinue
+} else {
+    if (-not $StateFile) { throw '缺少 -StateFile 参数' }
+    if (-not $LogFile) { throw '缺少 -LogFile 参数' }
+    Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity
+}

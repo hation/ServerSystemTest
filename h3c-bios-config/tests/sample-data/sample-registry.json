@@ -1,0 +1,89 @@
+{
+  "@odata.type": "#AttributeRegistry.v1_1_0.AttributeRegistry",
+  "@odata.id": "/redfish/v1/Registries/BiosAttributeRegistryH65.5.97",
+  "Id": "BiosAttributeRegistryH65.5.97",
+  "Name": "Bios Attribute Registry",
+  "RegistryEntries": {
+    "Attributes": {
+      "CorePerformanceBoost": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Disabled" }
+      ],
+      "IOMMU": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" }
+      ],
+      "Memoryinterleaving": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Socket" },
+        { "ValueName": "Die" },
+        { "ValueName": "Channel" },
+        { "ValueName": "None" }
+      ],
+      "DeterminismSlider": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Power" },
+        { "ValueName": "Performance" }
+      ],
+      "TerminalType": [
+        { "ValueName": "AUTO" },
+        { "ValueName": "VT100" },
+        { "ValueName": "ANSI" },
+        { "ValueName": "VT-UTF8" }
+      ],
+      "BootOrder1": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "Network" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ],
+      "BootOrder2": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "Network" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ],
+      "BootOrder3": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "Network" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ],
+      "BootOrder4": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "Network" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ],
+      "BootMode": [
+        { "ValueName": "UEFI" },
+        { "ValueName": "Legacy" }
+      ],
+      "RDSEEDandRDRANDControl": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" }
+      ],
+      "XHCI2enable(MCM1/Die0)": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" }
+      ],
+      "XHCI3enable(MCM1/Die1)": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" }
+      ],
+      "XHCIController1enable(Die1)": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" }
+      ]
+    }
+  }
+}

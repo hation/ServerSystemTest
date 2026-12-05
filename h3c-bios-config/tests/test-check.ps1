@@ -81,11 +81,12 @@ try {
     Assert-Equal $row.Verdict '通过' -Msg 'BootOrder 前两类满足应通过'
     Assert-Equal ($row.Note -match 'USB 归 Hard Disk') $true -Msg 'BootOrder Note 应说明 USB 归 Hard Disk 类'
 
-    # 存储 HBA → 5 项 I/O policy 不适用 + raid_level 无卷通过
-    Assert-Equal @($csv | Where-Object { $_.Category -eq '存储' -and $_.Verdict -eq '不适用' }).Count 5 -Msg 'HBA 下应有 5 项不适用（auto_rebuild/read/write/disk_cache/boot_drive）'
+    # 存储 HBA → 6 项 I/O policy 全部不适用（auto_rebuild/read/write/disk_cache/boot_drive/raid_level，设计文档明列）
+    Assert-Equal @($csv | Where-Object { $_.Category -eq '存储' -and $_.Verdict -eq '不适用' }).Count 6 -Msg 'HBA 下应有 6 项不适用（含 raid_level）'
     $row = $csv | Where-Object { $_.Item -eq 'raid_level' }
-    Assert-Equal $row.Verdict '通过' -Msg 'raid_level 无卷应通过'
-    Assert-Equal $row.Actual '卷数量=0' -Msg 'raid_level 实际应为卷数量=0'
+    Assert-Equal $row.Verdict '不适用' -Msg 'raid_level 在 HBA 下应不适用'
+    Assert-Equal ($row.Actual -match 'HBA') $true -Msg 'raid_level 实际应显示 HBA 控制器'
+    Assert-Equal ($row.Note -match '不支持 RAID 级别') $true -Msg 'raid_level Note 应说明 HBA 直通不支持 RAID 级别'
 
     # 账号：admin 在 CSV 中（需确认），输出文本含 admin，且确实读取了 AccountService
     Assert-Equal @($csv | Where-Object { $_.Item -eq 'admin' -and $_.Verdict -eq '需确认' }).Count 1 -Msg 'admin 账号行应需确认（密码需人工确认）'
@@ -171,6 +172,54 @@ try {
     $row = $csv | Where-Object { $_.Field -eq 'FlowControl' }
     Assert-Equal $row.Verdict '查询失败' -Msg '字段不存在于当前 Attributes 应查询失败'
     Assert-Equal @($csv | Where-Object { $_.Item -eq 'aes' -and $_.Verdict -eq '通过' }).Count 1 -Msg '字段缺失不影响其余行判定'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 4b. CorePerformanceBoost 等价语义进入判定：清单目标=Enabled、当前=Auto → 通过（非"不符合"）====
+$tempManifest = Join-Path $env:TEMP ('manifest-equiv-' + [guid]::NewGuid().ToString('N') + '.json')
+$m = Get-Content $script:manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+foreach ($b in @($m.bios)) { if ($b.field -eq 'CorePerformanceBoost') { $b.target = 'Enabled' } }
+$m | ConvertTo-Json -Depth 10 | Set-Content -Path $tempManifest -Encoding UTF8
+Start-Mock -AuthMode Basic
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-equiv-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-ManifestPath', $tempManifest, '-OutCsv', $tmpCsv)
+    Assert-Equal $r.ExitCode 0 -Msg '等价语义场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log '等价语义场景'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $row = $csv | Where-Object { $_.Field -eq 'CorePerformanceBoost' }
+    Assert-Equal $row.Verdict '通过' -Msg '当前 Auto、目标 Enabled → 等价视为 通过'
+    Assert-Equal ($row.Note -match 'Auto≡Enabled') $true -Msg '等价判定 Note 应注明 Auto≡Enabled'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $tempManifest -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 4c. bmc_ip_source 按清单 interface 过滤：eth0 活动 Static + eth1 活动 DHCP，interface=eth1 → 通过 ====
+$statePath = Join-Path $env:TEMP ('check-iface-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.eth0.IPv4Addresses[0].Address = '10.0.0.5'
+$db.eth0.IPv4Addresses[0].AddressOrigin = 'Static'
+$db.eth1.IPv4Addresses[0].AddressOrigin = 'DHCP'
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-iface-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'interface 过滤场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log 'interface 过滤场景'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $row = $csv | Where-Object { $_.Item -eq 'bmc_ip_source' }
+    Assert-Equal $row.Verdict '通过' -Msg '按清单 interface=eth1 判定（eth1=DHCP 目标）应通过'
+    Assert-Equal $row.Actual 'DHCP' -Msg 'bmc_ip_source 实际应为 eth1 的 DHCP'
+    Assert-Equal ($row.Note -match 'eth1') $true -Msg 'Note 应注明活动接口为 eth1（未误取 eth0）'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

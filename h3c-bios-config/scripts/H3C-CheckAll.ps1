@@ -165,6 +165,11 @@ try {
             if ($verdict -eq '查询失败') { $noteParts += '字段不存在于当前 Attributes，或资源不可读' }
         }
 
+        # 语义等价：CorePerformanceBoost Auto≡Enabled（Auto 即开启核心性能加速）。
+        # 清单目标若为 Enabled 而当前为 Auto → 等价视为 通过（否则会误判不符合）。
+        if ($field -eq 'CorePerformanceBoost' -and $curVal -ieq 'Auto' -and $target -ieq 'Enabled') {
+            $verdict = '通过'
+        }
         # 语义等价说明
         if ($field -eq 'CorePerformanceBoost') {
             $noteParts += 'Auto≡Enabled（等价语义：Auto 即开启核心性能加速）'
@@ -215,21 +220,35 @@ try {
     try { $eth1 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1' } catch { $eth1 = $null }
     try { $np = Get-Rf '/redfish/v1/Managers/1/NetworkProtocol' } catch { $np = $null }
 
-    # bmc_ip_source：当前活动地址来源 vs 目标（清单 bmc_network）
+    # bmc_ip_source：按清单 interface 字段选定目标接口（默认 eth1），取该接口当前活动地址来源判定
     foreach ($bm in @($manifest.bmc_network)) {
         $target = [string]$bm.addressOrigin
+        $ifaceName = if ($null -ne $bm.interface) { [string]$bm.interface } else { '' }
         $active = $null
         $activeFrom = ''
-        foreach ($e in @($eth0, $eth1)) {
-            if ($null -eq $e) { continue }
-            foreach ($ip in @($e.IPv4Addresses)) {
-                if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $e.Id; break }
+        if ($ifaceName) {
+            $targetIface = @($eth0, $eth1) | Where-Object { $null -ne $_ -and ([string]$_.Id) -ieq $ifaceName } | Select-Object -First 1
+            if ($null -eq $targetIface) {
+                Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
+                    -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "清单指定接口 $ifaceName 不可读或不存在"
+                continue
             }
-            if ($active) { break }
+            foreach ($ip in @($targetIface.IPv4Addresses)) {
+                if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $targetIface.Id; break }
+            }
+        } else {
+            # 清单未指定 interface → 遍历 eth0/eth1 取首个活动地址
+            foreach ($e in @($eth0, $eth1)) {
+                if ($null -eq $e) { continue }
+                foreach ($ip in @($e.IPv4Addresses)) {
+                    if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $e.Id; break }
+                }
+                if ($active) { break }
+            }
         }
         if ($null -eq $active) {
             Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
-                -Actual '无活动 IPv4' -Pending '' -Verdict '查询失败' -Note 'eth0/eth1 均无有效 IPv4 地址'
+                -Actual '无活动 IPv4' -Pending '' -Verdict '查询失败' -Note "接口 $ifaceName 无有效 IPv4 地址"
         } else {
             $origin = [string]$active.AddressOrigin
             $v = if ($origin -ieq $target) { '通过' } else { '不符合' }
@@ -315,7 +334,9 @@ try {
         }
     } catch { $storageErr = $_.Exception.Message }
 
-    # 需求 I/O_policy 段 6 项：5 项 RAID 策略（含 boot_drive）→ HBA 不适用；raid_level 单独按卷数判定
+    # 需求 I/O_policy 段 6 项：auto_rebuild/read/write/disk_cache/boot_drive/raid_level
+    # 设计文档：RAID 策略（auto_rebuild/read/write_policy/disk_cache_policy/raid_level）在 HBA 下全部不适用；
+    # 非 HBA 控制器才按卷数判定 raid_level（通过/不符合/查询失败）。
     $policyItems = @(
         @{ Item = 'auto_rebuild';      Expected = '-' },
         @{ Item = 'read_policy';       Expected = '-' },
@@ -328,7 +349,7 @@ try {
         if ($null -eq $VolCount) {
             Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual '卷数量未知' -Pending '' -Verdict '查询失败' -Note "卷列表读取失败（$FailNote）"
         } elseif ($VolCount -eq 0) {
-            Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual '卷数量=0' -Pending '' -Verdict '通过' -Note '当前无 RAID 卷，与 HBA 直通一致（目标 No）'
+            Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual '卷数量=0' -Pending '' -Verdict '通过' -Note '当前无 RAID 卷（目标 No）'
         } else {
             Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual "卷数量=$VolCount" -Pending '' -Verdict '不符合' -Note "存在 $VolCount 个逻辑卷，请核对 RAID 级别"
         }
@@ -342,7 +363,8 @@ try {
         foreach ($p in $policyItems) {
             Add-CheckRow -Category '存储' -Item $p.Item -Field $p.Item -Expected $p.Expected -Actual "控制器：$ctrlModel" -Pending '' -Verdict '不适用' -Note "HBA 直通（$ctrlModel），不支持 RAID 策略"
         }
-        Add-RaidLevelRow -ModelText $ctrlModel -VolCount $volCount -FailNote ''
+        # raid_level：HBA 直通不支持 RAID 级别 → 不适用（设计文档明列，非按卷数判定）
+        Add-CheckRow -Category '存储' -Item 'raid_level' -Field 'raid_level' -Expected 'No' -Actual "控制器：$ctrlModel" -Pending '' -Verdict '不适用' -Note "HBA 直通（$ctrlModel），不支持 RAID 级别"
     } else {
         foreach ($p in $policyItems) {
             Add-CheckRow -Category '存储' -Item $p.Item -Field $p.Item -Expected $p.Expected -Actual "控制器：$ctrlModel" -Pending '' -Verdict '需确认' -Note "控制器 $ctrlModel；需在控制器 Oem.Public 或 HDM 中逐项确认"

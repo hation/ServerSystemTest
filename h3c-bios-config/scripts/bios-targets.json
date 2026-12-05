@@ -12,7 +12,7 @@
     { "key": "usb_3_0", "field": "XHCI2enable(MCM1/Die0)", "target": "Enabled", "mode": "change" },
     { "key": "usb_3_0", "field": "XHCI3enable(MCM1/Die1)", "target": "Enabled", "mode": "change" },
     { "key": "rdrand", "field": "RDSEEDandRDRANDControl", "target": "Enabled", "mode": "change", "fallback": "Auto", "fallbackNote": "Auto 即默认启用" },
-    { "key": "core_performance_boost", "field": "CorePerformanceBoost", "target": "Auto", "mode": "confirm", "equivalent": "Enabled（本机仅支持 Auto/Disabled，Auto=开启）" },
+    { "key": "core_performance_boost", "field": "CorePerformanceBoost", "target": "Auto", "mode": "change", "equivalent": "Enabled（本机仅支持 Auto/Disabled，Auto=开启；Disabled 的机器会被改回 Auto）" },
     { "key": "boot_order", "field": "BootOrder", "target": "Hard Disk>Network>CD/DVD", "mode": "confirm", "note": "USB 归入 Hard Disk 类，不单独设项" }
   ],
   "accounts": [

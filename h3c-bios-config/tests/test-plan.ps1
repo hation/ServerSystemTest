@@ -68,7 +68,7 @@ Assert-Equal $row.Action 'skip-satisfied' -Msg 'AESMode 当前已满足应为 sk
 
 $row = $plan | Where-Object { $_.Field -eq 'CorePerformanceBoost' }
 Assert-Equal $row.Action 'skip-satisfied' -Msg 'CorePerformanceBoost 当前 Auto=目标 Auto 应为 skip-satisfied'
-Assert-Equal $row.Mode 'confirm' -Msg 'confirm 项应带 Mode=confirm'
+Assert-Equal $row.Mode 'change' -Msg 'CorePerformanceBoost 已改为 change 项（Disabled 机器会被改回 Auto）'
 
 # 3 个 XHCI 字段（含括号特殊字符）→ change，且 Current 取值正确
 foreach ($f in @('XHCIController1enable(Die1)', 'XHCI2enable(MCM1/Die0)', 'XHCI3enable(MCM1/Die1)')) {

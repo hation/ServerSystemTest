@@ -56,7 +56,7 @@ h3c-bios-config/
 | `XHCI2enable(MCM1/Die0)` | XHCI 控制器，MCM1 封装 Die0 | **Enabled**：同上 | Auto（缺省）/ Enabled / Disabled | Auto | **改**（mode=change） | 同上 | 同左；三个 XHCI 项逐一修改，逐项独立 PATCH |
 | `XHCI3enable(MCM1/Die1)` | XHCI 控制器，MCM1 封装 Die1 | **Enabled**：同上 | Auto（缺省）/ Enabled / Disabled | Auto | **改**（mode=change） | 同上 | 同左 |
 | `RDSEEDandRDRANDControl` | RDSEED/RDRAND 安全随机数指令开关（AMD 加密指令集） | **Enabled**：开启硬件随机数指令（需求确认项） | 以注册表为准；参考表 Auto / Enabled / Disabled | Auto | **改（条件性）**（mode=change，允许值含 Enabled 则改；否则 fallback=Auto） | 开启后系统可用硬件随机数指令；Auto 即默认启用，功能不缺 | **允许值校验机制**：脚本改前查注册表；允许值不含 Enabled 时自动回退 Auto（等价"默认启用"），并在结果中注明 |
-| `CorePerformanceBoost` | 核心性能加速（AMD CPB，类似 Intel 睿频） | **Enabled 确认**（需求原文），但**本机仅支持 Auto/Disabled** | Auto（缺省）/ Disabled | Auto | **等价**（mode=confirm，目标值按等价 Auto 处理，不 PATCH） | 无需改动 | **陷阱 1**：需求"Enabled"→ 本机无 Enabled 枚举；Auto=开启（缺省即开启核心性能加速），**等价 Auto**。脚本与核对脚本均按 Auto≡Enabled 判定 |
+| `CorePerformanceBoost` | 核心性能加速（AMD CPB，类似 Intel 睿频） | **Enabled 确认**（需求原文），但**本机仅支持 Auto/Disabled** | Auto（缺省）/ Disabled | Auto | **改（等价 Auto）**（mode=change：目标 Auto；已是 Auto 则跳过，Disabled 机器会被改回 Auto） | 本机当前 Auto 无需改动；若某台是 Disabled 会改回 Auto（开启态） | **陷阱 1**：需求"Enabled"→ 本机无 Enabled 枚举；Auto=开启（缺省即开启核心性能加速），**等价 Auto**。脚本按 Auto≡Enabled 判定 |
 | `BootOrder1` | BIOS 启动顺序第 1 项 | **Hard Disk**（需求 HDD>Network>USB 的第 1 位） | Hard Disk / Network / CD/DVD / Other Device / Disabled | Hard Disk | **已满足**（mode=confirm，保持现状） | 无需改动 | **陷阱 2**：需求第 3 位"USB"不可单独设项，H3C 文档明确"硬盘=硬盘和 USB 的启动项"，USB 归入 Hard Disk 类 |
 | `BootOrder2` | BIOS 启动顺序第 2 项 | **Network** | 同左 | Network | **已满足** | 无需改动 | 同上 |
 | `BootOrder3` | BIOS 启动顺序第 3 项 | 需求写"USB"，**不合法**；保持现状 | 同左（无 USB 枚举） | CD/DVD | **已满足**（提示：USB 归 Hard Disk，需求已由"Hard Disk 含 USB"满足） | 无需改动 | **陷阱 2**：BootOrder3 不能填 USB |
@@ -117,9 +117,10 @@ h3c-bios-config/
 
 以下 6 点是需求原文与真实字段/取值不一致的地方，**先看这里再动手**：
 
-### 3.1 CorePerformanceBoost：需求 Enabled ≡ 本机 Auto
+### 3.1 CorePerformanceBoost：需求 Enabled ≡ 本机 Auto（已改为 change 项，保证 37 台一律开启）
 需求 `core_performance_boost:Enabled 确认`，但本机（H3C AMD/Hygon BIOS）`CorePerformanceBoost` 仅支持 **Auto（缺省）/ Disabled** 两个枚举，**无 Enabled**。Auto=开启（缺省即开启核心性能加速），**等价于需求想要的 Enabled**。
-- 脚本处理：目标值按等价 Auto 写入清单（mode=confirm 只核对）；`-IncludeConfirm` 也不得写入 Enabled（值不合法，PATCH 必 400）。
+- 脚本处理：目标值按等价 **Auto** 写入清单（mode=change）——已是 Auto 的机器跳过不改；**若某台是 Disabled 会被改回 Auto**（保证 37 台都处于开启态）。`Enabled` 永远不得写入（值不合法，PATCH 必 400）。
+- 运行期验证（Linux）：`grep -m1 cpb /proc/cpuinfo` 有 `cpb` 标志即支持加速；`turbostat`/`cpupower frequency-info` 观察频率能超过 CPU 标称基频即为加速生效。
 
 ### 3.2 BootOrder：USB 归入 Hard Disk 类
 需求 `boot_order:HDD > Network > USB 确认`，但 H3C 文档明确 **"硬盘 = 硬盘和 USB 的启动项"**，启动顺序枚举为 Hard Disk / Network / CD/DVD / Other Device / Disabled，**USB 不可单独设项**。

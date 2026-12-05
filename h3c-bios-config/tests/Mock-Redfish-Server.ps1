@@ -499,9 +499,24 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
-    # NetworkProtocol：GET（核对脚本 ikvm / ipmi_lan_access 用）
-    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers/1/networkprotocol') {
-        return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+    # NetworkProtocol：GET / PATCH（核对脚本 ikvm/ipmi_lan_access 用；PATCH 合并 ProtocolEnabled）
+    if ($lower -eq '/redfish/v1/managers/1/networkprotocol') {
+        if ($Method -eq 'GET') {
+            return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'PATCH') {
+            try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+            if ($null -eq $patch) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false }
+            }
+            foreach ($prop in $patch.PSObject.Properties) {
+                if ($Db.networkprotocol.PSObject.Properties.Name -contains $prop.Name) {
+                    $Db.networkprotocol.$($prop.Name) = $prop.Value
+                }
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+        }
+        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
     # 存储：Storages 集合 / 首成员 / Volumes（核对脚本 HBA 判定用）

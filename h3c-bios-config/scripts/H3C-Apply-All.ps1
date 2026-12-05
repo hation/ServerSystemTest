@@ -256,6 +256,27 @@ try {
         Write-Host ("admin 密码已重置，已用新密码重新连接（认证方式：{0}）" -f $script:AuthMode)
     }
 
+    # 7c. NetworkProtocol 协议开关（ikvm / ipmi_lan_access）：确保 IPMI / KVMIP ProtocolEnabled=true
+    foreach ($np in @($manifest.network_protocol)) {
+        $proto = [string]$np.protocol
+        try {
+            $npDoc = Get-Rf '/redfish/v1/Managers/1/NetworkProtocol'
+            $cur = $null
+            if ($npDoc -and $npDoc.$proto -and $null -ne $npDoc.$proto.ProtocolEnabled) { $cur = [bool]$npDoc.$proto.ProtocolEnabled }
+            if ($cur -eq $true) {
+                $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = 'Enabled'; 目标值 = 'Enabled'; 结果 = '已满足'; 说明 = '无需改动' }
+            } else {
+                $patch = @{}; $patch[$proto] = @{ ProtocolEnabled = $true }
+                $null = Patch-Rf -Path '/redfish/v1/Managers/1/NetworkProtocol' -Json ($patch | ConvertTo-Json -Compress)
+                $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = "$cur"; 目标值 = 'Enabled'; 结果 = '成功'; 说明 = '已启用' }
+                Write-Host ("[协议] {0}：已启用" -f $proto)
+            }
+        } catch {
+            $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = ''; 目标值 = 'Enabled'; 结果 = '失败'; 说明 = $_.Exception.Message }
+            Write-Host ("[协议] {0} 失败：{1}" -f $proto, $_.Exception.Message)
+        }
+    }
+
     # 8. 重启前打印"待生效值汇总"（读取失败不中止：打印警告，继续执行重启与写 CSV，
     #    避免"已改未重启、无审计 CSV"的半应用状态）
     $settingsAfter = $null

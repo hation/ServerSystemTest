@@ -81,6 +81,9 @@ try {
 
     # 服务器SN 列：每行应标注所属服务器（来自 Mock Systems/1.SerialNumber）
     Assert-Equal @($csv | Where-Object { $_.服务器SN -eq '210235A566526BN0006V' }).Count $csv.Count -Msg 'CSV 每行应含服务器SN=210235A566526BN0006V'
+    # 协议开关（ikvm/ipmi_lan_access）：默认 mock 已 Enabled → CSV 应含 已满足 行
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '协议' -and $_.字段 -eq 'IPMI' -and $_.结果 -eq '已满足' }).Count 1 -Msg 'CSV 应含 IPMI 已满足行'
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '协议' -and $_.字段 -eq 'KVMIP' -and $_.结果 -eq '已满足' }).Count 1 -Msg 'CSV 应含 KVMIP 已满足行'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock
@@ -148,6 +151,27 @@ try {
     Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Memoryinterleaving' -and $_.目标值 -eq 'Die' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含 Die 行成功'
     Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Channelinterleavinghash' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含信道交错哈希行成功'
     Assert-Equal @($csv | Where-Object { $_.字段 -eq 'Memoryinterleavingsize' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 应含交错大小行成功'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 1e. 协议被关闭时（IPMI/KVMIP=false）→ 一键会 PATCH NetworkProtocol 改回 Enabled ====
+$statePath = Join-Path $env:TEMP ('mock-np-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.networkprotocol.IPMI.ProtocolEnabled = $false
+$db.networkprotocol.KVMIP.ProtocolEnabled = $false
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-np-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '协议关闭场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Managers/1/NetworkProtocol 200' }).Count 2 -Msg '应 2 次 NetworkProtocol PATCH（IPMI+KVMIP）'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '协议' -and $_.结果 -eq '成功' }).Count 2 -Msg 'CSV 应含 2 个协议成功行'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

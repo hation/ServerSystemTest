@@ -22,5 +22,9 @@
   "account_policy": { "password_complexity_check": false },
   "bmc_network": [
     { "key": "bmc_ip_source", "interface": "eth1", "addressOrigin": "DHCP" }
+  ],
+  "network_protocol": [
+    { "key": "ipmi_lan_access", "protocol": "IPMI", "enabled": true, "note": "IPMI LAN 通道（HDM Web 访问设置→IPMI/DCMI）" },
+    { "key": "ikvm", "protocol": "KVMIP", "enabled": true, "note": "iKVM 远程控制台服务（HDM Web 远程服务→服务设置）" }
   ]
 }

@@ -1,0 +1,57 @@
+# H3C R4930 G5 BIOS/BMC 批量配置工具 — 交付记录
+
+日期：2026-12-05
+状态：交付完成（SDD 全流程 9 任务 + 整支复查通过）
+
+## 交付物
+
+| 文件 | 说明 |
+|---|---|
+| `h3c-bios-config/scripts/H3C-Redfish-Lib.ps1` | 公共库：连接（Basic→Session）、Redfish 请求、注册表动态发现、允许值判定（注册表优先/参考表兜底）、`New-BiosPlan` 变更计划、账号函数、`Get-Verdict`、`Read-YesNo` |
+| `h3c-bios-config/scripts/bios-targets.json` | 共享修改清单（单一事实源；账号密码每台运行时输入，不落清单） |
+| `h3c-bios-config/scripts/H3C-Apply-All.ps1` | 一键全改：BIOS 修改 + 账号管理 + 默认重启；`-NoReboot`/`-Confirm`/`-IncludeConfirm`/`-AdminPassword`/`-TaobaoPassword` |
+| `h3c-bios-config/scripts/H3C-Step.ps1` | 单步修改（菜单逐项，含账号/DHCP/重启） |
+| `h3c-bios-config/scripts/H3C-CheckAll.ps1` | 只读核对：逐项判定 通过/已提交待重启/不符合/需确认/不适用/查询失败，输出时间戳 CSV |
+| `h3c-bios-config/scripts/H3C-SetBmcDhcp.ps1` | BMC eth1→DHCP 独立脚本（MAC 地址保留/eth0 保底/控制台兜底三方案提示） |
+| `h3c-bios-config/docs/BIOS-BMC-参数说明.md` | 字段解释文档：逐字段说明 + 等价值与陷阱 + 37 台操作流程 + 真机联调清单 |
+| `h3c-bios-config/tests/`（9 个测试文件 + Mock 服务器 + run-all.ps1） | 全流程 mock 集成测试，`run-all.ps1` 9/9 PASS |
+
+## 核实结论要点（联网核实 + 现场证据）
+
+- `CorePerformanceBoost` 无 `Enabled` 值，仅 Auto/Disabled；需求"Enabled"等价 **Auto**（缺省即开启）。
+- `OCP3.0` 是 OCP 网卡槽位，**不是** USB 3.0；USB 3.0 正确字段 = XHCI 控制器 ×3。
+- BootOrder 的 `USB` 不可独立设项（H3C 文档：硬盘=硬盘和 USB 的启动项），需求"HDD>Network>USB"由 Hard Disk 含 USB 满足。
+- `DeterminismSlider=Performance` 合法；`DeterminismControl` 本机不存在则无需前置。
+- IOMMU=Enabled / Memoryinterleaving=Socket / TerminalType=VT100 / XHCI×3=Enabled 均合法。
+- 实际需要修改项：IOMMU、Memoryinterleaving、TerminalType、DeterminismSlider、XHCI×3、账号 admin/taobao（每台密码不同）、BMC eth1→DHCP（独立脚本）。
+- 6 个 I/O policy 项（auto_rebuild/boot_drive/disk_cache_policy/raid_level/read_policy/write_policy）：服务器为 HBA-LSI-9500-LP-8i 直通卡，全部不适用。
+
+## 测试与验证
+
+- `tests/run-all.ps1`：9/9 测试文件全 PASS（集成测试走本地 Mock Redfish 服务器，断言落在 LogFile/StateFile/CSV）。
+- 语法校验：scripts/ 下 5 个脚本 Parser::ParseFile 零错误。
+- 整支复查（final code review）：3 个 Important 已修复（允许值注册表优先修复 rdrand 盲 400、Basic 改密后重连、零变更跳过重启），re-review 全部通过。
+
+## 关键 Rulings（控制器裁决，见 ledger）
+
+| # | 裁决 | 影响 |
+|---|---|---|
+| A | taobao 在 Basic 认证 + admin 重置密码后仍用旧凭据 401（账号循环在重连点之前） | 仅 Basic 模式触发；Session 路径不受影响。真机若 Basic，先处理 taobao 或改用 Session |
+| B | apply 步骤 7b 重连用 BaseUser+AdminPassword 无 try/catch | 标准流程用 `-User admin` 不触发；罕见路径写后可能无 CSV 无重启 |
+| C | H3C-Step.ps1 账号菜单后 Basic 旧凭据问题 | 菜单人工交互，可重跑/重连 |
+| D | CheckAll 展示用并集与 registry-first 语义不一致 | 只读展示，无功能风险 |
+| E | Read-YesNo env 大小写敏感为误报（PS -eq 大小写不敏感） | 关闭该条 |
+
+## 使用流程（每台服务器）
+
+1. 演练：`powershell -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base https://<BMC地址> -User admin -NoReboot -Confirm`
+2. 核对现状：`powershell -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 -Base https://<BMC地址> -User admin`
+3. 正式一键（默认重启）：`powershell -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base https://<BMC地址> -User admin -AdminPassword <密码> -TaobaoPassword <密码>`
+4. 重启后核对（确认生效）：`powershell -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 ...`
+5. 确认生效后，单独执行 DHCP：`powershell -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -Base https://<BMC地址> -User admin`（先做 MAC 地址保留）
+
+CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 台不覆盖）。
+
+## 提交
+
+13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

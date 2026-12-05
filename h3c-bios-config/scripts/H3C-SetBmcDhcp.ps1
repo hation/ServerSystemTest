@@ -1,0 +1,119 @@
+﻿# scripts/H3C-SetBmcDhcp.ps1
+# H3C UniServer R4930 G5 BMC 网络改 DHCP 独立脚本（只做 eth1→DHCP 这一件事）
+#
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-SetBmcDhcp.ps1 `
+#       -Base http://<hdm-ip> -User admin -Pass <pwd> [-ManifestPath <path>]
+#
+# 行为（设计 4.5）：
+#   - 连接 → 读 /redfish/v1/Managers/1/EthernetInterfaces/eth1（当前地址/来源/速率 + MAC）
+#     与 eth0（共享口）状态（读取失败容错打印，不影响操作）；
+#   - 打印"安全改 DHCP 建议"三方案：方案 A（推荐）DHCP 服务器按该端口 MAC 做地址保留；
+#     方案 B（保底）先给 eth0 配静态 IP 再改；方案 C（兜底）保持 HDM 远程/物理控制台连接；
+#   - Read-YesNo 确认（env H3C_AUTO_YES 优先，测试可 env 驱动不挂起）→ PATCH eth1
+#     IPv4Addresses[0].{AddressOrigin=DHCP, Address/Gateway/SubnetMask=0.0.0.0}；
+#   - 打印"连接即将断开"恢复指引（请到 DHCP 服务器查询新地址）；
+#   - 不做重启、不改其他任何参数（与一键脚本 H3C-Apply-All.ps1 无关，独立执行）。
+#   - 目标接口/来源从 manifest.bmc_network 读取（interface / addressOrigin）。
+#
+# 注：PS5.1 单元素数组折叠——manifest.bmc_network 解析后是标量对象，
+#     必须 @($manifest.bmc_network) 包裹遍历。
+
+[CmdletBinding()]
+param(
+    [string]$Base,
+    [string]$User,
+    [string]$Pass,
+    [string]$ManifestPath = 'scripts/bios-targets.json'
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+# 注意：lib 顶层 $script:Base 与脚本 param $Base 同名同作用域（dot-source 后会被重置为 $null），先保存后恢复
+$paramBase = $Base
+. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+$Base = $paramBase
+
+# ---- 工具 ----
+
+# SecureString → 明文（内存中即时使用，不落盘）
+function Get-PlainText {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+# ---- 主流程 ----
+try {
+    # 1. 参数补全 + 连接 HDM（Basic → Session）
+    if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
+    if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
+    if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
+    Connect-HDM -Base $Base -User $User -Pass $Pass
+    Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
+
+    # 2. 清单：目标接口/来源从 bmc_network 读取（PS5.1 单元素数组折叠，@() 包裹遍历）
+    if (-not (Test-Path -LiteralPath $ManifestPath)) {
+        $cand = Join-Path $PSScriptRoot $ManifestPath
+        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+    }
+    $manifest = Get-Manifest -Path $ManifestPath
+    $net = @($manifest.bmc_network) | Select-Object -First 1
+    if ($null -eq $net -or -not $net.interface -or -not $net.addressOrigin) {
+        throw "清单 $ManifestPath 的 bmc_network 缺少 interface / addressOrigin 配置"
+    }
+    $iface = [string]$net.interface
+    $origin = [string]$net.addressOrigin
+    $ethPath = "/redfish/v1/Managers/1/EthernetInterfaces/$iface"
+
+    # 3. 读取 eth1 现状（当前地址/来源/速率 + MAC）——读失败直接中止（MAC 与现状是后续展示/PATCH 前提）
+    Write-Host ''
+    Write-Host ("=== BMC {0} 改为 DHCP（当前连接将断开！）===" -f $iface)
+    $eth1 = Get-Rf $ethPath
+    $ip0 = $eth1.IPv4Addresses[0]
+    Write-Host ("{0} MAC：{1}" -f $iface, $eth1.MACAddress)
+    Write-Host ("{0} 当前地址：{1}（来源：{2}）" -f $iface, $ip0.Address, $ip0.AddressOrigin)
+    Write-Host ("{0} 速率：{1} Mbps（链路启用：{2}）" -f $iface, $eth1.SpeedMbps, $eth1.InterfaceEnabled)
+
+    # 4. eth0（共享口）状态：读取失败容错打印，不影响本次操作
+    try {
+        $eth0 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth0'
+        $e0 = $eth0.IPv4Addresses[0]
+        Write-Host ("eth0（共享口）状态：地址 {0}（来源：{1}），链路启用：{2}" -f $e0.Address, $e0.AddressOrigin, $eth0.InterfaceEnabled)
+    } catch {
+        Write-Host ("eth0（共享口）状态：读取失败（{0}）——不影响本次操作" -f $_.Exception.Message)
+    }
+
+    # 5. 安全建议（改 DHCP 前请先做好保底通道）
+    Write-Host ''
+    Write-Host '安全建议（改 DHCP 前请先做好以下保底）：'
+    Write-Host ("  方案 A（推荐）：先在 DHCP 服务器上为该端口 MAC（{0}）做地址保留，DHCP 每次下发同一固定 IP，永远可访问。" -f $eth1.MACAddress)
+    Write-Host '  方案 B（保底）：先给 eth0（共享口）配置一个静态 IP，再改 eth1 为 DHCP；断连后用 eth0 静态地址访问 BMC。'
+    Write-Host '  方案 C（兜底）：保持一个 HDM Web 远程控制台 / 物理控制台连接，以备失联时恢复。'
+    Write-Host ''
+
+    # 6. 确认（env H3C_AUTO_YES 优先，测试不挂起）
+    if (-not (Read-YesNo -Prompt ("确认将 {0} 改为 DHCP？当前连接将立即断开！(Y/N)" -f $iface))) {
+        Write-Host '已取消。'
+        return
+    }
+
+    # 7. PATCH eth1：IPv4Addresses[0].{AddressOrigin=<origin>, Address/Gateway/SubnetMask=0.0.0.0}
+    $body = @{ IPv4Addresses = @(
+        @{ AddressOrigin = $origin; Address = '0.0.0.0'; Gateway = '0.0.0.0'; SubnetMask = '0.0.0.0' }
+    ) } | ConvertTo-Json -Compress -Depth 5
+    try {
+        $null = Patch-Rf -Path $ethPath -Json $body
+        Write-Host ("已提交：{0} 已切换为 DHCP。" -f $iface)
+        Write-Host ("注意：连接即将断开！请到 DHCP 服务器查询 {0} 新地址（或查看地址保留记录）恢复访问；" -f $iface)
+        Write-Host '如失联，请用 eth0 静态地址或 HDM 控制台兜底恢复。'
+    } catch {
+        Write-Host ("{0} 切换 DHCP 失败：{1}" -f $iface, $_.Exception.Message)
+    }
+} catch {
+    Write-Host "错误：$($_.Exception.Message)"
+    exit 1
+}

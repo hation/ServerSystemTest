@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -32,7 +32,8 @@ param(
     [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
     [switch]$NoRegistry,
     [switch]$NoComplexity,
-    [switch]$RejectComplexityPatch
+    [switch]$RejectComplexityPatch,
+    [switch]$FailSettingsOnSecondRead
 )
 
 # ---- 通用内部工具 ----
@@ -132,6 +133,7 @@ function Start-Mock {
         [switch]$NoRegistry,
         [switch]$NoComplexity,
         [switch]$RejectComplexityPatch,
+        [switch]$FailSettingsOnSecondRead,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -158,6 +160,7 @@ function Start-Mock {
     if ($NoRegistry) { $argList += '-NoRegistry' }
     if ($NoComplexity) { $argList += '-NoComplexity' }
     if ($RejectComplexityPatch) { $argList += '-RejectComplexityPatch' }
+    if ($FailSettingsOnSecondRead) { $argList += '-FailSettingsOnSecondRead' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -201,7 +204,8 @@ function Resolve-MockRoute {
         [string]$AuthMode,
         [bool]$NoRegistry,
         [bool]$NoComplexity,
-        [bool]$RejectComplexityPatch
+        [bool]$RejectComplexityPatch,
+        [bool]$FailSettingsOnSecondRead
     )
     $lower = $Path.ToLowerInvariant()
 
@@ -226,6 +230,21 @@ function Resolve-MockRoute {
     # GET/PATCH /redfish/v1/Systems/1/Bios/Settings
     if ($lower -eq '/redfish/v1/systems/1/bios/settings') {
         if ($Method -eq 'GET') {
+            # -FailSettingsOnSecondRead：首次 GET（脚本步骤 2 读初始待生效值）正常，
+            # 第二次 GET（脚本步骤 8 读"待生效值汇总"）返回 500，模拟瞬时读取失败
+            if ($FailSettingsOnSecondRead) {
+                $cnt = 0
+                if ($Db.PSObject.Properties.Name -contains 'settings_get_count') { $cnt = [int]$Db.settings_get_count }
+                $cnt = $cnt + 1
+                if ($Db.PSObject.Properties.Name -contains 'settings_get_count') {
+                    $Db.settings_get_count = $cnt
+                } else {
+                    $Db | Add-Member -NotePropertyName 'settings_get_count' -NotePropertyValue $cnt
+                }
+                if ($cnt -ge 2) {
+                    return [pscustomobject]@{ Status = 500; Body = '{"error":{"code":"Mock.SettingsReadFail","message":"模拟待生效值读取失败"}}'; Headers = @{}; WriteOp = $false }
+                }
+            }
             return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
         }
         if ($Method -eq 'PATCH') {
@@ -387,7 +406,8 @@ function Start-MockServer {
         [string]$AuthMode,
         [bool]$NoRegistry,
         [bool]$NoComplexity,
-        [bool]$RejectComplexityPatch
+        [bool]$RejectComplexityPatch,
+        [bool]$FailSettingsOnSecondRead
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -421,7 +441,7 @@ function Start-MockServer {
             $writeOp = $false
             try {
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
-                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch
+                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -458,10 +478,10 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead
 }

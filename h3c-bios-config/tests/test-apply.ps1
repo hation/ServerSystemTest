@@ -112,6 +112,24 @@ try {
     Stop-Mock
 }
 
+# ==== 3b. 步骤 8"待生效值汇总"读取失败（Settings GET 500）→ 仍重启 + 仍写 CSV，不半应用 ====
+Start-Mock -AuthMode Basic -FailSettingsOnSecondRead
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-settings-fail-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '待生效值读取失败应继续执行并正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'GET /redfish/v1/Systems/1/Bios/Settings 500' }).Count 1 -Msg 'LogFile 应含 1 次 Settings GET 500（步骤 8 读取失败）'
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 8 -Msg 'BIOS 改动不受读取失败影响（8 次 PATCH 200）'
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '读取失败后仍应发 Reset POST'
+    Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg '读取失败后仍应写 CSV'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    Assert-Equal (@($csv | Where-Object { $_.结果 -eq '成功' }).Count -ge 8) $true -Msg 'CSV 仍含全部成功行'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
 # ==== 4. -Confirm：H3C_AUTO_YES=Y → 照常执行；=N → 零 PATCH、无 CSV ====
 # 4a. Y
 Start-Mock -AuthMode Basic
@@ -187,25 +205,27 @@ try {
 }
 
 # ==== 6. 不指定 -OutCsv → 默认 outputs/H3C-apply-<时间戳>.csv，连续两次不覆盖 ====
+# 注意：只清理本次测试新增的 CSV，不动 outputs/ 中既有的历史文件
 $outputsDir = Join-Path $script:rootDir 'outputs'
-if (Test-Path -LiteralPath $outputsDir) {
-    Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-apply-*.csv' -File | Remove-Item -Force
-} else {
-    New-Item -ItemType Directory -Path $outputsDir | Out-Null
-}
+if (-not (Test-Path -LiteralPath $outputsDir)) { New-Item -ItemType Directory -Path $outputsDir | Out-Null }
+$beforeFiles = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-apply-*.csv' -File | ForEach-Object { $_.FullName })
+$newFiles = @()
 Start-Mock -AuthMode Basic
 try {
     $r1 = Invoke-ApplyAll $script:stdArgs
     Assert-Equal $r1.ExitCode 0 -Msg '默认 CSV 第一次运行应正常退出(0)'
     $r2 = Invoke-ApplyAll $script:stdArgs
     Assert-Equal $r2.ExitCode 0 -Msg '默认 CSV 第二次运行应正常退出(0)'
-    $files = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-apply-*.csv' -File)
-    Assert-Equal $files.Count 2 -Msg '默认路径应生成 2 个时间戳 CSV（不覆盖）'
-    Assert-Equal ($files[0].FullName -ne $files[1].FullName) $true -Msg '两次生成的 CSV 文件名应不同'
-    $lastCsv = Import-Csv -LiteralPath $files[1].FullName
+    $after = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-apply-*.csv' -File)
+    $newFiles = @($after | Where-Object { $beforeFiles -notcontains $_.FullName })
+    Assert-Equal $newFiles.Count 2 -Msg '默认路径应新增 2 个时间戳 CSV（不覆盖）'
+    Assert-Equal ($newFiles[0].FullName -ne $newFiles[1].FullName) $true -Msg '两次生成的 CSV 文件名应不同'
+    $lastCsv = Import-Csv -LiteralPath $newFiles[1].FullName
     Assert-Equal (@($lastCsv | Where-Object { $_.结果 -eq '成功' }).Count -ge 1) $true -Msg '默认 CSV 应含成功行'
 } finally {
     Stop-Mock
+    # 清理本次测试新增的 CSV（outputs/ 亦由 h3c-bios-config/.gitignore 排除，双保险）
+    foreach ($f in $newFiles) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
 }
 
 Write-Output 'PASS: test-apply.ps1 全部通过'

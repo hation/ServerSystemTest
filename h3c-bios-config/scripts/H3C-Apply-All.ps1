@@ -107,7 +107,7 @@ try {
         Write-Host "=== 变更清单（共 $($writeRows.Count) 项）==="
         foreach ($row in $writeRows) {
             $noteSuffix = ''
-            if ($row.Note) { $noteSuffix = "（$($row.Note))" }
+            if ($row.Note) { $noteSuffix = "（$($row.Note)）" }
             Write-Host ("  {0}：{1} → {2}{3}" -f $row.Field, $row.Current, $row.Target, $noteSuffix)
         }
         $skipConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and $_.Mode -eq 'confirm' -and -not $IncludeConfirm }).Count
@@ -204,14 +204,22 @@ try {
         }
     }
 
-    # 8. 重启前打印"待生效值汇总"
-    $settingsAfter = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes
+    # 8. 重启前打印"待生效值汇总"（读取失败不中止：打印警告，继续执行重启与写 CSV，
+    #    避免"已改未重启、无审计 CSV"的半应用状态）
+    $settingsAfter = $null
+    try {
+        $settingsAfter = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes
+    } catch {
+        Write-Host ("[警告] 读取待生效值失败：{0}（继续执行重启与写 CSV）" -f $_.Exception.Message)
+    }
     Write-Host ''
     Write-Host '=== 待生效值汇总（重启后生效）==='
     foreach ($row in $writeRows) {
         $pending = ''
         if ($null -ne $settingsAfter -and $settingsAfter.PSObject.Properties.Name -contains $row.Field) {
             $pending = $settingsAfter.$($row.Field)
+        } else {
+            $pending = '（无法读取）'
         }
         Write-Host ("  {0}：当前 {1} → 待生效 {2}（目标 {3}）" -f $row.Field, $row.Current, $pending, $row.Target)
     }

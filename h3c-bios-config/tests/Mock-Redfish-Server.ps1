@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -35,7 +35,8 @@ param(
     [switch]$NoRegistry,
     [switch]$NoComplexity,
     [switch]$RejectComplexityPatch,
-    [switch]$FailSettingsOnSecondRead
+    [switch]$FailSettingsOnSecondRead,
+    [switch]$BasicOldPw401AfterAdminReset
 )
 
 # ---- 通用内部工具 ----
@@ -201,6 +202,7 @@ function Start-Mock {
         [switch]$NoComplexity,
         [switch]$RejectComplexityPatch,
         [switch]$FailSettingsOnSecondRead,
+        [switch]$BasicOldPw401AfterAdminReset,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -228,6 +230,7 @@ function Start-Mock {
     if ($NoComplexity) { $argList += '-NoComplexity' }
     if ($RejectComplexityPatch) { $argList += '-RejectComplexityPatch' }
     if ($FailSettingsOnSecondRead) { $argList += '-FailSettingsOnSecondRead' }
+    if ($BasicOldPw401AfterAdminReset) { $argList += '-BasicOldPw401AfterAdminReset' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -272,9 +275,29 @@ function Resolve-MockRoute {
         [bool]$NoRegistry,
         [bool]$NoComplexity,
         [bool]$RejectComplexityPatch,
-        [bool]$FailSettingsOnSecondRead
+        [bool]$FailSettingsOnSecondRead,
+        [bool]$BasicOldPw401AfterAdminReset,
+        [string]$AuthHeader = ''
     )
     $lower = $Path.ToLowerInvariant()
+
+    # -BasicOldPw401AfterAdminReset：admin 密码 PATCH 重置后，仅新密码可访问，旧 Basic 凭据 → 401
+    # （模拟 Basic 认证下重置 admin 密码后旧凭据失效；用于验证脚本重置后重新 Connect-HDM）
+    if ($BasicOldPw401AfterAdminReset -and $Db.PSObject.Properties.Name -contains 'admin_password_reset' -and $Db.admin_password_reset) {
+        $adminAcc = @($Db.accounts) | Where-Object { $_.UserName -eq 'admin' } | Select-Object -First 1
+        $validPw = ''
+        if ($null -ne $adminAcc -and $adminAcc.PSObject.Properties.Name -contains 'Password') { $validPw = [string]$adminAcc.Password }
+        $provided = ''
+        if ($AuthHeader -match '^Basic\s+(.+)$') {
+            try { $provided = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($Matches[1].Trim())) } catch { $provided = '' }
+        }
+        $pw = ''
+        $parts = $provided -split ':', 2
+        if ($parts.Count -ge 2) { $pw = $parts[1] }
+        if ($pw -cne $validPw) {
+            return [pscustomobject]@{ Status = 401; Body = '{"error":{"code":"Mock.AuthExpired","message":"Basic 凭据已失效（admin 密码已重置）"}}'; Headers = @{}; WriteOp = $false }
+        }
+    }
 
     # GET /redfish/v1/ —— Basic 200 / Session401 401
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
@@ -413,6 +436,11 @@ function Resolve-MockRoute {
                     $target | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
                 }
             }
+            # 重置密码（-BasicOldPw401AfterAdminReset 用）：记 flag，重置后旧凭据失效
+            if ($patch.PSObject.Properties.Name -contains 'Password') {
+                if ($Db.PSObject.Properties.Name -contains 'admin_password_reset') { $Db.admin_password_reset = $true }
+                else { $Db | Add-Member -NotePropertyName 'admin_password_reset' -NotePropertyValue $true }
+            }
             $body = $target | ConvertTo-Json -Depth 10
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }
         }
@@ -496,7 +524,8 @@ function Start-MockServer {
         [bool]$NoRegistry,
         [bool]$NoComplexity,
         [bool]$RejectComplexityPatch,
-        [bool]$FailSettingsOnSecondRead
+        [bool]$FailSettingsOnSecondRead,
+        [bool]$BasicOldPw401AfterAdminReset
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -529,8 +558,11 @@ function Start-MockServer {
             $extraHeaders = @{}
             $writeOp = $false
             try {
+                $authHeader = ''
+                if ($null -ne $req.Headers['Authorization']) { $authHeader = [string]$req.Headers['Authorization'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
-                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead
+                    -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -AuthHeader $authHeader
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -567,10 +599,10 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset
 }

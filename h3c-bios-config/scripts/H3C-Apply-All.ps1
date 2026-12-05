@@ -72,7 +72,9 @@ try {
     $current = $biosDoc.Attributes
     $settings = $settingsDoc.Attributes
 
-    # 3. 清单 + 允许值合并（注册表优先，参考表补齐；每个清单字段至少一份，保证计划可判定）
+    # 3. 清单 + 允许值装配（注册表优先、参考表兜底，设计 4.3）：
+    #    注册表含该字段 → 只用注册表允许值；注册表缺失/字段不在注册表 → 回退内置参考表。
+    #    不做并集：参考表对 RDSEEDandRDRANDControl 恒含 Enabled，并集会掩盖注册表更严的取值 → 盲 400。
     if (-not (Test-Path -LiteralPath $ManifestPath)) {
         $cand = Join-Path $PSScriptRoot $ManifestPath
         if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
@@ -88,8 +90,9 @@ try {
         }
     }
     foreach ($f in $needFields) {
-        $list = @(Get-AllowedValues -Name $f) + @(Get-ReferenceAllowed -Name $f)
-        $allowed[$f] = @($list | Select-Object -Unique)
+        $list = @(Get-AllowedValues -Name $f)
+        if ($list.Count -eq 0) { $list = @(Get-ReferenceAllowed -Name $f) }
+        $allowed[$f] = @($list)
     }
 
     # 4. 变更计划
@@ -204,6 +207,13 @@ try {
         }
     }
 
+    # 7b. Basic 认证下 admin 密码已被重置 → 用新密码重连（否则步骤 8/9 仍带旧密码 → 401，
+    #     待生效值汇总失败 + 默认重启静默失败）
+    if ($script:AuthMode -eq 'Basic' -and @($manifest.accounts | Where-Object { [string]$_.username -eq 'admin' }).Count -gt 0) {
+        Connect-HDM -Base $script:Base -User $script:BaseUser -Pass $AdminPassword
+        Write-Host ("admin 密码已重置，已用新密码重新连接（认证方式：{0}）" -f $script:AuthMode)
+    }
+
     # 8. 重启前打印"待生效值汇总"（读取失败不中止：打印警告，继续执行重启与写 CSV，
     #    避免"已改未重启、无审计 CSV"的半应用状态）
     $settingsAfter = $null
@@ -224,8 +234,15 @@ try {
         Write-Host ("  {0}：当前 {1} → 待生效 {2}（目标 {3}）" -f $row.Field, $row.Current, $pending, $row.Target)
     }
 
-    # 9. 默认重启（ForceRestart）；-NoReboot 跳过并提示后续核对步骤
-    if ($NoReboot) {
+    # 9. 默认重启（ForceRestart）；-NoReboot 跳过并提示后续核对步骤；
+    #    零 BIOS 变更（重复执行/只改账号）→ 跳过重启（账号改动立即生效无需重启）
+    if ($writeRows.Count -eq 0) {
+        $results += [pscustomobject]@{
+            类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
+            结果 = '跳过'; 说明 = '本次无 BIOS 变更，跳过重启；账号改动立即生效无需重启'
+        }
+        Write-Host '[重启] 本次无 BIOS 变更，跳过重启；账号改动立即生效无需重启'
+    } elseif ($NoReboot) {
         $results += [pscustomobject]@{
             类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
             结果 = '跳过'; 说明 = '-NoReboot 已指定，跳过重启；请重启后用 H3C-CheckAll.ps1 核对"待生效值→生效值"，确认生效后再单独执行 H3C-SetBmcDhcp.ps1'

@@ -59,7 +59,7 @@ function Read-PasswordTwice {
     return $p1
 }
 
-# 读取当前值/待生效值，合并允许值（注册表优先 + 参考表补齐），生成计划并按清单条目分组。
+# 读取当前值/待生效值，装配允许值（注册表优先、参考表兜底；不做并集——并集会掩盖注册表更严的取值，如 RDSEEDandRDRANDControl），生成计划并按清单条目分组。
 # 分组规则：New-BiosPlan 对每个清单条目恰产出一条主行，prereq 前置行紧随其前；
 # 故"收集 pending 前置行 + 遇到主行即封组"即可把扁平计划切回逐条目。
 function Get-StepContext {
@@ -77,8 +77,9 @@ function Get-StepContext {
         }
     }
     foreach ($f in $needFields) {
-        $list = @(Get-AllowedValues -Name $f) + @(Get-ReferenceAllowed -Name $f)
-        $allowed[$f] = @($list | Select-Object -Unique)
+        $list = @(Get-AllowedValues -Name $f)
+        if ($list.Count -eq 0) { $list = @(Get-ReferenceAllowed -Name $f) }
+        $allowed[$f] = @($list)
     }
 
     $plan = New-BiosPlan -Manifest $manifest -Current $current -Settings $settings -Allowed $allowed

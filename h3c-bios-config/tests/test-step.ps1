@@ -186,4 +186,27 @@ try {
     Stop-Mock
 }
 
+# ==== 9. rdrand 注册表仅允许 [Auto,Disabled] → 注册表优先（不做并集）→ fallback=Auto 提交，无盲 400 ====
+$statePath = Join-Path $env:TEMP ('mock-step-rdrand-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.registry.RegistryEntries.Attributes.RDSEEDandRDRANDControl = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
+$db.allowed.RDSEEDandRDRANDControl = @('Auto', 'Disabled')
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $n = Get-MenuNumber 'RDSEEDandRDRANDControl'
+    $r = Invoke-Step $script:stdArgs -InputText ("$n`nY`n0`n")
+    Assert-Equal $r.ExitCode 0 -Msg 'rdrand 修改项应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    # fallback=Auto 等于当前值 → 跳过提交；关键回归：绝不 PATCH Enabled（否则 Mock 400 盲 400）
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '不应出现 400（盲 400 回归）'
+    Assert-Equal @($log | Where-Object { $_ -like 'PATCH*' }).Count 0 -Msg 'fallback=Auto=当前值应跳过提交（零 PATCH）'
+    Assert-Equal ($r.Output -match '目标 Auto') $true -Msg '输出应展示 fallback 目标 Auto'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db2.settings.Attributes.RDSEEDandRDRANDControl 'Auto' -Msg 'rdrand 待生效值保持 Auto（未提交 Enabled）'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-step.ps1 全部通过'

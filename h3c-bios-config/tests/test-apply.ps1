@@ -74,6 +74,50 @@ try {
     Stop-Mock
 }
 
+# ==== 1b. 注册表对 rdrand 仅允许 [Auto,Disabled] → 注册表优先（不做并集）→ fallback=Auto 提交，无盲 400 ====
+$statePath = Join-Path $env:TEMP ('mock-rdrand-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+# 注册表与 Mock 校验表同步剔除 rdrand 的 Enabled（若脚本仍做并集，参考表会注入 Enabled → 直接 PATCH → Mock 400）
+$db.registry.RegistryEntries.Attributes.RDSEEDandRDRANDControl = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
+$db.allowed.RDSEEDandRDRANDControl = @('Auto', 'Disabled')
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-rdrand-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'rdrand fallback 场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg 'LogFile 不应含任何 400（无盲 400）'
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 7 -Msg '应 7 次 PATCH 200（7 必改；rdrand fallback=Auto 等于当前值 → 不重复提交）'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db2.settings.Attributes.RDSEEDandRDRANDControl 'Auto' -Msg 'rdrand 待生效值保持 Auto（未提交 Enabled）'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $rd = @($csv | Where-Object { $_.字段 -eq 'RDSEEDandRDRANDControl' })
+    Assert-Equal $rd.Count 1 -Msg 'CSV 应含 rdrand 行'
+    Assert-Equal $rd[0].结果 '已满足' -Msg 'rdrand 行应标记已满足（fallback=Auto=当前值，无需提交）'
+    Assert-Equal $rd[0].目标值 'Auto' -Msg 'rdrand 行目标应为 Auto（fallback）'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 1c. 注册表缺失（-NoRegistry）→ 参考表兜底：rdrand 目标 Enabled 在参考表内 → 照常 PATCH ====
+Start-Mock -AuthMode Basic -NoRegistry
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-noreg-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '注册表缺失（参考表兜底）应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 8 -Msg '注册表缺失走参考表仍应 8 次 PATCH 200'
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '注册表缺失场景不应有 400'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db2.settings.Attributes.RDSEEDandRDRANDControl 'Enabled' -Msg '参考表含 Enabled → rdrand 按目标 Enabled 提交'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
 # ==== 2. 单项 PATCH 400 → 记录失败继续其余项 ====
 $statePath = Join-Path $env:TEMP ('mock-reject-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath
@@ -92,6 +136,34 @@ try {
     $csv = Import-Csv -LiteralPath $tmpCsv
     Assert-Equal @($csv | Where-Object { $_.字段 -eq 'XHCI2enable(MCM1/Die0)' -and $_.结果 -eq '失败' }).Count 1 -Msg 'CSV 应标记该字段失败'
     Assert-Equal @($csv | Where-Object { $_.字段 -eq 'IOMMU' -and $_.结果 -eq '成功' }).Count 1 -Msg '其余项在 CSV 中仍成功'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 2b. Basic 认证下重置 admin 密码后：旧凭据 401 → 脚本用新密码重连 → 步骤 8/9 成功 ====
+Start-Mock -AuthMode Basic -BasicOldPw401AfterAdminReset
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-basic-reauth-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'Basic 重连场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    # 重连证据：admin 账号 PATCH（重置密码）之后应有一次新的 Basic 探测 GET /redfish/v1/ 200
+    # （日志还含测试脚手架 readiness 探测 1 次 + 初始连接 1 次，故用行号顺序而非计数断言）
+    $accIdx = [Array]::IndexOf($log, 'PATCH /redfish/v1/AccountService/Accounts/1 200')
+    $lastProbeIdx = [Array]::LastIndexOf($log, 'GET /redfish/v1/ 200')
+    Assert-Equal ($accIdx -ge 0) $true -Msg 'LogFile 应含 admin 账号 PATCH'
+    Assert-Equal ($lastProbeIdx -gt $accIdx) $true -Msg 'admin 密码重置后应有重连探测（GET /redfish/v1/ 位于账号 PATCH 之后）'
+    # 步骤 8 读 Settings 成功（步骤 2 初始 + 步骤 8 汇总共 2 次 200，非 401）
+    Assert-Equal @($log | Where-Object { $_ -eq 'GET /redfish/v1/Systems/1/Bios/Settings 200' }).Count 2 -Msg '步骤 8 待生效值读取应为 200'
+    Assert-Equal ($log -contains 'GET /redfish/v1/Systems/1/Bios/Settings 401') $false -Msg 'Settings 读取不应 401'
+    # 步骤 9 重启成功
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '步骤 9 重启应为 204'
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 401') $false -Msg '重启不应 401'
+    # 旧凭据仅在账号步骤（taobao 查询，重连之前）出现 1 次 401
+    Assert-Equal @($log | Where-Object { $_ -match ' 401$' }).Count 1 -Msg '旧凭据应恰有 1 次 401（账号步骤内 taobao 查询）'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '重启' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 重启行应成功'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock
@@ -125,6 +197,40 @@ try {
     Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg '读取失败后仍应写 CSV'
     $csv = Import-Csv -LiteralPath $tmpCsv
     Assert-Equal (@($csv | Where-Object { $_.结果 -eq '成功' }).Count -ge 8) $true -Msg 'CSV 仍含全部成功行'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 3c. 全部 BIOS 项已满足（重复执行/只改账号）→ 零 BIOS 变更 → 跳过重启（无 Reset POST）====
+$statePath = Join-Path $env:TEMP ('mock-satisfied-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+# 把清单全部 mode=change 目标值写入 Current（bios）与 Settings → 计划全 skip-satisfied → writeRows=0
+$targetMap = @{
+    'IOMMU' = 'Enabled'; 'Memoryinterleaving' = 'Socket'; 'TerminalType' = 'VT100'
+    'DeterminismSlider' = 'Performance'; 'RDSEEDandRDRANDControl' = 'Enabled'
+    'XHCIController1enable(Die1)' = 'Enabled'; 'XHCI2enable(MCM1/Die0)' = 'Enabled'; 'XHCI3enable(MCM1/Die1)' = 'Enabled'
+}
+foreach ($f in $targetMap.Keys) {
+    $db.bios.Attributes.$f = $targetMap[$f]
+    $db.settings.Attributes.$f = $targetMap[$f]
+}
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-satisfied-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '全部已满足场景应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $false -Msg '零 BIOS 变更不应有 Reset POST'
+    Assert-Equal @($log | Where-Object { $_ -like 'PATCH /redfish/v1/Systems/1/Bios/Settings*' }).Count 0 -Msg '零 BIOS 变更不应有 BIOS PATCH'
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true -Msg '账号（admin 重置）仍应执行'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    $rebootRow = @($csv | Where-Object { $_.类型 -eq '重启' })
+    Assert-Equal $rebootRow.Count 1 -Msg 'CSV 应含重启行'
+    Assert-Equal $rebootRow[0].结果 '跳过' -Msg '重启行应为跳过'
+    Assert-Equal ($rebootRow[0].说明 -match '无 BIOS 变更') $true -Msg '跳过说明应注明无 BIOS 变更'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock

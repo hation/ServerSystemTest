@@ -68,6 +68,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 修复（v1.0.15）：Excel 对照表同步 2 KB**——`docs/BIOS-BMC-参数对照表.xlsx` 中 `Memoryinterleavingsize` 相关单元格（目标值及意义 D6、目标值（核对）E6、允许值 F6、等价值与陷阱 C7、操作说明 B12）由 `2KB` 修正为 `2 KB`，允许值列对齐真机注册表真实列表（Auto/256 Bytes/512 Bytes/1 KB/2 KB）。
 
+**2026-12-06 修复（v1.0.16）：账号改密/建号失败修复 + 密码策略校验**——一键脚本真机实测账号段失败：① `-AdminPassword admin`（5 位）被 HDM 400 `PropertyValueFormatError`（密码短于策略最小长度 8）；② taobao 建号 POST 被 400 `PropertyValueTypeError`（HDM 要求创建账号必带 `Locked` 布尔字段）；③ 改密失败后脚本仍用新密码重连 → 401 → 整次运行崩溃（无 CSV、无重启）。修复：`Ensure-Account` POST 补 `Locked=false + Enabled=true`；新增 `Get-PasswordMinLength`（读 PasswordPolicy.MinPasswordLength，失败回退 8）并在一键/单步账号流程改前校验，过短直接记录失败不发请求；改密失败不重连、运行不中断（CSV 照写、重启照发）；Basic 模式下 admin 改密**成功后立即**用新密码重连（旧实现重连在循环后，taobao 仍用旧凭据 401）。mock 新增 `-EnforceAccountPolicy` 开关模拟真机策略并加回归。**admin 新密码统一 `admin123456`（11 位 ≥ 8）**，taobao 用 `9ijn0okm`。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

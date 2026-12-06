@@ -27,7 +27,7 @@ function Invoke-ApplyAll {
 }
 
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
-                    '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                    '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
                     '-MemoryInterleave', 'Socket',
                     '-ManifestPath', $script:manifestPath)
 
@@ -67,16 +67,16 @@ try {
     $taobao = @($db.accounts | Where-Object { $_.UserName -eq 'taobao' })
     Assert-Equal $taobao.Count 1 -Msg 'taobao 应被创建'
     Assert-Equal $taobao[0].RoleId 'Administrator' -Msg 'taobao 应带 RoleId=Administrator'
-    Assert-Equal $taobao[0].Password 'p2' -Msg 'taobao 密码应为 p2'
+    Assert-Equal $taobao[0].Password 'Taobao1234' -Msg 'taobao 密码应为 Taobao1234'
     $admin = @($db.accounts | Where-Object { $_.UserName -eq 'admin' })
-    Assert-Equal $admin[0].Password 'p1' -Msg 'admin 密码应重置为 p1'
+    Assert-Equal $admin[0].Password 'admin123456' -Msg 'admin 密码应重置为 admin123456'
 
     # 密码落盘：CSV 账号行目标值应为明文密码（便于核对），并含安全提醒行
     $taobaoRow = @($csv | Where-Object { $_.字段 -eq 'taobao' })
     Assert-Equal $taobaoRow.Count 1 -Msg 'CSV 应含 taobao 账号行'
-    Assert-Equal $taobaoRow[0].目标值 'p2' -Msg 'CSV taobao 行目标值应为明文密码 p2（落盘核对）'
+    Assert-Equal $taobaoRow[0].目标值 'Taobao1234' -Msg 'CSV taobao 行目标值应为明文密码 Taobao1234（落盘核对）'
     $adminRow = @($csv | Where-Object { $_.字段 -eq 'admin' })
-    Assert-Equal $adminRow[0].目标值 'p1' -Msg 'CSV admin 行目标值应为明文密码 p1（落盘核对）'
+    Assert-Equal $adminRow[0].目标值 'admin123456' -Msg 'CSV admin 行目标值应为明文密码 admin123456（落盘核对）'
     Assert-Equal @($csv | Where-Object { $_.类型 -eq '安全提醒' }).Count 1 -Msg 'CSV 应含密码明文安全提醒行'
 
     # 服务器SN 列：每行应标注所属服务器（来自 Mock Systems/1.SerialNumber）
@@ -196,6 +196,27 @@ try {
     Stop-Mock
 }
 
+# ==== 1g. 账号策略加固回归：密码过短（<8 位）→ 账号行失败但不中断（CSV 照写、重启照发、不崩 401）====
+Start-Mock -AuthMode Basic -EnforceAccountPolicy
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-accpol-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'abc', '-TaobaoPassword', 'def',
+                           '-MemoryInterleave', 'Socket',
+                           '-ManifestPath', $script:manifestPath, '-OutCsv', $tmpCsv)
+    Assert-Equal $r.ExitCode 0 -Msg '账号策略场景应正常退出(0)（不因账号失败崩溃）'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '账号失败仍应重启'
+    Assert-Equal @($log | Where-Object { $_ -match ' 401$' }).Count 0 -Msg '账号失败不重连，不应出现 401'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '账号' -and $_.结果 -eq '失败' -and $_.说明 -match '密码长度不足' }).Count 2 -Msg 'admin/taobao 各 1 行密码过短失败'
+    Assert-Equal @($csv | Where-Object { $_.类型 -eq '重启' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 重启行应成功'
+    Assert-Equal ($r.Output -match '认证失败') $false -Msg '不应出现认证失败崩溃'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
 # ==== 2. 单项 PATCH 400 → 记录失败继续其余项 ====
 $statePath = Join-Path $env:TEMP ('mock-reject-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath
@@ -238,8 +259,9 @@ try {
     # 步骤 9 重启成功
     Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '步骤 9 重启应为 204'
     Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 401') $false -Msg '重启不应 401'
-    # 旧凭据仅在账号步骤（taobao 查询，重连之前）出现 1 次 401
-    Assert-Equal @($log | Where-Object { $_ -match ' 401$' }).Count 1 -Msg '旧凭据应恰有 1 次 401（账号步骤内 taobao 查询）'
+    # 重连提前：admin 改密成功后立即用新密码重连（循环内），taobao 用新会话 → 全程无 401
+    # （旧实现重连在循环后，taobao 用旧凭据会 401；新实现修复）
+    Assert-Equal @($log | Where-Object { $_ -match ' 401$' }).Count 0 -Msg '重连提前后应无任何 401（taobao 用新会话）'
     $csv = Import-Csv -LiteralPath $tmpCsv
     Assert-Equal @($csv | Where-Object { $_.类型 -eq '重启' -and $_.结果 -eq '成功' }).Count 1 -Msg 'CSV 重启行应成功'
     Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
@@ -357,7 +379,7 @@ try {
     try {
         $tmpCsv = Join-Path $env:TEMP ('apply-inc-a-' + [guid]::NewGuid().ToString('N') + '.csv')
         $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
-                               '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                               '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
                                '-ManifestPath', $tempManifest, '-OutCsv', $tmpCsv)
         Assert-Equal $r.ExitCode 0
         $log = Get-Content $script:MockLogFile -Encoding UTF8
@@ -373,7 +395,7 @@ try {
     try {
         $tmpCsv = Join-Path $env:TEMP ('apply-inc-b-' + [guid]::NewGuid().ToString('N') + '.csv')
         $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
-                               '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                               '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
                                '-ManifestPath', $tempManifest, '-IncludeConfirm', '-OutCsv', $tmpCsv)
         Assert-Equal $r.ExitCode 0
         $log = Get-Content $script:MockLogFile -Encoding UTF8

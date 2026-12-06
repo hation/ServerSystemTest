@@ -38,7 +38,8 @@ param(
     [switch]$FailSettingsOnSecondRead,
     [switch]$BasicOldPw401AfterAdminReset,
     [switch]$NoSettingsAttributes,
-    [switch]$ProtectedAuthRequired
+    [switch]$ProtectedAuthRequired,
+    [switch]$EnforceAccountPolicy
 )
 
 # ---- 通用内部工具 ----
@@ -208,6 +209,7 @@ function Start-Mock {
         [switch]$BasicOldPw401AfterAdminReset,
         [switch]$NoSettingsAttributes,
         [switch]$ProtectedAuthRequired,
+        [switch]$EnforceAccountPolicy,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -238,6 +240,7 @@ function Start-Mock {
     if ($BasicOldPw401AfterAdminReset) { $argList += '-BasicOldPw401AfterAdminReset' }
     if ($NoSettingsAttributes) { $argList += '-NoSettingsAttributes' }
     if ($ProtectedAuthRequired) { $argList += '-ProtectedAuthRequired' }
+    if ($EnforceAccountPolicy) { $argList += '-EnforceAccountPolicy' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -286,6 +289,7 @@ function Resolve-MockRoute {
         [bool]$BasicOldPw401AfterAdminReset,
         [bool]$NoSettingsAttributes,
         [bool]$ProtectedAuthRequired,
+        [bool]$EnforceAccountPolicy,
         [string]$AuthHeader = '',
         [string]$TokenHeader = ''
     )
@@ -446,6 +450,11 @@ function Resolve-MockRoute {
         if ($Method -eq 'POST') {
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
             $patch = $BodyText | ConvertFrom-Json
+            # -EnforceAccountPolicy：模拟真机——创建账号必须带 Locked（布尔）字段，否则 400 PropertyValueTypeError
+            if ($EnforceAccountPolicy -and $patch.PSObject.Properties.Name -notcontains 'Locked') {
+                $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value nil for the property #/Locked is of a different type than the property can accept.","MessageId":"Base.1.0.PropertyValueTypeError","RelatedProperties":["#/Locked"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueTypeError","message":"The value nil for the property #/Locked is of a different type than the property can accept."}}'
+                return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+            }
             $accounts = @($Db.accounts)
             $maxId = 0
             foreach ($a in $accounts) {
@@ -454,7 +463,16 @@ function Resolve-MockRoute {
                 if ($n -gt $maxId) { $maxId = $n }
             }
             $newAccount = [ordered]@{ Id = ($maxId + 1).ToString(); UserName = $patch.UserName; RoleId = $patch.RoleId; Enabled = $true }
-            if ($patch.PSObject.Properties.Name -contains 'Password') { $newAccount['Password'] = $patch.Password }
+            if ($patch.PSObject.Properties.Name -contains 'Password') {
+                # -EnforceAccountPolicy：密码长度下限校验（真机 400 PropertyValueFormatError）
+                if ($EnforceAccountPolicy -and ([string]$patch.Password).Length -lt [int]$Db.password_policy.MinPasswordLength) {
+                    $len = ([string]$patch.Password).Length
+                    $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept.","MessageId":"Base.1.0.PropertyValueFormatError","RelatedProperties":["#/Password"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueFormatError","message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept."}}'
+                    return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                }
+                $newAccount['Password'] = $patch.Password
+            }
+            if ($patch.PSObject.Properties.Name -contains 'Locked') { $newAccount['Locked'] = $patch.Locked }
             $Db.accounts = $accounts + @($newAccount)
             $body = $newAccount | ConvertTo-Json -Depth 10
             return [pscustomobject]@{ Status = 201; Body = $body; Headers = @{}; WriteOp = $true }
@@ -477,6 +495,12 @@ function Resolve-MockRoute {
             $patch = $BodyText | ConvertFrom-Json
             $target = @($Db.accounts) | Where-Object { $_.Id -eq $id }
             if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+            # -EnforceAccountPolicy：重置密码时长度下限校验（真机 400 PropertyValueFormatError）
+            if ($EnforceAccountPolicy -and $patch.PSObject.Properties.Name -contains 'Password' -and ([string]$patch.Password).Length -lt [int]$Db.password_policy.MinPasswordLength) {
+                $len = ([string]$patch.Password).Length
+                $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept.","MessageId":"Base.1.0.PropertyValueFormatError","RelatedProperties":["#/Password"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueFormatError","message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept."}}'
+                return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+            }
             foreach ($prop in $patch.PSObject.Properties) {
                 if ($target.PSObject.Properties.Name -contains $prop.Name) {
                     $target.$($prop.Name) = $prop.Value
@@ -591,7 +615,8 @@ function Start-MockServer {
         [bool]$FailSettingsOnSecondRead,
         [bool]$BasicOldPw401AfterAdminReset,
         [bool]$NoSettingsAttributes,
-        [bool]$ProtectedAuthRequired
+        [bool]$ProtectedAuthRequired,
+        [bool]$EnforceAccountPolicy
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -630,7 +655,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['X-Auth-Token']) { $tokenHeader = [string]$req.Headers['X-Auth-Token'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -AuthHeader $authHeader -TokenHeader $tokenHeader
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -AuthHeader $authHeader -TokenHeader $tokenHeader
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -667,10 +692,10 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy
 }

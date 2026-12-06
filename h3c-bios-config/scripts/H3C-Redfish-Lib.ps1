@@ -618,7 +618,25 @@ function Disable-PasswordComplexity {
     return $false
 }
 
+# 读取 HDM 密码策略最小长度；读取失败/字段缺失回退 8。用于改密前校验，避免盲发被 400。
+function Get-PasswordMinLength {
+    $min = 8
+    try {
+        $pp = Get-Rf '/redfish/v1/AccountService/PasswordPolicy'
+        if ($null -ne $pp -and $null -ne $pp.MinPasswordLength) { return [int]$pp.MinPasswordLength }
+    } catch { }
+    try {
+        $as = Get-Rf '/redfish/v1/AccountService'
+        if ($null -ne $as -and $null -ne $as.PasswordPolicy -and $null -ne $as.PasswordPolicy.MinPasswordLength) {
+            return [int]$as.PasswordPolicy.MinPasswordLength
+        }
+    } catch { }
+    return $min
+}
+
 # 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（RoleId=Administrator，'created'）。
+# 注意：真机 HDM 创建账号的 POST 必须带 Locked（布尔）字段，否则 400 PropertyValueTypeError（现场实测）；
+# Enabled 一并带上（标准字段，缺省亦合法）。
 function Ensure-Account {
     param(
         [Parameter(Mandatory = $true)][string]$Username,
@@ -630,7 +648,7 @@ function Ensure-Account {
         $null = Patch-Rf -Path "/redfish/v1/AccountService/Accounts/$($acc.Id)" -Json (@{ Password = $Password } | ConvertTo-Json -Compress)
         return 'reset'
     }
-    $body = @{ UserName = $Username; Password = $Password; RoleId = 'Administrator' } | ConvertTo-Json -Compress
+    $body = @{ UserName = $Username; Password = $Password; RoleId = 'Administrator'; Locked = $false; Enabled = $true } | ConvertTo-Json -Compress
     $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json $body
     return 'created'
 }

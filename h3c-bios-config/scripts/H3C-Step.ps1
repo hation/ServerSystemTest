@@ -68,6 +68,9 @@ function Get-StepContext {
     $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
     $current = $biosDoc.Attributes
     if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
+    # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档；
+    # 命中后 $script:BiosRegistryCache 缓存，后续 Get-AllowedValues 不再发起网络请求
+    $null = Get-BiosRegistry -BiosDoc $biosDoc
     # 待生效值资源：真机无待生效变更时可能返回无 Attributes 的文档或 404 → 一律容错为 $null，
     # 由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断菜单
     $settings = $null
@@ -231,14 +234,28 @@ function Invoke-Accounts {
         Write-Host '        请先在 HDM Web 手动关闭：HDM Web → 设置/安全 → 密码策略 → 复杂度校验；'
         Write-Host '        关闭后重新执行本菜单项，否则简单密码可能被复杂度策略拒绝。'
     }
+    $pwMin = Get-PasswordMinLength
     foreach ($acc in @($manifest.accounts)) {
         $uname = [string]$acc.username
         if ($uname -eq 'admin') { $pw = $AdminPassword }
         elseif ($uname -eq 'taobao') { $pw = $TaobaoPassword }
         else { throw "清单账号 '$uname' 无对应密码参数（仅支持 admin/taobao）" }
+        if ($pw.Length -lt $pwMin) {
+            Write-Host ("[账号] {0} 失败：密码长度不足（{1} 位 < 策略要求至少 {2} 位），未提交；请使用更长的密码" -f $uname, $pw.Length, $pwMin)
+            continue
+        }
         try {
             $action = Ensure-Account -Username $uname -Password $pw
             Write-Host ("[账号] {0}：{1} 成功" -f $uname, $action)
+            # Basic 模式下 admin 改密成功 → 立即用新密码重连，避免后续账号/步骤仍带旧凭据 401
+            if ($uname -eq 'admin' -and $script:AuthMode -eq 'Basic') {
+                try {
+                    Connect-HDM -Base $script:Base -User $script:BaseUser -Pass $AdminPassword
+                    Write-Host ('[账号] admin 密码已重置，已用新密码重新连接（认证方式：' + $script:AuthMode + '）')
+                } catch {
+                    Write-Host ("[账号] 警告：admin 改密后重连失败（{0}）；后续操作可能 401" -f $_.Exception.Message)
+                }
+            }
         } catch {
             Write-Host ("[账号] {0} 失败：{1}" -f $uname, $_.Exception.Message)
         }

@@ -75,6 +75,8 @@ try {
     $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
     $current = $biosDoc.Attributes
     if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
+    # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档
+    $null = Get-BiosRegistry -BiosDoc $biosDoc
     $settings = $null
     try {
         $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
@@ -222,6 +224,7 @@ try {
     if (-not $AdminPassword) { $AdminPassword = Read-PasswordTwice -Prompt 'admin 密码' }
     if (-not $TaobaoPassword) { $TaobaoPassword = Read-PasswordTwice -Prompt 'taobao 密码' }
 
+    $pwMin = Get-PasswordMinLength
     $complexityOk = Disable-PasswordComplexity
     if ($complexityOk) {
         $results += [pscustomobject]@{
@@ -236,11 +239,22 @@ try {
         }
         Write-Host '[账号] 警告：无法通过 API 关闭密码复杂度校验，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验）'
     }
+    # 7a. 逐账号建号/重置密码。改前按 HDM 密码策略最小长度预校验（过短直接记录失败，不发请求）；
+    #     Basic 模式下 admin 改密成功 → 立即用新密码重连（后续账号与步骤 8/9 用新会话，避免旧凭据 401）；
+    #     改密失败 → 不重连、保持原会话，运行不中断（CSV 照写、重启照发）。
     foreach ($acc in @($manifest.accounts)) {
         $uname = [string]$acc.username
         if ($uname -eq 'admin') { $pw = $AdminPassword }
         elseif ($uname -eq 'taobao') { $pw = $TaobaoPassword }
         else { throw "清单账号 '$uname' 无对应密码参数（仅支持 admin/taobao）" }
+        if ($pw.Length -lt $pwMin) {
+            $results += [pscustomobject]@{
+                类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
+                结果 = '失败'; 说明 = "密码长度不足（$($pw.Length) 位 < 策略要求至少 $pwMin 位），未提交；请使用更长的密码"
+            }
+            Write-Host ("[账号] {0} 失败：密码长度不足（{1} 位 < 至少 {2} 位），未提交" -f $uname, $pw.Length, $pwMin)
+            continue
+        }
         try {
             $action = Ensure-Account -Username $uname -Password $pw
             $results += [pscustomobject]@{
@@ -248,6 +262,14 @@ try {
                 结果 = '成功'; 说明 = $action
             }
             Write-Host ("[账号] {0}：{1} 成功" -f $uname, $action)
+            if ($uname -eq 'admin' -and $script:AuthMode -eq 'Basic') {
+                try {
+                    Connect-HDM -Base $script:Base -User $script:BaseUser -Pass $AdminPassword
+                    Write-Host ("[账号] admin 密码已重置，已用新密码重新连接（认证方式：{0}）" -f $script:AuthMode)
+                } catch {
+                    Write-Host ("[账号] 警告：admin 改密后重连失败（{0}）；后续步骤可能 401，请留意" -f $_.Exception.Message)
+                }
+            }
         } catch {
             $results += [pscustomobject]@{
                 类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
@@ -255,13 +277,6 @@ try {
             }
             Write-Host ("[账号] {0} 失败：{1}" -f $uname, $_.Exception.Message)
         }
-    }
-
-    # 7b. Basic 认证下 admin 密码已被重置 → 用新密码重连（否则步骤 8/9 仍带旧密码 → 401，
-    #     待生效值汇总失败 + 默认重启静默失败）
-    if ($script:AuthMode -eq 'Basic' -and @($manifest.accounts | Where-Object { [string]$_.username -eq 'admin' }).Count -gt 0) {
-        Connect-HDM -Base $script:Base -User $script:BaseUser -Pass $AdminPassword
-        Write-Host ("admin 密码已重置，已用新密码重新连接（认证方式：{0}）" -f $script:AuthMode)
     }
 
     # 7c. NetworkProtocol 协议开关（ikvm / ipmi_lan_access）：确保 IPMI / KVMIP ProtocolEnabled=true

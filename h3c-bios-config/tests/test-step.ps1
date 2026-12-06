@@ -55,7 +55,7 @@ function Get-MenuNumber {
 }
 
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
-                    '-AdminPassword', 'p1', '-TaobaoPassword', 'p2',
+                    '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
                     '-MemoryInterleave', 'Socket',
                     '-ManifestPath', $script:manifestPath)
 
@@ -102,7 +102,7 @@ try {
     Assert-Equal ($log -contains 'POST /redfish/v1/AccountService/Accounts 201') $true -Msg 'LogFile 应含 taobao 创建 POST'
     $db = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal @($db.accounts | Where-Object { $_.UserName -eq 'taobao' }).Count 1 -Msg 'taobao 应被创建'
-    Assert-Equal (@($db.accounts | Where-Object { $_.UserName -eq 'admin' })[0].Password) 'p1' -Msg 'admin 密码应重置为 p1'
+    Assert-Equal (@($db.accounts | Where-Object { $_.UserName -eq 'admin' })[0].Password) 'admin123456' -Msg 'admin 密码应重置为 admin123456'
 } finally {
     Stop-Mock
 }

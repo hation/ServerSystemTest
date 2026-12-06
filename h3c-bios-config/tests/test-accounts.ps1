@@ -74,4 +74,35 @@ try {
     Stop-Mock
 }
 
+# ==== 4. -EnforceAccountPolicy（真机账号策略）：POST 必带 Locked；密码长度下限校验（现场实测 400）====
+Start-Mock -AuthMode Basic -EnforceAccountPolicy
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal (Get-PasswordMinLength) 8 -Msg '密码策略最小长度应为 8'
+    # ① admin（已存在）密码过短 → PATCH 400 PropertyValueFormatError
+    $threw = $false
+    try { Ensure-Account -Username 'admin' -Password 'short' } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match 'PropertyValueFormatError') $true -Msg '过短密码应 400 PropertyValueFormatError'
+    }
+    Assert-Equal $threw $true -Msg '过短密码应抛异常'
+    # ② admin 密码足够长 → reset 成功
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123') 'reset' -Msg '足够长密码应 reset 成功'
+    # ③ taobao（不存在）：Ensure-Account POST 已带 Locked/Enabled → created（不带 Locked 则 400）
+    Assert-Equal (Ensure-Account -Username 'taobao' -Password 'Taobao123') 'created' -Msg '带 Locked 的 POST 应创建成功'
+    $list = Get-AccountList
+    Assert-Equal @($list | Where-Object { $_.UserName -eq 'taobao' }).Count 1 -Msg 'taobao 应创建成功'
+    # ④ POST 缺 Locked（模拟旧版 body）→ 400 PropertyValueTypeError
+    $threw = $false
+    try {
+        $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json (@{ UserName = 'x1'; Password = 'Xxxxxx123'; RoleId = 'Administrator' } | ConvertTo-Json -Compress)
+    } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match 'PropertyValueTypeError') $true -Msg '缺 Locked 应 400 PropertyValueTypeError'
+    }
+    Assert-Equal $threw $true -Msg '缺 Locked 应抛异常'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-accounts.ps1 全部通过'

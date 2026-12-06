@@ -3,14 +3,14 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
 #
 # 端点契约：
-#   GET  /redfish/v1/                          AuthMode=Basic→200；Session401→401
-#   POST /redfish/v1/SessionService/Sessions  201 + 响应头 X-Auth-Token: testtoken
+#   GET  /redfish/v1/                          AuthMode=Basic→200；Session401→401；ProtectedAuthRequired→200（根开放）
+#   POST /redfish/v1/SessionService/Sessions  201 + 响应头 X-Auth-Token: testtoken（ProtectedAuthRequired 时校验 Basic 凭据=admin:admin）
 #   GET  /redfish/v1/Systems/1/Bios            StateFile 里的 bios 文档
 #   GET  /redfish/v1/Systems/1/Bios/Settings  settings 文档
 #   PATCH /redfish/v1/Systems/1/Bios/Settings body.Attributes 逐字段对照 db.allowed；
@@ -37,7 +37,8 @@ param(
     [switch]$RejectComplexityPatch,
     [switch]$FailSettingsOnSecondRead,
     [switch]$BasicOldPw401AfterAdminReset,
-    [switch]$NoSettingsAttributes
+    [switch]$NoSettingsAttributes,
+    [switch]$ProtectedAuthRequired
 )
 
 # ---- 通用内部工具 ----
@@ -205,6 +206,7 @@ function Start-Mock {
         [switch]$FailSettingsOnSecondRead,
         [switch]$BasicOldPw401AfterAdminReset,
         [switch]$NoSettingsAttributes,
+        [switch]$ProtectedAuthRequired,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -234,6 +236,7 @@ function Start-Mock {
     if ($FailSettingsOnSecondRead) { $argList += '-FailSettingsOnSecondRead' }
     if ($BasicOldPw401AfterAdminReset) { $argList += '-BasicOldPw401AfterAdminReset' }
     if ($NoSettingsAttributes) { $argList += '-NoSettingsAttributes' }
+    if ($ProtectedAuthRequired) { $argList += '-ProtectedAuthRequired' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -281,9 +284,33 @@ function Resolve-MockRoute {
         [bool]$FailSettingsOnSecondRead,
         [bool]$BasicOldPw401AfterAdminReset,
         [bool]$NoSettingsAttributes,
-        [string]$AuthHeader = ''
+        [bool]$ProtectedAuthRequired,
+        [string]$AuthHeader = '',
+        [string]$TokenHeader = ''
     )
     $lower = $Path.ToLowerInvariant()
+
+    # -ProtectedAuthRequired：模拟真机"根服务开放（200 不鉴权）+ 受保护资源必须 Session Token"。
+    # 用于验证 Connect-HDM 不再把"根 200"误判为 Basic 认证成功：Basic 读受保护资源 401 →
+    # 自动转 Session；密码错误则 Session 登录 401 → 脚本给出明确的"认证失败"提示。
+    if ($ProtectedAuthRequired) {
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
+            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service"}'; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/sessionservice/sessions') {
+            $provided = ''
+            if ($AuthHeader -match '^Basic\s+(.+)$') {
+                try { $provided = [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($Matches[1].Trim())) } catch { $provided = '' }
+            }
+            if ($provided -eq 'admin:admin') {
+                return [pscustomobject]@{ Status = 201; Body = '{"token":"testtoken"}'; Headers = @{ 'X-Auth-Token' = 'testtoken' }; WriteOp = $false }
+            }
+            return [pscustomobject]@{ Status = 401; Body = '{"error":{"code":"Mock.AuthFailed","message":"用户名或密码错误"}}'; Headers = @{}; WriteOp = $false }
+        }
+        if ($TokenHeader -ne 'testtoken') {
+            return [pscustomobject]@{ Status = 401; Body = '{"error":{"code":"Security.1.0.AccessDeniedAUTFAIL","message":"Authentication failed"}}'; Headers = @{}; WriteOp = $false }
+        }
+    }
 
     # -BasicOldPw401AfterAdminReset：admin 密码 PATCH 重置后，仅新密码可访问，旧 Basic 凭据 → 401
     # （模拟 Basic 认证下重置 admin 密码后旧凭据失效；用于验证脚本重置后重新 Connect-HDM）
@@ -555,7 +582,8 @@ function Start-MockServer {
         [bool]$RejectComplexityPatch,
         [bool]$FailSettingsOnSecondRead,
         [bool]$BasicOldPw401AfterAdminReset,
-        [bool]$NoSettingsAttributes
+        [bool]$NoSettingsAttributes,
+        [bool]$ProtectedAuthRequired
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -590,9 +618,11 @@ function Start-MockServer {
             try {
                 $authHeader = ''
                 if ($null -ne $req.Headers['Authorization']) { $authHeader = [string]$req.Headers['Authorization'] }
+                $tokenHeader = ''
+                if ($null -ne $req.Headers['X-Auth-Token']) { $tokenHeader = [string]$req.Headers['X-Auth-Token'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -AuthHeader $authHeader
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -AuthHeader $authHeader -TokenHeader $tokenHeader
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -629,10 +659,10 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired
 }

@@ -56,6 +56,10 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 修复（v1.0.10）：真机 /Bios/Settings 无待生效变更时文档缺 Attributes 导致脚本崩溃**——单步脚本真机实测"选 IOMMU 修改项 → 操作失败：无法将参数绑定到参数 Settings"。根因：HDM 在无待生效变更时返回的 Settings 文档没有 `Attributes` 字段，`$settings=$null` 传入 `New-BiosPlan`（Mandatory 参数拒绝 null）即崩溃；mock 恒带 Attributes，此前测试未覆盖。修复：① `New-BiosPlan` 的 `Current/Settings/Allowed` 参数加 `[AllowNull()]`，$null 按"无待生效值"正常判定；② 一键/单步脚本对 Settings 读取一律 try/catch 容错为 $null（真机 404 也不中断）；③ 单步"查看待生效值"菜单在无待生效值时提示"（当前无待生效值）"。新增 mock 开关 `-NoSettingsAttributes`（GET Settings 返回缺 Attributes 文档）复现该场景，test-plan/test-step/test-apply 各加回归用例，全量 9/9 PASS。
 
+**2026-12-06 修复（v1.0.11）：① 认证误报 + ② 网络请求慢**
+① 认证误报：Connect-HDM 原仅探测根服务 `/redfish/v1/`（部分 HDM 根服务不鉴权，错误密码也 200）即显示"已连接（Basic）"，首个受保护资源读取才暴露 401。修复：根 200 后用 Basic 再读受保护资源 `/Systems/1` 验证凭据（200→Basic；401→转 Session 登录）；登录失败明确报错"认证失败：账号或密码错误，或账号被锁定/禁用，请到 HDM Web 确认/解锁"。新增 mock 开关 `-ProtectedAuthRequired`（根开放但资源须 Session Token），test-http-layer 加回归用例。
+② 网络请求慢：原 `Get-BiosRegistry` 先枚举 `/Registries` 集合，再对每个候选 id 依次探测 7 个 URI 变体——真机集合含十几个非 BIOS 注册表，每个先吃一串 404（HDM 对未知路径响应慢），累积成分钟级等待。修复：优先读 `/Systems/1/Bios.AttributeRegistry` 权威 id，用精确 URI `/redfish/v1/Registries/{id}` 探测，命中即返回（单请求，与真机快速路径一致）；集合枚举仅在权威路径未命中时兜底，且只试精确 URI。test-registry 加回归用例（断言权威路径命中时不再枚举集合/不探测 RegistryStore 变体）。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

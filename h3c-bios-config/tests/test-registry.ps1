@@ -30,6 +30,12 @@ try {
     Assert-Equal $reg.Id 'BiosAttributeRegistryH65.5.97' -Msg '发现应返回 BIOS 注册表对象'
     # 未知属性 → @()
     Assert-Equal @(Get-AllowedValues -Name 'NoSuchAttr') @() -Msg '注册表未含的属性应返回空'
+    # 慢查询回归：权威路径（/Systems/1/Bios.AttributeRegistry）优先精确探测，命中后不再枚举
+    # Registries 集合——避免真机上对十几个非 BIOS 注册表逐个发起 7 变体 404 探测（现场反馈慢）
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'GET /redfish/v1/Registries/BiosAttributeRegistryH65.5.97 200') $true -Msg '权威路径应命中注册表'
+    Assert-Equal ($log -contains 'GET /redfish/v1/Registries 200') $false -Msg '权威路径命中时不应枚举 Registries 集合'
+    Assert-Equal @($log | Where-Object { $_ -like 'GET /redfish/v1/RegistryStore*' }).Count 0 -Msg '权威路径命中时不应探测 RegistryStore 变体'
 } finally {
     Stop-Mock
 }

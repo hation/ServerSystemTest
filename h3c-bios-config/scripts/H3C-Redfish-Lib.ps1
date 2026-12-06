@@ -87,31 +87,45 @@ function Connect-HDM {
 
     $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
     $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
-    if ($probe.Status -eq 200) {
-        $script:AuthMode = 'Basic'
-        return
-    }
-    if ($probe.Status -eq 401) {
-        $loginJson = @{ UserName = $User; Password = $Pass } | ConvertTo-Json -Compress
-        $login = Invoke-CurlRaw -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $loginJson -BasicCred $cred
-        if ($login.Status -eq 201) {
-            $token = $null
-            foreach ($line in ($login.Headers -split "\r?\n")) {
-                if ($line -match '^X-Auth-Token:\s*(.+)$') { $token = $Matches[1].Trim(); break }
-            }
-            if ($token) {
-                $script:Token = $token
-                $script:AuthMode = 'Session'
-                return
-            }
-            throw "HDM 登录失败：Session 响应缺少 X-Auth-Token（HTTP 201）"
-        }
-        throw "HDM 登录失败：Basic 探测 401，Session 登录 HTTP $($login.Status)。响应：$($login.Body)"
-    }
     if ($probe.Status -eq -1) {
         throw "HDM 连接失败：$($probe.Body)"
     }
-    throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
+    # 根资源 200 只说明服务可达——部分 HDM（含现场这台）根服务不做鉴权，错误密码也返回 200；
+    # 必须再用 Basic 读一个受保护资源验证凭据：
+    #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
+    #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
+    if ($probe.Status -eq 200) {
+        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
+        if ($verify.Status -eq 200) {
+            $script:AuthMode = 'Basic'
+            return
+        }
+    } elseif ($probe.Status -ne 401) {
+        throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
+    }
+
+    # probe 401（根要求鉴权）或 Basic 验证失败（根开放但资源拒绝 Basic）→ Session 登录
+    $loginJson = @{ UserName = $User; Password = $Pass } | ConvertTo-Json -Compress
+    $login = Invoke-CurlRaw -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $loginJson -BasicCred $cred
+    if ($login.Status -eq 201) {
+        $token = $null
+        foreach ($line in ($login.Headers -split "\r?\n")) {
+            if ($line -match '^X-Auth-Token:\s*(.+)$') { $token = $Matches[1].Trim(); break }
+        }
+        if ($token) {
+            $script:Token = $token
+            $script:AuthMode = 'Session'
+            return
+        }
+        throw "HDM 登录失败：Session 响应缺少 X-Auth-Token（HTTP 201）"
+    }
+    if ($login.Status -eq 401 -or $login.Status -eq 403) {
+        throw "认证失败：账号或密码错误，或账号被锁定/禁用（HTTP $($login.Status)）。请在 HDM Web 确认账号密码；多次输错可能触发锁定，需在 HDM Web 解锁后重试。"
+    }
+    if ($login.Status -eq -1) {
+        throw "HDM 登录失败：无法连接 $($script:Base)（$($login.Body)）"
+    }
+    throw "HDM 登录失败：Basic 探测/验证未通过，Session 登录 HTTP $($login.Status)。响应：$($login.Body)"
 }
 
 # 通用请求：返回解析后对象或 $null；>=400 时 throw（含响应体）。
@@ -157,36 +171,17 @@ function Post-Rf {
 }
 
 # BIOS 属性注册表动态发现。
-# 策略：1) 枚举 /redfish/v1/Registries 集合成员；2) 读 /Systems/1/Bios 的 AttributeRegistry 字段取 id；
-#       3) 对每个候选 id 按候选 URI 列表逐个 GET，判定为 BIOS 注册表（RegistryEntries.Attributes
-#          非空且含 IOMMU/BootMode/BootOrder1 任一属性）即返回。
+# 策略（现场反馈"网络请求慢"：原实现先枚举 Registries 集合，再对每个候选 id 依次探测 7 个 URI 变体，
+# 真机集合含十几个非 BIOS 注册表，每个都先吃一串 404——HDM 对未知路径响应慢，累积成分钟级等待）：
+#   1) 优先权威 id：/Systems/1/Bios 的 AttributeRegistry 字段（H3C 该字段即 BIOS 注册表 id），
+#      先用精确 URI /redfish/v1/Registries/{id} 探测，命中即返回（单请求，与真机快速路径一致）；
+#   2) 兜底候选：权威路径未命中时，才枚举 /redfish/v1/Registries 集合成员，只试精确 URI；
+#   3) RegistryStore/…/.json/en/… 变体仅对权威 id 做完整探测（精确路径 404 时），集合兜底候选不探测变体。
 # 全部失败 → 返回 $null（绝不 throw），由调用方回退内置参考表。成功后缓存本次会话。
 function Get-BiosRegistry {
     if ($null -ne $script:BiosRegistryCache) { return $script:BiosRegistryCache }
     try {
-        $ids = [System.Collections.Generic.List[string]]::new()
-
-        # 1) 枚举集合（失败容错，继续下一步，绝不因此中止）
-        try {
-            $coll = Get-Rf '/redfish/v1/Registries'
-            if ($null -ne $coll) {
-                foreach ($m in @($coll.Members)) {
-                    $oid = $m.'@odata.id'
-                    if ($oid) { $ids.Add(([string]$oid -split '/')[-1]) }
-                }
-            }
-        } catch { }
-
-        # 2) 从 /Systems/1/Bios 的 AttributeRegistry 字段取 id
-        try {
-            $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
-            if ($null -ne $bios -and $bios.AttributeRegistry) {
-                $ids.Add([string]$bios.AttributeRegistry)
-            }
-        } catch { }
-
-        # 3) 候选 URI 逐个 GET（含尾斜杠、.json、en/ 子目录变体）
-        $templates = @(
+        $fullTemplates = @(
             '/redfish/v1/Registries/{0}',
             '/redfish/v1/Registries/{0}/',
             '/redfish/v1/RegistryStore/registries/{0}',
@@ -195,10 +190,20 @@ function Get-BiosRegistry {
             '/redfish/v1/RegistryStore/registries/en/{0}.json',
             '/redfish/v1/schemas/registries/{0}.json'
         )
-        foreach ($id in @($ids | Where-Object { $_ } | Select-Object -Unique)) {
-            foreach ($tpl in $templates) {
+        $quickTemplate = @('/redfish/v1/Registries/{0}')
+
+        # 0) 权威候选：/Systems/1/Bios 的 AttributeRegistry 字段（H3C 该字段即 BIOS 注册表 id）。
+        #    用精确 URI /redfish/v1/Registries/{id} 优先探测：命中即返回——绝不再枚举集合，
+        #    避免真机上对十几个非 BIOS 注册表逐个发起 7 变体 404 探测（现场反馈慢）。
+        $primaryId = $null
+        try {
+            $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
+            if ($null -ne $bios -and $bios.AttributeRegistry) { $primaryId = [string]$bios.AttributeRegistry }
+        } catch { $primaryId = $null }
+        if ($primaryId) {
+            foreach ($tpl in $fullTemplates) {
                 try {
-                    $reg = Get-Rf -Path ($tpl -f $id)
+                    $reg = Get-Rf -Path ($tpl -f $primaryId)
                 } catch {
                     continue
                 }
@@ -211,6 +216,32 @@ function Get-BiosRegistry {
                 }
             }
         }
+
+        # 1) 兜底：权威路径未命中（AttributeRegistry 缺失或该路径 404）时才枚举集合，
+        #    对每个成员只试精确 URI（不探测 7 变体，控制真机请求量）
+        try {
+            $coll = Get-Rf '/redfish/v1/Registries'
+            if ($null -ne $coll) {
+                foreach ($m in @($coll.Members)) {
+                    $oid = $m.'@odata.id'
+                    if (-not $oid) { continue }
+                    $id = ([string]$oid -split '/')[-1]
+                    if (-not $id -or $id -eq $primaryId) { continue }
+                    try {
+                        $reg = Get-Rf -Path ($quickTemplate[0] -f $id)
+                    } catch {
+                        continue
+                    }
+                    if ($null -ne $reg -and $null -ne $reg.RegistryEntries -and $null -ne $reg.RegistryEntries.Attributes) {
+                        $names = @($reg.RegistryEntries.Attributes.PSObject.Properties.Name)
+                        if ($names -contains 'IOMMU' -or $names -contains 'BootMode' -or $names -contains 'BootOrder1') {
+                            $script:BiosRegistryCache = $reg
+                            return $reg
+                        }
+                    }
+                }
+            }
+        } catch { }
         return $null
     } catch {
         # 任何意外失败都不 throw

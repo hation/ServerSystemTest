@@ -133,4 +133,33 @@ try {
     Stop-Mock
 }
 
+# ==== 7. ProtectedAuthRequired：根服务开放(200 不鉴权)但受保护资源拒绝 Basic（真机现场场景）====
+#     密码错误 → Connect-HDM 必须快速失败并提示认证失败，不得再误报"已连接 Basic"
+Start-Mock -AuthMode Basic -ProtectedAuthRequired
+try {
+    $threw = $false
+    try { Connect-HDM -Base $MockBase -User admin -Pass wrong } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match '认证失败') $true -Msg '错误密码应提示认证失败（不得误报已连接）'
+    }
+    Assert-Equal $threw $true -Msg '错误密码应抛认证失败异常'
+    # 密码正确但 Basic 被资源拒绝 → 自动转 Session 登录，后续请求带 token 正常
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:AuthMode 'Session' -Msg 'Basic 被拒时应自动转 Session'
+    Assert-Equal $script:Token 'testtoken'
+    $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
+    Assert-Equal $bios.Attributes.IOMMU 'Disabled' -Msg 'Session 认证下受保护资源应可读'
+} finally {
+    Stop-Mock
+}
+
+# ==== 8. Basic 模式正常路径回归：受保护资源验证通过 → 仍为 Basic（受保护资源验证不破坏原流程）====
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:AuthMode 'Basic' -Msg '受保护资源验证 200 时仍应保持 Basic'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-http-layer.ps1 全部通过'

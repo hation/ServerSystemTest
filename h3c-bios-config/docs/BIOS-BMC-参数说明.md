@@ -144,7 +144,7 @@ H3C 文档：`DeterminismSlider` 在 `DeterminismControl=Manual` 时才显示并
 |---|---|---|---|
 | 1 | 内存交错 → 裸片(DIE) | `Memoryinterleaving` | **Die** |
 | 2 | 禁用信道交错哈希 | `Channelinterleavinghash` | **Disabled**（当前 Auto） |
-| 3 | 内存交错大小 → 2KB | `Memoryinterleavingsize` | **2KB**（当前 Auto） |
+| 3 | 内存交错大小 → 2 KB | `Memoryinterleavingsize` | **2 KB**（当前 Auto；真机注册表允许值为带空格写法 2 KB） |
 
 **硬性前提**（S11 3.1.1 原文）：海光 CPU 的"基于 DIE 的内存交织"（每 CPU 1 NUMA 模式）**必须配备 16 或 32 条内存**，条数不满足则 Die 模式无法生效；Socket 模式无此限制。
 - **工具支持**：一键/单步/核对脚本均带 `-MemoryInterleave Die|Socket` 参数（缺省交互选择：1=Die（MongoDB） 2=Socket（其他））。选 Die 时自动提交上述三字段；选 Socket 时仅提交 `Memoryinterleaving=Socket`。
@@ -247,7 +247,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -
 | S8 | **H3C UniServer R4930 G5 H3 服务器 软硬件用户手册** | R4930 G5 平台 BIOS 界面参数（Core Performance Boost 内核超频、SVM/SMT 等） | https://www.h3c.com/cn/Service/Document_Software/Document_Center/Server/Catalog/Rack_server/R4930_G5_H3_PKG/Installation/Installation_Manual/H3C_UM-10049/?CHID=1067426 |
 | S9 | **HPE Managing HPE BIOS（Redfish 文档）** | BIOS 属性注册表（RegistryStore）的 URI 形态与检索方式——H3C HDM 注册表端点动态发现策略的依据 | https://redfish-proto.redocly.app/docs/redfishservices/ilos/supplementdocuments/biosdoc |
 | S10 | **AMD EPYC HPC Tuning Guide** | NPS/内存交织概念背景（Socket/Die 交织与 NUMA 关系） | https://www.amd.com/content/dam/amd/en/documents/epyc-technical-docs/tuning-guides/high-performance-computing-tuning-guide-amd-epyc7003-series-processors.pdf |
-| S11 | **H3C NPD 安装部署指导 5.2/3.1.1（2026-08）** | **Die 内存交织三字段配置步骤**（内存交错=裸片DIE + 禁用信道交错哈希 + 交错大小 2KB）与**16/32 条内存硬性前提**（用户现场实测"只改 Die 一项不生效"与之一致） | https://www.h3c.com/cn/d_202608/2892536_30005_0.htm |
+| S11 | **H3C NPD 安装部署指导 5.2/3.1.1（2026-08）** | **Die 内存交织三字段配置步骤**（内存交错=裸片DIE + 禁用信道交错哈希 + 交错大小 2 KB）与**16/32 条内存硬性前提**（用户现场实测"只改 Die 一项不生效"与之一致） | https://www.h3c.com/cn/d_202608/2892536_30005_0.htm |
 | S12 | **服务器 BIOS 一键调优方法专利（高性能场景）** | **P0 + Determinism Slider=Performance + cTDP 上调 = 高性能三件套**（延迟敏感/高频交易业务）：印证 p_state 方案（P-stateControl 前提 + DeterminismSlider=Performance） | https://zhuanli.tianyancha.com/0a255608e6f81e6d030a8d906f55d821 |
 
 **使用说明**：

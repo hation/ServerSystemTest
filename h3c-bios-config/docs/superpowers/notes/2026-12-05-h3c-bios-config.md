@@ -64,6 +64,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 修复（v1.0.13）：注册表未命中→回退参考表盲发 400**——上机实测选"修改 Memoryinterleavingsize → 2KB"被真机 400（PropertyValueNotInList）。根因：本机 `AttributeRegistry` 字段探测落慢 404、注册表未命中，工具回退内置参考表（参考表含 2KB）→ 盲发 2KB → 真机拒绝。修复：注册表发现改为**已知可用 id `BiosAttributeRegistryH65.5.97` 优先探测**（R4930 G5 真机实测可达，用户脚本同款地址），命中后按注册表真实允许值判定，不再盲发；`AttributeRegistry` 字段值作次优先兜底。若注册表允许值确无 2KB，工具将标记 skip-invalid 并列出真实允许值，不会盲目提交。
 
+**2026-12-06 修复（v1.0.14）：真机注册表结构适配（根因修复）**——上机实测+抓取真机注册表（用户提供 entry.txt）确认：① `Memoryinterleavingsize` 真实值名是 **`2 KB`（带空格）**，清单/参考表写的 `2KB` 必 400；② 真机注册表本体在 **`/redfish/v1/Registries/{id}.json`**（`/Registries/{id}` 只是 MessageRegistryFile 壳，含 Location→.json）；③ 真机 `Attributes` 为**数组格式**（`AttributeName`+`Value`），工具此前按对象格式解析，即使找到也取不到值。修复：清单目标改 `2 KB`；注册表发现支持 `.json` URI + 跟随壳 Location；允许值解析兼容数组/对象两种格式；mock 样本注册表改为真机数组格式并模拟"壳+.json"路由；新增回归（2 KB/2KB 判定、.json 跟随、数组允许值）。其余字段全部对照真机注册表核实：Memoryinterleaving 含 Die、Channelinterleavinghash 含 Disabled、IOMMU/DeterminismSlider/RDSEED/XHCI×3/AESMode 目标值均合法、CorePerformanceBoost 仅 Auto|Disabled、BootOrder 无 USB。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

@@ -139,7 +139,8 @@ try {
 $statePath = Join-Path $env:TEMP ('check-rdrand-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath
 $db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
-$db.registry.RegistryEntries.Attributes.'RDSEEDandRDRANDControl' = @(@{ ValueName = 'Auto' })
+$rd = @($db.registry.RegistryEntries.Attributes | Where-Object { $_.AttributeName -eq 'RDSEEDandRDRANDControl' })[0]
+$rd.Value = @(@{ ValueName = 'Auto' })
 $db.allowed.'RDSEEDandRDRANDControl' = @('Auto')
 $db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
 Start-Mock -AuthMode Basic -StateFile $statePath

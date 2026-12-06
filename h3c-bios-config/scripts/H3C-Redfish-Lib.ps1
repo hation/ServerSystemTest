@@ -173,14 +173,56 @@ function Post-Rf {
 }
 
 # BIOS 属性注册表动态发现。
-# 策略（现场反馈"网络请求慢"+ 盲发 400：HDM 对未知路径响应慢，且 AttributeRegistry 探测失败时会回退
-# 参考表→把参考表里合法但真机不允许的值（如 Memoryinterleavingsize=2KB）盲发出去被 400 拒绝）：
-#   1) 已知可用 id BiosAttributeRegistryH65.5.97 优先（R4930 G5 真机实测可达，单请求命中）；
-#   2) 再试 /Systems/1/Bios.AttributeRegistry 字段（权威，换型号/BIOS 版本兜底）；
-#   3) 最后才枚举 /Registries 集合成员（只试精确 URI、最多 3 个）；
-#   4) RegistryStore/…/.json/en/… 变体一律不探测（真机慢 404）。
-# 每个候选只试精确 URI + 尾斜杠。全部失败 → 返回 $null（绝不 throw），由调用方回退内置参考表。
-# 成功后缓存本次会话；失败也标记本会话不再重试。支持传 -BiosDoc 复用已读到的 Bios 文档避免重复读大文档。
+# 策略（现场反馈"网络请求慢"+ 盲发 400：HDM 对未知路径响应慢；且真机注册表本体在
+# /redfish/v1/Registries/{id}.json（{id} 只是 MessageRegistryFile 壳），Attributes 为数组格式
+# （AttributeName+Value）；此前只探测 {id} 且按对象格式解析 → 永远找不到 → 回退参考表 → 盲发 400）：
+#   1) 候选 id：已知可用 id BiosAttributeRegistryH65.5.97 优先（R4930 G5 实测可达），再试
+#      /Systems/1/Bios.AttributeRegistry（权威，换型号/BIOS 版本兜底）；
+#   2) 每个候选：GET /Registries/{id}（直接返回注册表或 MessageRegistryFile 壳）→ 壳则跟随
+#      Location[].Uri 取本体；再 GET /Registries/{id}.json（真机注册表本体 URI）；
+#   3) 兜底：枚举 /Registries 集合成员（同样规则，最多 3 个）；RegistryStore/…/en/… 变体不探测。
+# 判定注册表支持数组与对象两种 Attributes 结构。全部失败 → 返回 $null（绝不 throw），由调用方回退
+# 内置参考表。成功后缓存本次会话；失败也标记本会话不再重试。支持传 -BiosDoc 复用已读到的 Bios 文档。
+
+# 判定响应对象是否为有效 BIOS 注册表并返回本体（支持直接本体 / MessageRegistryFile 壳跟随 Location；
+# Attributes 支持数组格式（AttributeName）与对象格式（属性名））；无效返回 $null。
+function Resolve-RegistryDoc {
+    param($Doc)
+    if ($null -eq $Doc) { return $null }
+    # 壳：MessageRegistryFile 含 Location[].Uri → 跟随取注册表本体
+    if ($null -eq $Doc.RegistryEntries -and $Doc.Location) {
+        $loc = @($Doc.Location | Where-Object { $_.Uri } | Select-Object -First 1)
+        if ($loc.Count -gt 0) {
+            try { $Doc = Get-Rf -Path ([string]$loc[0].Uri) } catch { return $null }
+        }
+    }
+    if ($null -eq $Doc -or $null -eq $Doc.RegistryEntries -or $null -eq $Doc.RegistryEntries.Attributes) {
+        return $null
+    }
+    $attrs = $Doc.RegistryEntries.Attributes
+    $names = @()
+    if ($attrs -is [System.Array]) {
+        $names = @($attrs | ForEach-Object { if ($_.AttributeName) { $_.AttributeName } })
+    } else {
+        $names = @($attrs.PSObject.Properties.Name)
+    }
+    if ($names -contains 'IOMMU' -or $names -contains 'BootMode' -or $names -contains 'BootOrder1') {
+        return $Doc
+    }
+    return $null
+}
+
+# 对候选 id 尝试取注册表本体：GET /Registries/{id}（直接或壳跟随）→ GET /Registries/{id}.json。
+# 命中返回注册表本体；未命中返回 $null。
+function Get-RegistryForId {
+    param([string]$Id)
+    $reg = $null
+    try { $reg = Resolve-RegistryDoc (Get-Rf -Path ("/redfish/v1/Registries/{0}" -f $Id)) } catch { $reg = $null }
+    if ($null -ne $reg) { return $reg }
+    try { $reg = Resolve-RegistryDoc (Get-Rf -Path ("/redfish/v1/Registries/{0}.json" -f $Id)) } catch { $reg = $null }
+    return $reg
+}
+
 function Get-BiosRegistry {
     param([AllowNull()]$BiosDoc = $null)
     if ($null -ne $script:BiosRegistryCache) { return $script:BiosRegistryCache }
@@ -188,12 +230,7 @@ function Get-BiosRegistry {
     if ($script:BiosRegistryAttempted) { return $null }
     $script:BiosRegistryAttempted = $true
     try {
-        # 候选 id（按探测顺序）：
-        #   1) 已知可用 id BiosAttributeRegistryH65.5.97——R4930 G5 真机实测可达（用户脚本同款地址）。
-        #      现场证据：AttributeRegistry 字段探测落慢 404 且注册表未命中→回退参考表→盲发 400
-        #      （Memoryinterleavingsize=2KB 被真机拒绝）。优先探测已知 id：快且能拿到真实允许值。
-        #   2) /Systems/1/Bios 的 AttributeRegistry 字段（权威；换 BIOS 版本/其他型号时兜底，
-        #      优先用调用方已取到的 Bios 文档，避免重复读大文档）。
+        # 候选 id（按探测顺序）：已知可用 id 优先，再试 AttributeRegistry 字段值
         $candidates = [System.Collections.Generic.List[string]]::new()
         foreach ($known in @('BiosAttributeRegistryH65.5.97')) {
             if (-not $candidates.Contains($known)) { $candidates.Add($known) }
@@ -208,26 +245,15 @@ function Get-BiosRegistry {
         }
         if ($attrId -and -not $candidates.Contains($attrId)) { $candidates.Add($attrId) }
 
-        # 主探测：每个候选只试精确 URI + 尾斜杠（H3C 标准布局；RegistryStore/…/.json/en/… 变体在真机上
-        # 多为慢 404，不再探测——探测越多，真机慢 404 累积越久）
         foreach ($id in $candidates) {
-            foreach ($tpl in @('/redfish/v1/Registries/{0}', '/redfish/v1/Registries/{0}/')) {
-                try {
-                    $reg = Get-Rf -Path ($tpl -f $id)
-                } catch {
-                    continue
-                }
-                if ($null -ne $reg -and $null -ne $reg.RegistryEntries -and $null -ne $reg.RegistryEntries.Attributes) {
-                    $names = @($reg.RegistryEntries.Attributes.PSObject.Properties.Name)
-                    if ($names -contains 'IOMMU' -or $names -contains 'BootMode' -or $names -contains 'BootOrder1') {
-                        $script:BiosRegistryCache = $reg
-                        return $reg
-                    }
-                }
+            $reg = Get-RegistryForId -Id $id
+            if ($null -ne $reg) {
+                $script:BiosRegistryCache = $reg
+                return $reg
             }
         }
 
-        # 兜底：候选都未命中时才枚举集合，且只试精确 URI、最多探测 3 个成员（控制真机慢 404 请求量）
+        # 兜底：候选都未命中时才枚举集合，最多探测 3 个成员（控制真机慢 404 请求量）
         try {
             $coll = Get-Rf '/redfish/v1/Registries'
             if ($null -ne $coll) {
@@ -239,17 +265,10 @@ function Get-BiosRegistry {
                     $id = ([string]$oid -split '/')[-1]
                     if (-not $id -or $candidates.Contains($id)) { continue }
                     $probed++
-                    try {
-                        $reg = Get-Rf -Path ("/redfish/v1/Registries/{0}" -f $id)
-                    } catch {
-                        continue
-                    }
-                    if ($null -ne $reg -and $null -ne $reg.RegistryEntries -and $null -ne $reg.RegistryEntries.Attributes) {
-                        $names = @($reg.RegistryEntries.Attributes.PSObject.Properties.Name)
-                        if ($names -contains 'IOMMU' -or $names -contains 'BootMode' -or $names -contains 'BootOrder1') {
-                            $script:BiosRegistryCache = $reg
-                            return $reg
-                        }
+                    $reg = Get-RegistryForId -Id $id
+                    if ($null -ne $reg) {
+                        $script:BiosRegistryCache = $reg
+                        return $reg
                     }
                 }
             }
@@ -262,6 +281,7 @@ function Get-BiosRegistry {
 }
 
 # 返回 BIOS 属性允许值：注册表命中返回该属性 Value.ValueName 列表；未知/注册表缺失返回 @()。
+# Attributes 兼容数组格式（真机：AttributeName+Value）与对象格式（mock：属性名=Value 列表）。
 function Get-AllowedValues {
     param([Parameter(Mandatory = $true)][string]$Name)
     $reg = Get-BiosRegistry
@@ -269,6 +289,13 @@ function Get-AllowedValues {
         return @()
     }
     $attrs = $reg.RegistryEntries.Attributes
+    if ($attrs -is [System.Array]) {
+        # 真机格式：数组，元素含 AttributeName + Value（[{ValueName}]）
+        $item = @($attrs | Where-Object { $null -ne $_.AttributeName -and $_.AttributeName -eq $Name } | Select-Object -First 1)
+        if ($item.Count -eq 0 -or $null -eq $item[0].Value) { return @() }
+        return @($item[0].Value | ForEach-Object { $_.ValueName } | Where-Object { $null -ne $_ })
+    }
+    # mock 格式：对象，属性名=字段名，值为 [{ValueName}] 列表
     $prop = $attrs.PSObject.Properties | Where-Object { $_.Name -eq $Name } | Select-Object -First 1
     if ($null -eq $prop) { return @() }
     return @($prop.Value | ForEach-Object { $_.ValueName } | Where-Object { $null -ne $_ })
@@ -287,7 +314,7 @@ function Get-ReferenceAllowed {
         'CorePerformanceBoost'   { return @('Auto', 'Disabled') }
         'Memoryinterleaving'     { return @('Auto', 'Socket', 'Die', 'Channel', 'None') }
         'Channelinterleavinghash' { return @('Auto', 'Enabled', 'Disabled') }
-        'Memoryinterleavingsize' { return @('Auto', '256 Bytes', '512 Bytes', '1KB', '2KB', '4KB', '8KB', '16KB', '32KB', '64KB', '128KB', '256KB', '512KB', '1MB', '2MB', '4MB', '8MB', '16MB', '32MB', '64MB', '128MB', '256MB', '512MB', '1GB', '2GB', '4GB', '8GB') }
+        'Memoryinterleavingsize' { return @('Auto', '256 Bytes', '512 Bytes', '1 KB', '2 KB') }
         'DeterminismSlider'      { return @('Auto', 'Power', 'Performance') }
         'TerminalType'           { return @('AUTO', 'VT100', 'ANSI', 'VT-UTF8') }
         'IOMMU'                  { return @('Auto', 'Enabled', 'Disabled') }

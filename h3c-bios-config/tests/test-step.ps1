@@ -154,7 +154,7 @@ Set-MockDb -Path $statePath
 $db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
 $db.bios.Attributes | Add-Member -NotePropertyName 'DeterminismControl' -NotePropertyValue 'Auto'
 $db.settings.Attributes | Add-Member -NotePropertyName 'DeterminismControl' -NotePropertyValue 'Auto'
-$db.registry.RegistryEntries.Attributes | Add-Member -NotePropertyName 'DeterminismControl' -NotePropertyValue @(@{ ValueName = 'Auto' }, @{ ValueName = 'Manual' })
+$db.registry.RegistryEntries.Attributes = @($db.registry.RegistryEntries.Attributes + [pscustomobject]@{ AttributeName = 'DeterminismControl'; Value = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Manual' }) })
 $db.allowed | Add-Member -NotePropertyName 'DeterminismControl' -NotePropertyValue @('Auto', 'Manual')
 $db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
 Start-Mock -AuthMode Basic -StateFile $statePath
@@ -198,7 +198,8 @@ try {
 $statePath = Join-Path $env:TEMP ('mock-step-rdrand-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath
 $db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
-$db.registry.RegistryEntries.Attributes.RDSEEDandRDRANDControl = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
+$rd = @($db.registry.RegistryEntries.Attributes | Where-Object { $_.AttributeName -eq 'RDSEEDandRDRANDControl' })[0]
+$rd.Value = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
 $db.allowed.RDSEEDandRDRANDControl = @('Auto', 'Disabled')
 $db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
 Start-Mock -AuthMode Basic -StateFile $statePath

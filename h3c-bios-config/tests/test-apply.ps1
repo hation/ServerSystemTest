@@ -94,7 +94,8 @@ $statePath = Join-Path $env:TEMP ('mock-rdrand-' + [guid]::NewGuid().ToString('N
 Set-MockDb -Path $statePath
 $db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
 # 注册表与 Mock 校验表同步剔除 rdrand 的 Enabled（若脚本仍做并集，参考表会注入 Enabled → 直接 PATCH → Mock 400）
-$db.registry.RegistryEntries.Attributes.RDSEEDandRDRANDControl = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
+$rd = @($db.registry.RegistryEntries.Attributes | Where-Object { $_.AttributeName -eq 'RDSEEDandRDRANDControl' })[0]
+$rd.Value = @(@{ ValueName = 'Auto' }, @{ ValueName = 'Disabled' })
 $db.allowed.RDSEEDandRDRANDControl = @('Auto', 'Disabled')
 $db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
 Start-Mock -AuthMode Basic -StateFile $statePath
@@ -133,7 +134,7 @@ try {
     Stop-Mock
 }
 
-# ==== 1d. Die 模式（MongoDB）：三字段配合（Memoryinterleaving=Die + Channelinterleavinghash=Disabled + Memoryinterleavingsize=2KB），不提交 Socket ====
+# ==== 1d. Die 模式（MongoDB）：三字段配合（Memoryinterleaving=Die + Channelinterleavinghash=Disabled + Memoryinterleavingsize=2 KB 带空格），不提交 Socket ====
 Start-Mock -AuthMode Basic
 try {
     $tmpCsv = Join-Path $env:TEMP ('apply-die-' + [guid]::NewGuid().ToString('N') + '.csv')
@@ -143,7 +144,7 @@ try {
     $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $db2.settings.Attributes.Memoryinterleaving 'Die' -Msg 'Die 模式应提交 Memoryinterleaving=Die'
     Assert-Equal $db2.settings.Attributes.Channelinterleavinghash 'Disabled' -Msg 'Die 模式应提交 Channelinterleavinghash=Disabled'
-    Assert-Equal $db2.settings.Attributes.Memoryinterleavingsize '2KB' -Msg 'Die 模式应提交 Memoryinterleavingsize=2KB'
+    Assert-Equal $db2.settings.Attributes.Memoryinterleavingsize '2 KB' -Msg 'Die 模式应提交 Memoryinterleavingsize=2 KB（带空格）'
     Assert-Equal $db2.settings.Attributes.Memoryinterleaving 'Die' -Msg '不应提交 Socket（待生效值应为 Die 而非 Socket）'
     $log = Get-Content $script:MockLogFile -Encoding UTF8
     Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg 'Die 模式不应有 400'

@@ -15,8 +15,8 @@ $current = (Get-Content -Path (Join-Path $script:sampleDir 'sample-bios.json') -
 $settings = (Get-Content -Path (Join-Path $script:sampleDir 'sample-settings.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Attributes
 $registry = Get-Content -Path (Join-Path $script:sampleDir 'sample-registry.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $allowed = @{}
-foreach ($p in $registry.RegistryEntries.Attributes.PSObject.Properties) {
-    $allowed[$p.Name] = @($p.Value | ForEach-Object { $_.ValueName })
+foreach ($p in $registry.RegistryEntries.Attributes) {
+    $allowed[$p.AttributeName] = @($p.Value | ForEach-Object { $_.ValueName })
 }
 
 $manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'

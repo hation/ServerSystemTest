@@ -78,8 +78,9 @@ function Set-MockDb {
     $registry = Get-Content -Path (Join-Path $sampleDir 'sample-registry.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 
     $allowed = @{}
-    foreach ($p in $registry.RegistryEntries.Attributes.PSObject.Properties) {
-        $allowed[$p.Name] = @($p.Value | ForEach-Object { $_.ValueName })
+    # sample-registry 为真机格式（数组，AttributeName+Value）
+    foreach ($p in $registry.RegistryEntries.Attributes) {
+        $allowed[$p.AttributeName] = @($p.Value | ForEach-Object { $_.ValueName })
     }
 
     # 账号记录来自 sample-accounts.json（集合响应 Members，含 admin、无 taobao）
@@ -405,16 +406,23 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
-    # /redfish/v1/Registries 集合 与 /redfish/v1/Registries/{id}(含尾斜杠)
+    # /redfish/v1/Registries 集合、{id}（MessageRegistryFile 壳，Location 指向 .json）、{id}.json（注册表本体）
+    # ——与真机一致：{id} 只是壳，注册表本体在 {id}.json
     if ($lower -eq '/redfish/v1/registries') {
         if ($NoRegistry) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
         $id = $Db.registry.Id
         $body = '{"@odata.id":"/redfish/v1/Registries","Name":"Registry Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/Registries/' + $id + '"}]}'
         return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
     }
-    if ($lower -match '^/redfish/v1/registries/[^/]+/?$') {
+    if ($lower -match '^/redfish/v1/registries/[^/]+\.json$') {
         if ($NoRegistry) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
         return [pscustomobject]@{ Status = 200; Body = ($Db.registry | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+    }
+    if ($lower -match '^/redfish/v1/registries/[^/]+/?$') {
+        if ($NoRegistry) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+        $id = $Db.registry.Id
+        $body = '{"@odata.id":"/redfish/v1/Registries/' + $id + '","@odata.type":"#MessageRegistryFile.v1_1_0.MessageRegistryFile","Id":"' + $id + '","Name":"' + $id + ' Registry","Languages":["en"],"Location":[{"Language":"en","Uri":"/redfish/v1/Registries/' + $id + '.json"}],"Registry":"' + $id + '"}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
     }
 
     # AccountService

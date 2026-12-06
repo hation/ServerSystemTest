@@ -89,9 +89,11 @@ try {
     # Reset → 204
     $r = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
     Assert-Equal ($null -eq $r) $true -Msg 'Reset 应返回 204'
-    # 注册表（单条 + 尾斜杠变体 + 集合）
-    $reg = Get-Rf '/redfish/v1/Registries/BiosAttributeRegistryH65.5.97'
-    Assert-Equal $reg.RegistryEntries.Attributes.IOMMU[0].ValueName 'Auto'
+    # 注册表（真机结构：{id} 为 MessageRegistryFile 壳，本体在 {id}.json；Attributes 为数组格式）
+    $reg = Get-Rf '/redfish/v1/Registries/BiosAttributeRegistryH65.5.97.json'
+    Assert-Equal $reg.Id 'BiosAttributeRegistryH65.5.97' -Msg '.json 注册表本体应可读'
+    $iommu = @($reg.RegistryEntries.Attributes | Where-Object { $_.AttributeName -eq 'IOMMU' })[0]
+    Assert-Equal $iommu.Value[0].ValueName 'Disabled' -Msg '注册表数组格式应能取 IOMMU 允许值'
     $reg2 = Get-Rf '/redfish/v1/Registries/BiosAttributeRegistryH65.5.97/'
     Assert-Equal $reg2.Id 'BiosAttributeRegistryH65.5.97'
     $coll = Get-Rf '/redfish/v1/Registries'

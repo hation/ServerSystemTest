@@ -5,7 +5,7 @@
     { "key": "memory_interleaving", "field": "Memoryinterleaving", "target": "Socket", "mode": "change", "dieMode": false, "note": "Socket 模式（默认，非 MongoDB 机器；Socket 实测生效）" },
     { "key": "memory_interleaving_die", "field": "Memoryinterleaving", "target": "Die", "mode": "change", "dieMode": true, "note": "Die 模式（MongoDB 机器；需 16/32 条内存，配合下方两行）" },
     { "key": "channel_interleaving_hash", "field": "Channelinterleavinghash", "target": "Disabled", "mode": "change", "dieMode": true, "note": "Die 模式必配（信道交错哈希禁用）" },
-    { "key": "memory_interleaving_size", "field": "Memoryinterleavingsize", "target": "2KB", "mode": "change", "dieMode": true, "note": "Die 模式必配（内存交错大小 2KB）" },
+    { "key": "memory_interleaving_size", "field": "Memoryinterleavingsize", "target": "2 KB", "mode": "change", "dieMode": true, "note": "Die 模式必配（内存交错大小 2 KB，真机注册表允许值为带空格写法）" },
     { "key": "terminal_type", "field": "TerminalType", "target": "VT100", "mode": "change" },
     { "key": "p_state", "field": "DeterminismSlider", "target": "Performance", "mode": "change", "prereq": { "field": "DeterminismControl", "target": "Manual" } },
     { "key": "usb_3_0", "field": "XHCIController1enable(Die1)", "target": "Enabled", "mode": "change" },

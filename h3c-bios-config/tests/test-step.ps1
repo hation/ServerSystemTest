@@ -119,9 +119,8 @@ try {
     $db = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $ip0 = $db.eth1.IPv4Addresses[0]
     Assert-Equal $ip0.AddressOrigin 'DHCP' -Msg 'eth1 AddressOrigin 应为 DHCP'
-    Assert-Equal $ip0.Address '0.0.0.0' -Msg 'eth1 Address 应为 0.0.0.0'
-    Assert-Equal $ip0.Gateway '0.0.0.0' -Msg 'eth1 Gateway 应为 0.0.0.0'
-    Assert-Equal $ip0.SubnetMask '0.0.0.0' -Msg 'eth1 SubnetMask 应为 0.0.0.0'
+    # 最小 body：切换 DHCP 只改 AddressOrigin，地址字段保留原值（真机 IPMI 语义）
+    Assert-Equal $ip0.Address '192.168.1.2' -Msg 'Address 应保留原值（最小 body 不携带地址字段）'
 } finally {
     Stop-Mock
 }

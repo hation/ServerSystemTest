@@ -20,7 +20,7 @@
 #   - 账号顺序：先 Disable-PasswordComplexity（false 时打印 HDM Web 手动步骤）再 Ensure-Account；
 #   - DHCP 步骤：读取 eth1（当前地址/来源/速率 + eth0 状态 + eth1 MAC），打印安全建议
 #     （MAC 地址保留 / eth0 静态保底 / 控制台兜底），Y 确认后 PATCH eth1
-#     IPv4Addresses[0].{AddressOrigin=DHCP, Address/Gateway/SubnetMask=0.0.0.0}，打印断连提示。
+#     IPv4Addresses[0].AddressOrigin=DHCP（最小 body，不带地址字段，真机 IPMI 语义），打印断连提示。
 
 [CmdletBinding()]
 param(
@@ -291,9 +291,8 @@ function Invoke-BmcDhcp {
         Write-Host '已取消。'
         return
     }
-    $body = @{ IPv4Addresses = @(
-        @{ AddressOrigin = 'DHCP'; Address = '0.0.0.0'; Gateway = '0.0.0.0'; SubnetMask = '0.0.0.0' }
-    ) } | ConvertTo-Json -Compress -Depth 5
+    # 真机 IPMI 语义：切换 DHCP 只带 AddressOrigin，携带地址字段会被拒 400（IPMI.1.0.DHCPEnabled）
+    $body = @{ IPv4Addresses = @( @{ AddressOrigin = 'DHCP' } ) } | ConvertTo-Json -Compress -Depth 5
     try {
         $null = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json $body
         Write-Host '已提交：eth1 已切换为 DHCP。'
@@ -326,7 +325,7 @@ try {
     #    密码优先从本地 passwords.json 读取（-PasswordFile 可换路径），缺省才交互输入
     if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
     if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
-    if (-not $Pass) { $Pass = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass
 

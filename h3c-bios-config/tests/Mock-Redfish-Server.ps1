@@ -564,8 +564,35 @@ function Resolve-MockRoute {
         if ($Method -eq 'PATCH') {
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
             $patch = $BodyText | ConvertFrom-Json
+            # 真机行为：切换 DHCP 的 PATCH 只允许 AddressOrigin；若同时带地址字段
+            # （Address/Gateway/SubnetMask）→ 400 IPMI.1.0.DHCPEnabled（现场实测）
+            if ($patch.PSObject.Properties.Name -contains 'IPv4Addresses') {
+                $p0 = $patch.IPv4Addresses[0]
+                if ($p0.AddressOrigin -ieq 'DHCP' -and
+                    ($p0.PSObject.Properties.Name -contains 'Address' -or
+                     $p0.PSObject.Properties.Name -contains 'Gateway' -or
+                     $p0.PSObject.Properties.Name -contains 'SubnetMask')) {
+                    $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"/redfish/v1/$metadata#Message.v1_0_5.Message","Message":"DHCPv4 enabled","MessageId":"IPMI.1.0.DHCPEnabled","Resolution":"Disable DHCP to perform this operation","Severity":"Warning"}],"code":"IPMI.1.0.DHCPEnabled","message":"DHCPv4 enabled"}}'
+                    return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                }
+            }
             foreach ($prop in $patch.PSObject.Properties) {
-                $Db.eth1.$($prop.Name) = $prop.Value
+                if ($prop.Name -eq 'IPv4Addresses') {
+                    # 深度合并：保留未提供的地址字段（如 Address/Gateway/SubnetMask 原值）
+                    $src = @($patch.IPv4Addresses)
+                    $out = @()
+                    for ($k = 0; $k -lt $src.Count; $k++) {
+                        $base = @{}
+                        if ($Db.eth1.IPv4Addresses -and $k -lt @($Db.eth1.IPv4Addresses).Count) {
+                            foreach ($p in @($Db.eth1.IPv4Addresses)[$k].PSObject.Properties) { $base[$p.Name] = $p.Value }
+                        }
+                        foreach ($p in $src[$k].PSObject.Properties) { $base[$p.Name] = $p.Value }
+                        $out += [pscustomobject]$base
+                    }
+                    $Db.eth1.IPv4Addresses = $out
+                } else {
+                    $Db.eth1.$($prop.Name) = $prop.Value
+                }
             }
             return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }

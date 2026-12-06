@@ -51,7 +51,7 @@ try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
     if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
     if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
-    if (-not $Pass) { $Pass = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
@@ -103,10 +103,11 @@ try {
         return
     }
 
-    # 7. PATCH eth1：IPv4Addresses[0].{AddressOrigin=<origin>, Address/Gateway/SubnetMask=0.0.0.0}
-    $body = @{ IPv4Addresses = @(
-        @{ AddressOrigin = $origin; Address = '0.0.0.0'; Gateway = '0.0.0.0'; SubnetMask = '0.0.0.0' }
-    ) } | ConvertTo-Json -Compress -Depth 5
+    # 7. PATCH eth1：IPv4Addresses[0].AddressOrigin=<origin>
+    #    注意：真机 HDM 的 IPMI 语义——切换 DHCP 的 PATCH 只能带 AddressOrigin，
+    #    若同时带 Address/Gateway/SubnetMask 会被拒 400 IPMI.1.0.DHCPEnabled
+    #    （"Disable DHCP to perform this operation"，现场实测 ip.txt）。
+    $body = @{ IPv4Addresses = @( @{ AddressOrigin = $origin } ) } | ConvertTo-Json -Compress -Depth 5
     try {
         $null = Patch-Rf -Path $ethPath -Json $body
         Write-Host ("已提交：{0} 已切换为 DHCP。" -f $iface)

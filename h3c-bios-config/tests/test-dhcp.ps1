@@ -30,7 +30,7 @@ function Invoke-Dhcp {
 $script:stdArgs = @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
                     '-ManifestPath', $script:manifestPath)
 
-# ==== 1. Y 确认 → PATCH eth1（AddressOrigin=DHCP + 0.0.0.0×3）；输出含 eth1 当前地址/MAC 与三方案建议；无 Reset ====
+# ==== 1. Y 确认 → PATCH eth1（仅 AddressOrigin=DHCP，地址字段保留原值）；输出含 eth1 当前地址/MAC 与三方案建议；无 Reset ====
 Start-Mock -AuthMode Basic
 try {
     $env:H3C_AUTO_YES = 'Y'
@@ -51,9 +51,8 @@ try {
     $db = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     $ip0 = $db.eth1.IPv4Addresses[0]
     Assert-Equal $ip0.AddressOrigin 'DHCP' -Msg 'eth1 AddressOrigin 应为 DHCP（来自 manifest.bmc_network）'
-    Assert-Equal $ip0.Address '0.0.0.0' -Msg 'eth1 Address 应为 0.0.0.0'
-    Assert-Equal $ip0.Gateway '0.0.0.0' -Msg 'eth1 Gateway 应为 0.0.0.0'
-    Assert-Equal $ip0.SubnetMask '0.0.0.0' -Msg 'eth1 SubnetMask 应为 0.0.0.0'
+    # 最小 body：切换 DHCP 只改 AddressOrigin，地址字段保留原值（真机 IPMI 语义）
+    Assert-Equal $ip0.Address '192.168.1.2' -Msg 'Address 应保留原值（最小 body 不携带地址字段）'
     Assert-Equal ($r.Output -match '连接即将断开') $true -Msg '输出应含断连提示与恢复指引'
 } finally {
     Stop-Mock
@@ -73,6 +72,23 @@ try {
 } finally {
     Stop-Mock
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+}
+
+# ==== 3. 回归：切换 DHCP 的 PATCH 若带地址字段 → 400 IPMI.1.0.DHCPEnabled（真机行为，防止回到旧全量 body）====
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    $threw = $false
+    try {
+        $fullBody = @{ IPv4Addresses = @( @{ AddressOrigin = 'DHCP'; Address = '0.0.0.0'; Gateway = '0.0.0.0'; SubnetMask = '0.0.0.0' } ) } | ConvertTo-Json -Compress -Depth 5
+        $null = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json $fullBody
+    } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match 'IPMI\.1\.0\.DHCPEnabled') $true -Msg '全量 body 应 400 IPMI.1.0.DHCPEnabled'
+    }
+    Assert-Equal $threw $true -Msg '全量 body 应抛异常（回归保护）'
+} finally {
+    Stop-Mock
 }
 
 Write-Output 'PASS: test-dhcp.ps1 全部通过'

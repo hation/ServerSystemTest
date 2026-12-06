@@ -74,6 +74,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 新增（v1.0.18）：Die→Socket 误配还原脚本 H3C-Step-Rev.ps1 + 账号 RoleId 修复**——用户误将 Socket 机器配成 Die（SN 210235A566526AN0000C：Memoryinterleaving=Die、Channelinterleavinghash=Disabled、Memoryinterleavingsize=2 KB）。新增还原脚本 `H3C-Step-Rev.ps1`：还原三件套为 Socket 原值（Memoryinterleaving→Socket、Channelinterleavinghash→Auto、Memoryinterleavingsize→Auto），允许值校验 + 确认清单 + 默认重启 + 结果 CSV（outputs/H3C-rev-<时间戳>.csv）。同时修复账号 bug：真机改密 PATCH 也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），`Ensure-Account` 已带上现有账号的 RoleId；mock 同步加 RoleId 必填校验与回归。新增 tests/test-rev.ps1（3 场景）并接入 run-all。
 
+**2026-12-06 修复（v1.0.19）：taobao 登录 401 + DHCP 切换 400 双修复**——① taobao 登录 401 根因：脚本从 passwords.json 读登录密码时**写死 'admin'**，`-User taobao` 未传 `-Pass` 时拿 admin 密码去登 taobao 必 401；已改为按 `$User` 读取（5 脚本：Apply/Step/Check/Rev/Dhcp）。② DHCP 切换 400 根因（ip.txt）：PATCH eth1 带 `Address/Gateway/SubnetMask` 地址字段被真机拒 `IPMI.1.0.DHCPEnabled`（"Disable DHCP to perform this operation"），切换 DHCP 只能带 `AddressOrigin`；已改为最小 body（Apply/Step 两处）。mock 同步：eth1 PATCH 拒全量 body（400 IPMI.1.0.DHCPEnabled）+ IPv4Addresses 深度合并保留地址字段；test-dhcp/test-step 断言更新并加回归场景。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

@@ -66,6 +66,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 修复（v1.0.14）：真机注册表结构适配（根因修复）**——上机实测+抓取真机注册表（用户提供 entry.txt）确认：① `Memoryinterleavingsize` 真实值名是 **`2 KB`（带空格）**，清单/参考表写的 `2KB` 必 400；② 真机注册表本体在 **`/redfish/v1/Registries/{id}.json`**（`/Registries/{id}` 只是 MessageRegistryFile 壳，含 Location→.json）；③ 真机 `Attributes` 为**数组格式**（`AttributeName`+`Value`），工具此前按对象格式解析，即使找到也取不到值。修复：清单目标改 `2 KB`；注册表发现支持 `.json` URI + 跟随壳 Location；允许值解析兼容数组/对象两种格式；mock 样本注册表改为真机数组格式并模拟"壳+.json"路由；新增回归（2 KB/2KB 判定、.json 跟随、数组允许值）。其余字段全部对照真机注册表核实：Memoryinterleaving 含 Die、Channelinterleavinghash 含 Disabled、IOMMU/DeterminismSlider/RDSEED/XHCI×3/AESMode 目标值均合法、CorePerformanceBoost 仅 Auto|Disabled、BootOrder 无 USB。
 
+**2026-12-06 修复（v1.0.15）：Excel 对照表同步 2 KB**——`docs/BIOS-BMC-参数对照表.xlsx` 中 `Memoryinterleavingsize` 相关单元格（目标值及意义 D6、目标值（核对）E6、允许值 F6、等价值与陷阱 C7、操作说明 B12）由 `2KB` 修正为 `2 KB`，允许值列对齐真机注册表真实列表（Auto/256 Bytes/512 Bytes/1 KB/2 KB）。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

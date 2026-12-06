@@ -105,4 +105,33 @@ try {
     Stop-Mock
 }
 
+# ==== 5. 复杂度字段名变体（真机命名不一）：PasswordPolicy 用 ComplexityEnabled 字段 → 新候选应能关闭 ====
+$statePath = Join-Path $env:TEMP ('acc-complexity-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $statePath
+$db = Get-Content $statePath -Raw -Encoding UTF8 | ConvertFrom-Json
+$db.password_policy.PSObject.Properties.Remove('PasswordComplexityCheck')
+$db.password_policy | Add-Member -NotePropertyName 'ComplexityEnabled' -NotePropertyValue $true
+$db | ConvertTo-Json -Depth 20 | Set-Content -Path $statePath -Encoding UTF8
+Start-Mock -AuthMode Basic -StateFile $statePath
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal (Disable-PasswordComplexity) $true -Msg 'ComplexityEnabled 字段变体应能被识别并关闭'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/PasswordPolicy 200') $true -Msg '应 PATCH PasswordPolicy 关闭复杂度'
+} finally {
+    Stop-Mock
+}
+
+# ==== 6. Get-LocalPassword：本地密码文件读取（免输密码功能）====
+$pwFile = Join-Path $env:TEMP ('pwd-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-Content -Path $pwFile -Value '{"admin":"admin123456","taobao":"9ijn0okm"}' -Encoding UTF8
+try {
+    Assert-Equal (Get-LocalPassword -Username 'admin' -PasswordFile $pwFile) 'admin123456' -Msg '应读取 admin 密码'
+    Assert-Equal (Get-LocalPassword -Username 'taobao' -PasswordFile $pwFile) '9ijn0okm' -Msg '应读取 taobao 密码'
+    Assert-Equal ($null -eq (Get-LocalPassword -Username 'nobody' -PasswordFile $pwFile)) $true -Msg '不存在的账号应返回 $null'
+    Assert-Equal ($null -eq (Get-LocalPassword -Username 'admin' -PasswordFile (Join-Path $env:TEMP 'no-such-pw.json'))) $true -Msg '文件缺失应返回 $null'
+} finally {
+    Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: test-accounts.ps1 全部通过'

@@ -217,6 +217,26 @@ try {
     Stop-Mock
 }
 
+# ==== 1h. 免输密码：-PasswordFile 提供 admin/taobao 密码 → 自动连接+改密，无需传 -Pass/-AdminPassword/-TaobaoPassword ====
+$pwFile = Join-Path $env:TEMP ('apply-pwfile-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-Content -Path $pwFile -Value '{"admin":"admin123456","taobao":"Taobao1234"}' -Encoding UTF8
+Start-Mock -AuthMode Basic
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-pwfile-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin',
+                           '-PasswordFile', $pwFile,
+                           '-MemoryInterleave', 'Socket',
+                           '-ManifestPath', $script:manifestPath, '-OutCsv', $tmpCsv)
+    Assert-Equal $r.ExitCode 0 -Msg '密码文件场景应正常退出(0)'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal (@($db2.accounts | Where-Object { $_.UserName -eq 'admin' })[0].Password) 'admin123456' -Msg 'admin 密码应来自文件'
+    Assert-Equal (@($db2.accounts | Where-Object { $_.UserName -eq 'taobao' })[0].Password) 'Taobao1234' -Msg 'taobao 密码应来自文件'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+    Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
+}
+
 # ==== 2. 单项 PATCH 400 → 记录失败继续其余项 ====
 $statePath = Join-Path $env:TEMP ('mock-reject-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath

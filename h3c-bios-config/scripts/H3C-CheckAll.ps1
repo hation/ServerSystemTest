@@ -30,6 +30,7 @@ param(
     [string]$Base,
     [string]$User,
     [string]$Pass,
+    [string]$PasswordFile,
     [string]$OutCsv,
     [string]$ManifestPath = 'scripts/bios-targets.json',
     [ValidateSet('Socket', 'Die')]
@@ -89,6 +90,7 @@ try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
     if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
     if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
@@ -139,6 +141,8 @@ try {
     try { $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios' } catch { $biosErr = $_.Exception.Message }
     if ($null -eq $biosDoc) { throw "读取 BIOS 当前值失败：$biosErr" }
     $current = $biosDoc.Attributes
+    # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档
+    $null = Get-BiosRegistry -BiosDoc $biosDoc
     $settings = $null
     try { $settings = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes } catch { $settings = $null }
 

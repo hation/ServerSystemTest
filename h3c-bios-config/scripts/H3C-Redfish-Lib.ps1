@@ -558,45 +558,72 @@ function Get-AccountList {
 }
 
 # 关闭密码复杂度校验：按候选端点顺序探测（AccountService 响应内字段 → /AccountService/PasswordPolicy），
+# 覆盖不同 HDM 版本的字段命名（Enabled/RequireComplexity/PasswordComplexityCheck/ComplexityEnabled/…
+# 及 Oem.Public/Oem.H3C 扩展、嵌套 PasswordPolicy 对象）。
 # 找到可写字段即 PATCH 关闭并返回 $true；字段存在但 PATCH 被拒（400/403/405 等）视为该候选不可用，
 # 继续尝试下一候选；全部候选均不可用（GET 404 或 PATCH 被拒）返回 $false（手动步骤提示由调用方输出）。
 # 探测与写入全程 try/catch 容错，绝不 throw。
 function Disable-PasswordComplexity {
+    $fieldCandidates = @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck',
+                         'ComplexityEnabled', 'EnableComplexity', 'PasswordComplexityEnabled',
+                         'PasswordStrengthCheck', 'PasswordPolicyEnabled')
+
     # 候选 1：AccountService 响应内的复杂度字段
     $as = $null
     try { $as = Get-Rf '/redfish/v1/AccountService' } catch { $as = $null }
     if ($null -ne $as) {
-        # Oem.Public.PasswordComplexityCheck
-        if ($null -ne $as.Oem -and $null -ne $as.Oem.Public -and $null -ne $as.Oem.Public.PasswordComplexityCheck) {
-            try {
-                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"Oem":{"Public":{"PasswordComplexityCheck":false}}}'
-                return $true
-            } catch {
-                # PATCH 被拒 → 该候选不可用，继续下一候选
+        # 1a. Oem 扩展（Public / H3C / 其他），含 PasswordComplexityCheck / ComplexityEnabled / 内嵌 PasswordPolicy
+        if ($null -ne $as.Oem) {
+            foreach ($oemNode in @('Public', 'H3C', 'H3c', 'Oem')) {
+                $node = $as.Oem.$oemNode
+                if ($null -ne $node) {
+                    foreach ($f in @('PasswordComplexityCheck', 'ComplexityEnabled', 'EnableComplexity', 'PasswordComplexityEnabled', 'PasswordPolicy')) {
+                        if ($node.PSObject.Properties.Name -contains $f) {
+                            try {
+                                $body = @{ Oem = @{ $oemNode = @{ $f = $false } } }
+                                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json ($body | ConvertTo-Json -Compress -Depth 6)
+                                return $true
+                            } catch {
+                                # PATCH 被拒 → 该候选不可用，继续下一候选
+                            }
+                        }
+                    }
+                }
             }
         }
-        # 顶层 PasswordComplexityCheck
-        if ($null -ne $as.PasswordComplexityCheck) {
-            try {
-                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"PasswordComplexityCheck":false}'
-                return $true
-            } catch {
-                # PATCH 被拒 → 该候选不可用，继续下一候选
+        # 1b. 顶层字段（布尔型复杂度开关）
+        foreach ($f in $fieldCandidates) {
+            if ($as.PSObject.Properties.Name -contains $f -and ($as.$f -is [bool])) {
+                try {
+                    $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                    return $true
+                } catch {
+                    # PATCH 被拒 → 该候选不可用，继续下一候选
+                }
             }
         }
-        # 内嵌 PasswordPolicy 对象（Enabled/RequireComplexity/PasswordComplexityCheck）
+        # 1c. 内嵌 PasswordPolicy 对象
         if ($null -ne $as.PasswordPolicy) {
             $pp = $as.PasswordPolicy
             $ppPath = if ($pp.'@odata.id') { [string]$pp.'@odata.id' } else { '/redfish/v1/AccountService/PasswordPolicy' }
-            foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
-                if ($pp.PSObject.Properties.Name -contains $f) {
+            foreach ($f in $fieldCandidates) {
+                if ($pp.PSObject.Properties.Name -contains $f -and ($pp.$f -is [bool])) {
                     try {
                         $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
                         return $true
                     } catch {
-                        # PATCH 被拒 → 该字段不可用，继续下一候选字段
+                        # PATCH 被拒 → 该候选不可用，继续下一候选字段
                     }
                 }
+            }
+        }
+        # 1d. 嵌套 PATCH：{PasswordPolicy:{Enabled:false}}（部分实现只认嵌套结构）
+        if ($as.PSObject.Properties.Name -contains 'PasswordPolicy') {
+            try {
+                $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json '{"PasswordPolicy":{"Enabled":false}}'
+                return $true
+            } catch {
+                # PATCH 被拒 → 该候选不可用，继续下一候选
             }
         }
     }
@@ -604,18 +631,39 @@ function Disable-PasswordComplexity {
     $pp = $null
     try { $pp = Get-Rf '/redfish/v1/AccountService/PasswordPolicy' } catch { $pp = $null }
     if ($null -ne $pp) {
-        foreach ($f in @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck')) {
-            if ($pp.PSObject.Properties.Name -contains $f) {
+        foreach ($f in $fieldCandidates) {
+            if ($pp.PSObject.Properties.Name -contains $f -and ($pp.$f -is [bool])) {
                 try {
                     $null = Patch-Rf -Path '/redfish/v1/AccountService/PasswordPolicy' -Json (@{ $f = $false } | ConvertTo-Json -Compress)
                     return $true
                 } catch {
-                    # PATCH 被拒 → 该字段不可用，继续下一候选字段
+                    # PATCH 被拒 → 该候选不可用，继续下一候选字段
                 }
             }
         }
     }
     return $false
+}
+
+# 从本地密码文件读取账号密码（默认工具根目录 passwords.json，可用 -PasswordFile 指定其他路径）。
+# 文件格式：{"admin":"...","taobao":"..."}。文件缺失/账号不存在/解析失败 → 返回 $null（调用方回退交互输入）。
+function Get-LocalPassword {
+    param(
+        [Parameter(Mandatory = $true)][string]$Username,
+        [string]$PasswordFile
+    )
+    if (-not $PasswordFile) {
+        # 本库位于 scripts/ 下，默认密码文件在工具根目录（上级目录）
+        $cand = Join-Path (Split-Path -Parent $PSScriptRoot) 'passwords.json'
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { $PasswordFile = $cand }
+        else { return $null }
+    }
+    if (-not (Test-Path -LiteralPath $PasswordFile -PathType Leaf)) { return $null }
+    try {
+        $json = Get-Content -LiteralPath $PasswordFile -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($null -ne $json -and $null -ne $json.$Username) { return [string]$json.$Username }
+    } catch { }
+    return $null
 }
 
 # 读取 HDM 密码策略最小长度；读取失败/字段缺失回退 8。用于改密前校验，避免盲发被 400。

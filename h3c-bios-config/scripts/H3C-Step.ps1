@@ -29,6 +29,7 @@ param(
     [string]$Pass,
     [string]$AdminPassword,
     [string]$TaobaoPassword,
+    [string]$PasswordFile,
     [string]$ManifestPath = 'scripts/bios-targets.json',
     [ValidateSet('Socket', 'Die')]
     [string]$MemoryInterleave
@@ -223,7 +224,9 @@ function Invoke-BiosItem {
 function Invoke-Accounts {
     Write-Host ''
     Write-Host '=== 账号管理 ==='
+    if (-not $AdminPassword) { $AdminPassword = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
     if (-not $AdminPassword) { $AdminPassword = Read-PasswordTwice -Prompt 'admin 密码' }
+    if (-not $TaobaoPassword) { $TaobaoPassword = Get-LocalPassword -Username 'taobao' -PasswordFile $PasswordFile }
     if (-not $TaobaoPassword) { $TaobaoPassword = Read-PasswordTwice -Prompt 'taobao 密码' }
 
     $complexityOk = Disable-PasswordComplexity
@@ -320,8 +323,10 @@ function Invoke-Reboot {
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
+    #    密码优先从本地 passwords.json 读取（-PasswordFile 可换路径），缺省才交互输入
     if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
     if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass
 

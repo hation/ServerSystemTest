@@ -2,3 +2,5 @@
 outputs/
 # 打包产物（使用版/备份版 zip，留档在本地 dist/）
 dist/
+# 本地密码文件（含明文密码，不入库、不打进 zip）
+passwords.json

@@ -70,6 +70,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 修复（v1.0.16）：账号改密/建号失败修复 + 密码策略校验**——一键脚本真机实测账号段失败：① `-AdminPassword admin`（5 位）被 HDM 400 `PropertyValueFormatError`（密码短于策略最小长度 8）；② taobao 建号 POST 被 400 `PropertyValueTypeError`（HDM 要求创建账号必带 `Locked` 布尔字段）；③ 改密失败后脚本仍用新密码重连 → 401 → 整次运行崩溃（无 CSV、无重启）。修复：`Ensure-Account` POST 补 `Locked=false + Enabled=true`；新增 `Get-PasswordMinLength`（读 PasswordPolicy.MinPasswordLength，失败回退 8）并在一键/单步账号流程改前校验，过短直接记录失败不发请求；改密失败不重连、运行不中断（CSV 照写、重启照发）；Basic 模式下 admin 改密**成功后立即**用新密码重连（旧实现重连在循环后，taobao 仍用旧凭据 401）。mock 新增 `-EnforceAccountPolicy` 开关模拟真机策略并加回归。**admin 新密码统一 `admin123456`（11 位 ≥ 8）**，taobao 用 `9ijn0okm`。
 
+**2026-12-06 新增（v1.0.17）：密码复杂度 API 关闭扩展 + 本地密码文件免输密码**——① `Disable-PasswordComplexity` 扩展候选：字段名覆盖 `Enabled/RequireComplexity/PasswordComplexityCheck/ComplexityEnabled/EnableComplexity/PasswordComplexityEnabled/PasswordStrengthCheck/PasswordPolicyEnabled`、`Oem.Public/Oem.H3C` 扩展、嵌套 `{PasswordPolicy:{Enabled:false}}`，提高真机 API 关闭成功率（仍关不掉时保留 HDM Web 手动提示）；② 新增 `passwords.json`（工具根目录，含 admin/taobao 明文密码），一键/单步/核对/DHCP 脚本在 `-Pass/-AdminPassword/-TaobaoPassword` 缺省时自动读取，不再交互输入；`-PasswordFile <路径>` 可指定其他文件。passwords.json 随 zip 打包在根目录（用户可直接改值），已加入 .gitignore 不入库。mock 加字段变体与文件读取回归。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

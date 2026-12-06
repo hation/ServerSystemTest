@@ -20,6 +20,7 @@ $script:BasePass = $null
 $script:Token = $null
 $script:AuthMode = $null
 $script:BiosRegistryCache = $null
+$script:BiosRegistryAttempted = $null
 
 # 内部：执行一次 curl，返回 { Status; Body; Headers }，不 throw。
 # Status = -1 表示连接失败（Body 为 curl 错误信息）。
@@ -84,6 +85,7 @@ function Connect-HDM {
     $script:Token = $null
     $script:AuthMode = $null
     $script:BiosRegistryCache = $null
+    $script:BiosRegistryAttempted = $null
 
     $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
     $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
@@ -171,39 +173,47 @@ function Post-Rf {
 }
 
 # BIOS 属性注册表动态发现。
-# 策略（现场反馈"网络请求慢"：原实现先枚举 Registries 集合，再对每个候选 id 依次探测 7 个 URI 变体，
-# 真机集合含十几个非 BIOS 注册表，每个都先吃一串 404——HDM 对未知路径响应慢，累积成分钟级等待）：
-#   1) 优先权威 id：/Systems/1/Bios 的 AttributeRegistry 字段（H3C 该字段即 BIOS 注册表 id），
-#      先用精确 URI /redfish/v1/Registries/{id} 探测，命中即返回（单请求，与真机快速路径一致）；
-#   2) 兜底候选：权威路径未命中时，才枚举 /redfish/v1/Registries 集合成员，只试精确 URI；
-#   3) RegistryStore/…/.json/en/… 变体仅对权威 id 做完整探测（精确路径 404 时），集合兜底候选不探测变体。
-# 全部失败 → 返回 $null（绝不 throw），由调用方回退内置参考表。成功后缓存本次会话。
+# 策略（现场反馈"网络请求慢"+ 盲发 400：HDM 对未知路径响应慢，且 AttributeRegistry 探测失败时会回退
+# 参考表→把参考表里合法但真机不允许的值（如 Memoryinterleavingsize=2KB）盲发出去被 400 拒绝）：
+#   1) 已知可用 id BiosAttributeRegistryH65.5.97 优先（R4930 G5 真机实测可达，单请求命中）；
+#   2) 再试 /Systems/1/Bios.AttributeRegistry 字段（权威，换型号/BIOS 版本兜底）；
+#   3) 最后才枚举 /Registries 集合成员（只试精确 URI、最多 3 个）；
+#   4) RegistryStore/…/.json/en/… 变体一律不探测（真机慢 404）。
+# 每个候选只试精确 URI + 尾斜杠。全部失败 → 返回 $null（绝不 throw），由调用方回退内置参考表。
+# 成功后缓存本次会话；失败也标记本会话不再重试。支持传 -BiosDoc 复用已读到的 Bios 文档避免重复读大文档。
 function Get-BiosRegistry {
+    param([AllowNull()]$BiosDoc = $null)
     if ($null -ne $script:BiosRegistryCache) { return $script:BiosRegistryCache }
+    # 已尝试过且未命中 → 本次会话不再重试（避免对慢 HDM 反复探测），回退内置参考表
+    if ($script:BiosRegistryAttempted) { return $null }
+    $script:BiosRegistryAttempted = $true
     try {
-        $fullTemplates = @(
-            '/redfish/v1/Registries/{0}',
-            '/redfish/v1/Registries/{0}/',
-            '/redfish/v1/RegistryStore/registries/{0}',
-            '/redfish/v1/RegistryStore/registries/{0}.json',
-            '/redfish/v1/RegistryStore/registries/en/{0}',
-            '/redfish/v1/RegistryStore/registries/en/{0}.json',
-            '/redfish/v1/schemas/registries/{0}.json'
-        )
-        $quickTemplate = @('/redfish/v1/Registries/{0}')
+        # 候选 id（按探测顺序）：
+        #   1) 已知可用 id BiosAttributeRegistryH65.5.97——R4930 G5 真机实测可达（用户脚本同款地址）。
+        #      现场证据：AttributeRegistry 字段探测落慢 404 且注册表未命中→回退参考表→盲发 400
+        #      （Memoryinterleavingsize=2KB 被真机拒绝）。优先探测已知 id：快且能拿到真实允许值。
+        #   2) /Systems/1/Bios 的 AttributeRegistry 字段（权威；换 BIOS 版本/其他型号时兜底，
+        #      优先用调用方已取到的 Bios 文档，避免重复读大文档）。
+        $candidates = [System.Collections.Generic.List[string]]::new()
+        foreach ($known in @('BiosAttributeRegistryH65.5.97')) {
+            if (-not $candidates.Contains($known)) { $candidates.Add($known) }
+        }
+        $attrId = $null
+        if ($null -ne $BiosDoc -and $BiosDoc.AttributeRegistry) { $attrId = [string]$BiosDoc.AttributeRegistry }
+        if (-not $attrId) {
+            try {
+                $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
+                if ($null -ne $bios -and $bios.AttributeRegistry) { $attrId = [string]$bios.AttributeRegistry }
+            } catch { }
+        }
+        if ($attrId -and -not $candidates.Contains($attrId)) { $candidates.Add($attrId) }
 
-        # 0) 权威候选：/Systems/1/Bios 的 AttributeRegistry 字段（H3C 该字段即 BIOS 注册表 id）。
-        #    用精确 URI /redfish/v1/Registries/{id} 优先探测：命中即返回——绝不再枚举集合，
-        #    避免真机上对十几个非 BIOS 注册表逐个发起 7 变体 404 探测（现场反馈慢）。
-        $primaryId = $null
-        try {
-            $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
-            if ($null -ne $bios -and $bios.AttributeRegistry) { $primaryId = [string]$bios.AttributeRegistry }
-        } catch { $primaryId = $null }
-        if ($primaryId) {
-            foreach ($tpl in $fullTemplates) {
+        # 主探测：每个候选只试精确 URI + 尾斜杠（H3C 标准布局；RegistryStore/…/.json/en/… 变体在真机上
+        # 多为慢 404，不再探测——探测越多，真机慢 404 累积越久）
+        foreach ($id in $candidates) {
+            foreach ($tpl in @('/redfish/v1/Registries/{0}', '/redfish/v1/Registries/{0}/')) {
                 try {
-                    $reg = Get-Rf -Path ($tpl -f $primaryId)
+                    $reg = Get-Rf -Path ($tpl -f $id)
                 } catch {
                     continue
                 }
@@ -217,18 +227,20 @@ function Get-BiosRegistry {
             }
         }
 
-        # 1) 兜底：权威路径未命中（AttributeRegistry 缺失或该路径 404）时才枚举集合，
-        #    对每个成员只试精确 URI（不探测 7 变体，控制真机请求量）
+        # 兜底：候选都未命中时才枚举集合，且只试精确 URI、最多探测 3 个成员（控制真机慢 404 请求量）
         try {
             $coll = Get-Rf '/redfish/v1/Registries'
             if ($null -ne $coll) {
+                $probed = 0
                 foreach ($m in @($coll.Members)) {
+                    if ($probed -ge 3) { break }
                     $oid = $m.'@odata.id'
                     if (-not $oid) { continue }
                     $id = ([string]$oid -split '/')[-1]
-                    if (-not $id -or $id -eq $primaryId) { continue }
+                    if (-not $id -or $candidates.Contains($id)) { continue }
+                    $probed++
                     try {
-                        $reg = Get-Rf -Path ($quickTemplate[0] -f $id)
+                        $reg = Get-Rf -Path ("/redfish/v1/Registries/{0}" -f $id)
                     } catch {
                         continue
                     }

@@ -60,6 +60,10 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 ① 认证误报：Connect-HDM 原仅探测根服务 `/redfish/v1/`（部分 HDM 根服务不鉴权，错误密码也 200）即显示"已连接（Basic）"，首个受保护资源读取才暴露 401。修复：根 200 后用 Basic 再读受保护资源 `/Systems/1` 验证凭据（200→Basic；401→转 Session 登录）；登录失败明确报错"认证失败：账号或密码错误，或账号被锁定/禁用，请到 HDM Web 确认/解锁"。新增 mock 开关 `-ProtectedAuthRequired`（根开放但资源须 Session Token），test-http-layer 加回归用例。
 ② 网络请求慢：原 `Get-BiosRegistry` 先枚举 `/Registries` 集合，再对每个候选 id 依次探测 7 个 URI 变体——真机集合含十几个非 BIOS 注册表，每个先吃一串 404（HDM 对未知路径响应慢），累积成分钟级等待。修复：优先读 `/Systems/1/Bios.AttributeRegistry` 权威 id，用精确 URI `/redfish/v1/Registries/{id}` 探测，命中即返回（单请求，与真机快速路径一致）；集合枚举仅在权威路径未命中时兜底，且只试精确 URI。test-registry 加回归用例（断言权威路径命中时不再枚举集合/不探测 RegistryStore 变体）。
 
+**2026-12-06 修复（v1.0.12）：真机选 6 仍慢的二次加固**——上机实测 v1.0.11 选修改项仍超 1 分钟。二次加固：① `Get-BiosRegistry` 支持传 `-BiosDoc`（复用调用方已读到的 `/Systems/1/Bios` 文档），一键/单步/核对脚本都在读取当前值后立即预热注册表缓存，消除重复读大文档；② 主探测只试精确 URI + 尾斜杠两个变体（去掉 RegistryStore/…/.json/en/… 慢 404 变体）；③ 集合兜底探测上限 3 个成员，且本会话只尝试一次（`BiosRegistryAttempted` 标记，失败即回退参考表，不反复慢探测）。若仍慢，用 `H3C-Diag-Speed.ps1` 逐请求计时定位。
+
+**2026-12-06 修复（v1.0.13）：注册表未命中→回退参考表盲发 400**——上机实测选"修改 Memoryinterleavingsize → 2KB"被真机 400（PropertyValueNotInList）。根因：本机 `AttributeRegistry` 字段探测落慢 404、注册表未命中，工具回退内置参考表（参考表含 2KB）→ 盲发 2KB → 真机拒绝。修复：注册表发现改为**已知可用 id `BiosAttributeRegistryH65.5.97` 优先探测**（R4930 G5 真机实测可达，用户脚本同款地址），命中后按注册表真实允许值判定，不再盲发；`AttributeRegistry` 字段值作次优先兜底。若注册表允许值确无 2KB，工具将标记 skip-invalid 并列出真实允许值，不会盲目提交。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

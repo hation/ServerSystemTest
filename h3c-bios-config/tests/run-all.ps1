@@ -21,7 +21,8 @@ $script:testFiles = @(
     'test-step.ps1',
     'test-verdict.ps1',
     'test-check.ps1',
-    'test-dhcp.ps1'
+    'test-dhcp.ps1',
+    'test-rev.ps1'
 )
 
 $script:passed = 0

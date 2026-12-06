@@ -495,6 +495,11 @@ function Resolve-MockRoute {
             $patch = $BodyText | ConvertFrom-Json
             $target = @($Db.accounts) | Where-Object { $_.Id -eq $id }
             if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+            # 真机行为：重置密码（PATCH Password）必须同时带 RoleId，否则 400 PropertyMissing（现场实测）
+            if ($patch.PSObject.Properties.Name -contains 'Password' -and $patch.PSObject.Properties.Name -notcontains 'RoleId') {
+                $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The property RoleId is a required property and must be included in the request.","MessageArgs":["RoleId"],"MessageId":"Base.1.0.PropertyMissing","RelatedProperties":["RoleId"],"Resolution":"Ensure that the property is in the request body and has a valid value and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyMissing","message":"The property RoleId is a required property and must be included in the request."}}'
+                return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+            }
             # -EnforceAccountPolicy：重置密码时长度下限校验（真机 400 PropertyValueFormatError）
             if ($EnforceAccountPolicy -and $patch.PSObject.Properties.Name -contains 'Password' -and ([string]$patch.Password).Length -lt [int]$Db.password_policy.MinPasswordLength) {
                 $len = ([string]$patch.Password).Length

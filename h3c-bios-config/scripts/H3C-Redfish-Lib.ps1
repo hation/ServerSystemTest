@@ -683,8 +683,8 @@ function Get-PasswordMinLength {
 }
 
 # 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（RoleId=Administrator，'created'）。
-# 注意：真机 HDM 创建账号的 POST 必须带 Locked（布尔）字段，否则 400 PropertyValueTypeError（现场实测）；
-# Enabled 一并带上（标准字段，缺省亦合法）。
+# 注意：真机 HDM 的账号 PATCH 重置密码也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），
+# POST 创建必须带 Locked（布尔）字段（否则 400 PropertyValueTypeError）；Enabled 一并带上。
 function Ensure-Account {
     param(
         [Parameter(Mandatory = $true)][string]$Username,
@@ -693,7 +693,8 @@ function Ensure-Account {
     $existing = @(Get-AccountList | Where-Object { $_.UserName -eq $Username })
     if ($existing.Count -gt 0) {
         $acc = $existing[0]
-        $null = Patch-Rf -Path "/redfish/v1/AccountService/Accounts/$($acc.Id)" -Json (@{ Password = $Password } | ConvertTo-Json -Compress)
+        $roleId = if ($acc.RoleId) { [string]$acc.RoleId } else { 'Administrator' }
+        $null = Patch-Rf -Path "/redfish/v1/AccountService/Accounts/$($acc.Id)" -Json (@{ Password = $Password; RoleId = $roleId } | ConvertTo-Json -Compress)
         return 'reset'
     }
     $body = @{ UserName = $Username; Password = $Password; RoleId = 'Administrator'; Locked = $false; Enabled = $true } | ConvertTo-Json -Compress

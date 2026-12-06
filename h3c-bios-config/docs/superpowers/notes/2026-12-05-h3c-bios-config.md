@@ -72,6 +72,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 新增（v1.0.17）：密码复杂度 API 关闭扩展 + 本地密码文件免输密码**——① `Disable-PasswordComplexity` 扩展候选：字段名覆盖 `Enabled/RequireComplexity/PasswordComplexityCheck/ComplexityEnabled/EnableComplexity/PasswordComplexityEnabled/PasswordStrengthCheck/PasswordPolicyEnabled`、`Oem.Public/Oem.H3C` 扩展、嵌套 `{PasswordPolicy:{Enabled:false}}`，提高真机 API 关闭成功率（仍关不掉时保留 HDM Web 手动提示）；② 新增 `passwords.json`（工具根目录，含 admin/taobao 明文密码），一键/单步/核对/DHCP 脚本在 `-Pass/-AdminPassword/-TaobaoPassword` 缺省时自动读取，不再交互输入；`-PasswordFile <路径>` 可指定其他文件。passwords.json 随 zip 打包在根目录（用户可直接改值），已加入 .gitignore 不入库。mock 加字段变体与文件读取回归。
 
+**2026-12-06 新增（v1.0.18）：Die→Socket 误配还原脚本 H3C-Step-Rev.ps1 + 账号 RoleId 修复**——用户误将 Socket 机器配成 Die（SN 210235A566526AN0000C：Memoryinterleaving=Die、Channelinterleavinghash=Disabled、Memoryinterleavingsize=2 KB）。新增还原脚本 `H3C-Step-Rev.ps1`：还原三件套为 Socket 原值（Memoryinterleaving→Socket、Channelinterleavinghash→Auto、Memoryinterleavingsize→Auto），允许值校验 + 确认清单 + 默认重启 + 结果 CSV（outputs/H3C-rev-<时间戳>.csv）。同时修复账号 bug：真机改密 PATCH 也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），`Ensure-Account` 已带上现有账号的 RoleId；mock 同步加 RoleId 必填校验与回归。新增 tests/test-rev.ps1（3 场景）并接入 run-all。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

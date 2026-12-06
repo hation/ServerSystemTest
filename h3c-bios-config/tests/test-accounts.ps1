@@ -101,6 +101,17 @@ try {
         Assert-Equal ($_.Exception.Message -match 'PropertyValueTypeError') $true -Msg '缺 Locked 应 400 PropertyValueTypeError'
     }
     Assert-Equal $threw $true -Msg '缺 Locked 应抛异常'
+    # ⑤ PATCH 重置密码缺 RoleId → 400 PropertyMissing（真机行为，现场实测）
+    $threw = $false
+    try {
+        $null = Patch-Rf -Path '/redfish/v1/AccountService/Accounts/1' -Json (@{ Password = 'NewPass123' } | ConvertTo-Json -Compress)
+    } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match 'PropertyMissing') $true -Msg 'PATCH 缺 RoleId 应 400 PropertyMissing'
+    }
+    Assert-Equal $threw $true -Msg 'PATCH 缺 RoleId 应抛异常'
+    # ⑥ Ensure-Account 已带 RoleId → reset 成功（回归：真机要求改密同时带 RoleId）
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123') 'reset' -Msg '带 RoleId 的 PATCH 应 reset 成功'
 } finally {
     Stop-Mock
 }

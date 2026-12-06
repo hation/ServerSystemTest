@@ -177,6 +177,24 @@ try {
     Stop-Mock
 }
 
+# ==== 1f. 真机场景回归：/Bios/Settings 无待生效变更时返回文档缺 Attributes（-NoSettingsAttributes）====
+#     一键脚本初始读待生效值容错为 $null，不得崩溃（历史 bug：New-BiosPlan -Settings $null 绑定失败）
+Start-Mock -AuthMode Basic -NoSettingsAttributes
+try {
+    $tmpCsv = Join-Path $env:TEMP ('apply-nosa-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @($script:stdArgs + @('-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg '无 Attributes 场景一键应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 8 -Msg '无 Attributes 场景仍应 8 次 BIOS PATCH 200'
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '无 Attributes 场景不应有 400'
+    Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '无 Attributes 场景仍应 Reset'
+    $db2 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db2.settings.Attributes.IOMMU 'Enabled' -Msg '无 Attributes 场景 IOMMU 应写入待生效值'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
 # ==== 2. 单项 PATCH 400 → 记录失败继续其余项 ====
 $statePath = Join-Path $env:TEMP ('mock-reject-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $statePath

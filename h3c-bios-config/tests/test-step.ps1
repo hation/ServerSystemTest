@@ -217,4 +217,23 @@ try {
     Stop-Mock
 }
 
+# ==== 10. 真机场景回归：/Bios/Settings 无待生效变更时返回文档缺 Attributes（-NoSettingsAttributes）====
+#     脚本须容错为"无待生效值"，选 IOMMU 修改项不得崩溃（历史 bug：New-BiosPlan -Settings $null 绑定失败）
+Start-Mock -AuthMode Basic -NoSettingsAttributes
+try {
+    # 查看待生效值菜单：不崩溃，提示无待生效值
+    $r = Invoke-Step $script:stdArgs -InputText "3`n0`n"
+    Assert-Equal $r.ExitCode 0 -Msg '无 Attributes 场景查看待生效值应正常退出(0)'
+    Assert-Equal ($r.Output -match '当前无待生效值') $true -Msg '无 Attributes 场景应提示当前无待生效值'
+    # 修改 IOMMU：不崩溃且正常 PATCH 1 次
+    $n = Get-MenuNumber 'IOMMU'
+    $r = Invoke-Step $script:stdArgs -InputText ("$n`nY`n0`n")
+    Assert-Equal $r.ExitCode 0 -Msg '无 Attributes 场景修改 IOMMU 应正常退出(0)'
+    Assert-Equal ($r.Output -match '操作失败') $false -Msg '无 Attributes 场景不应出现操作失败'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 1 -Msg '无 Attributes 场景 IOMMU 应 PATCH 1 次'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-step.ps1 全部通过'

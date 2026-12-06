@@ -66,9 +66,17 @@ function Read-PasswordTwice {
 # 故"收集 pending 前置行 + 遇到主行即封组"即可把扁平计划切回逐条目。
 function Get-StepContext {
     $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
-    $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
     $current = $biosDoc.Attributes
-    $settings = $settingsDoc.Attributes
+    if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
+    # 待生效值资源：真机无待生效变更时可能返回无 Attributes 的文档或 404 → 一律容错为 $null，
+    # 由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断菜单
+    $settings = $null
+    try {
+        $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        if ($null -ne $settingsDoc) { $settings = $settingsDoc.Attributes }
+    } catch {
+        $settings = $null
+    }
 
     $allowed = @{}
     $needFields = [System.Collections.Generic.List[string]]::new()
@@ -113,8 +121,16 @@ function Invoke-ShowCurrent {
 }
 
 function Invoke-ShowPending {
-    $settings = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
-    $settings.Attributes | ConvertTo-Json -Depth 5
+    try {
+        $settings = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        if ($null -ne $settings -and $null -ne $settings.Attributes) {
+            $settings.Attributes | ConvertTo-Json -Depth 5
+        } else {
+            Write-Host '（当前无待生效值）'
+        }
+    } catch {
+        Write-Host ("读取待生效值失败：{0}" -f $_.Exception.Message)
+    }
 }
 
 function Invoke-ShowAllowed {

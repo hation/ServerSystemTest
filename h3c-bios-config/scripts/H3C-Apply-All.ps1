@@ -70,10 +70,18 @@ try {
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
     # 2. 读当前值 / 待生效值
+    #    待生效值资源：真机无待生效变更时可能返回无 Attributes 的文档或 404 → 一律容错为 $null，
+    #    由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断一键流程
     $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
-    $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
     $current = $biosDoc.Attributes
-    $settings = $settingsDoc.Attributes
+    if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
+    $settings = $null
+    try {
+        $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        if ($null -ne $settingsDoc) { $settings = $settingsDoc.Attributes }
+    } catch {
+        $settings = $null
+    }
 
     # 2b. 服务器标识（写入 CSV 的"服务器SN"列，方便 37 台区分）：优先 ComputerSystem.SerialNumber，
     #     回退 Chassis/1.SerialNumber，再回退 FQDN/HostName，仍无则"未知"；读取失败不中止

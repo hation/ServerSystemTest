@@ -172,4 +172,18 @@ $row = $planS | Where-Object { $_.Field -eq 'IOMMU' }
 Assert-Equal $row.Action 'skip-satisfied' -Msg '待生效值已为目标值时应 skip-satisfied（不重复提交）'
 Assert-Equal ($row.Note -match '待生效') $true
 
+# ---- 回归：Settings=$null（真机 /Bios/Settings 无待生效变更、文档缺 Attributes）→ 不崩溃、按无待生效值判定 ----
+$planNull = New-BiosPlan -Manifest $manifest -Current $current -Settings $null -Allowed $allowed
+Assert-Equal @($planNull).Count 11 -Msg 'Settings=$null 时计划行数仍应为 11'
+$row = $planNull | Where-Object { $_.Field -eq 'IOMMU' }
+Assert-Equal $row.Action 'change' -Msg 'Settings=$null 时 IOMMU 仍应为 change（按当前值 Disabled→Enabled）'
+
+# ---- 回归：Current=$null（/Bios 文档缺 Attributes 的兜底）→ 不崩溃、字段缺失逐项按 Settings/unsupported 判定 ----
+$planCurNull = New-BiosPlan -Manifest $manifest -Current $null -Settings $settings -Allowed $allowed
+Assert-Equal @($planCurNull).Count 11 -Msg 'Current=$null 时计划行数仍应为 11'
+# 9 项字段不在 Current 且 Settings 未满足目标 → skip-unsupported；
+# AESMode / CorePerformanceBoost 两项 Settings 已满足目标 → skip-satisfied（不重复提交）
+Assert-Equal @($planCurNull | Where-Object { $_.Action -eq 'skip-unsupported' }).Count 9 -Msg 'Current=$null 时应 9 行 skip-unsupported'
+Assert-Equal @($planCurNull | Where-Object { $_.Action -eq 'skip-satisfied' }).Count 2 -Msg 'Current=$null 时应 2 行 skip-satisfied（AESMode/CorePerformanceBoost）'
+
 Write-Output 'PASS: test-plan.ps1 全部通过'

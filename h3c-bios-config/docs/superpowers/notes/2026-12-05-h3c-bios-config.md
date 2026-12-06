@@ -54,6 +54,8 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 
 **2026-12-06 追加变更：内存交错双模式**——一键/单步/核对脚本新增 `-MemoryInterleave Die|Socket`（缺省交互选择 1=Die(MongoDB) 2=Socket(其他)）。Die 模式（用户现场实测"只改 Die 一项不生效"）按 H3C NPD 文档（S11）提交三字段：`Memoryinterleaving=Die` + `Channelinterleavinghash=Disabled` + `Memoryinterleavingsize=2KB`，且需 16/32 条内存；Socket 模式仅 `Memoryinterleaving=Socket`（实测生效）。清单新增 3 个 dieMode 标记行（dieMode=true/false/无标记，脚本按模式过滤）。
 
+**2026-12-06 修复（v1.0.10）：真机 /Bios/Settings 无待生效变更时文档缺 Attributes 导致脚本崩溃**——单步脚本真机实测"选 IOMMU 修改项 → 操作失败：无法将参数绑定到参数 Settings"。根因：HDM 在无待生效变更时返回的 Settings 文档没有 `Attributes` 字段，`$settings=$null` 传入 `New-BiosPlan`（Mandatory 参数拒绝 null）即崩溃；mock 恒带 Attributes，此前测试未覆盖。修复：① `New-BiosPlan` 的 `Current/Settings/Allowed` 参数加 `[AllowNull()]`，$null 按"无待生效值"正常判定；② 一键/单步脚本对 Settings 读取一律 try/catch 容错为 $null（真机 404 也不中断）；③ 单步"查看待生效值"菜单在无待生效值时提示"（当前无待生效值）"。新增 mock 开关 `-NoSettingsAttributes`（GET Settings 返回缺 Attributes 文档）复现该场景，test-plan/test-step/test-apply 各加回归用例，全量 9/9 PASS。
+
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。

@@ -341,9 +341,9 @@ function Get-Manifest {
 function New-BiosPlan {
     param(
         [Parameter(Mandatory = $true)]$Manifest,
-        [Parameter(Mandatory = $true)]$Current,
-        [Parameter(Mandatory = $true)]$Settings,
-        [Parameter(Mandatory = $true)][hashtable]$Allowed
+        [Parameter(Mandatory = $true)][AllowNull()]$Current,
+        [Parameter(Mandatory = $true)][AllowNull()]$Settings,
+        [Parameter(Mandatory = $true)][AllowNull()][hashtable]$Allowed
     )
     $rows = @()
     foreach ($item in @($Manifest.bios)) {

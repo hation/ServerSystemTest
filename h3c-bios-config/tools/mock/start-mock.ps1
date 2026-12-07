@@ -2,36 +2,49 @@
 # 一键启动独立 HDM Redfish Mock（后台进程）并执行自检 curl 断言。
 #
 # 用法：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1 [-Port 19080]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1 [-Port 19080] [-AuthMode Basic|Session401] [-StateFile <json>]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1 -Port 19081 -Stop
 #
-# 自检断言（对齐真机行为）：
+# -AuthMode：默认 Basic（受保护资源校验 Basic 凭据 admin:PASS，错误 → 401；根不鉴权）；
+#            Session401（Basic 探测 401 → Session 登录拿 token → X-Auth-Token 访问）。
+# -StateFile：默认生成临时文件（每次启动干净样本）；显式指定则复用该文件（重启保留上次改动）。
+#
+# 自检断言（默认 Basic 模式，对齐真机行为）：
 #   GET  /redfish/v1/                                  200（根不鉴权）
-#   GET  /redfish/v1/Systems/1/Bios                    200 且含 Memoryinterleaving
+#   GET  /redfish/v1/Systems/1/Bios                    200 且含 Memoryinterleaving（Basic 凭据）
 #   PATCH Bios/Settings 合法值（IOMMU=Enabled）        200
 #   PATCH Bios/Settings 非法值（IOMMU=Bogus）          400 PropertyValueNotInList
 #   POST Accounts 缺 Locked                           400 PropertyValueTypeError
 #   PATCH Accounts/2 改密缺 RoleId                    400 PropertyMissing
 #   PATCH eth1 切 DHCP 带地址字段                     400 IPMI.1.0.DHCPEnabled
+#   GET  /redfish/v1/Systems/1 错误密码               401（鉴权生效）
+#   StateFile 持久化：PATCH 后 state 文件含 IOMMU=Enabled
 # 全部通过输出“自检通过”，退出码 0，并保持 mock 运行（供用户 curl 调试）。
 # -Stop 关闭已运行的 mock。
 
 [CmdletBinding()]
 param(
     [int]$Port = 19080,
-    [switch]$Stop
+    [switch]$Stop,
+    [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+    [string]$StateFile = ''
 )
 $ErrorActionPreference = 'Stop'
 $script:base = "http://127.0.0.1:$Port"
 $script:pidFile = Join-Path $env:TEMP "h3c-hdm-mock-$Port.pid"
 $script:failed = @()
+$script:credUser = 'admin'
+$script:credPass = 'PASS'
 
 function Invoke-MockCurl {
     param(
         [string]$Method,
         [string]$Path,
         [string]$Json = '',
-        [string]$OutFile = ''
+        [string]$OutFile = '',
+        [switch]$NoAuth,
+        [string]$CredUser = '',
+        [string]$CredPass = ''
     )
     $url = $script:base + $Path
     $tmpIn = $null
@@ -44,6 +57,12 @@ function Invoke-MockCurl {
             $tmpIn = [IO.Path]::GetTempFileName()
             [IO.File]::WriteAllText($tmpIn, $Json, (New-Object System.Text.UTF8Encoding($false)))
             $args += @('-H', 'Content-Type: application/json', '--data-binary', "@$tmpIn")
+        }
+        if (-not $NoAuth) {
+            $u = if ($CredUser) { $CredUser } else { $script:credUser }
+            $p = if ($CredPass) { $CredPass } else { $script:credPass }
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$u`:$p"))
+            $args += @('-H', "Authorization: Basic $b64")
         }
         $args += $url
         $code = (& curl.exe @args) 2>$null
@@ -95,7 +114,15 @@ $serverScript = Join-Path $PSScriptRoot 'HDM-Mock-Server.ps1'
 $stdOut = Join-Path $env:TEMP "h3c-hdm-mock-$Port-out.txt"
 $stdErr = Join-Path $env:TEMP "h3c-hdm-mock-$Port-err.txt"
 $logFile = Join-Path $env:TEMP "h3c-hdm-mock-$Port.log"
-$argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $serverScript, '-Port', "$Port", '-LogFile', $logFile)
+# StateFile：未显式指定 → 临时文件并删除旧的（干净启动）；显式指定 → 复用（保留上次改动）
+if (-not $StateFile) {
+    $script:stateFile = Join-Path $env:TEMP "h3c-hdm-mock-$Port-state.json"
+    Remove-Item -LiteralPath $script:stateFile -Force -ErrorAction SilentlyContinue
+} else {
+    $script:stateFile = $StateFile
+}
+$argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $serverScript,
+              '-Port', "$Port", '-LogFile', $logFile, '-StateFile', $script:stateFile, '-AuthMode', $AuthMode)
 $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
     -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
 [IO.File]::WriteAllText($script:pidFile, "$($p.Id)")
@@ -170,11 +197,20 @@ Test-MockCheck 'PATCH eth1 切 DHCP 带地址字段 400 IPMI.1.0.DHCPEnabled' {
     ($code -eq '400') -and ($text -match 'DHCPEnabled')
 }
 
+Test-MockCheck '错误密码 GET /Systems/1 401（Basic 鉴权生效）' {
+    (Invoke-MockCurl -Method 'GET' -Path '/redfish/v1/Systems/1' -CredUser 'admin' -CredPass 'WRONG') -eq '401'
+}
+
+Test-MockCheck 'StateFile 持久化：PATCH 后 state 文件含 IOMMU=Enabled' {
+    $text = [IO.File]::ReadAllText($script:stateFile)
+    ($text -match '"IOMMU"\s*:\s*"Enabled"')
+}
+
 # ---- 结果 ----
 Write-Output ''
 if ($script:failed.Count -eq 0) {
     Write-Output "自检通过"
-    Write-Output "Mock 保持运行：$script:base（日志：$logFile）"
+    Write-Output "Mock 保持运行：$script:base（AuthMode=$AuthMode，日志：$logFile，状态：$script:stateFile）"
     Write-Output "停止：powershell -NoProfile -ExecutionPolicy Bypass -File $PSScriptRoot\start-mock.ps1 -Port $Port -Stop"
     exit 0
 } else {

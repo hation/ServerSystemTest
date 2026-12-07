@@ -7,7 +7,7 @@
 # tests/ 下原 mock 与 tests/ 测试脚本保持不动。
 #
 # 启动（由 start-mock.ps1 调用，也可直接跑）：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File HDM-Mock-Server.ps1 [-Port 19080] [-LogFile <txt>]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File HDM-Mock-Server.ps1 [-Port 19080] [-LogFile <txt>] [-StateFile <json>] [-AuthMode Basic|Session401] [-BasicUser admin] [-BasicPass PASS]
 #
 # 端点覆盖（对齐 docs/redfish-manual/HDM-Redfish-API文档.md）：
 #   GET  /redfish/v1/                                 根（不鉴权 200）
@@ -29,12 +29,22 @@
 #   GET  /redfish/v1/Systems/1/Storages | /Storages/1 | /Storages/1/Volumes
 #   GET  /redfish/v1/Chassis/1 | /Chassis/1/Drives
 #
-# 注意：mock 为内存态（写操作不持久化），每次启动从 mock-sample-data/ 重置为干净样本。
+# 注意：写操作（PATCH/POST/DELETE）持久化到 -StateFile（对齐 tests/Mock-Redfish-Server.ps1 的
+# StateFile 语义）：-StateFile 指定且文件已存在 → 加载上次状态；未指定或文件不存在 → 从
+# mock-sample-data/ 构建干净样本。AuthMode（移植自 tests/Mock-Redfish-Server.ps1）：
+#   Basic（默认）：根 /redfish/v1/ 不鉴权（对齐真机：错误密码也返回 200）；受保护资源校验
+#      Basic 凭据（默认 admin:PASS，可用 -BasicUser/-BasicPass 覆盖），错误凭据 → 401。
+#   Session401：Basic 探测（含根）→ 401；POST /SessionService/Sessions 校验 Basic 凭据 →
+#      201 + X-Auth-Token: testtoken；其余请求需带 X-Auth-Token: testtoken，否则 401。
 
 [CmdletBinding()]
 param(
     [int]$Port = 19080,
-    [string]$LogFile = ''
+    [string]$LogFile = '',
+    [string]$StateFile = '',
+    [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+    [string]$BasicUser = 'admin',
+    [string]$BasicPass = 'PASS'
 )
 
 # ---- 通用内部工具 ----
@@ -59,6 +69,25 @@ function Get-MockAllowed {
     }
     if ($Allowed.PSObject.Properties.Name -notcontains $Name) { return $null }
     return $Allowed.$Name
+}
+
+# 从 Authorization 头解析 Basic 凭据（返回 "user:pass" 字符串；无/解析失败返回空串）。
+function Get-MockBasicCred {
+    param([string]$AuthHeader)
+    if ($AuthHeader -notmatch '^Basic\s+(.+)$') { return '' }
+    try {
+        return [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($Matches[1].Trim()))
+    } catch {
+        return ''
+    }
+}
+
+# 校验 Basic 凭据是否等于 $User:$Pass。
+function Test-MockBasicAuth {
+    param([string]$AuthHeader, [string]$User, [string]$Pass)
+    $provided = Get-MockBasicCred -AuthHeader $AuthHeader
+    if (-not $provided) { return $false }
+    return ($provided -eq "$User`:$Pass")
 }
 
 # 内置参考表（已核实允许值，来源 scripts/H3C-Redfish-Lib.ps1 Get-ReferenceAllowed，注册表缺失时兜底）。
@@ -171,26 +200,49 @@ function Resolve-MockRoute {
         [string]$Method,
         [string]$Path,
         [string]$BodyText,
-        $Db
+        $Db,
+        [string]$AuthMode,
+        [string]$BasicUser,
+        [string]$BasicPass,
+        [string]$AuthHeader = '',
+        [string]$TokenHeader = ''
     )
     $lower = $Path.ToLowerInvariant()
+    # 路径归一化：容忍尾斜杠（真机通常同时接受 /redfish/v1 与 /redfish/v1/ 两种写法）
+    if ($lower.Length -gt 1) { $lower = $lower.TrimEnd('/') }
 
-    # GET /redfish/v1/ —— 根服务，不鉴权（对齐真机：错误密码也返回 200）
-    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
+    # 鉴权失败响应（对齐 tests/Mock-Redfish-Server.ps1 的消息格式）
+    $authFail = [pscustomobject]@{ Status = 401; Body = '{"error":{"code":"Security.1.0.AccessDeniedAUTFAIL","message":"Authentication failed"}}'; Headers = @{} }
+
+    # GET /redfish/v1/ —— 根服务：Basic → 200 不鉴权（对齐真机：错误密码也返回 200）；Session401 → 401
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1') {
+        if ($AuthMode -eq 'Session401') { return $authFail }
         $body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service","Systems":{"@odata.id":"/redfish/v1/Systems"},"Managers":{"@odata.id":"/redfish/v1/Managers"},"AccountService":{"@odata.id":"/redfish/v1/AccountService"},"Chassis":{"@odata.id":"/redfish/v1/Chassis"}}'
         return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{} }
     }
 
-    # SessionService：POST 登录（201 + X-Auth-Token）、GET 集合、DELETE 登出
-    if ($lower -eq '/redfish/v1/sessionservice/sessions') {
-        if ($Method -eq 'POST') {
-            return [pscustomobject]@{ Status = 201; Body = '{"@odata.id":"/redfish/v1/SessionService/Sessions/1","Id":"1","UserName":"admin","token":"testtoken"}'; Headers = @{ 'X-Auth-Token' = 'testtoken'; 'Location' = '/redfish/v1/SessionService/Sessions/1' } }
+    # Session 登录：POST /redfish/v1/SessionService/Sessions
+    #   Basic 模式：直接 201 + token（脚本以 Basic 为主，登录作 401 兜底不拦）；
+    #   Session401：校验 Basic 凭据（对齐 tests），通过 → 201 + X-Auth-Token: testtoken
+    if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/sessionservice/sessions') {
+        if ($AuthMode -eq 'Session401' -and -not (Test-MockBasicAuth -AuthHeader $AuthHeader -User $BasicUser -Pass $BasicPass)) {
+            return $authFail
         }
-        if ($Method -eq 'GET') {
-            $body = '{"@odata.id":"/redfish/v1/SessionService/Sessions","Name":"Session Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/SessionService/Sessions/1"}]}'
-            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{} }
-        }
-        return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
+        return [pscustomobject]@{ Status = 201; Body = '{"@odata.id":"/redfish/v1/SessionService/Sessions/1","Id":"1","UserName":"admin","token":"testtoken"}'; Headers = @{ 'X-Auth-Token' = 'testtoken'; 'Location' = '/redfish/v1/SessionService/Sessions/1' } }
+    }
+
+    # 其余资源（含会话集合 GET / 会话 DELETE）鉴权：
+    #   Session401 → 需 X-Auth-Token: testtoken；Basic → 需 Basic 凭据（默认 admin:PASS）
+    if ($AuthMode -eq 'Session401') {
+        if ($TokenHeader -ne 'testtoken') { return $authFail }
+    } else {
+        if (-not (Test-MockBasicAuth -AuthHeader $AuthHeader -User $BasicUser -Pass $BasicPass)) { return $authFail }
+    }
+
+    # SessionService：GET 会话集合 / DELETE 会话（登出）——已过鉴权
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/sessionservice/sessions') {
+        $body = '{"@odata.id":"/redfish/v1/SessionService/Sessions","Name":"Session Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/SessionService/Sessions/1"}]}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{} }
     }
     if ($Method -eq 'DELETE' -and $lower -match '^/redfish/v1/sessionservice/sessions/[^/]+$') {
         return [pscustomobject]@{ Status = 200; Body = '{"error":{"code":"Base.1.0.Success","message":"Successfully Completed Request"}}'; Headers = @{} }
@@ -232,7 +284,7 @@ function Resolve-MockRoute {
             foreach ($prop in $patch.Attributes.PSObject.Properties) {
                 $attrs.$($prop.Name) = $prop.Value
             }
-            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -246,7 +298,7 @@ function Resolve-MockRoute {
     if ($lower -match '^/redfish/v1/registries/[^/]+\.json$') {
         return [pscustomobject]@{ Status = 200; Body = ($Db.registry | ConvertTo-Json -Depth 20); Headers = @{} }
     }
-    if ($lower -match '^/redfish/v1/registries/[^/]+/?$') {
+    if ($lower -match '^/redfish/v1/registries/[^/]+$') {
         $id = $Db.registry.Id
         $body = '{"@odata.id":"/redfish/v1/Registries/' + $id + '","@odata.type":"#MessageRegistryFile.v1_1_0.MessageRegistryFile","Id":"' + $id + '","Name":"' + $id + ' Registry","Languages":["en"],"Location":[{"Language":"en","Uri":"/redfish/v1/Registries/' + $id + '.json"}],"Registry":"' + $id + '"}'
         return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{} }
@@ -264,7 +316,7 @@ function Resolve-MockRoute {
                 return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{} }
             }
             Merge-MockObject -Target $Db.accountservice -Patch $patch
-            return [pscustomobject]@{ Status = 200; Body = ($Db.accountservice | ConvertTo-Json -Depth 20); Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.accountservice | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -288,6 +340,11 @@ function Resolve-MockRoute {
             # 真机实测：创建账号必须带 Locked（布尔），缺 Locked → 400 PropertyValueTypeError
             if ($patch.PSObject.Properties.Name -notcontains 'Locked') {
                 $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value nil for the property #/Locked is of a different type than the property can accept.","MessageId":"Base.1.0.PropertyValueTypeError","RelatedProperties":["#/Locked"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueTypeError","message":"The value nil for the property #/Locked is of a different type than the property can accept."}}'
+                return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{} }
+            }
+            # 真机实测：创建必须带 Locked=false（Locked 存在但为 true 同样被拒）→ 400 PropertyValueNotInList
+            if ($patch.Locked -ne $false) {
+                $errBody = '{"error":{"@Message.ExtendedInfo":[{"Message":"The value ' + $patch.Locked + ' for the property #/Locked is not in the list of acceptable values.","MessageId":"Base.1.0.PropertyValueNotInList","MessageArgs":["' + $patch.Locked + '","#/Locked"]}]}}'
                 return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{} }
             }
             # 真机实测：创建必须带 Enabled=true，缺 Enabled → 400 PropertyMissing
@@ -321,7 +378,7 @@ function Resolve-MockRoute {
             if ($patch.PSObject.Properties.Name -contains 'Oem') { $newAccount.Oem = $patch.Oem }
             $Db.accounts = $accounts + @($newAccount)
             $body = $newAccount | ConvertTo-Json -Depth 10
-            return [pscustomobject]@{ Status = 201; Body = $body; Headers = @{} }
+            return [pscustomobject]@{ Status = 201; Body = $body; Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -337,7 +394,7 @@ function Resolve-MockRoute {
         if ($Method -eq 'DELETE') {
             if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{} } }
             $Db.accounts = @(@($Db.accounts) | Where-Object { $_.Id -ne $id })
-            return [pscustomobject]@{ Status = 200; Body = '{"error":{"code":"Base.1.0.AccountRemoved","message":"The account has been removed successfully."}}'; Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = '{"error":{"code":"Base.1.0.AccountRemoved","message":"The account has been removed successfully."}}'; Headers = @{}; WriteOp = $true }
         }
         if ($Method -eq 'PATCH') {
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{} } }
@@ -366,7 +423,7 @@ function Resolve-MockRoute {
                 }
             }
             $body = $target | ConvertTo-Json -Depth 10
-            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -383,7 +440,7 @@ function Resolve-MockRoute {
                 return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{} }
             }
             Merge-MockObject -Target $Db.password_policy -Patch $patch
-            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -410,7 +467,7 @@ function Resolve-MockRoute {
                 return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{} }
             }
             Merge-MockObject -Target $Db.networkprotocol -Patch $patch
-            return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.networkprotocol | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -469,7 +526,7 @@ function Resolve-MockRoute {
                     $Db.eth1.$($prop.Name) = $prop.Value
                 }
             }
-            return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{} }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.eth1 | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{} }
     }
@@ -501,11 +558,24 @@ function Resolve-MockRoute {
 function Start-MockServer {
     param(
         [int]$Port,
-        [string]$LogFile
+        [string]$LogFile,
+        [string]$StateFile,
+        [string]$AuthMode,
+        [string]$BasicUser,
+        [string]$BasicPass
     )
     $sampleDir = Join-Path $PSScriptRoot 'mock-sample-data'
     if (-not (Test-Path -LiteralPath $sampleDir)) { throw "样本目录不存在：$sampleDir" }
-    $db = New-MockDb -SampleDir $sampleDir
+    if (-not $StateFile) {
+        $StateFile = Join-Path $env:TEMP ("h3c-hdm-mock-state-" + $Port + ".json")
+    }
+    # StateFile 语义（对齐 tests/Mock-Redfish-Server.ps1）：文件已存在 → 加载上次状态（持久化）；
+    # 不存在 → 从 mock-sample-data/ 构建干净样本（首次写操作时落盘创建）。
+    if (Test-Path -LiteralPath $StateFile) {
+        $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    } else {
+        $db = New-MockDb -SampleDir $sampleDir
+    }
 
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add("http://127.0.0.1:$Port/")
@@ -515,7 +585,7 @@ function Start-MockServer {
         Write-Error "HttpListener 启动失败（端口被占用？）：$($_.Exception.Message)"
         exit 1
     }
-    Write-Output "MOCK READY port=$Port"
+    Write-Output "MOCK READY port=$Port auth=$AuthMode state=$StateFile"
 
     try {
         while ($true) {
@@ -533,17 +603,28 @@ function Start-MockServer {
             $status = 404
             $body = $null
             $extraHeaders = @{}
+            $writeOp = $false
             try {
-                $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db
+                $authHeader = ''
+                if ($null -ne $req.Headers['Authorization']) { $authHeader = [string]$req.Headers['Authorization'] }
+                $tokenHeader = ''
+                if ($null -ne $req.Headers['X-Auth-Token']) { $tokenHeader = [string]$req.Headers['X-Auth-Token'] }
+                $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
+                    -AuthMode $AuthMode -BasicUser $BasicUser -BasicPass $BasicPass -AuthHeader $authHeader -TokenHeader $tokenHeader
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
+                if ($null -ne $r.PSObject.Properties['WriteOp'] -and $r.WriteOp) { $writeOp = $true }
             } catch {
                 $status = 500
                 $body = '{"error":{"code":"Mock.InternalError","message":"' + ($_.Exception.Message -replace '"', '\"') + '"}}'
             }
-            # 日志：每个请求一行 METHOD PATH STATUS
-            Add-Content -Path $LogFile -Value "$method $path $status" -Encoding UTF8
+            # 日志：每个请求一行 METHOD PATH STATUS（AppendAllText 无 BOM，避免 PS5.1 Add-Content 重复写 BOM）
+            [IO.File]::AppendAllText($LogFile, "$method $path $status`r`n", (New-Object System.Text.UTF8Encoding($false)))
+            # 写操作先持久化 StateFile，再响应
+            if ($writeOp) {
+                $db | ConvertTo-Json -Depth 20 | Set-Content -Path $StateFile -Encoding UTF8
+            }
             $res.StatusCode = $status
             foreach ($h in $extraHeaders.Keys) {
                 $res.Headers.Add($h, $extraHeaders[$h])
@@ -565,4 +646,4 @@ function Start-MockServer {
 if (-not $LogFile) {
     $LogFile = Join-Path $env:TEMP ("h3c-hdm-mock-" + $Port + ".log")
 }
-Start-MockServer -Port $Port -LogFile $LogFile
+Start-MockServer -Port $Port -LogFile $LogFile -StateFile $StateFile -AuthMode $AuthMode -BasicUser $BasicUser -BasicPass $BasicPass

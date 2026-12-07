@@ -1,0 +1,116 @@
+﻿<#
+H3C FRU GUI 发布打包脚本（PowerShell 5.1）
+
+用法：
+  powershell -NoProfile -ExecutionPolicy Bypass -File pack-gui.ps1
+  powershell -NoProfile -ExecutionPolicy Bypass -File pack-gui.ps1 -Version 1.0.1   # 手动指定版本
+
+行为：
+  - 读取 VERSION 文件（语义化版本，如 1.0.0）；
+  - dotnet publish 自包含单文件 exe（win-x64，离线零依赖）；
+  - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1，
+    其中后两者被 H3C-FRU.ps1 dot-source，缺一不可）；
+  - 产出两个 zip（内容一致）：dist/h3c-fru-gui.zip（使用版，无版本号，日常复制用）
+                                dist/h3c-fru-gui-v<版本>.zip（备份版，带版本号，留档）
+  - 打包纪律：先删旧 zip 再生成；exe 被占用时中止并提示关闭；
+  - 版本递增规则：修复/小改动补丁号+1、新增功能次版本号+1、破坏性变更主版本号+1。
+#>
+param([string]$Version = '')
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$root = $PSScriptRoot                      # h3c-bios-config/gui/
+$repoRoot = Split-Path -Parent $root       # h3c-bios-config/
+
+# 1. 版本
+if (-not $Version) { $Version = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() }
+if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION 格式非法：$Version（应为 x.y.z）" }
+Write-Host ("==> 版本：{0}" -f $Version)
+
+# 2. exe 占用检查（被占用时 Copy/Compress 会失败，先提示用户关闭，不静默跳过）
+$proc = Get-Process -Name 'H3C-FRU-Gui' -ErrorAction SilentlyContinue
+if ($proc) {
+    Write-Host ("检测到 H3C-FRU-Gui 正在运行（PID: {0}），请先关闭该窗口再打包。" -f ($proc.Id -join ', ')) -ForegroundColor Yellow
+    throw 'exe 被占用，中止打包。'
+}
+
+# 3. dotnet publish（自包含单文件，win-x64）
+$publishDir = Join-Path $root 'src\H3CFruGui\bin\Release\net8.0-windows\win-x64\publish'
+Write-Host '==> dotnet publish ...'
+Push-Location $root
+try {
+    & dotnet publish 'src\H3CFruGui\H3CFruGui.csproj' -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
+    if ($LASTEXITCODE -ne 0) { throw "dotnet publish 失败，退出码 $LASTEXITCODE" }
+}
+finally { Pop-Location }
+
+$exe = Join-Path $publishDir 'H3C-FRU-Gui.exe'
+if (-not (Test-Path $exe)) { throw "publish 输出缺少 exe：$exe" }
+Write-Host ("==> publish 完成：{0}" -f $exe)
+
+# 4. 组包：h3c-fru-gui/{ H3C-FRU-Gui.exe, scripts/ }（backups/、out/ 由运行时创建，空目录不入 zip）
+$stage = Join-Path $env:TEMP ('h3c-fru-gui-pkg-' + [guid]::NewGuid().ToString('N'))
+$inner = Join-Path $stage 'h3c-fru-gui'
+$scriptsSrc = Join-Path $repoRoot 'scripts'
+New-Item -ItemType Directory -Force -Path (Join-Path $inner 'scripts') | Out-Null
+Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
+$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1')
+foreach ($name in $scriptFiles) {
+    $src = Join-Path $scriptsSrc $name
+    if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
+    Copy-Item $src -Destination (Join-Path $inner ("scripts\" + $name)) -Force
+}
+Write-Host '==> 组包完成（exe + scripts/ 3 个 ps1）'
+
+# 5. 两个 zip：先删旧再建，内容一致
+$dist = Join-Path $repoRoot 'dist'
+New-Item -ItemType Directory -Force -Path $dist | Out-Null
+$useZip = Join-Path $dist 'h3c-fru-gui.zip'
+$bakZip = Join-Path $dist ("h3c-fru-gui-v" + $Version + ".zip")
+foreach ($zip in @($useZip, $bakZip)) {
+    if (Test-Path $zip) { Remove-Item $zip -Force; Write-Host ("==> 删除旧包：{0}" -f $zip) }
+}
+Compress-Archive -Path $inner -DestinationPath $useZip -CompressionLevel Optimal
+Compress-Archive -Path $inner -DestinationPath $bakZip -CompressionLevel Optimal
+Write-Host ("==> 生成使用版：{0}" -f $useZip)
+Write-Host ("==> 生成留档版：{0}" -f $bakZip)
+
+# 6. 校验：包内文件列表一致 + 必备文件齐全 + exe 时间戳
+function Get-ZipEntries([string]$ZipPath) {
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try { return @($zip.Entries | ForEach-Object { $_.FullName } | Sort-Object) }
+    finally { $zip.Dispose() }
+}
+function Get-ZipExeStamp([string]$ZipPath) {
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        $entry = $zip.Entries | Where-Object { $_.FullName -eq 'h3c-fru-gui\H3C-FRU-Gui.exe' } | Select-Object -First 1
+        return $entry.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')
+    }
+    finally { $zip.Dispose() }
+}
+
+$useEntries = Get-ZipEntries $useZip
+$bakEntries = Get-ZipEntries $bakZip
+$diff = Compare-Object $useEntries $bakEntries
+if ($diff) { throw ("两个 zip 内容不一致：`n" + ($diff | Out-String)) }
+Write-Host '==> 校验通过：两个 zip 包内文件列表一致（Compare-Object 无差异）'
+
+$required = @(
+    'h3c-fru-gui\H3C-FRU-Gui.exe',
+    'h3c-fru-gui\scripts\H3C-FRU.ps1',
+    'h3c-fru-gui\scripts\H3C-Redfish-Lib.ps1',
+    'h3c-fru-gui\scripts\H3C-IpmiFru.ps1'
+)
+foreach ($r in $required) {
+    if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
+}
+Write-Host '==> 校验通过：exe 与 scripts/ 3 个 ps1 齐全'
+Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
+
+# 7. 清理
+Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
+
+Write-Host '打包完成。'
+Write-Host ("  使用版（日常复制用）：{0}" -f $useZip)
+Write-Host ("  留档版（带版本号）：   {0}" -f $bakZip)

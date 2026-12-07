@@ -7,4 +7,9 @@
     <RootNamespace>H3CFruGui.Core</RootNamespace>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- 测试工程可访问 internal 成员（如 ProcessRunner.BuildStartInfo），避免反射黑盒 -->
+    <InternalsVisibleTo Include="H3CFruGui.Tests" />
+  </ItemGroup>
+
 </Project>

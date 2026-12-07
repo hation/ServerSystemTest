@@ -1,7 +1,9 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
@@ -19,6 +21,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private readonly HostsStore _hostsStore = new(Path.Combine(ScriptPaths.AppDataDir, "hosts.json"));
     private readonly IpmiOptionsStore _ipmiStore = new(Path.Combine(ScriptPaths.AppDataDir, "ipmi.json"));
     private readonly ICredentialStore _credentials = new MemoryCredentialStore();
+    private readonly BackupManager _backupManager = new(ScriptPaths.BackupRoot);
 
     // ---- 共享运行态（Task 9-11 页面复用；状态挂在 MainWindow，切页不丢、停止按钮始终有效）----
     private Process? _proc;            // 当前子进程
@@ -38,6 +41,37 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         get => _status;
         set { _status = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Status))); }
     }
+
+    // ---- 修改页状态（徽章 DataTrigger 语义色：Idle / Success / Failed / Noop）----
+    private string _editStatus = "Idle";
+    public string EditStatus
+    {
+        get => _editStatus;
+        set { _editStatus = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditStatus))); }
+    }
+
+    // ---- 修改页数据（加载后由 result.writable 决定可编辑字段集，GUI 不硬编码字段）----
+    private List<FieldRow> _editRows = new();      // 加载的字段行
+    private List<ChangeItem> _diffs = new();       // 当前改动明细（旧→新）
+    private List<ChangeItem> _overlong = new();    // 超过 32 字节的改动
+    private bool _submitEnabled;                   // 提交按钮可用性（有改动且无超长）
+    private string _loadedHost = "";               // 加载当前值时的规范化主机（提交前二次校验防误写）
+    private int _loadedDeviceId = -1;              // 加载当前值时的设备号
+    private string _lastBackupFile = "";           // 最近一次提交结果的备份文件（恢复入口可用性 + Task 11 传参）
+
+    /// <summary>最近一次提交结果的备份文件路径（Task 11 恢复页接线用；为空时恢复入口不可用）。</summary>
+    internal string LastBackupFile => _lastBackupFile;
+
+    /// <summary>设备端字段长度限制（脚本 Set-FruInfo 同款：超 32 直接拒绝）。</summary>
+    private const int MaxFieldBytes = 32;
+
+    /// <summary>查看场景进度段（ProgressScanner 7 阶段表下标）：连接→查询→完成。</summary>
+    private static readonly (string Label, int StageIdx)[] ViewMilestones =
+        { ("连接中", 0), ("查询中", 1), ("完成", 6) };
+
+    /// <summary>修改场景进度段：连接→查询→备份→写入→校验→完成。</summary>
+    private static readonly (string Label, int StageIdx)[] EditMilestones =
+        { ("连接中", 0), ("查询中", 1), ("备份中", 2), ("写入中", 3), ("校验中", 4), ("完成", 6) };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -116,8 +150,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     // ---------------- 共享运行态：启动 / 停止 / 日志 / 进度 ----------------
 
     /// <summary>启动子进程任务（共享入口，Task 9-11 页面调用）：锁输入、日志预览 + cmdlog 落盘（均打码）、
-    /// 进度计时、退出回调。批次号取 outDir 的目录名（out\&lt;batch&gt;）。onCompleted 在退出回调末尾（UI 线程）执行。</summary>
-    internal void RunTask(string scriptPath, string args, string outDir, Action<string>? onCompleted = null)
+    /// 进度计时、退出回调。批次号取 outDir 的目录名（out\&lt;batch&gt;）。onCompleted 在退出回调末尾（UI 线程）执行。
+    /// milestones 缺省用查看场景（连接→查询→完成）。</summary>
+    internal void RunTask(string scriptPath, string args, string outDir, Action<string>? onCompleted = null,
+        (string Label, int StageIdx)[]? milestones = null)
     {
         if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
         if (!File.Exists(scriptPath)) { Growl.Error($"未找到脚本 {scriptPath}（部署时与 exe 旁挂）。"); return; }
@@ -137,9 +173,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 SetRunning(false);
                 StageText.Text = "完成";
                 ProgressBar.Value = 1;
-                onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / 错误提示）
+                onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
             }));
-        StartProgressTimer(outDir);
+        StartProgressTimer(outDir, milestones ?? ViewMilestones);
     }
 
     /// <summary>停止当前任务（杀进程树）；页面与停止按钮共用。</summary>
@@ -172,15 +208,17 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         catch { /* cmdlog 写失败不影响任务执行 */ }
     }
 
-    // ---------------- 查看流程 ----------------
+    // ---------------- 连接参数收集（查看 / 修改共用） ----------------
 
-    private void Connect_Click(object sender, RoutedEventArgs e)
+    /// <summary>收集并校验连接参数（HDM 地址 / 用户名 / 密码 / IPMI 配置）；校验失败返回 null 并 Growl 提示。
+    /// 成功后：地址入记忆列表、凭据按勾选保存、IPMI 配置持久化（密码入凭据管理器）。</summary>
+    private (string Host, string User, string Pass, IpmiOptions Ipmi)? TryCollectConnection()
     {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
-        if (!File.Exists(ScriptPaths.FruScript)) { Growl.Error($"未找到脚本 {ScriptPaths.FruScript}（部署时与 exe 旁挂）。"); return; }
+        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return null; }
+        if (!File.Exists(ScriptPaths.FruScript)) { Growl.Error($"未找到脚本 {ScriptPaths.FruScript}（部署时与 exe 旁挂）。"); return null; }
 
         var host = HostBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请输入 HDM 地址。"); return; }
+        if (string.IsNullOrEmpty(host)) { Growl.Warning("请输入 HDM 地址。"); return null; }
         var user = UserBox.Text?.Trim() ?? "";
         var pass = PassBox.Password;
         if (string.IsNullOrEmpty(pass))
@@ -194,9 +232,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 UserBox.Text = user;
                 PassBox.Password = pass;
             }
-            else { Growl.Warning("请输入密码。"); return; }
+            else { Growl.Warning("请输入密码。"); return null; }
         }
-        if (string.IsNullOrEmpty(user)) { Growl.Warning("请输入用户名。"); return; }
+        if (string.IsNullOrEmpty(user)) { Growl.Warning("请输入用户名。"); return null; }
 
         RememberHost(host);   // 连接后地址加入记忆列表
 
@@ -215,6 +253,16 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         {
             _credentials.Write(FruArgsBuilder.NormalizeHost(host) + ":ipmi", ipmi.User, ipmi.Pass);
         }
+        return (host, user, pass, ipmi);
+    }
+
+    // ---------------- 查看流程 ----------------
+
+    private void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        var conn = TryCollectConnection();
+        if (conn is null) return;
+        var (host, user, pass, ipmi) = conn.Value;
 
         // 批次目录 out\<batch>：Show 流程自动写入 result.json / progress.jsonl / fru-<ts>.json/.txt
         var batch = "V" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
@@ -256,9 +304,217 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopTask();
 
-    // ---------------- 进度：ProgressScanner 驱动（查看场景 3 段：连接 → 查询 → 完成） ----------------
+    // ---------------- 修改流程 ----------------
 
-    private void StartProgressTimer(string outDir)
+    /// <summary>加载当前值：Show 一次把字段表渲染出来（可编辑字段集 = result.writable，GUI 不硬编码）。</summary>
+    private void LoadCurrent_Click(object sender, RoutedEventArgs e)
+    {
+        var conn = TryCollectConnection();
+        if (conn is null) return;
+        var (host, user, pass, ipmi) = conn.Value;
+        var deviceId = (int)DeviceIdBox.Value;
+        _loadedHost = FruArgsBuilder.NormalizeHost(host);
+        _loadedDeviceId = deviceId;
+
+        var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = FruArgsBuilder.Show(host, user, pass, deviceId, outDir, ipmi);
+
+        ResetEditState("连接中");
+        RunTask(ScriptPaths.FruScript, args, outDir, ParseLoadResult, EditMilestones);
+    }
+
+    /// <summary>加载流程结束：成功按 result.Fields + result.Writable 渲染字段行；失败提示（日志已含脚本错误输出）。</summary>
+    private void ParseLoadResult(string outDir)
+    {
+        var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
+        if (!result.Success)
+        {
+            EditStatus = "Failed";
+            EditStatusBadge.Text = "加载失败";
+            EditResultMeta.Text = "连接失败，请检查 HDM 地址 / 用户名 / 密码，详见运行日志。";
+            Growl.Error("加载当前值失败：请检查连接参数，详见运行日志。");
+            return;
+        }
+
+        RenderFields(result);
+        EditStatus = "Success";
+        EditStatusBadge.Text = "已加载";
+        EditResultMeta.Text = "";
+        Growl.Success($"已加载 {_editRows.Count} 项 FRU 字段（可编辑 {_editRows.Count(r => r.IsEditable)} 项）。");
+    }
+
+    /// <summary>提交修改：改动明细 → 强确认（输入「确认修改」）→ 自动备份（BackupManager 命名，IPMI 模式同时传 -BackupDir）→ Set。</summary>
+    private void Submit_Click(object sender, RoutedEventArgs e)
+    {
+        if (_editRows.Count == 0) { Growl.Warning("请先加载当前值，再编辑并提交。"); return; }
+        RefreshEditState();
+        if (_diffs.Count == 0) { Growl.Warning("未修改任何字段，无需提交。"); return; }
+        if (_overlong.Count > 0)
+        {
+            Growl.Warning("存在超过 32 字节的字段值，无法提交（详见字段编辑区提示）。");
+            return;
+        }
+        var conn = TryCollectConnection();
+        if (conn is null) return;
+        var (host, user, pass, ipmi) = conn.Value;
+        var deviceId = (int)DeviceIdBox.Value;
+        // 目标设备必须与加载当前值时一致（改动明细针对该设备计算，防误写）
+        if (FruArgsBuilder.NormalizeHost(host) != _loadedHost || deviceId != _loadedDeviceId)
+        {
+            Growl.Warning("连接参数（HDM 地址或设备号）已变更，请重新「加载当前值」后再提交。");
+            return;
+        }
+
+        var prompt = "写入 FRU 不可撤销，提交前将自动备份。改动明细（旧 → 新）：\n" +
+                     string.Join("\n", _diffs.Select(d =>
+                         $"  {d.Label}（{d.Key}）：{(string.IsNullOrEmpty(d.OldValue) ? "<空>" : d.OldValue)} → {(string.IsNullOrEmpty(d.NewValue) ? "<空>" : d.NewValue)}"));
+        if (!ConfirmDialog.Show(prompt, "确认修改")) { return; }
+
+        Directory.CreateDirectory(ScriptPaths.BackupRoot);
+        var backupFile = Path.Combine(ScriptPaths.BackupRoot,
+            _backupManager.FileName(FruArgsBuilder.NormalizeHost(host), DateTime.Now.ToString("yyyyMMddHHmmss"), BackupType.Field));
+        var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var setItems = _diffs.Select(d => $"{d.Key}={d.NewValue}").ToList();
+        var args = FruArgsBuilder.Set(host, user, pass, deviceId, setItems, jsonFile: null,
+            force: true, yes: true, outDir, backupFile, ipmi,
+            backupDir: ipmi.Enabled ? ScriptPaths.BackupRoot : null);
+
+        _lastBackupFile = "";   // 新提交结果出来前，恢复入口不可用
+        AppendLog($"自动备份文件：{backupFile}");
+        EditStatus = "Idle";
+        EditStatusBadge.Text = "提交中";
+        EditResultMeta.Text = "";
+        SkippedTagHint.Visibility = Visibility.Collapsed;
+        RunTask(ScriptPaths.FruScript, args, outDir, ParseSetResult, EditMilestones);
+    }
+
+    /// <summary>提交流程结束：展示 verify（passed/failed/noop）+ written 明细；backupFile 非空时启用恢复入口。</summary>
+    private void ParseSetResult(string outDir)
+    {
+        var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
+        _lastBackupFile = result.BackupFile;
+        WrittenGrid.ItemsSource = result.Written.Count > 0 ? result.Written : null;
+        EmptyWrittenHint.Visibility = result.Written.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        var backupNote = string.IsNullOrEmpty(result.BackupFile) ? "" : $"    备份：{Path.GetFileName(result.BackupFile)}";
+        switch (result.Verify)
+        {
+            case "passed" when result.Success:
+                EditStatus = "Success";
+                EditStatusBadge.Text = "校验通过";
+                EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
+                Growl.Success("FRU 已更新，回读校验通过。");
+                RenderFields(result);   // 刷新为写入后的当前值，保持编辑区与实际一致
+                break;
+            case "failed":
+                EditStatus = "Failed";
+                EditStatusBadge.Text = "校验失败";
+                EditResultMeta.Text = $"回读校验失败：写入与回读不一致，可尝试「从备份恢复」。{backupNote}";
+                Growl.Error("FRU 回读校验失败，可尝试「从备份恢复」。");
+                break;
+            case "noop" when result.Success:
+                EditStatus = "Noop";
+                EditStatusBadge.Text = "无改动";
+                EditResultMeta.Text = "未修改任何字段（或备份值与当前一致）。";
+                Growl.Info("未修改任何字段。");
+                break;
+            default:
+                EditStatus = "Failed";
+                EditStatusBadge.Text = "提交失败";
+                EditResultMeta.Text = "提交失败：详见运行日志。";
+                Growl.Error("提交失败：详见运行日志。");
+                break;
+        }
+        if (result.SkippedAssetTag)
+        {
+            SkippedTagHint.Text = "注意：备份/提交中的资产标签为空，已跳过该字段（设备端资产标签必填非空）。";
+            SkippedTagHint.Visibility = Visibility.Visible;
+        }
+        RestoreBtn.IsEnabled = !IsRunning && !string.IsNullOrEmpty(_lastBackupFile);
+    }
+
+    /// <summary>恢复入口：跳转到备份/恢复页（Task 11 接线完整恢复流程；本任务仅入口 + 参数传递 <see cref="LastBackupFile"/>）。</summary>
+    private void RestoreEntry_Click(object sender, RoutedEventArgs e)
+    {
+        if (string.IsNullOrEmpty(_lastBackupFile))
+        {
+            Growl.Warning("当前没有可用的备份文件（提交成功或未产生备份时无恢复入口）。");
+            return;
+        }
+        TabMain.SelectedIndex = 2;
+        Growl.Info($"已定位备份 {Path.GetFileName(_lastBackupFile)}，恢复流程将在备份/恢复页提供（后续版本）。");
+    }
+
+    /// <summary>按 result.Fields + result.Writable 渲染字段行（加载 / 提交成功后刷新共用）。</summary>
+    private void RenderFields(FruResult result)
+    {
+        var writable = new HashSet<string>(result.Writable, StringComparer.OrdinalIgnoreCase);
+        _editRows = result.Fields
+            .Select(f => new FieldRow(f.Key, f.Label, f.Value, writable.Contains(f.Key)))
+            .ToList();
+        foreach (var row in _editRows) { row.PropertyChanged += FieldRow_PropertyChanged; }
+        EditGrid.ItemsSource = _editRows;
+        EmptyEditHint.Visibility = _editRows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        EditMetaText.Text = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
+                            $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
+                            $"    可编辑字段：{_editRows.Count(r => r.IsEditable)} 项";
+        RefreshEditState();
+    }
+
+    /// <summary>行值变更 → 重算改动明细 / 超长提示 / 提交按钮可用性。</summary>
+    private void FieldRow_PropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(FieldRow.NewValue)) { RefreshEditState(); }
+    }
+
+    /// <summary>由编辑状态重算：改动明细（旧→新）、超 32 字节提示、提交按钮可用性（运行中禁用）。</summary>
+    private void RefreshEditState()
+    {
+        _diffs = _editRows.Where(r => r.HasChange)
+            .Select(r => new ChangeItem(r.Key, r.Label, r.OldValue, r.NewValue))
+            .ToList();
+        DiffGrid.ItemsSource = _diffs.Count > 0 ? _diffs : null;
+        EmptyDiffHint.Visibility = _diffs.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        _overlong = _diffs.Where(d => Encoding.UTF8.GetByteCount(d.NewValue) > MaxFieldBytes).ToList();
+        if (_overlong.Count > 0)
+        {
+            OverlongHint.Text = "以下字段值超过 32 字节（设备端限制），提交将被拒绝：" + string.Join("、", _overlong.Select(d => d.Label));
+            OverlongHint.Visibility = Visibility.Visible;
+        }
+        else { OverlongHint.Visibility = Visibility.Collapsed; }
+
+        _submitEnabled = _editRows.Count > 0 && _diffs.Count > 0 && _overlong.Count == 0;
+        SubmitEditBtn.IsEnabled = !IsRunning && _submitEnabled;
+    }
+
+    /// <summary>清空修改页上一轮编辑/结果态（加载新值前调用，防误提交旧数据）。</summary>
+    private void ResetEditState(string badgeText)
+    {
+        _editRows = new List<FieldRow>();
+        EditGrid.ItemsSource = null;
+        EmptyEditHint.Visibility = Visibility.Visible;
+        EditMetaText.Text = "";
+        _diffs = new List<ChangeItem>();
+        DiffGrid.ItemsSource = null;
+        EmptyDiffHint.Visibility = Visibility.Visible;
+        _overlong = new List<ChangeItem>();
+        OverlongHint.Visibility = Visibility.Collapsed;
+        _submitEnabled = false;
+        SubmitEditBtn.IsEnabled = false;
+        EditStatus = "Idle";
+        EditStatusBadge.Text = badgeText;
+        EditResultMeta.Text = "";
+        WrittenGrid.ItemsSource = null;
+        EmptyWrittenHint.Visibility = Visibility.Visible;
+        SkippedTagHint.Visibility = Visibility.Collapsed;
+    }
+
+    // ---------------- 进度：ProgressScanner 驱动（milestones 决定显示段数；result.json 出现即 1.0） ----------------
+
+    private void StartProgressTimer(string outDir, (string Label, int StageIdx)[] milestones)
     {
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _progressTimer.Tick += (_, _) =>
@@ -266,10 +522,19 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             if (!Directory.Exists(outDir)) return;
             var v = ProgressScanner.Scan(outDir);
             ProgressBar.Value = v;
-            // 阶段序号：connect=0/7、query=1/7、done=6/7、result.json=1.0 → 查看场景 3 段制
-            var stage = v >= 1.0 ? 3 : v >= 1.0 / 7.0 ? 2 : 1;
-            ProgressText.Text = $"{stage}/3";
-            StageText.Text = stage switch { 1 => "连接中", 2 => "查询中", _ => "完成" };
+            // 里程碑 = 7 阶段表下标（connect=0 … done=6）；v*7 达到某下标即显示对应段
+            var total = milestones.Length;
+            var idx = 0;
+            if (v >= 1.0) { idx = total - 1; }
+            else
+            {
+                for (var i = 0; i < total; i++)
+                {
+                    if (v * 7.0 >= milestones[i].StageIdx) { idx = i; }
+                }
+            }
+            ProgressText.Text = $"{idx + 1}/{total}";
+            StageText.Text = milestones[idx].Label;
         };
         _progressTimer.Start();
     }
@@ -288,6 +553,11 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         IpmiUserBox.IsEnabled = !running;
         IpmiPassBox.IsEnabled = !running;
         IpmiPortBox.IsEnabled = !running;
+        // 修改页：运行中锁编辑区与提交入口，恢复入口按备份可用性联动
+        LoadEditBtn.IsEnabled = !running;
+        SubmitEditBtn.IsEnabled = !running && _submitEnabled;
+        EditGrid.IsEnabled = !running;
+        RestoreBtn.IsEnabled = !running && !string.IsNullOrEmpty(_lastBackupFile);
         if (!running)
         {
             _progressTimer?.Stop();
@@ -333,4 +603,45 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+    // ---------------- 修改页行模型 ----------------
+
+    /// <summary>修改页字段行：可写字段（result.writable，GUI 不硬编码）可编辑，其余只读；NewValue 变更通知刷新改动明细。</summary>
+    private sealed class FieldRow : INotifyPropertyChanged
+    {
+        public FieldRow(string key, string label, string value, bool isEditable)
+        {
+            Key = key;
+            Label = label;
+            IsEditable = isEditable;
+            OldValue = value;
+            _newValue = value;
+        }
+
+        public string Key { get; }
+        public string Label { get; }
+        public bool IsEditable { get; }
+        public bool IsReadOnly => !IsEditable;
+        public string OldValue { get; }
+
+        private string _newValue;
+        public string NewValue
+        {
+            get => _newValue;
+            set
+            {
+                if (string.Equals(_newValue, value, StringComparison.Ordinal)) { return; }
+                _newValue = value;
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(NewValue)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasChange)));
+            }
+        }
+
+        public bool HasChange => !string.Equals(NewValue, OldValue, StringComparison.Ordinal);
+
+        public event PropertyChangedEventHandler? PropertyChanged;
+    }
+
+    /// <summary>改动明细条目（旧 → 新）。</summary>
+    private sealed record ChangeItem(string Key, string Label, string OldValue, string NewValue);
 }

@@ -2,8 +2,11 @@
 
 namespace H3CFruGui.Core;
 
-/// <summary>FRU 字段条目：fields 与 written 通用（written 的 <see cref="Value"/> 取脚本 <c>written[].new</c>）。</summary>
-public sealed record FruResultField(string Key, string Label, string Value);
+/// <summary>FRU 字段条目：fields 与 written 通用（written 的 <see cref="Value"/> 取脚本 <c>written[].new</c>，<see cref="OldValue"/> 取 <c>written[].old</c>）。</summary>
+public sealed record FruResultField(string Key, string Label, string Value)
+{
+    public string OldValue { get; init; } = "";
+}
 
 /// <summary>result.json 解析结果（GUI 结论唯一来源）；缺字段容错，全部字段有默认值。</summary>
 public sealed record FruResult
@@ -14,6 +17,7 @@ public sealed record FruResult
     public string Vendor { get; init; } = "";
     public string Verify { get; init; } = "";
     public IReadOnlyList<FruResultField> Written { get; init; } = Array.Empty<FruResultField>();
+    public IReadOnlyList<string> Writable { get; init; } = Array.Empty<string>();
     public bool SkippedAssetTag { get; init; }
     public string BackupFile { get; init; } = "";
     public int DeviceId { get; init; }
@@ -51,6 +55,7 @@ public static class ResultParser
                 Vendor = Str(root, "vendor"),
                 Verify = Str(root, "verify"),
                 Written = Items(root, "written", "new"),
+                Writable = StrItems(root, "writable"),
                 SkippedAssetTag = root.TryGetProperty("skippedAssetTag", out var sat) && sat.ValueKind == JsonValueKind.True,
                 BackupFile = Str(root, "backupFile"),
                 DeviceId = Int(root, "deviceId"),
@@ -74,7 +79,7 @@ public static class ResultParser
         return 0;
     }
 
-    /// <summary>数组字段：{key,label,&lt;valueProp&gt;}；非对象项跳过，缺键默认空串。</summary>
+    /// <summary>数组字段：{key,label,&lt;valueProp&gt;[,old]}；非对象项跳过，缺键默认空串。</summary>
     private static IReadOnlyList<FruResultField> Items(JsonElement root, string name, string valueProp)
     {
         var list = new List<FruResultField>();
@@ -83,7 +88,24 @@ public static class ResultParser
             foreach (var item in el.EnumerateArray())
             {
                 if (item.ValueKind != JsonValueKind.Object) { continue; }
-                list.Add(new FruResultField(Str(item, "key"), Str(item, "label"), Str(item, valueProp)));
+                list.Add(new FruResultField(Str(item, "key"), Str(item, "label"), Str(item, valueProp))
+                {
+                    OldValue = Str(item, "old"),
+                });
+            }
+        }
+        return list;
+    }
+
+    /// <summary>字符串数组（如 writable 的可写字段键列表）；非数组/非字符串项跳过。</summary>
+    private static IReadOnlyList<string> StrItems(JsonElement root, string name)
+    {
+        var list = new List<string>();
+        if (root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in el.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.String) { list.Add(item.GetString() ?? ""); }
             }
         }
         return list;

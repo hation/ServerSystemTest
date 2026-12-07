@@ -66,6 +66,24 @@ public class FruArgsBuilderTests
         Assert.Equal(2, CountOccurrences(s, "-Set "));
     }
 
+    [Fact]
+    public void Set_WithBackupDir_EmitsBackupDirBeforeIpmiArgs()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd", 0,
+            new[] { "asset_tag=A" }, null, force: true, yes: true, @"C:\out", @"C:\bak\fru.json",
+            new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd"), @"C:\bak\images");
+        // 固定顺序：-BackupFile → -BackupDir → IpmiArgs（无空格路径不引号）
+        Assert.Contains("-BackupFile C:\\bak\\fru.json -BackupDir C:\\bak\\images -IpmiTool ipmitool.exe", s);
+    }
+
+    [Fact]
+    public void Set_EmptyBackupDir_Omitted()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd", 0,
+            new[] { "asset_tag=A" }, null, force: true, yes: true, @"C:\out", null, backupDir: "");
+        Assert.DoesNotContain("-BackupDir", s);
+    }
+
     // ---- RestoreImage ----
     [Fact]
     public void RestoreImage_IncludesRestoreImageYesOutDir()

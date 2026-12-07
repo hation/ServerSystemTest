@@ -30,9 +30,11 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
-    /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId (-Set key=val 可多次 | -JsonFile &lt;path&gt;) [-Force] -Yes -OutDir [-BackupFile] [IpmiArgs]</c>。</summary>
+    /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId (-Set key=val 可多次 | -JsonFile &lt;path&gt;) [-Force] -Yes -OutDir [-BackupFile] [-BackupDir] [IpmiArgs]</c>。
+    /// <paramref name="backupDir"/> 非空时传 <c>-BackupDir</c>（IPMI 写前 EEPROM 整块镜像备份目录；仅 IPMI 模式使用）。</summary>
     public static string Set(string baseUrl, string user, string pass, int deviceId, IReadOnlyList<string>? setItems,
-        string? jsonFile, bool force, bool yes, string outDir, string? backupFile, IpmiOptions? ipmi = null)
+        string? jsonFile, bool force, bool yes, string outDir, string? backupFile, IpmiOptions? ipmi = null,
+        string? backupDir = null)
     {
         var a = Common(baseUrl, user, pass);
         a.Add("-Action"); a.Add("Set");
@@ -49,6 +51,7 @@ public static class FruArgsBuilder
         if (yes) a.Add("-Yes");
         a.Add("-OutDir"); a.Add(outDir);
         if (!string.IsNullOrEmpty(backupFile)) { a.Add("-BackupFile"); a.Add(backupFile); }
+        if (!string.IsNullOrEmpty(backupDir)) { a.Add("-BackupDir"); a.Add(backupDir); }
         a.AddRange(IpmiArgs(ipmi));
         return ArgsBuilder.JoinArgs(a);
     }

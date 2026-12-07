@@ -46,8 +46,11 @@ public class ResultParserTests
         Assert.Equal(new FruResultField("asset_tag", "资产标签", "ASSET-001"), r.Fields[0]);
         Assert.Equal(new FruResultField("product_name", "产品型号", "R4900 G5"), r.Fields[1]);
         Assert.Single(r.Written);
-        // written 的 Value 取脚本 written[].new
-        Assert.Equal(new FruResultField("asset_tag", "资产标签", "ASSET-001"), r.Written[0]);
+        // written 的 Value 取脚本 written[].new，OldValue 取 written[].old
+        Assert.Equal(new FruResultField("asset_tag", "资产标签", "ASSET-001") { OldValue = "OLD-001" }, r.Written[0]);
+        // writable：可写字段键列表（脚本按模式决定：IPMI 12 字段 / Redfish 仅 asset_tag）
+        Assert.Single(r.Writable);
+        Assert.Equal("asset_tag", r.Writable[0]);
     }
 
     [Fact]
@@ -73,6 +76,7 @@ public class ResultParserTests
         Assert.False(r.SkippedAssetTag);
         Assert.Equal("", r.BackupFile);
         Assert.Empty(r.Written);
+        Assert.Empty(r.Writable);
         Assert.Empty(r.Fields);
     }
 

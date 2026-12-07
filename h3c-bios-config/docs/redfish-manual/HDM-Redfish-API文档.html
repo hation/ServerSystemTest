@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HDM Redfish API 文档（可搜索）</title>
+<style>
+:root { --bg:#f5f7fa; --card:#ffffff; --line:#e3e8ef; --text:#24292f; --muted:#57606a;
+        --accent:#0b6bcb; --accent2:#0969da; --ok:#1a7f37; --warn:#9a6700; --code:#f6f8fa; }
+* { box-sizing:border-box; }
+body { margin:0; font-family:-apple-system,"Segoe UI","Microsoft YaHei",Helvetica,Arial,sans-serif;
+       background:var(--bg); color:var(--text); line-height:1.6; }
+header { position:sticky; top:0; z-index:10; background:#0d1b2a; color:#fff; padding:14px 24px;
+         box-shadow:0 2px 8px rgba(0,0,0,.25); }
+header h1 { margin:0 0 10px; font-size:20px; font-weight:600; }
+.search-wrap { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+#search { flex:1; min-width:260px; padding:10px 14px; font-size:15px; border:1px solid #3a4a5c;
+          border-radius:8px; background:#16283c; color:#fff; outline:none; }
+#search::placeholder { color:#8ba3b8; }
+#count { font-size:13px; color:#9db4c8; white-space:nowrap; }
+main { max-width:1100px; margin:24px auto; padding:0 16px 60px; }
+.legend { display:flex; gap:18px; font-size:13px; color:var(--muted); margin-bottom:14px; flex-wrap:wrap; }
+.badge-test { display:inline-block; background:#fff2d5; color:#9a6700; border:1px solid #e0c478;
+              border-radius:4px; padding:1px 7px; font-size:12px; font-weight:600; margin-left:6px; }
+table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line);
+        border-radius:10px; overflow:hidden; margin-bottom:26px; }
+th,td { padding:10px 12px; text-align:left; border-bottom:1px solid var(--line); vertical-align:top; }
+th { background:#eef2f7; font-weight:600; font-size:13px; color:#39434d; }
+td { font-size:13.5px; }
+tr.row-click { cursor:pointer; }
+tr.row-click:hover td { background:#f0f6ff; }
+.path { font-family:Consolas,"Courier New",monospace; color:var(--accent2); font-size:13px; word-break:break-all; }
+.method { font-weight:700; font-size:12px; }
+.m-GET { color:#1a7f37; } .m-POST { color:#b35900; } .m-PATCH { color:#0b6bcb; } .m-DELETE { color:#cf222e; }
+h2 { font-size:19px; margin:34px 0 8px; padding-bottom:8px; border-bottom:2px solid var(--line); }
+.detail { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px;
+          margin-bottom:20px; }
+.detail h3 { margin:0 0 8px; font-size:16px; }
+.meta { font-size:13px; color:var(--muted); margin:2px 0 10px; }
+.usage { margin:8px 0; font-size:14px; }
+.note { background:#f6f8fa; border-left:3px solid var(--accent); padding:8px 12px; margin:8px 0;
+        font-size:13.5px; color:#39434d; white-space:pre-line; }
+.note b { color:#24292f; }
+.op { border:1px solid var(--line); border-radius:8px; margin-top:12px; padding:12px 14px; background:#fbfcfe; }
+.op-title { font-family:Consolas,"Courier New",monospace; font-size:13.5px; font-weight:700; margin-bottom:6px; }
+.op-purpose { font-size:13.5px; margin-bottom:8px; color:#39434d; }
+.fields { width:100%; margin:6px 0 10px; font-size:13px; }
+.fields th { background:#f2f5f9; }
+.required { font-size:12px; white-space:nowrap; }
+.req-yes { color:#cf222e; font-weight:600; }
+.resp { font-size:13.5px; margin:6px 0 10px; }
+pre { background:var(--code); border:1px solid var(--line); border-radius:8px; padding:10px 12px;
+      overflow-x:auto; font-size:13px; line-height:1.5; margin:6px 0 2px; }
+code, pre { font-family:Consolas,"Courier New",monospace; }
+footer { text-align:center; font-size:12px; color:var(--muted); padding:18px 0 40px; }
+.empty { color:var(--muted); text-align:center; padding:30px 0; }
+.hide { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1>HDM Redfish API 文档（结构化 · 可搜索）</h1>
+  <div class="search-wrap">
+    <input id="search" type="search" autocomplete="off"
+           placeholder="搜索端点 / 字段 / 用途，如 RoleId、DHCP、Bios/Settings、PasswordPolicy…">
+    <span id="count"></span>
+  </div>
+</header>
+<main>
+  <div class="legend">
+    <span><span class="badge-test">【实测】</span> = 真机已验证契约（mock 对齐 400 行为依据）</span>
+    <span>全部端点与字段契约与 Markdown 版一致</span>
+  </div>
+  <h2>端点清单</h2>
+  <table id="tbl">
+    <thead><tr><th style="width:36px">#</th><th>资源路径</th><th style="width:110px">方法</th><th>用途</th><th style="width:130px">来源</th></tr></thead>
+    <tbody id="tbl-body"></tbody>
+  </table>
+  <div class="empty hide" id="empty">未找到匹配的端点，换个关键词试试。</div>
+  <h2>端点详情</h2>
+  <div id="details"></div>
+</main>
+<footer>单文件自包含（无外链）· 数据源：6W104 文字版 + 真机实测契约 · 本地双击即可使用</footer>
+<script>
+const DATA = [
+ {
+  "id": "auth-basic",
+  "title": "认证：Basic 方式",
+  "path": "/redfish/v1/Systems/1",
+  "summary": "直接以账号密码做 HTTP Basic 认证访问受保护资源；HDM 根资源 /redfish/v1/ 不做鉴权（错误密码也返回 200），必须用受保护资源验证凭据。",
+  "source": "实测（本项目 H3C-Redfish-Lib.ps1 认证探测逻辑）",
+  "tested": true,
+  "note": "探测逻辑：GET /redfish/v1/（根，不鉴权）→ GET /redfish/v1/Systems/1（受保护）：200 = Basic 认证成立；401 = 凭据被拒（密码错误/账号锁定/需 Session）。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1",
+    "purpose": "Basic 探测受保护资源，验证账号密码（也可直接用于日常查询）",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1",
+    "resp": "200 = 凭据有效；401 = 凭据被拒。响应体为 ComputerSystem 资源（详见 Systems/1 端点）。"
+   }
+  ]
+ },
+ {
+  "id": "session",
+  "title": "认证：Session 会话（登录 / 登出）",
+  "path": "/redfish/v1/SessionService/Sessions",
+  "summary": "POST 创建会话（登录），响应头 X-Auth-Token 即后续请求的鉴权令牌；DELETE 删除会话（登出）。HDM 最大同时 10 个会话。",
+  "source": "6W104 4.6.1 / 4.6.4",
+  "tested": false,
+  "note": "使用指南：登录后所有请求在 Header 携带 X-Auth-Token 值用于鉴权（本库脚本以 -u admin:PASS 的 Basic 方式为主，Session 为 401 时的兜底）。",
+  "ops": [
+   {
+    "method": "POST",
+    "url": "/redfish/v1/SessionService/Sessions",
+    "purpose": "创建新会话（登录）",
+    "fields": [
+     [
+      "UserName",
+      "必填",
+      "HDM 系统用户"
+     ],
+     [
+      "Password",
+      "必填",
+      "对应密码，最长 20 位"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X POST -d '{\"UserName\":\"admin\",\"Password\":\"PASS\"}' https://192.168.18.18/redfish/v1/SessionService/Sessions",
+    "resp": "201；响应头 X-Auth-Token: <token>、Location: /redfish/v1/SessionService/Sessions/<id>；响应体含 Id/UserName/@odata.id。"
+   },
+   {
+    "method": "DELETE",
+    "url": "/redfish/v1/SessionService/Sessions/{session_id}",
+    "purpose": "删除指定会话（登出）",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -X DELETE https://192.168.18.18/redfish/v1/SessionService/Sessions/<session_id>",
+    "resp": "200；响应体为 Base.1.0.Success 消息。只可删除 Redfish 侧会话。"
+   }
+  ]
+ },
+ {
+  "id": "session-collection",
+  "title": "SessionService：会话集合",
+  "path": "/redfish/v1/SessionService/Sessions",
+  "summary": "查询当前所有会话信息（集合与单个）。",
+  "source": "6W104 4.6.2 / 4.6.3",
+  "tested": false,
+  "note": "",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/SessionService/Sessions",
+    "purpose": "查询会话集合",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/SessionService/Sessions",
+    "resp": "200；Members[]（@odata.id 会话路径）、Members@odata.count。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/SessionService/Sessions/{session_id}",
+    "purpose": "查询指定会话",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/SessionService/Sessions/<session_id>",
+    "resp": "200；Id、UserName、@odata.id。"
+   }
+  ]
+ },
+ {
+  "id": "systems",
+  "title": "Systems：指定系统资源",
+  "path": "/redfish/v1/Systems/1",
+  "summary": "服务器系统资源总览：电源操作入口、BIOS 链接、启动项、内存/健康状态汇总等。system_id 当前所有机型取值为 1。",
+  "source": "6W104 4.3.2",
+  "tested": false,
+  "note": "",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1",
+    "purpose": "查询指定系统资源信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1",
+    "resp": "200。要点：Actions.#ComputerSystem.Reset（ResetType 允许值 On/ForceOff/ForceRestart/GracefulShutdown/Nmi/ForcePowerCycle）；Bios → /Systems/1/Bios；Boot.BootSourceOverride*；MemorySummary.TotalSystemMemoryGiB；Healthstate；Links.Chassis/ManagedBy；Oem.Public（BiosVendor、PowerOnStrategy）。"
+   }
+  ]
+ },
+ {
+  "id": "bios",
+  "title": "Systems/1/Bios：BIOS 当前属性",
+  "path": "/redfish/v1/Systems/1/Bios",
+  "summary": "查询当前生效的 BIOS 选项（Attributes）。属性名即 PATCH Bios/Settings 的字段名；AttributeRegistry 字段给出属性注册表 ID。",
+  "source": "6W104 4.3.18",
+  "tested": false,
+  "note": "响应含 @Redfish.Settings.SettingsObject → /redfish/v1/Systems/1/Bios/Settings（待生效配置入口）；Actions：#Bios.ChangePassword（改 BIOS 密码）、#Bios.ResetBios（恢复默认，ResetType=Reset）。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1/Bios",
+    "purpose": "查询当前生效的 BIOS 选项列表",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1/Bios",
+    "resp": "200。Attributes 对象（当前生效值，字段名见第五章/注册表）；AttributeRegistry 字符串（注册表 ID，如 BiosAttributeRegistryH65.5.97）。"
+   }
+  ]
+ },
+ {
+  "id": "bios-settings",
+  "title": "Systems/1/Bios/Settings：BIOS 待生效设置",
+  "path": "/redfish/v1/Systems/1/Bios/Settings",
+  "summary": "查询/设置待生效（Pending）的 BIOS 选项。PATCH 后重启才生效。",
+  "source": "6W104 4.3.19 / 4.3.20",
+  "tested": true,
+  "note": "实测：PATCH /Systems/1/Bios/Settings 为『待生效』，重启后生效。请求头可带 If-Match（ETag，可选）。永久启动项 BootOrder1~4 需同时下发且取值唯一。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1/Bios/Settings",
+    "purpose": "查询待生效的 BIOS 选项",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1/Bios/Settings",
+    "resp": "200。Attributes 为待生效值；Name=BIOS Configuration Pending Settings。"
+   },
+   {
+    "method": "PATCH",
+    "url": "/redfish/v1/Systems/1/Bios/Settings",
+    "purpose": "设置指定的 BIOS 选项（重启后生效）",
+    "fields": [
+     [
+      "Attributes",
+      "必填",
+      "对象：{属性名: 值}，属性名取 GET /Bios 的 Attributes 字段名；允许值可查 Registries 注册表"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X PATCH -d '{\"Attributes\":{\"IOMMU\":\"Enabled\",\"TerminalType\":\"VT100\"}}' https://192.168.18.18/redfish/v1/Systems/1/Bios/Settings",
+    "resp": "200，返回待生效 Settings 资源。示例实测字段名（bios-targets.json）：IOMMU、Memoryinterleaving、Channelinterleavinghash、Memoryinterleavingsize（允许值含带空格写法 \"2 KB\"）、TerminalType、DeterminismSlider、CorePerformanceBoost、RDSEEDandRDRANDControl、AESMode、XHCIController1enable(Die1)、BootOrder1~4。"
+   }
+  ]
+ },
+ {
+  "id": "registries",
+  "title": "Registries：BIOS 属性注册表",
+  "path": "/redfish/v1/Registries",
+  "summary": "查询消息/属性归档（Registry）。BIOS 属性注册表本体在 {id}.json，Attributes 为数组格式（AttributeName+Value），是 BIOS 字段允许值（AllowableValues）的唯一权威来源。",
+  "source": "6W104 4.1.5 / 4.1.6",
+  "tested": true,
+  "note": "实测要点：GET /Registries/{id} 返回 MessageRegistryFile『壳』（含 Location[].Uri），注册表本体在 GET /Registries/{id}.json；Attributes 为数组格式（元素含 AttributeName + Value[].ValueName）。已知可用 id：BiosAttributeRegistryH65.5.97（R4930 G5 实测可达）；也可从 GET /Systems/1/Bios 的 AttributeRegistry 字段取权威 id。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Registries",
+    "purpose": "查询所有归档资源集合",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Registries",
+    "resp": "200。Members[]（如 Oem.1.0.0、BiosAttributeRegistry0ACLC.0.46.0、Base.1.0.0、IPMI.1.0.0 等）、Members@odata.count。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Registries/{id}",
+    "purpose": "查询单个归档资源（MessageRegistryFile 壳）",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Registries/BiosAttributeRegistryH65.5.97",
+    "resp": "200。Location[].Uri 指向注册表本体（如 /redfish/v1/Registries/BiosAttributeRegistryH65.5.97.json）。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Registries/{id}.json",
+    "purpose": "注册表本体（属性描述与允许值，实测）",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Registries/BiosAttributeRegistryH65.5.97.json",
+    "resp": "200。RegistryEntries.Attributes 为数组格式：每项 {AttributeName, Value:[{ValueName, ...}]}，ValueName 即该属性的允许值。示例：Memoryinterleavingsize 允许值含 \"2 KB\"（带空格）。"
+   }
+  ]
+ },
+ {
+  "id": "accounts",
+  "title": "AccountService/Accounts：账号管理（CRUD）",
+  "path": "/redfish/v1/AccountService/Accounts",
+  "summary": "HDM 用户账号的增删改查。非 admin 用户只能查询/修改自身。",
+  "source": "6W104 4.5.3 ~ 4.5.7",
+  "tested": true,
+  "note": "实测契约：① PATCH 改密码必须带 RoleId，否则 400 PropertyMissing；② POST 创建必须带 Locked=false + Enabled=true，否则被拒（缺 Locked → 400 PropertyValueTypeError）。RoleId 取值：Administrator、Operator、User、None、CustomRole1~5。密码最长 20 位。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/AccountService/Accounts",
+    "purpose": "查询用户列表",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/AccountService/Accounts",
+    "resp": "200。Members[]（@odata.id 用户路径）、Members@odata.count。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/AccountService/Accounts/{user_id}",
+    "purpose": "查询指定用户信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/AccountService/Accounts/2",
+    "resp": "200。Id、UserName、RoleId、Enabled、Locked、Password(null)、Oem.Public（IPMIEnable、WebEnable、SnmpV3Enable 等）。"
+   },
+   {
+    "method": "POST",
+    "url": "/redfish/v1/AccountService/Accounts",
+    "purpose": "添加用户",
+    "fields": [
+     [
+      "UserName",
+      "必填",
+      "用户名"
+     ],
+     [
+      "Password",
+      "必填",
+      "密码，最长 20 位"
+     ],
+     [
+      "RoleId",
+      "必填",
+      "角色：Administrator / Operator / User / None / CustomRole1~5"
+     ],
+     [
+      "Locked",
+      "必填（实测）",
+      "账户是否锁定；实测创建必须带 Locked=false，否则被拒"
+     ],
+     [
+      "Enabled",
+      "必填（实测）",
+      "账户是否启用；实测创建必须带 Enabled=true"
+     ],
+     [
+      "Oem.Public",
+      "可选",
+      "IPMIEnable / WebEnable / SnmpV3Enable 等扩展权限"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X POST -d '{\"UserName\":\"taobao\",\"Password\":\"Passw0rd@_\",\"RoleId\":\"Administrator\",\"Locked\":false,\"Enabled\":true}' https://192.168.18.18/redfish/v1/AccountService/Accounts",
+    "resp": "创建成功返回 201（含新账号资源）；参数非法返回 400。"
+   },
+   {
+    "method": "PATCH",
+    "url": "/redfish/v1/AccountService/Accounts/{user_id}",
+    "purpose": "修改用户信息（含改密码）",
+    "fields": [
+     [
+      "Password",
+      "改密时必填",
+      "新密码，最长 20 位"
+     ],
+     [
+      "RoleId",
+      "必填（实测）",
+      "改密码时必须带（保持原角色或新角色），否则 400 PropertyMissing"
+     ],
+     [
+      "Enabled",
+      "可选",
+      "账户是否启用"
+     ],
+     [
+      "UserName",
+      "可选",
+      "用户名"
+     ],
+     [
+      "Locked",
+      "可选",
+      "账户是否锁定，目前仅支持 false"
+     ],
+     [
+      "Oem.Public",
+      "可选",
+      "扩展权限字段"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X PATCH -d '{\"Password\":\"NewPass@_\",\"RoleId\":\"Administrator\"}' https://192.168.18.18/redfish/v1/AccountService/Accounts/2",
+    "resp": "200，返回更新后的 ManagerAccount 资源。"
+   },
+   {
+    "method": "DELETE",
+    "url": "/redfish/v1/AccountService/Accounts/{user_id}",
+    "purpose": "删除用户",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -X DELETE https://192.168.18.18/redfish/v1/AccountService/Accounts/3",
+    "resp": "200；响应体 MessageId=Base.1.0.AccountRemoved（账号已删除）。"
+   }
+  ]
+ },
+ {
+  "id": "password-policy",
+  "title": "AccountService：密码策略（PasswordPolicy）",
+  "path": "/redfish/v1/AccountService/PasswordPolicy",
+  "summary": "查询/关闭密码复杂度策略。不同 HDM 版本字段命名存在变体：部分版本有独立 /AccountService/PasswordPolicy 资源，部分版本策略字段在 /AccountService 响应内（Oem.Public.PassWordRule 或顶层布尔字段）。",
+  "source": "实测（H3C-Redfish-Lib.ps1 探测逻辑）+ 6W104 4.5.1 / 4.5.2",
+  "tested": true,
+  "note": "实测要点：密码复杂度开关字段变体多（Enabled / RequireComplexity / PasswordComplexityCheck / ComplexityEnabled / EnableComplexity / PasswordComplexityEnabled / PasswordStrengthCheck / PasswordPolicyEnabled，及 Oem.Public.PassWordRule.PasswordComplexityCheckEnabled）；探测到哪个可写字段就 PATCH 哪个。最小密码长度：GET /AccountService/PasswordPolicy 的 MinPasswordLength，缺失时回退 8。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/AccountService/PasswordPolicy",
+    "purpose": "查询密码策略（最小长度等）",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/AccountService/PasswordPolicy",
+    "resp": "200。MinPasswordLength 等字段；该资源在某些 HDM 版本不存在（404），可改查 GET /AccountService 响应内字段。"
+   },
+   {
+    "method": "PATCH",
+    "url": "/redfish/v1/AccountService",
+    "purpose": "关闭密码复杂度校验（6W104 标准路径：Oem.Public.PassWordRule）",
+    "fields": [
+     [
+      "Oem.Public.PassWordRule.PasswordComplexityCheckEnabled",
+      "必填",
+      "布尔型，false=关闭复杂度校验"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X PATCH -d '{\"Oem\":{\"Public\":{\"PassWordRule\":{\"PasswordComplexityCheckEnabled\":false}}}}' https://192.168.18.18/redfish/v1/AccountService",
+    "resp": "200，返回更新后的 AccountService 资源。字段变体探测被拒（400/403/405）时换下一候选字段（见备注）。"
+   }
+  ]
+ },
+ {
+  "id": "managers",
+  "title": "Managers：管理资源（HDM 本体）",
+  "path": "/redfish/v1/Managers/1",
+  "summary": "HDM 管理资源总览：固件版本、网口/服务/日志等子资源入口、HDM 重启/主备切换操作。manager_id 当前所有机型取值为 1。",
+  "source": "6W104 4.4.2",
+  "tested": false,
+  "note": "",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Managers/1",
+    "purpose": "查询指定管理资源信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Managers/1",
+    "resp": "200。FirmwareVersion（HDM 固件版本）、ManagerType=BMC、Model=HDM、Actions（#Manager.Reset=ForceRestart、#Manager.RollBack）、EthernetInterfaces/NetworkProtocol/LogServices/VirtualMedia 等子资源 @odata.id 入口、Links.ManagerForServers → /Systems/1、ManagerForChassis → /Chassis/1。"
+   }
+  ]
+ },
+ {
+  "id": "network-protocol",
+  "title": "Managers/1/NetworkProtocol：服务开关",
+  "path": "/redfish/v1/Managers/1/NetworkProtocol",
+  "summary": "查询/设置 HTTPS、IPMI、KVM(iKVM)、SNMP、SSH、虚拟媒体、VNC 等服务端口与使能状态。每次 PATCH 只修改一个服务。",
+  "source": "6W104 4.4.18 / 4.4.19",
+  "tested": false,
+  "note": "可修改的服务类型（ServerType）：IPMI、KVMIP、SNMP、SSH、CD-Media、VNC、Remote-Xdp|iHDT。IPMI 端口指非安全端口。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Managers/1/NetworkProtocol",
+    "purpose": "查询服务端口与使能状态",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Managers/1/NetworkProtocol",
+    "resp": "200。各服务对象 {Port, ProtocolEnabled}：HTTPS(443)/HTTP(80)/IPMI(623)/KVMIP(7578)/SNMP(161)/SSH(22)/CD-Media/FD-Media/HD-Media/Remote-Xdp|iHDT(6868)/VNC(5900)/Telnet(23)；HostName、FQDN。"
+   },
+   {
+    "method": "PATCH",
+    "url": "/redfish/v1/Managers/1/NetworkProtocol",
+    "purpose": "设置单个服务使能/端口（每次只改一个）",
+    "fields": [
+     [
+      "ServerType",
+      "必填",
+      "待设置的服务类型：IPMI / KVMIP / SNMP / SSH / CD-Media / VNC / Remote-Xdp|iHDT"
+     ],
+     [
+      "ServerType.Port",
+      "可选",
+      "服务端口号（IPMI 为时指非安全端口）"
+     ],
+     [
+      "ServerType.ProtocolEnabled",
+      "必填",
+      "服务的使能状态：true / false"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X PATCH -d '{\"IPMI\":{\"ProtocolEnabled\":true}}' https://192.168.18.18/redfish/v1/Managers/1/NetworkProtocol",
+    "resp": "200，返回更新后的 ManagerNetworkProtocol 资源。"
+   }
+  ]
+ },
+ {
+  "id": "ethernet-interfaces",
+  "title": "EthernetInterfaces：BMC 网口（eth0/eth1）",
+  "path": "/redfish/v1/Managers/1/EthernetInterfaces/{id}",
+  "summary": "查询/设置 BMC 网口（eth0 共享口、eth1 专用口）的 IP 地址、来源、VLAN、主机名、DNS 等。",
+  "source": "6W104 4.4.22 ~ 4.4.25",
+  "tested": true,
+  "note": "实测契约（DHCP 切换）：PATCH 切换 DHCP 只能带 IPv4Addresses[0].AddressOrigin 一个字段（携带地址字段 → 400 IPMI.1.0.DHCPEnabled）；6W104 亦注明：地址获取模式设为 DHCP/DHCPv6 时不可同时设置其他参数。共享口关闭：Oem.Public.{IPv4Enabled=false, IPv6Enabled=false}（专用口不支持该方式）。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Managers/1/EthernetInterfaces",
+    "purpose": "查询网口列表",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Managers/1/EthernetInterfaces",
+    "resp": "200。Members[]：eth0、eth1；Oem.Public.PortMode（Normal/Bonding/Activestandby）、NcsiEnabled。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Managers/1/EthernetInterfaces/{id}",
+    "purpose": "查询指定网口信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Managers/1/EthernetInterfaces/eth1",
+    "resp": "200。IPv4Addresses[]（Address/AddressOrigin/Gateway/SubnetMask）、IPv6Addresses[]、IPv6DefaultGateway、MACAddress/PermanentMACAddress、HostName/FQDN、VLAN{VLANEnable,VLANId}、NameServers、Oem.Public（IPv4Enabled/IPv6Enabled/AdaptiveFlag）、SpeedMbps、MTUSize。"
+   },
+   {
+    "method": "PATCH",
+    "url": "/redfish/v1/Managers/1/EthernetInterfaces/{id}",
+    "purpose": "设置网口信息（静态 IP / DHCP 切换 / 主机名 / VLAN / DNS）",
+    "fields": [
+     [
+      "IPv4Addresses[0].AddressOrigin",
+      "必填",
+      "地址获取模式：Static / DHCP；实测切 DHCP 时只能带此字段"
+     ],
+     [
+      "IPv4Addresses[0].Address",
+      "Static 时必填",
+      "IPv4 地址"
+     ],
+     [
+      "IPv4Addresses[0].SubnetMask",
+      "Static 时必填",
+      "IPv4 子网掩码"
+     ],
+     [
+      "IPv4Addresses[0].Gateway",
+      "Static 时必填",
+      "IPv4 网关"
+     ],
+     [
+      "IPv6Addresses / IPv6StaticAddresses",
+      "可选",
+      "IPv6 地址（Address + PrefixLength + AddressOrigin=Static/DHCPv6）"
+     ],
+     [
+      "IPv6DefaultGateway",
+      "可选",
+      "IPv6 默认网关"
+     ],
+     [
+      "HostName",
+      "可选",
+      "主机名"
+     ],
+     [
+      "VLAN",
+      "可选",
+      "VLAN{VLANEnable, VLANId}"
+     ],
+     [
+      "NameServers",
+      "可选",
+      "DNS 服务器数组（BMC 为动态模式时所需）"
+     ],
+     [
+      "Oem.Public.IPv4Enabled / IPv6Enabled",
+      "可选",
+      "IPv4/IPv6 使能；共享口双双 false 可关闭共享口"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X PATCH -d '{\"IPv4Addresses\":[{\"AddressOrigin\":\"DHCP\"}]}' https://192.168.18.18/redfish/v1/Managers/1/EthernetInterfaces/eth1",
+    "resp": "200，返回更新后的 EthernetInterface 资源。"
+   }
+  ]
+ },
+ {
+  "id": "reset",
+  "title": "Systems/1：服务器电源操作（Actions/Reset）",
+  "path": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
+  "summary": "服务器上电、强制下电、正常关机、强制重启、NMI、强制下电再上电。",
+  "source": "6W104 4.3.4",
+  "tested": false,
+  "note": "",
+  "ops": [
+   {
+    "method": "POST",
+    "url": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
+    "purpose": "服务器电源操作",
+    "fields": [
+     [
+      "ResetType",
+      "必填",
+      "On 上电 / ForceOff 强制下电 / GracefulShutdown 正常关机 / ForceRestart 强制重启 / Nmi 触发不可屏蔽中断 / ForcePowerCycle 强制下电再上电"
+     ]
+    ],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X POST -d '{\"ResetType\":\"GracefulShutdown\"}' https://192.168.18.18/redfish/v1/Systems/1/Actions/ComputerSystem.Reset",
+    "resp": "200；响应含 Base.1.0.Success（Successfully Completed Request）。"
+   }
+  ]
+ },
+ {
+  "id": "storages",
+  "title": "Storages：RAID 卡与逻辑盘",
+  "path": "/redfish/v1/Systems/1/Storages",
+  "summary": "查询 RAID 卡列表、逻辑盘列表（Volumes）。",
+  "source": "6W104 4.3.10 / 4.3.13",
+  "tested": false,
+  "note": "逻辑盘创建/删除/修改：POST / DELETE / PATCH /Systems/1/Storages/{raid_id}/Volumes[/{logical_id}]（6W104 4.3.14 ~ 4.3.17）。旧版本路径为 /Systems/1/Storage（HDM-1.11.27 及以前）。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1/Storages",
+    "purpose": "查询 RAID 卡列表",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1/Storages",
+    "resp": "200。Members[]（@odata.id 如 /Systems/1/Storages/RAIDStorage0）、Members@odata.count。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Systems/1/Storages/{raid_id}/Volumes",
+    "purpose": "查询逻辑盘列表",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Systems/1/Storages/RAIDStorage0/Volumes",
+    "resp": "200。Members[]（如 .../Volumes/LogicalDrive0）、Members@odata.count。"
+   }
+  ]
+ },
+ {
+  "id": "chassis",
+  "title": "Chassis：机箱资源",
+  "path": "/redfish/v1/Chassis/1",
+  "summary": "机箱资源信息：型号、序列号、资产标签、电源/风扇/温度/物理盘等子资源入口。chassis_id 当前所有机型取值为 1。",
+  "source": "6W104 4.2.2 / 4.2.4",
+  "tested": false,
+  "note": "物理盘（NVMe/HDD）集合：GET /redfish/v1/Chassis/1/Drives（6W104 4.2.4），成员如 DiskSlotx（NVMe，x=PCIe 槽位号）/DiskFrontx；电源：GET /Chassis/1/Power；散热：GET /Chassis/1/Thermal。",
+  "ops": [
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Chassis/1",
+    "purpose": "查询机箱资源信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Chassis/1",
+    "resp": "200。ChassisType、Manufacturer、Model、SerialNumber、AssetTag、Oem.Public（DeviceMaxNum{CPUNum/FanNum/MemoryNum/PowerSupplyNum/PCIeNum/DiskNum/StorageCardNum}、Mainboard{BoardName,SerialNumber}）、Links（Drives/Power/Thermal 等）。"
+   },
+   {
+    "method": "GET",
+    "url": "/redfish/v1/Chassis/1/Drives",
+    "purpose": "获取所有物理盘（NVMe 和 HDD）集合信息",
+    "fields": [],
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS https://192.168.18.18/redfish/v1/Chassis/1/Drives",
+    "resp": "200。Members[]（@odata.id 物理盘路径）、Members@odata.count。"
+   }
+  ]
+ }
+];
+const $ = s => document.querySelector(s);
+function esc(v){ const d=document.createElement('div'); d.textContent=v==null?'':String(v); return d.innerHTML; }
+function methodClass(m){ return 'm-'+(m||'').toUpperCase(); }
+function render(){
+  const tbody = $('#tbl-body');
+  const details = $('#details');
+  tbody.innerHTML=''; details.innerHTML='';
+  DATA.forEach((ep,i)=>{
+    const methods = [...new Set(ep.ops.map(o=>o.method))];
+    const tr = document.createElement('tr');
+    tr.className='row-click';
+    tr.dataset.id=ep.id;
+    tr.innerHTML = '<td>'+(i+1)+'</td>'
+      +'<td class="path">'+esc(ep.path)+'</td>'
+      +'<td>'+methods.map(m=>'<span class="method '+methodClass(m)+'">'+esc(m)+'</span>').join(' ')+'</td>'
+      +'<td>'+esc(ep.summary)+'</td>'
+      +'<td>'+esc(ep.source)+'</td>';
+    tr.addEventListener('click',()=>{ const s=document.getElementById('d-'+ep.id); if(s){ s.scrollIntoView({behavior:'smooth',block:'start'}); } });
+    tbody.appendChild(tr);
+
+    const sec=document.createElement('section');
+    sec.className='detail'; sec.id='d-'+ep.id; sec.dataset.ep=ep.id;
+    let html='<h3>'+esc((i+1)+'.'+ep.title)
+      +(ep.tested?'<span class="badge-test">【实测】</span>':'')+'</h3>';
+    html+='<div class="meta"><b>资源路径</b>：<span class="path">'+esc(ep.path)+'</span>　<b>来源</b>：'+esc(ep.source)+'</div>';
+    html+='<div class="usage">'+esc(ep.summary)+'</div>';
+    if(ep.note){ html+='<div class="note">'+esc(ep.note).replace(/\n/g,'<br>')+'</div>'; }
+    ep.ops.forEach(op=>{
+      html+='<div class="op">';
+      html+='<div class="op-title">'+esc(op.method)+' <span class="path">'+esc(op.url)+'</span></div>';
+      html+='<div class="op-purpose">'+esc(op.purpose)+'</div>';
+      if(op.fields && op.fields.length){
+        html+='<table class="fields"><thead><tr><th style="width:38%">字段</th><th style="width:120px">必填</th><th>说明</th></tr></thead><tbody>';
+        op.fields.forEach(f=>{
+          const req = f[1];
+          const cls = (String(req).indexOf('必填')>=0)?'req-yes':'';
+          html+='<tr><td><code>'+esc(f[0])+'</code></td><td class="required '+cls+'">'+esc(req)+'</td><td>'+esc(f[2])+'</td></tr>';
+        });
+        html+='</tbody></table>';
+      } else {
+        html+='<div class="resp"><b>请求体</b>：无</div>';
+      }
+      html+='<div class="resp"><b>响应要点</b>：'+esc(op.resp)+'</div>';
+      html+='<div class="resp"><b>curl 示例</b>：</div><pre>'+esc(op.curl)+'</pre>';
+      html+='</div>';
+    });
+    sec.innerHTML=html;
+    details.appendChild(sec);
+  });
+  doFilter();
+}
+function doFilter(){
+  const q=($('#search').value||'').trim().toLowerCase();
+  let visible=0;
+  DATA.forEach(ep=>{
+    let hay=[ep.id,ep.title,ep.path,ep.summary,ep.source,ep.note||''];
+    ep.ops.forEach(op=>{ hay.push(op.method,op.url,op.purpose,op.resp,op.curl);
+      (op.fields||[]).forEach(f=>hay.push(f[0],f[1],f[2])); });
+    const hit = !q || hay.join('|').toLowerCase().indexOf(q)>=0;
+    const tr = document.querySelector('tr.row-click[data-id="'+ep.id+'"]');
+    const sec = document.getElementById('d-'+ep.id);
+    if(tr){ tr.classList.toggle('hide',!hit); }
+    if(sec){ sec.classList.toggle('hide',!hit); }
+    if(hit){ visible++; }
+  });
+  $('#count').textContent = '匹配 ' + visible + ' / ' + DATA.length + ' 个端点';
+  $('#empty').classList.toggle('hide', visible>0);
+}
+$('#search').addEventListener('input', doFilter);
+render();
+</script>
+</body>
+</html>

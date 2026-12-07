@@ -5,6 +5,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Discover.ps1 `
 #       [-User <string>] [-Pass <string>] [-Json] [-OutDir <string>] `
 #       [-TimeoutSec <int=15>] [-ScanRanges <cidr[]>] [-Yes]
+#   -ScanRanges 可用逗号分隔多个 CIDR（如 '192.168.1.0/24,10.0.0.0/24'），也兼容 -File 下重复传参；
+#   省略时由 lib 枚举本机网段。
 #
 # 输出（-Json，stdout）：
 #   { success; action="Discover"; count; candidates[]; selected; error }
@@ -59,17 +61,29 @@ function Write-DiscoverResultFile {
 }
 
 try {
-    # 1) 参数校验：显式 -ScanRanges 必须全是合法 IPv4 CIDR；非法直接走 exit 1（不进入扫描）
+    # 1) 参数校验：-ScanRanges 支持逗号分隔的 CIDR 列表（-File 传参下整串只是一个元素），
+    #    按逗号拆分 + 去空白后逐个校验；非法直接走 exit 1（不进入扫描）
+    $subnets = @()
     if ($null -ne $ScanRanges) {
-        foreach ($range in @($ScanRanges)) {
-            if ($null -eq (ConvertFrom-HdmCidr ([string]$range))) {
-                throw ("参数 -ScanRanges 非法：'{0}'（应为 IPv4 CIDR，如 192.168.1.0/24）" -f $range)
+        foreach ($item in @($ScanRanges)) {
+            foreach ($piece in ([string]$item).Split(',')) {
+                $cidrText = $piece.Trim()
+                if ([string]::IsNullOrWhiteSpace($cidrText)) { continue }
+                if ($null -eq (ConvertFrom-HdmCidr $cidrText)) {
+                    throw ("参数 -ScanRanges 非法：'{0}'（应为 IPv4 CIDR，如 192.168.1.0/24，多个用逗号分隔）" -f $cidrText)
+                }
+                $subnets += $cidrText
             }
         }
+        if ($subnets.Count -eq 0) {
+            throw "参数 -ScanRanges 为空（只含空白或逗号）；省略该参数表示扫描本机网段"
+        }
     }
+    # 未传 -ScanRanges → $null（由 lib 枚举本机网段）
+    $scanSubnets = if ($subnets.Count -gt 0) { $subnets } else { $null }
 
     # 2) 扫描候选（历史 → 邻近 → 常用默认 → 指定/本机网段），全程非交互
-    $found = @(Find-HdmCandidates -Subnets $ScanRanges -TimeoutSec $TimeoutSec -User $User -Pass $Pass)
+    $found = @(Find-HdmCandidates -Subnets $scanSubnets -TimeoutSec $TimeoutSec -User $User -Pass $Pass)
 
     # 3) 映射为冻结契约字段
     $candidates = New-Object System.Collections.ArrayList

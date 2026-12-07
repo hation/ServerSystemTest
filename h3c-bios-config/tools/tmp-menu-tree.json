@@ -1,0 +1,244 @@
+{
+  "meta": {
+    "source": "6W116-BIOS用户指南-文字版.md（H3C G5 Hygon C86-3G BIOS 用户指南 5.51+，109 页）",
+    "purpose": "6W116 全量 BIOS 菜单树（临时树，供『配置项-界面API对照表』消费与后续机房逐项验证）",
+    "created": "2026-12-07",
+    "note": "每条 GUI 路径为 6W116 原文逐级路径；只读展示项单独标注（只读）"
+  },
+  "groups": [
+    {
+      "group": "主页界面（Main）",
+      "page": "6W116 3.1 表3-1/表3-5/表3-6",
+      "items": [
+        { "id": "main.lang", "name": "选择语言", "path": "Main → 选择语言", "readonly": false },
+        { "id": "main.datetime", "name": "系统日期和时间（系统日期/系统时间/时区）", "path": "Main → 系统日期和时间", "readonly": false },
+        { "id": "main.serialnumber", "name": "产品序列号", "path": "Main → 系统概述 → 产品序列号", "readonly": false },
+        { "id": "main.assettag", "name": "资产标签", "path": "Main → 系统概述 → 资产标签", "readonly": false },
+        { "id": "main.cpuinfo", "name": "处理器信息", "path": "Main → 处理器信息", "readonly": true },
+        { "id": "main.meminfo", "name": "内存信息", "path": "Main → 内存信息", "readonly": true },
+        { "id": "main.psp", "name": "PSP固件版本", "path": "Main → PSP固件版本", "readonly": true }
+      ]
+    },
+    {
+      "group": "设备界面（Device）",
+      "page": "6W116 3.2 表3-8~表3-15",
+      "items": [
+        { "id": "dev.pciewake", "name": "PCIE唤醒", "path": "Device → PCIE配置 → PCIE唤醒", "readonly": false },
+        { "id": "dev.pciemaxpayload", "name": "PCIE最大负载", "path": "Device → PCIE配置 → PCIE最大负载", "readonly": false },
+        { "id": "dev.pciemaxreadreq", "name": "PCIE最大读需求大小", "path": "Device → PCIE配置 → PCIE最大读需求大小", "readonly": false },
+        { "id": "dev.aspmsupport", "name": "PCIE活动状态电源管理", "path": "Device → PCIE配置 → PCIE活动状态电源管理", "readonly": false },
+        { "id": "dev.ocp30", "name": "OCP3.0", "path": "Device → PCIE配置 → OCP3.0", "readonly": false },
+        { "id": "dev.riserslot", "name": "RISERn_slotX", "path": "Device → PCIE配置 → RISERn_slotX（示例）", "readonly": false },
+        { "id": "dev.riserpxe", "name": "PCIe槽位网络引导配置", "path": "Device → 网络配置 → PCIe槽位网络引导配置", "readonly": false },
+        { "id": "dev.ocp30pxe", "name": "OCP3.0网络引导", "path": "Device → 网络配置 → OCP3.0网络引导", "readonly": false },
+        { "id": "dev.pga", "name": "优先显示控制器", "path": "Device → 显示配置 → 优先显示控制器", "readonly": false },
+        { "id": "dev.satacontroller", "name": "SATA控制器n", "path": "Device → SATA配置 → SATA控制器n", "readonly": false },
+        { "id": "dev.sataport", "name": "SATAPortn", "path": "Device → SATA配置 → SATAPortn", "readonly": false },
+        { "id": "dev.satadev", "name": "SATA设备信息", "path": "Device → SATA设备信息", "readonly": true },
+        { "id": "dev.nvme", "name": "NVMe设备", "path": "Device → NVME设备", "readonly": true },
+        { "id": "dev.usblist", "name": "USB设备列表", "path": "Device → USB配置 → USB设备列表", "readonly": true },
+        { "id": "dev.pcidev", "name": "PCI设备信息", "path": "Device → PCI设备信息", "readonly": true }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 顶层",
+      "page": "6W116 3.3 表3-16",
+      "items": [
+        { "id": "adv.debugmode", "name": "调试模式", "path": "Advanced → 调试模式", "readonly": false },
+        { "id": "adv.above4g", "name": "4GB以上空间解码", "path": "Advanced → 4GB以上空间解码", "readonly": false },
+        { "id": "adv.aesmode", "name": "AES模式", "path": "Advanced → AES模式", "readonly": false },
+        { "id": "adv.smtmode", "name": "超线程", "path": "Advanced → 超线程", "readonly": false },
+        { "id": "adv.svmcontrol", "name": "CPU SVM控制", "path": "Advanced → CPU SVM控制", "readonly": false },
+        { "id": "adv.pstate", "name": "CPU P-State控制", "path": "Advanced → CPU P-State控制", "readonly": false },
+        { "id": "adv.sriov", "name": "SR-IOV支持", "path": "Advanced → SR-IOV支持", "readonly": false },
+        { "id": "adv.numa", "name": "NUMA", "path": "Advanced → NUMA", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 平台RAS管理",
+      "page": "6W116 3.3.1 表3-17",
+      "items": [
+        { "id": "ras.syncflood", "name": "ResetCpuOnSyncFlood功能支持", "path": "Advanced → 平台RAS管理 → ResetCpuOnSyncFlood功能支持", "readonly": false },
+        { "id": "ras.pciece", "name": "PCIE CE阈值", "path": "Advanced → 平台RAS管理 → PCIE CE阈值", "readonly": false },
+        { "id": "ras.apeicpuce", "name": "APEI CPU CE注错支持", "path": "Advanced → 平台RAS管理 → APEI CPU CE注错支持", "readonly": false },
+        { "id": "ras.pfeh", "name": "平台优先错误处理", "path": "Advanced → 平台RAS管理 → 平台优先错误处理", "readonly": false },
+        { "id": "ras.mcae", "name": "MCA错误阈值启用", "path": "Advanced → 平台RAS管理 → MCA错误阈值启用", "readonly": false },
+        { "id": "ras.mcacount", "name": "MCA错误数量控制", "path": "Advanced → 平台RAS管理 → MCA错误数量控制", "readonly": false },
+        { "id": "ras.memcesmi", "name": "内存CE SMI阈值", "path": "Advanced → 平台RAS管理 → 内存CE SMI阈值", "readonly": false },
+        { "id": "ras.cpucesmi", "name": "CPU CE SMI阈值", "path": "Advanced → 平台RAS管理 → CPU CE SMI阈值", "readonly": false },
+        { "id": "ras.memstorm", "name": "内存CE风暴阈值", "path": "Advanced → 平台RAS管理 → 内存CE风暴阈值", "readonly": false },
+        { "id": "ras.memaccum", "name": "内存CE累积阈值", "path": "Advanced → 平台RAS管理 → 内存CE累积阈值", "readonly": false },
+        { "id": "ras.memleakyint", "name": "内存CE漏斗间隔", "path": "Advanced → 平台RAS管理 → 内存CE漏斗间隔", "readonly": false },
+        { "id": "ras.memleakydrop", "name": "内存CE漏斗的清除阈值", "path": "Advanced → 平台RAS管理 → 内存CE漏斗的清除阈值", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 其他配置",
+      "page": "6W116 3.3.2",
+      "items": [
+        { "id": "adv.wlprofile", "name": "工作负载配置文件（应用场景配置模板）", "path": "Advanced → 其他配置 → 工作负载配置文件", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 串口重定向",
+      "page": "6W116 3.3.3 表3-18",
+      "items": [
+        { "id": "ser.console", "name": "串口重定向", "path": "Advanced → 串口重定向 → 串口重定向", "readonly": false },
+        { "id": "ser.baudrate", "name": "串口波特率", "path": "Advanced → 串口重定向 → 串口波特率", "readonly": false },
+        { "id": "ser.databits", "name": "数据位", "path": "Advanced → 串口重定向 → 数据位", "readonly": false },
+        { "id": "ser.parity", "name": "奇偶校验", "path": "Advanced → 串口重定向 → 奇偶校验", "readonly": false },
+        { "id": "ser.stopbits", "name": "停止位", "path": "Advanced → 串口重定向 → 停止位", "readonly": false },
+        { "id": "ser.flowcontrol", "name": "流控制", "path": "Advanced → 串口重定向 → 流控制", "readonly": false },
+        { "id": "ser.consolemode", "name": "终端模式", "path": "Advanced → 串口重定向 → 终端模式", "readonly": false },
+        { "id": "ser.termtype", "name": "终端类型", "path": "Advanced → 串口重定向 → 终端类型", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 服务管理",
+      "page": "6W116 3.3.4 表3-19~表3-25",
+      "items": [
+        { "id": "svc.frb2", "name": "FRB2定时器", "path": "Advanced → 服务管理 → 定时器配置 → FRB2定时器", "readonly": false },
+        { "id": "svc.frb2pol", "name": "FRB2定时器策略", "path": "Advanced → 服务管理 → 定时器配置 → FRB2定时器策略", "readonly": false },
+        { "id": "svc.frb2time", "name": "FRB2定时器时间", "path": "Advanced → 服务管理 → 定时器配置 → FRB2定时器时间", "readonly": false },
+        { "id": "svc.oswd", "name": "系统定时器（OS看门狗）", "path": "Advanced → 服务管理 → 定时器配置 → 系统定时器", "readonly": false },
+        { "id": "svc.oswdpol", "name": "系统定时器策略", "path": "Advanced → 服务管理 → 定时器配置 → 系统定时器策略", "readonly": false },
+        { "id": "svc.oswdtime", "name": "系统定时器时间", "path": "Advanced → 服务管理 → 定时器配置 → 系统定时器时间", "readonly": false },
+        { "id": "svc.hdmdefault", "name": "HDM恢复默认设置", "path": "Advanced → 服务管理 → HDM恢复默认设置", "readonly": false },
+        { "id": "svc.powerloss", "name": "电源丢失策略", "path": "Advanced → 服务管理 → 电源丢失策略", "readonly": false },
+        { "id": "svc.fru", "name": "FRU信息", "path": "Advanced → 服务管理 → FRU信息", "readonly": true },
+        { "id": "svc.hdmnet", "name": "HDM网络配置（网口模式/VLAN/IPv4/IPv6）", "path": "Advanced → 服务管理 → HDM网络配置", "readonly": false },
+        { "id": "svc.hdmuser", "name": "HDM用户配置（增加/删除/修改用户）", "path": "Advanced → 服务管理 → HDM用户配置", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · Moksha常用选项",
+      "page": "6W116 3.3.5 表3-26~表3-30",
+      "items": [
+        { "id": "mok.redirect", "name": "RedirectForReturnDis", "path": "Advanced → 海光设置 → Moksha常用选项 → RedirectForReturnDis", "readonly": false },
+        { "id": "mok.l2tlb", "name": "L2 TLB关联性", "path": "Advanced → 海光设置 → Moksha常用选项 → L2 TLB关联性", "readonly": false },
+        { "id": "mok.cpb", "name": "核心性能提升", "path": "Advanced → 海光设置 → Moksha常用选项 → 核心性能提升", "readonly": false },
+        { "id": "mok.ibs", "name": "启用IBS", "path": "Advanced → 海光设置 → Moksha常用选项 → 启用IBS", "readonly": false },
+        { "id": "mok.cstate", "name": "CPU C状态控制", "path": "Advanced → 海光设置 → Moksha常用选项 → CPU C状态控制", "readonly": false },
+        { "id": "mok.opcache", "name": "Opcache控制", "path": "Advanced → 海光设置 → Moksha常用选项 → Opcache控制", "readonly": false },
+        { "id": "mok.seves", "name": "SEV-ES ASID空间限制", "path": "Advanced → 海光设置 → Moksha常用选项 → SEV-ES ASID空间限制", "readonly": false },
+        { "id": "mok.downcore", "name": "核心/线程启用（下行控制）", "path": "Advanced → 海光设置 → Moksha常用选项 → 核心/线程启用", "readonly": false },
+        { "id": "mok.stream", "name": "流式存储控制", "path": "Advanced → 海光设置 → Moksha常用选项 → 流式存储控制", "readonly": false },
+        { "id": "mok.rdrand", "name": "RDSEED和RDRAND控制", "path": "Advanced → 海光设置 → Moksha常用选项 → RDSEED和RDRAND控制", "readonly": false },
+        { "id": "mok.ccpvq", "name": "可使用PSP CCP VQ数量", "path": "Advanced → 海光设置 → Moksha常用选项 → 可使用PSP CCP VQ数量", "readonly": false },
+        { "id": "mok.smee", "name": "SMEE控制", "path": "Advanced → 海光设置 → Moksha常用选项 → SMEE控制", "readonly": false },
+        { "id": "mok.l1prefetch", "name": "一级缓存预取", "path": "Advanced → 海光设置 → Moksha常用选项 → Prefetcher控制选项 → 一级缓存预取", "readonly": false },
+        { "id": "mok.l2prefetch", "name": "二级缓存预取", "path": "Advanced → 海光设置 → Moksha常用选项 → Prefetcher控制选项 → 二级缓存预取", "readonly": false },
+        { "id": "mok.avs", "name": "AVS控制", "path": "Advanced → 海光设置 → Moksha常用选项 → AVS控制", "readonly": false },
+        { "id": "mok.psf", "name": "PSF控制", "path": "Advanced → 海光设置 → Moksha常用选项 → PSF控制", "readonly": false },
+        { "id": "mok.tpcm", "name": "TPCM控制", "path": "Advanced → 海光设置 → Moksha常用选项 → TPCM控制", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · DF常用选项",
+      "page": "6W116 3.3.5 表3-31",
+      "items": [
+        { "id": "df.scrubtime", "name": "内存擦除时间", "path": "Advanced → 海光设置 → DF常用选项 → 内存擦除时间", "readonly": false },
+        { "id": "df.redirectscrubber", "name": "内存重定向擦除", "path": "Advanced → 海光设置 → DF常用选项 → 内存重定向擦除", "readonly": false },
+        { "id": "df.dfsyncflood", "name": "禁用DF同步泛洪传播", "path": "Advanced → 海光设置 → DF常用选项 → 禁用DF同步泛洪传播", "readonly": false },
+        { "id": "df.freezequeue", "name": "出错时冻结DF模块队列", "path": "Advanced → 海光设置 → DF常用选项 → 出错时冻结DF模块队列", "readonly": false },
+        { "id": "df.gmi", "name": "GMI加密控制", "path": "Advanced → 海光设置 → DF常用选项 → GMI加密控制", "readonly": false },
+        { "id": "df.xgmi", "name": "xGMI加密控制", "path": "Advanced → 海光设置 → DF常用选项 → xGMI加密控制", "readonly": false },
+        { "id": "df.cc6mem", "name": "CC6内存区域加密", "path": "Advanced → 海光设置 → DF常用选项 → CC6内存区域加密", "readonly": false },
+        { "id": "df.privmem", "name": "专用内存区域的位置", "path": "Advanced → 海光设置 → DF常用选项 → 专用内存区域的位置", "readonly": false },
+        { "id": "df.probefilter", "name": "系统探针过滤器", "path": "Advanced → 海光设置 → DF常用选项 → 系统探针过滤器", "readonly": false },
+        { "id": "df.meminterleave", "name": "内存交错", "path": "Advanced → 海光设置 → DF常用选项 → 内存交错", "readonly": false },
+        { "id": "df.meminterleavesize", "name": "内存交错大小", "path": "Advanced → 海光设置 → DF常用选项 → 内存交错大小", "readonly": false },
+        { "id": "df.channelhash", "name": "信道交织哈希", "path": "Advanced → 海光设置 → DF常用选项 → 信道交织哈希", "readonly": false },
+        { "id": "df.memclear", "name": "清除内存", "path": "Advanced → 海光设置 → DF常用选项 → 清除内存", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · UMC常用选项",
+      "page": "6W116 3.3.5 表3-32~表3-40",
+      "items": [
+        { "id": "umc.freq", "name": "允许设定内存频率", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → DRAM时序配置 → 允许设定内存频率", "readonly": false },
+        { "id": "umc.powerdown", "name": "断电启用（DDR下电模式）", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → DRAM控制器配置 → DRAM电源选项 → 断电启用", "readonly": false },
+        { "id": "umc.autorefresh", "name": "自动刷新率", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → DRAM控制器配置 → 自动刷新率", "readonly": false },
+        { "id": "umc.datapoison", "name": "数据中毒", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → 通用RAS → 数据中毒", "readonly": false },
+        { "id": "umc.tsme", "name": "TSME", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → 安全 → TSME", "readonly": false },
+        { "id": "umc.datascramble", "name": "数据扰频", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → 安全 → 数据扰频", "readonly": false },
+        { "id": "umc.chipselect", "name": "芯片选择交错", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 芯片选择交错", "readonly": false },
+        { "id": "umc.bankgroup", "name": "Bank组互换", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → Bank组互换", "readonly": false },
+        { "id": "umc.bankgroupalt", "name": "Bank组互换Alt", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → Bank组互换Alt", "readonly": false },
+        { "id": "umc.hashbank", "name": "地址哈希bank", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希bank", "readonly": false },
+        { "id": "umc.hashcs", "name": "地址哈希CS", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希CS", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · NBIO常用选项",
+      "page": "6W116 3.3.5 表3-41~表3-43",
+      "items": [
+        { "id": "nbio.iommu", "name": "IOMMU", "path": "Advanced → 海光设置 → NBIO常用选项 → NB配置 → IOMMU", "readonly": false },
+        { "id": "nbio.detslider", "name": "确定性滑块", "path": "Advanced → 海光设置 → NBIO常用选项 → 确定性滑块", "readonly": false },
+        { "id": "nbio.ctdpctrl", "name": "cTDP控制", "path": "Advanced → 海光设置 → NBIO常用选项 → cTDP控制", "readonly": false },
+        { "id": "nbio.ctdp", "name": "cTDP", "path": "Advanced → 海光设置 → NBIO常用选项 → cTDP", "readonly": false },
+        { "id": "nbio.acs", "name": "启用ACS", "path": "Advanced → 海光设置 → NBIO常用选项 → 启用ACS", "readonly": false },
+        { "id": "nbio.hotplug", "name": "PCIE热插拔支持", "path": "Advanced → 海光设置 → NBIO常用选项 → 热插拔标志 → PCIE热插拔支持", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · FCH常用选项",
+      "page": "6W116 3.3.5 表3-44~表3-47",
+      "items": [
+        { "id": "fch.sataras", "name": "Sata RAS支持", "path": "Advanced → 海光设置 → FCH常用选项 → SATA配置选项 → Sata RAS支持", "readonly": false },
+        { "id": "fch.sataahci", "name": "Sata禁用AHCI预取功能", "path": "Advanced → 海光设置 → FCH常用选项 → SATA配置选项 → Sata禁用AHCI预取功能", "readonly": false },
+        { "id": "fch.satadevslp", "name": "积极的SATA设备睡眠端口n", "path": "Advanced → 海光设置 → FCH常用选项 → SATA配置选项 → 积极的SATA设备睡眠端口n", "readonly": false },
+        { "id": "fch.xhci1", "name": "启用XHCI控制器1（Die1）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI控制器1（Die1）", "readonly": false },
+        { "id": "fch.xhci2", "name": "启用XHCI2（MCM1/Die0）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI2（MCM1/Die0）", "readonly": false },
+        { "id": "fch.xhci3", "name": "启用XHCI3（MCM1/Die1）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI3（MCM1/Die1）", "readonly": false },
+        { "id": "fch.i2c", "name": "I2C X使能", "path": "Advanced → 海光设置 → FCH常用选项 → I2C配置选项 → I2C X使能", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— UEFI HII配置",
+      "page": "6W116 3.3.6",
+      "items": [
+        { "id": "hii.drivers", "name": "驱动程序运行状况管理器", "path": "Advanced → UEFI HII配置 → 驱动程序运行状况管理器", "readonly": true },
+        { "id": "hii.raid", "name": "存储控制卡配置（配置RAID）", "path": "Advanced → UEFI HII配置 → 对应存储控制卡配置选项", "readonly": false }
+      ]
+    },
+    {
+      "group": "安全界面（Security）",
+      "page": "6W116 3.4 表3-48~表3-53",
+      "items": [
+        { "id": "sec.adminpw", "name": "设置管理员密码", "path": "Security → 设置管理员密码", "readonly": false },
+        { "id": "sec.userpw", "name": "设置用户密码", "path": "Security → 设置用户密码", "readonly": false },
+        { "id": "sec.bootpw", "name": "设置开机密码", "path": "Security → 设置开机密码", "readonly": false },
+        { "id": "sec.tpmselect", "name": "TPM选择", "path": "Security → TPM选择", "readonly": false },
+        { "id": "sec.tcg2", "name": "TCG2配置（TPM状态）", "path": "Security → TCG2配置", "readonly": false },
+        { "id": "sec.hdpw", "name": "硬盘密码（选择驱动器/启用硬盘密码）", "path": "Security → 硬盘密码", "readonly": false },
+        { "id": "sec.tcm", "name": "TCM配置（TCM状态/等待执行的操作）", "path": "Security → TCM配置", "readonly": false },
+        { "id": "sec.secureboot", "name": "安全启动（安全启动/模式切换/密钥管理）", "path": "Security → 安全启动", "readonly": false }
+      ]
+    },
+    {
+      "group": "启动界面（Boot）",
+      "page": "6W116 3.5 表3-54",
+      "items": [
+        { "id": "boot.userwait", "name": "用户等待时间", "path": "Boot → 用户等待时间", "readonly": false },
+        { "id": "boot.numlock", "name": "数字锁定键开机状态", "path": "Boot → 数字锁定键开机状态", "readonly": false },
+        { "id": "boot.optionrom", "name": "OPTION ROM信息", "path": "Boot → OPTION ROM信息（仅Legacy模式显示）", "readonly": false },
+        { "id": "boot.bootmode", "name": "启动模式", "path": "Boot → 启动模式", "readonly": false },
+        { "id": "boot.shell", "name": "内置SHELL", "path": "Boot → 内置SHELL", "readonly": false },
+        { "id": "boot.networkboot", "name": "网络引导", "path": "Boot → 网络引导", "readonly": false },
+        { "id": "boot.pxeretry", "name": "网络引导尝试次数", "path": "Boot → 网络引导尝试次数", "readonly": false },
+        { "id": "boot.ipversion", "name": "网络引导IP版本", "path": "Boot → 网络引导IP版本", "readonly": false },
+        { "id": "boot.httpboot", "name": "Http启动", "path": "Boot → Http启动", "readonly": false },
+        { "id": "boot.order", "name": "启动顺序（硬盘/网络/光驱/其它启动项）", "path": "Boot → 启动顺序 → 硬盘/网络/光驱/其它启动项", "readonly": false }
+      ]
+    },
+    {
+      "group": "退出界面（Exit）",
+      "page": "6W116 3.6 表3-55",
+      "items": [
+        { "id": "exit.restore", "name": "恢复初始值（恢复BIOS缺省设置）", "path": "Exit → 恢复初始值", "readonly": false },
+        { "id": "exit.fwupdate", "name": "BIOS固件更新", "path": "Exit → BIOS固件更新", "readonly": false }
+      ]
+    }
+  ]
+}

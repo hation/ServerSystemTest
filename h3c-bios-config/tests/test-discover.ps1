@@ -25,10 +25,18 @@ Assert-Equal $targets[0].Source 'cache'
 Assert-Equal $targets[1].Ip '10.8.8.30' -Msg '次新历史应排第二'
 Assert-Equal (@($targets | Where-Object { $_.Source -eq 'neighbor' -and $_.Ip -eq '10.9.9.4' -and $_.Port -eq 443 }).Count) 1 -Msg '应含最近命中地址 -8'
 Assert-Equal (@($targets | Where-Object { $_.Source -eq 'neighbor' -and $_.Ip -eq '10.9.9.20' -and $_.Port -eq 443 }).Count) 1 -Msg '应含最近命中地址 +8'
+Assert-Equal (@($targets | Where-Object { $_.Source -eq 'neighbor' -and $_.Ip -eq '10.9.9.4' -and $_.Port -eq 80 }).Count) 1 -Msg 'neighbor 也应覆盖 80 端口'
 Assert-Equal (@($targets | Where-Object { $_.Source -eq 'common' -and $_.Ip -eq '192.168.1.2' -and $_.Port -eq 443 }).Count) 1
 # /24 共 254 个可用地址；去重保留首次出现（cache 优先），故 subnet 来源剩 254 - 1（10.9.9.12 已在 cache）- 16（±8 邻近）= 237
 Assert-Equal (@($targets | Where-Object { $_.Source -eq 'subnet' -and $_.Port -eq 443 }).Count) 237 -Msg '去重后 /24 应剩 237 个 443 subnet 候选'
 Assert-Equal (@($targets | Where-Object { $_.Ip -eq '10.9.9.12' -and $_.Port -eq 443 }).Count) 1 -Msg '同 IP:Port 去重后只保留一次（cache 优先）'
+
+# 1b) H3C_DISCOVER_NO_DEFAULTS=1 时常用默认地址为空
+$env:H3C_DISCOVER_NO_DEFAULTS = '1'
+try {
+    $noDefaults = @(Get-HdmScanTargets -Subnets @('10.9.9.0/24') -SessionCachePath $cache)
+    Assert-Equal (@($noDefaults | Where-Object { $_.Source -eq 'common' }).Count) 0 -Msg 'NO_DEFAULTS=1 时不应生成 common 候选'
+} finally { Remove-Item Env:H3C_DISCOVER_NO_DEFAULTS -ErrorAction SilentlyContinue }
 
 # 2) 注入 ProbeScript：只返回指定地址，候选字段完整，且凭据错误不影响候选
 $seen = New-Object System.Collections.ArrayList
@@ -40,17 +48,27 @@ $probe = {
     }
     return $null
 }
+$targets2 = @(Get-HdmScanTargets -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @())
 $cands = @(Find-HdmCandidates -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @() -ProbeScript $probe -TimeoutSec 10)
 Assert-Equal $cands.Count 1
 Assert-Equal $cands[0].Base 'https://10.9.9.12'
 Assert-Equal $cands[0].Vendor 'XorcoreBMC'
 Assert-Equal $cands[0].AuthRequired $true -Msg '鉴权失败仍应作为候选返回'
-Assert-Equal ($seen.Count -gt 0) $true -Msg 'ProbeScript 应被调用'
+Assert-Equal $seen.Count $targets2.Count -Msg 'ProbeScript 应覆盖全部扫描目标'
 
 # 3) Resolve：单台返回；0 台抛错；多台非交互抛错并列出候选
 $one = Resolve-HdmEndpoint -User admin -Pass admin -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @() -ProbeScript $probe
 Assert-Equal $one.Base 'https://10.9.9.12'
 Assert-Equal $one.Vendor 'XorcoreBMC'
+
+# 3b) Resolve 命中后写回历史条目：token 为空，lastOkUtc 接近当前时间
+$cache3 = Join-Path $env:TEMP ('h3c-disc-c3-' + [guid]::NewGuid().ToString('N') + '.json')
+Resolve-HdmEndpoint -User admin -Pass admin -Subnets @('10.9.9.0/24') -SessionCachePath $cache3 -CommonTargets @() -ProbeScript $probe | Out-Null
+$written = (Get-HdmSessionCache -Path $cache3).Entries[(Get-HdmSessionCacheKey -Base 'https://10.9.9.12' -User 'admin')]
+Assert-Equal ($null -ne $written) $true -Msg 'Resolve 命中后应写回历史条目'
+Assert-Equal ([string]$written.token) '' -Msg '写回的历史条目 token 应为空'
+$writtenAge = ([DateTimeOffset]::UtcNow - [DateTimeOffset]::Parse([string]$written.lastOkUtc)).TotalSeconds
+Assert-Equal ($writtenAge -lt 120) $true -Msg "写回的 lastOkUtc 应接近当前时间（实际差 $writtenAge 秒）"
 
 $none = { param($t) return $null }
 $err0 = $null
@@ -75,11 +93,28 @@ try {
     Assert-Equal $real[0].Port 19080
     Assert-Equal $real[0].Scheme 'http'
     Assert-Equal $real[0].Source 'subnet'
+
+    # 4b) WaitHandle 上限回归：≥65 个目标必须分批探测（.NET 单次 WaitAny 上限 64）
+    $many = @()
+    for ($i = 0; $i -lt 66; $i++) {
+        $many += [pscustomobject]@{ Ip = '127.0.0.1'; Port = 19080; Base = 'http://127.0.0.1:19080'; Scheme = 'http'; Source = 'subnet' }
+    }
+    $opened = @(Get-HdmOpenTarget -Targets $many -Deadline (Get-Date).AddSeconds(10))
+    Assert-Equal $opened.Count 66 -Msg "66 个目标应全部探测成功（实际：$($opened.Count)）"
 } finally { Stop-Mock }
 
 # 5) 0 台（TEST-NET-1，不可路由）
 $empty = @(Find-HdmCandidates -Subnets @('192.0.2.0/32') -CommonTargets @() -Ports @(80) -TimeoutSec 3)
 Assert-Equal $empty.Count 0
+
+# 5b) 真实鉴权路径：根资源开放但受保护资源需鉴权 + 凭据错误 → 仍为候选，AuthRequired=$true
+Start-Mock -AuthMode Basic -ProtectedAuthRequired
+try {
+    $guarded = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @(19080) -TimeoutSec 10 -User admin -Pass wrongpw)
+    Assert-Equal $guarded.Count 1 -Msg "凭据错误不等于没设备（实际：$($guarded.Count)）"
+    Assert-Equal $guarded[0].AuthRequired $true -Msg '受保护资源需鉴权时应标记 AuthRequired'
+    Assert-Equal (-not [string]::IsNullOrWhiteSpace([string]$guarded[0].Vendor)) $true -Msg 'Vendor 不应为空'
+} finally { Stop-Mock }
 
 # 6) 显式 -Base 的 Connect-HDM 不触发发现（发现函数被替换后仍可连接）
 $cache2 = Join-Path $env:TEMP ('h3c-disc-c2-' + [guid]::NewGuid().ToString('N') + '.json')
@@ -89,5 +124,5 @@ try {
     Assert-Equal $script:AuthMode 'Basic'
 } finally { Stop-Mock }
 
-Remove-Item -Force $cache, $cache2 -ErrorAction SilentlyContinue
+Remove-Item -Force $cache, $cache2, $cache3 -ErrorAction SilentlyContinue
 Write-Output 'PASS: test-discover.ps1 全部通过'

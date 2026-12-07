@@ -456,6 +456,7 @@ function Add-HdmScanTargetDeduped {
 }
 
 # （内部）取缓存历史目标：按 lastOkUtc 倒序，最多 Max 条（Source=cache）。
+# 历史里的主机名也保留为目标（交给后续探测解析），不因不是 IPv4 字面量而丢弃。
 function Get-HdmHistoryTargets {
     param([string]$SessionCachePath, [int]$Max = 3)
     $result = New-Object System.Collections.ArrayList
@@ -468,7 +469,7 @@ function Get-HdmHistoryTargets {
             if ($result.Count -ge $Max) { break }
             $uri = $null
             if (-not [Uri]::TryCreate([string]$e.base, [UriKind]::Absolute, [ref]$uri)) { continue }
-            if (-not (Test-HdmIPv4 $uri.Host)) { continue }
+            if ([string]::IsNullOrWhiteSpace($uri.Host)) { continue }
             [void]$result.Add([pscustomobject]@{
                 Ip = $uri.Host; Port = $uri.Port; Scheme = $uri.Scheme
                 Base = $uri.GetLeftPart([UriPartial]::Authority); Source = 'cache'
@@ -503,8 +504,8 @@ function Get-HdmScanTargets {
     $history = @(Get-HdmHistoryTargets -SessionCachePath $SessionCachePath -Max 20)
     foreach ($h in $history) { Add-HdmScanTargetDeduped $targets $seen $h }
 
-    # 2) 最近历史地址邻近：同 /24 的 ip-8..ip+8（排除自身）
-    if ($history.Count -gt 0) {
+    # 2) 最近历史地址邻近：同 /24 的 ip-8..ip+8（排除自身）；历史是主机名时跳过邻近推导
+    if ($history.Count -gt 0 -and (Test-HdmIPv4 ([string]$history[0].Ip))) {
         $parts = ([string]$history[0].Ip).Split('.')
         if ($parts.Count -eq 4) {
             $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
@@ -571,13 +572,18 @@ function Get-HdmScanTargets {
     return $targets.ToArray()
 }
 
-# （内部）批量 TCP 端口探测：BeginConnect + WaitHandle，单连接 300ms 超时、每批 128 并发，
+# TCP 端口探测并发上限：.NET Framework 单次 WaitHandle.WaitAny 最多 64 个句柄，留余量取 32。
+$script:HdmTcpScanBatch = 32
+
+# （内部）批量 TCP 端口探测：BeginConnect + WaitHandle，整批 300ms 超时，
+# 每批最多 $script:HdmTcpScanBatch 个连接并发（避开 WaitAny 的 64 句柄上限），
 # 到 Deadline 立即返回已探测结果。
 function Get-HdmOpenTarget {
     param($Targets, [datetime]$Deadline)
     $open = New-Object System.Collections.ArrayList
     $list = @($Targets)
-    $batchSize = 128
+    $batchSize = [int]$script:HdmTcpScanBatch
+    if ($batchSize -le 0 -or $batchSize -gt 64) { $batchSize = 32 }
     $timeoutMs = 300
     $index = 0
     while ($index -lt $list.Count) {
@@ -603,7 +609,7 @@ function Get-HdmOpenTarget {
             $handles = @()
             foreach ($e in $pending) { $handles += $e.Iar.AsyncWaitHandle }
             $which = [System.Threading.WaitHandle]::WaitAny($handles, $remaining)
-            # WaitAny 超时返回 258（不是 -1）；越界同样视为本批结束
+            # WaitAny 超时返回 258（不是 -1）；越界同样视为本批等待结束
             if ($which -lt 0 -or $which -ge $pending.Count) { break }
             $done = $pending[$which]
             try {
@@ -613,7 +619,18 @@ function Get-HdmOpenTarget {
             $done.Client.Close()
             $pending.RemoveAt($which)
         }
-        foreach ($e in $pending) { $e.Client.Close() }
+        # 整批 300ms 到期：先把已就绪（句柄已信号）的连接收集完，再关闭仍未完成的连接
+        foreach ($e in @($pending)) {
+            $connected = $false
+            try {
+                if ($e.Iar.AsyncWaitHandle.WaitOne(0)) {
+                    $e.Client.EndConnect($e.Iar)
+                    $connected = $true
+                }
+            } catch { $connected = $false }
+            if ($connected) { [void]$open.Add($e.Target) }
+            $e.Client.Close()
+        }
     }
     return $open.ToArray()
 }
@@ -669,7 +686,7 @@ function ConvertTo-HdmVendorName {
 # 发现阶段不以"登录成功"为认定条件：匿名 401/403 后带 Basic 重试仍 401/403 也作为候选（AuthRequired=$true），
 # 由后续 Connect-HDM 登录并原样抛出认证失败。
 function Get-HdmRedfishIdentity {
-    param($Target, [string]$User, [string]$Pass)
+    param($Target, [string]$User, [string]$Pass, [datetime]$Deadline = [datetime]::MaxValue)
     $base = ([string]$Target.Base).TrimEnd('/')
     $url = $base + '/redfish/v1/'
     $cred = ''
@@ -677,6 +694,8 @@ function Get-HdmRedfishIdentity {
         $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$User`:$Pass"))
     }
 
+    # 总预算硬截断：每次请求前检查 Deadline，超预算即放弃该候选（返回已得结果由调用方处理）
+    if ((Get-Date) -gt $Deadline) { return $null }
     $resp = Invoke-HdmDiscoverRequest -Url $url
     if ($resp.Status -eq -1) { return $null }
 
@@ -688,6 +707,8 @@ function Get-HdmRedfishIdentity {
     } elseif ($resp.Status -eq 401 -or $resp.Status -eq 403) {
         $authRequired = $true
         if ($cred) {
+            # 超预算时跳过 Basic 重试
+            if ((Get-Date) -gt $Deadline) { return $null }
             $retry = Invoke-HdmDiscoverRequest -Url $url -BasicCred $cred
             if ($retry.Status -eq 200) {
                 $doc = ConvertFrom-HdmJsonText $retry.Body
@@ -698,7 +719,7 @@ function Get-HdmRedfishIdentity {
             }
         }
     } else {
-        # 其他状态码：仅当响应体是 Redfish 错误结构时视为候选（需鉴权）
+        # 其他状态码：响应体是 Redfish 错误结构时同样列为候选（需鉴权）
         $doc = ConvertFrom-HdmJsonText $resp.Body
         if (-not (Test-HdmRedfishErrorBody $doc)) { return $null }
         $authRequired = $true
@@ -722,10 +743,16 @@ function Get-HdmRedfishIdentity {
     $product = ''
     $serial = ''
 
-    # 200 且未要求鉴权：再读 /redfish/v1/Systems/1 尝试补全 Product/Serial（失败忽略）
+    # 根资源 200 且无需鉴权：再读 /redfish/v1/Systems/1 补全 Product/Serial。
+    # 受保护资源返回 401/403 → 说明该设备仍需鉴权（如 HDM 根服务开放但资源受保护），标记 AuthRequired。
     if (-not $authRequired -and $null -ne $doc) {
+        if ((Get-Date) -gt $Deadline) {
+            return [pscustomobject]@{ Vendor = $vendor; Product = $product; Serial = $serial; AuthRequired = $authRequired }
+        }
         $sysResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Systems/1') -BasicCred $cred
-        if ($sysResp.Status -eq 200) {
+        if ($sysResp.Status -eq 401 -or $sysResp.Status -eq 403) {
+            $authRequired = $true
+        } elseif ($sysResp.Status -eq 200) {
             $sysDoc = ConvertFrom-HdmJsonText $sysResp.Body
             if ($null -ne $sysDoc) {
                 $p = $sysDoc.PSObject.Properties['Product']
@@ -825,11 +852,11 @@ function Find-HdmCandidates {
         return $candidates.ToArray()
     }
 
-    # 真实探测：先并发 TCP 端口探测，再对开放端口做 Redfish 根资源校验
+    # 真实探测：先并发 TCP 端口探测，再对开放端口做 Redfish 根资源校验（每次请求前都校验总预算）
     $openTargets = @(Get-HdmOpenTarget -Targets $targets -Deadline $deadline)
     foreach ($t in $openTargets) {
         if ((Get-Date) -gt $deadline) { break }
-        $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass
+        $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass -Deadline $deadline
         if ($null -eq $identity) { continue }
         [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
     }
@@ -922,7 +949,11 @@ function Resolve-HdmEndpoint {
         $isInteractive = -not ($NonInteractive -or $env:H3C_NONINTERACTIVE -eq '1' -or [Console]::IsInputRedirected)
         $lines = @()
         for ($i = 0; $i -lt $cands.Count; $i++) {
-            $lines += ("  {0}) {1}（{2}）" -f ($i + 1), $cands[$i].Ip, $cands[$i].Vendor)
+            $line = ("  {0}) {1}（{2}）" -f ($i + 1), $cands[$i].Ip, $cands[$i].Vendor)
+            # 能取到的型号/SN 一并展示，便于现场区分多台设备
+            if (-not [string]::IsNullOrWhiteSpace([string]$cands[$i].Product)) { $line += (" 型号：{0}" -f $cands[$i].Product) }
+            if (-not [string]::IsNullOrWhiteSpace([string]$cands[$i].Serial)) { $line += (" SN：{0}" -f $cands[$i].Serial) }
+            $lines += $line
         }
         if (-not $isInteractive) {
             throw ("发现 {0} 台 BMC，非交互模式无法选择。请用 -Base 显式指定目标：`n{1}" -f $cands.Count, ($lines -join "`n"))

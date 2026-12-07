@@ -1,0 +1,72 @@
+﻿using System.Text.Json;
+
+namespace H3CFruGui.Core;
+
+/// <summary>
+/// 已记忆 HDM 地址存储：JSON 字符串数组（<c>["10.1.1.1","server2"]</c>）。
+/// 约定：Add/Remove 去重保序（主机名概念上不区分大小写，比较大小写不敏感）；
+/// 文件缺失/空/非法 JSON → 空列表。
+/// </summary>
+public class HostsStore
+{
+    private readonly string _filePath;
+
+    public HostsStore(string filePath)
+    {
+        _filePath = filePath;
+    }
+
+    /// <summary>读取已记忆主机列表；文件缺失/空/非法 JSON → 空列表。</summary>
+    public IReadOnlyList<string> Load()
+    {
+        if (!File.Exists(_filePath)) { return Array.Empty<string>(); }
+        try
+        {
+            var text = File.ReadAllText(_filePath).TrimStart('\uFEFF');
+            if (string.IsNullOrWhiteSpace(text)) { return Array.Empty<string>(); }
+            var list = JsonSerializer.Deserialize<List<string>>(text) ?? new List<string>();
+            return Dedupe(list);
+        }
+        catch (JsonException) { return Array.Empty<string>(); }
+    }
+
+    /// <summary>追加主机（已存在则不重复添加），落盘并返回新列表。</summary>
+    public IReadOnlyList<string> Add(string host)
+    {
+        var list = Load().ToList();
+        if (!list.Any(h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase)))
+        {
+            list.Add(host);
+        }
+        Save(list);
+        return list;
+    }
+
+    /// <summary>移除主机（不存在则无操作），落盘并返回新列表。</summary>
+    public IReadOnlyList<string> Remove(string host)
+    {
+        var list = Load().Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase)).ToList();
+        Save(list);
+        return list;
+    }
+
+    private static IReadOnlyList<string> Dedupe(List<string> list)
+    {
+        var result = new List<string>();
+        foreach (var h in list)
+        {
+            if (!result.Any(x => string.Equals(x, h, StringComparison.OrdinalIgnoreCase)))
+            {
+                result.Add(h);
+            }
+        }
+        return result;
+    }
+
+    private void Save(IReadOnlyList<string> list)
+    {
+        var dir = Path.GetDirectoryName(_filePath);
+        if (!string.IsNullOrEmpty(dir)) { Directory.CreateDirectory(dir); }
+        File.WriteAllText(_filePath, JsonSerializer.Serialize(list));
+    }
+}

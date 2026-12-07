@@ -16,6 +16,7 @@ $script:testFiles = @(
     'test-http-layer.ps1',
     'test-session-cache.ps1',
     'test-connect-cache.ps1',
+    'test-discover.ps1',
     'test-registry.ps1',
     'test-plan.ps1',
     'test-accounts.ps1',

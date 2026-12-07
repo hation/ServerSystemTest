@@ -28,6 +28,9 @@ try {
     Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
     $first = (ConvertFrom-HdmProtectedToken (Get-HdmSessionCache -Path $cache).Entries[$key].token)
     Assert-Equal $first 'testtoken' -Msg '首次 Session 登录应写缓存 Token'
+    # 首次连接走到 Basic 探测（根 401 → Session 登录）；记录基线，验证后续复用不再探测
+    $probeBaseline = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8 | Where-Object { $_ -match '^GET /redfish/v1/ ' }).Count
+    Assert-Equal ($probeBaseline -ge 1) $true -Msg '首次连接应做过 Basic 探测（GET /redfish/v1/）'
     Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
     $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
     Assert-Equal (@($log | Where-Object { $_ -match $loginPattern }).Count) 1 -Msg '第二次连接不应再登录'
@@ -48,6 +51,9 @@ Connect-HDM -Base '$MockBase' -User admin -Pass admin -SessionCachePath '$cache'
     Assert-Equal $childResult.Token 'testtoken'
     $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
     Assert-Equal (@($log | Where-Object { $_ -match $loginPattern }).Count) 1 -Msg '子进程不应再登录'
+
+    # 1c) 缓存命中复用不得再发 Basic 探测：复用两次后 GET /redfish/v1/ 次数应与首次登录后一致
+    Assert-Equal (@($log | Where-Object { $_ -match '^GET /redfish/v1/ ' }).Count) $probeBaseline -Msg '缓存命中复用不应发送 Basic 探测（GET /redfish/v1/ 次数不应增加）'
 } finally { Stop-Mock }
 
 # 2) Token 401 → 删除并回退登录

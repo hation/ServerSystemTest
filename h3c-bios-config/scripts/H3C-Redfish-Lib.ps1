@@ -3,7 +3,7 @@
 # 加载方式：被脚本 dot-source（. "$PSScriptRoot\H3C-Redfish-Lib.ps1"）
 #
 # 提供函数：
-#   Connect-HDM -Base <string> -User <string> -Pass <string>
+#   Connect-HDM [-Base <string>] -User <string> -Pass <string>（-Base 为空时自动发现 BMC）
 #   Invoke-Rf -Method <string> -Path <string> [-Json <string>]
 #   Get-Rf -Path <string> / Patch-Rf -Path -Json / Post-Rf -Path [-Json]
 #   Get-BiosRegistry / Get-AllowedValues -Name / Test-ValueAllowed -Name -Value / Get-ReferenceAllowed -Name
@@ -15,6 +15,8 @@
 #   Get-BmcVendor（只读探测设备品牌）
 #   Connect-FruSession -Base -User -Pass / Invoke-FruApi -Method -Path [-Json]
 #   Get-FruFieldValue / Get-FruInfo [-DeviceId] / Select-FruDevice / New-FruPayload / Set-FruInfo
+#   （BMC 发现）Get-HdmDiscoverySubnets / Get-HdmScanTargets / Find-HdmCandidates / Resolve-HdmEndpoint
+#   （会话缓存）Get-HdmSessionCachePath / Get-HdmSessionCache / Set-HdmSessionCacheEntry / Get-HdmSessionCacheKey
 #   （内部）Initialize-H3CBlowfish / Get-JsonPropertyValue / Get-TextPreview
 #
 # 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
@@ -314,6 +316,634 @@ function Remove-HdmReplacedSession {
     } catch { }
 }
 
+# ===== BMC 自动发现（Task 3）=====
+# 候选来源与顺序：会话历史（cache）→ 历史地址邻近（neighbor）→ 常用默认地址（common）→ 本机网段（subnet），
+# 按 Ip:Port 去重保留首次出现；端口只探测 443/80（可用 -Ports 覆盖）。
+# 端口探测用 .NET Socket.BeginConnect + WaitHandle 实现并发（单连接 300ms 超时，每批 128 个），
+# 总预算 TimeoutSec（默认 15 秒）到点即返回当前已找到的结果；Redfish 校验一律走 curl.exe。
+
+# 常用默认地址：H3C 常见 192.168.1.2，中科可控常见 10.0.0.10~10.0.0.20。
+# 环境变量 H3C_DISCOVER_NO_DEFAULTS=1 时置空（测试/CI 用）。
+function Get-HdmDefaultCommonTargets {
+    if ($env:H3C_DISCOVER_NO_DEFAULTS -eq '1') { return @() }
+    return @(@('192.168.1.2') + @(10..20 | ForEach-Object { "10.0.0.$_" }))
+}
+
+# （内部）解析 lastOkUtc：缺失或无法解析按最早时间处理（排序时排最后）。
+function ConvertTo-HdmLastOkDate {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return [DateTimeOffset]::MinValue }
+    try {
+        return [DateTimeOffset]::Parse($Value, [Globalization.CultureInfo]::InvariantCulture)
+    } catch {
+        return [DateTimeOffset]::MinValue
+    }
+}
+
+# （内部）IPv4 字面量校验。
+function Test-HdmIPv4 {
+    param([string]$Value)
+    if ([string]::IsNullOrWhiteSpace($Value)) { return $false }
+    $ip = $null
+    if (-not [IPAddress]::TryParse($Value, [ref]$ip)) { return $false }
+    return ($ip.AddressFamily -eq [System.Net.Sockets.AddressFamily]::InterNetwork)
+}
+
+# （内部）解析 CIDR 文本：返回 { Address; Prefix }，非 IPv4 或前缀非法返回 $null。
+function ConvertFrom-HdmCidr {
+    param([string]$Cidr)
+    if ([string]::IsNullOrWhiteSpace($Cidr)) { return $null }
+    $text = $Cidr.Trim()
+    $slash = $text.IndexOf('/')
+    if ($slash -lt 1 -or $slash -ge $text.Length - 1) { return $null }
+    $ipText = $text.Substring(0, $slash)
+    $prefixText = $text.Substring($slash + 1)
+    if (-not (Test-HdmIPv4 $ipText)) { return $null }
+    $prefix = 0
+    if (-not [int]::TryParse($prefixText, [ref]$prefix)) { return $null }
+    if ($prefix -lt 0 -or $prefix -gt 32) { return $null }
+    return [pscustomobject]@{ Address = ([IPAddress]::Parse($ipText)).ToString(); Prefix = $prefix }
+}
+
+# 解析待扫描网段：显式传入 CIDR 时只保留 IPv4/前缀并原样（规范化）返回；
+# 未传入时枚举本机 IPv4 地址，排除 Loopback / APIPA / 非 Preferred / 虚拟网卡，按 /24 去重输出，
+# 无默认网关的接口（直连 BMC 的典型特征）排在前面。
+function Get-HdmDiscoverySubnets {
+    param([string[]]$Subnets)
+
+    if ($null -ne $Subnets -and @($Subnets).Count -gt 0) {
+        $result = New-Object System.Collections.ArrayList
+        $seen = @{}
+        foreach ($s in @($Subnets)) {
+            $cidr = ConvertFrom-HdmCidr ([string]$s)
+            if ($null -eq $cidr) { continue }
+            $item = "$($cidr.Address)/$($cidr.Prefix)"
+            if ($seen.ContainsKey($item)) { continue }
+            $seen[$item] = $true
+            [void]$result.Add($item)
+        }
+        return $result.ToArray()
+    }
+
+    # 网卡默认网关：用于把"无网关"（直连 BMC）的网段排在前面
+    $gatewayByIndex = @{}
+    try {
+        foreach ($cfg in @(Get-NetIPConfiguration -ErrorAction Stop)) {
+            $hasGateway = $false
+            $prop = $cfg.PSObject.Properties['IPv4DefaultGateway']
+            if ($null -ne $prop -and $null -ne $prop.Value) { $hasGateway = $true }
+            $gatewayByIndex[[int]$cfg.InterfaceIndex] = $hasGateway
+        }
+    } catch { }
+
+    # 网卡描述：用于排除虚拟网卡（IPv6 隧道/虚拟交换机等）
+    $descByIndex = @{}
+    try {
+        foreach ($adapter in @(Get-NetAdapter -ErrorAction Stop)) {
+            $descByIndex[[int]$adapter.ifIndex] = [string]$adapter.InterfaceDescription
+        }
+    } catch { }
+
+    $preferred = New-Object System.Collections.ArrayList
+    $fallback = New-Object System.Collections.ArrayList
+    $seenSubnets = @{}
+    $addresses = @()
+    try { $addresses = @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction Stop) } catch { $addresses = @() }
+    foreach ($a in $addresses) {
+        $ipText = [string]$a.IPAddress
+        if ([string]::IsNullOrWhiteSpace($ipText)) { continue }
+        $state = [string]$a.AddressState
+        if (-not [string]::IsNullOrWhiteSpace($state) -and $state -ne 'Preferred') { continue }
+        if ($ipText.StartsWith('127.')) { continue }       # Loopback
+        if ($ipText.StartsWith('169.254.')) { continue }   # APIPA
+        $index = 0
+        if ($a.PSObject.Properties.Name -contains 'InterfaceIndex') { $index = [int]$a.InterfaceIndex }
+        $desc = ''
+        if ($descByIndex.ContainsKey($index)) { $desc = [string]$descByIndex[$index] }
+        if ($desc -match '(?i)Hyper-V|VMware|VirtualBox|WSL|Bluetooth|Loopback') { continue }
+        if ([string]$a.InterfaceAlias -match '(?i)Loopback') { continue }
+        $octets = $ipText.Split('.')
+        if ($octets.Count -ne 4) { continue }
+        $cidrText = "$($octets[0]).$($octets[1]).$($octets[2]).0/24"
+        if ($seenSubnets.ContainsKey($cidrText)) { continue }
+        $seenSubnets[$cidrText] = $true
+        $hasGateway = $true
+        if ($gatewayByIndex.ContainsKey($index)) { $hasGateway = [bool]$gatewayByIndex[$index] }
+        if ($hasGateway) { [void]$fallback.Add($cidrText) } else { [void]$preferred.Add($cidrText) }
+    }
+    $all = @($preferred.ToArray()) + @($fallback.ToArray())
+    return $all
+}
+
+# （内部）构造扫描目标：{ Ip; Port; Base; Scheme; Source }；443 用 https，其余用 http。
+function New-HdmScanTarget {
+    param([string]$Ip, [int]$Port, [string]$Source)
+    $scheme = if ($Port -eq 443) { 'https' } else { 'http' }
+    $base = if ($scheme -eq 'https' -and $Port -eq 443) { "$scheme`://$Ip" }
+            elseif ($scheme -eq 'http' -and $Port -eq 80) { "$scheme`://$Ip" }
+            else { "$scheme`://$Ip`:$Port" }
+    return [pscustomobject]@{ Ip = $Ip; Port = $Port; Base = $base; Scheme = $scheme; Source = $Source }
+}
+
+# （内部）按 Ip:Port 去重并追加目标（保留首次出现，cache 优先）。
+function Add-HdmScanTargetDeduped {
+    param($List, $Seen, $Item)
+    if ($null -eq $Item) { return }
+    $key = ("{0}:{1}" -f $Item.Ip, $Item.Port).ToLowerInvariant()
+    if ($Seen.ContainsKey($key)) { return }
+    $Seen[$key] = $true
+    [void]$List.Add($Item)
+}
+
+# （内部）取缓存历史目标：按 lastOkUtc 倒序，最多 Max 条（Source=cache）。
+function Get-HdmHistoryTargets {
+    param([string]$SessionCachePath, [int]$Max = 3)
+    $result = New-Object System.Collections.ArrayList
+    try {
+        $cache = Get-HdmSessionCache -Path $SessionCachePath
+        $entries = @($cache.Entries.Values | Where-Object { $null -ne $_ })
+        if ($entries.Count -eq 0) { return $result.ToArray() }
+        $sorted = @($entries | Sort-Object -Property @{ Expression = { ConvertTo-HdmLastOkDate ([string]$_.lastOkUtc) } } -Descending)
+        foreach ($e in $sorted) {
+            if ($result.Count -ge $Max) { break }
+            $uri = $null
+            if (-not [Uri]::TryCreate([string]$e.base, [UriKind]::Absolute, [ref]$uri)) { continue }
+            if (-not (Test-HdmIPv4 $uri.Host)) { continue }
+            [void]$result.Add([pscustomobject]@{
+                Ip = $uri.Host; Port = $uri.Port; Scheme = $uri.Scheme
+                Base = $uri.GetLeftPart([UriPartial]::Authority); Source = 'cache'
+            })
+        }
+    } catch { }
+    return $result.ToArray()
+}
+
+# 生成待扫描目标列表：cache（lastOkUtc 倒序）→ neighbor（最近历史 IP ±8，端口 443/80）
+# → common（常用默认地址）→ subnet（每个 CIDR 的可用地址），按 Ip:Port 去重保留首次出现。
+function Get-HdmScanTargets {
+    param(
+        [string[]]$Subnets,
+        [string]$SessionCachePath,
+        [string[]]$CommonTargets,
+        [int[]]$Ports = @(443, 80)
+    )
+    $portList = @()
+    foreach ($p in @($Ports)) {
+        $parsedPort = 0
+        if ([int]::TryParse([string]$p, [ref]$parsedPort) -and $parsedPort -gt 0 -and $parsedPort -le 65535) {
+            if ($portList -notcontains $parsedPort) { $portList += $parsedPort }
+        }
+    }
+    if ($portList.Count -eq 0) { $portList = @(443, 80) }
+
+    $targets = New-Object System.Collections.ArrayList
+    $seen = @{}
+
+    # 1) 会话历史（按 lastOkUtc 倒序）
+    $history = @(Get-HdmHistoryTargets -SessionCachePath $SessionCachePath -Max 20)
+    foreach ($h in $history) { Add-HdmScanTargetDeduped $targets $seen $h }
+
+    # 2) 最近历史地址邻近：同 /24 的 ip-8..ip+8（排除自身）
+    if ($history.Count -gt 0) {
+        $parts = ([string]$history[0].Ip).Split('.')
+        if ($parts.Count -eq 4) {
+            $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
+            $own = 0
+            [void][int]::TryParse($parts[3], [ref]$own)
+            for ($delta = -8; $delta -le 8; $delta++) {
+                if ($delta -eq 0) { continue }
+                $last = $own + $delta
+                if ($last -lt 1 -or $last -gt 254) { continue }
+                $ip = "$prefix3.$last"
+                foreach ($port in $portList) {
+                    Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'neighbor')
+                }
+            }
+        }
+    }
+
+    # 3) 常用默认地址（未传 -CommonTargets 时用全局默认）
+    $commonList = @()
+    if ($PSBoundParameters.ContainsKey('CommonTargets')) { $commonList = @($CommonTargets) }
+    else { $commonList = @(Get-HdmDefaultCommonTargets) }
+    foreach ($c in $commonList) {
+        if ([string]::IsNullOrWhiteSpace([string]$c)) { continue }
+        $text = ([string]$c).Trim()
+        $ip = $text
+        $explicitPort = 0
+        if ($text -match '^[A-Za-z][A-Za-z0-9+.\-]*://') {
+            $uri = $null
+            if (-not [Uri]::TryCreate($text, [UriKind]::Absolute, [ref]$uri)) { continue }
+            $ip = $uri.Host
+            $explicitPort = $uri.Port
+        }
+        if (-not (Test-HdmIPv4 $ip)) { continue }
+        if ($explicitPort -gt 0) {
+            Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $explicitPort -Source 'common')
+        } else {
+            foreach ($port in $portList) {
+                Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'common')
+            }
+        }
+    }
+
+    # 4) 本机网段：每个 CIDR 的可用地址（/24 排除网络号与广播地址；/31、/32 保留单地址）
+    foreach ($cidrText in @(Get-HdmDiscoverySubnets -Subnets $Subnets)) {
+        $cidr = ConvertFrom-HdmCidr $cidrText
+        if ($null -eq $cidr) { continue }
+        $parts = $cidr.Address.Split('.')
+        $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
+        $start = 1
+        $end = 254
+        if ($cidr.Prefix -ge 31) {
+            $single = 0
+            [void][int]::TryParse($parts[3], [ref]$single)
+            $start = $single
+            $end = $single
+        }
+        for ($last = $start; $last -le $end; $last++) {
+            $ip = "$prefix3.$last"
+            foreach ($port in $portList) {
+                Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'subnet')
+            }
+        }
+    }
+    return $targets.ToArray()
+}
+
+# （内部）批量 TCP 端口探测：BeginConnect + WaitHandle，单连接 300ms 超时、每批 128 并发，
+# 到 Deadline 立即返回已探测结果。
+function Get-HdmOpenTarget {
+    param($Targets, [datetime]$Deadline)
+    $open = New-Object System.Collections.ArrayList
+    $list = @($Targets)
+    $batchSize = 128
+    $timeoutMs = 300
+    $index = 0
+    while ($index -lt $list.Count) {
+        if ((Get-Date) -gt $Deadline) { break }
+        $pending = New-Object System.Collections.ArrayList
+        while ($pending.Count -lt $batchSize -and $index -lt $list.Count) {
+            $t = $list[$index]
+            $index++
+            $client = New-Object System.Net.Sockets.TcpClient
+            $entry = [pscustomobject]@{ Client = $client; Target = $t; Iar = $null }
+            try {
+                $entry.Iar = $client.BeginConnect([string]$t.Ip, [int]$t.Port, $null, $null)
+            } catch {
+                $client.Close()
+                continue
+            }
+            [void]$pending.Add($entry)
+        }
+        $batchDeadline = (Get-Date).AddMilliseconds($timeoutMs)
+        while ($pending.Count -gt 0) {
+            $remaining = [int][Math]::Ceiling(($batchDeadline - (Get-Date)).TotalMilliseconds)
+            if ($remaining -le 0) { break }
+            $handles = @()
+            foreach ($e in $pending) { $handles += $e.Iar.AsyncWaitHandle }
+            $which = [System.Threading.WaitHandle]::WaitAny($handles, $remaining)
+            # WaitAny 超时返回 258（不是 -1）；越界同样视为本批结束
+            if ($which -lt 0 -or $which -ge $pending.Count) { break }
+            $done = $pending[$which]
+            try {
+                $done.Client.EndConnect($done.Iar)
+                [void]$open.Add($done.Target)
+            } catch { }
+            $done.Client.Close()
+            $pending.RemoveAt($which)
+        }
+        foreach ($e in $pending) { $e.Client.Close() }
+    }
+    return $open.ToArray()
+}
+
+# （内部）发现阶段的一次 curl 请求（短超时）；返回 { Status; Body }，Status=-1 表示连接失败。
+function Invoke-HdmDiscoverRequest {
+    param([string]$Url, [string]$BasicCred = '')
+    $tmpBody = [IO.Path]::GetTempFileName()
+    try {
+        $curlArgs = @('-sk', '--http1.1', '--noproxy', '*',
+                      '--connect-timeout', '2', '--max-time', '3',
+                      '-o', $tmpBody, '-w', '%{http_code}')
+        if ($BasicCred) { $curlArgs += @('-H', "Authorization: Basic $BasicCred") }
+        $curlArgs += $Url
+        $statusText = (& curl.exe @curlArgs) 2>$null
+        if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Status = -1; Body = '' } }
+        $status = 0
+        [void][int]::TryParse(([string]($statusText -join '')).Trim(), [ref]$status)
+        $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
+        return [pscustomobject]@{ Status = $status; Body = $body }
+    } finally {
+        Remove-Item -Force $tmpBody -ErrorAction SilentlyContinue
+    }
+}
+
+# （内部）JSON 文本解析：空串或非法 JSON 返回 $null（不抛）。
+function ConvertFrom-HdmJsonText {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $null }
+    try { return ($Text | ConvertFrom-Json) } catch { return $null }
+}
+
+# （内部）响应体是否为 Redfish 错误结构（error / @Message.ExtendedInfo）。
+function Test-HdmRedfishErrorBody {
+    param($Doc)
+    if ($null -eq $Doc) { return $false }
+    if ($Doc -isnot [System.Management.Automation.PSCustomObject]) { return $false }
+    if ($null -ne $Doc.PSObject.Properties['error']) { return $true }
+    if ($null -ne $Doc.PSObject.Properties['@Message.ExtendedInfo']) { return $true }
+    return $false
+}
+
+# （内部）品牌归一：H3C→'H3C'；Xorcore/Sugon/中科可控→'XorcoreBMC'；其余 'Unknown'。
+function ConvertTo-HdmVendorName {
+    param([string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return 'Unknown' }
+    if ($Text -match '(?i)Xorcore|Sugon|中科可控') { return 'XorcoreBMC' }
+    if ($Text -match '(?i)H3C') { return 'H3C' }
+    return 'Unknown'
+}
+
+# （内部）Redfish 根资源校验：认定是 BMC 时返回 { Vendor; Product; Serial; AuthRequired }，否则 $null。
+# 发现阶段不以"登录成功"为认定条件：匿名 401/403 后带 Basic 重试仍 401/403 也作为候选（AuthRequired=$true），
+# 由后续 Connect-HDM 登录并原样抛出认证失败。
+function Get-HdmRedfishIdentity {
+    param($Target, [string]$User, [string]$Pass)
+    $base = ([string]$Target.Base).TrimEnd('/')
+    $url = $base + '/redfish/v1/'
+    $cred = ''
+    if (-not [string]::IsNullOrWhiteSpace($User)) {
+        $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$User`:$Pass"))
+    }
+
+    $resp = Invoke-HdmDiscoverRequest -Url $url
+    if ($resp.Status -eq -1) { return $null }
+
+    $authRequired = $false
+    $doc = $null
+    if ($resp.Status -eq 200) {
+        $doc = ConvertFrom-HdmJsonText $resp.Body
+        if ($null -eq $doc) { return $null }
+    } elseif ($resp.Status -eq 401 -or $resp.Status -eq 403) {
+        $authRequired = $true
+        if ($cred) {
+            $retry = Invoke-HdmDiscoverRequest -Url $url -BasicCred $cred
+            if ($retry.Status -eq 200) {
+                $doc = ConvertFrom-HdmJsonText $retry.Body
+                if ($null -eq $doc) { return $null }
+                $authRequired = $false
+            } elseif ($retry.Status -ne 401 -and $retry.Status -ne 403) {
+                return $null
+            }
+        }
+    } else {
+        # 其他状态码：仅当响应体是 Redfish 错误结构时视为候选（需鉴权）
+        $doc = ConvertFrom-HdmJsonText $resp.Body
+        if (-not (Test-HdmRedfishErrorBody $doc)) { return $null }
+        $authRequired = $true
+        $doc = $null
+    }
+
+    $vendorText = ''
+    if ($null -ne $doc) {
+        $hasRedfishVersion = $false
+        $versionProp = $doc.PSObject.Properties['RedfishVersion']
+        if ($null -ne $versionProp -and -not [string]::IsNullOrWhiteSpace([string]$versionProp.Value)) { $hasRedfishVersion = $true }
+        foreach ($name in @('Vendor', 'Manufacturer', 'Product', 'Model')) {
+            $prop = $doc.PSObject.Properties[$name]
+            if ($null -ne $prop -and $null -ne $prop.Value) { $vendorText += ' ' + [string]$prop.Value }
+        }
+        $vendorHit = ($vendorText -match '(?i)H3C|Xorcore|Sugon|中科可控')
+        if (-not $hasRedfishVersion -and -not $vendorHit) { return $null }
+    }
+
+    $vendor = ConvertTo-HdmVendorName $vendorText
+    $product = ''
+    $serial = ''
+
+    # 200 且未要求鉴权：再读 /redfish/v1/Systems/1 尝试补全 Product/Serial（失败忽略）
+    if (-not $authRequired -and $null -ne $doc) {
+        $sysResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Systems/1') -BasicCred $cred
+        if ($sysResp.Status -eq 200) {
+            $sysDoc = ConvertFrom-HdmJsonText $sysResp.Body
+            if ($null -ne $sysDoc) {
+                $p = $sysDoc.PSObject.Properties['Product']
+                if ($null -ne $p -and $null -ne $p.Value) { $product = [string]$p.Value }
+                $p = $sysDoc.PSObject.Properties['SerialNumber']
+                if ($null -ne $p -and $null -ne $p.Value) { $serial = [string]$p.Value }
+                if ($vendor -eq 'Unknown') {
+                    $p = $sysDoc.PSObject.Properties['Manufacturer']
+                    if ($null -ne $p -and $null -ne $p.Value) { $vendor = ConvertTo-HdmVendorName ([string]$p.Value) }
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{ Vendor = $vendor; Product = $product; Serial = $serial; AuthRequired = $authRequired }
+}
+
+# （内部）候选对象归一：ProbeScript 返回项缺字段时用目标值兜底。
+function ConvertTo-HdmCandidate {
+    param($ProbeResult, $Target)
+    $base = [string]$ProbeResult.Base
+    if ([string]::IsNullOrWhiteSpace($base)) { $base = [string]$Target.Base }
+    $ip = [string]$ProbeResult.Ip
+    if ([string]::IsNullOrWhiteSpace($ip)) { $ip = [string]$Target.Ip }
+    $port = [int]$Target.Port
+    if ($null -ne $ProbeResult.Port) { $port = [int]$ProbeResult.Port }
+    $scheme = [string]$ProbeResult.Scheme
+    if ([string]::IsNullOrWhiteSpace($scheme)) { $scheme = [string]$Target.Scheme }
+    $vendor = [string]$ProbeResult.Vendor
+    if ([string]::IsNullOrWhiteSpace($vendor)) { $vendor = 'Unknown' }
+    $source = [string]$ProbeResult.Source
+    if ([string]::IsNullOrWhiteSpace($source)) { $source = [string]$Target.Source }
+    return [pscustomobject]@{
+        Base         = $base
+        Ip           = $ip
+        Port         = $port
+        Scheme       = $scheme
+        Vendor       = $vendor
+        Product      = [string]$ProbeResult.Product
+        Serial       = [string]$ProbeResult.Serial
+        AuthRequired = [bool]$ProbeResult.AuthRequired
+        Source       = $source
+    }
+}
+
+# （内部）真实探测结果转候选对象。
+function New-HdmCandidateFromIdentity {
+    param($Target, $Identity)
+    return [pscustomobject]@{
+        Base         = [string]$Target.Base
+        Ip           = [string]$Target.Ip
+        Port         = [int]$Target.Port
+        Scheme       = [string]$Target.Scheme
+        Vendor       = [string]$Identity.Vendor
+        Product      = [string]$Identity.Product
+        Serial       = [string]$Identity.Serial
+        AuthRequired = [bool]$Identity.AuthRequired
+        Source       = [string]$Target.Source
+    }
+}
+
+# 扫描候选 BMC：生成目标 → 端口探测/Redfish 校验（或注入 ProbeScript）→ 返回候选对象列表。
+# 总耗时超过 TimeoutSec 立即返回当前结果（不抛错，0 台由调用方处理）。
+function Find-HdmCandidates {
+    param(
+        [string[]]$Subnets,
+        [string]$SessionCachePath,
+        [string[]]$CommonTargets,
+        [int[]]$Ports = @(443, 80),
+        [int]$TimeoutSec = 15,
+        [string]$User,
+        [string]$Pass,
+        [scriptblock]$ProbeScript
+    )
+    $budget = 15
+    $parsedBudget = 0
+    if ([int]::TryParse([string]$TimeoutSec, [ref]$parsedBudget) -and $parsedBudget -gt 0) { $budget = $parsedBudget }
+    $deadline = (Get-Date).AddSeconds($budget)
+
+    $targetArgs = @{ Subnets = $Subnets; Ports = $Ports }
+    if ($PSBoundParameters.ContainsKey('SessionCachePath')) { $targetArgs['SessionCachePath'] = $SessionCachePath }
+    if ($PSBoundParameters.ContainsKey('CommonTargets')) { $targetArgs['CommonTargets'] = $CommonTargets }
+    $targets = @(Get-HdmScanTargets @targetArgs)
+    if ($targets.Count -eq 0) { return @() }
+
+    $candidates = New-Object System.Collections.ArrayList
+
+    # 注入探针（测试/外部复用）：逐个目标调用，返回非空即候选
+    if ($null -ne $ProbeScript) {
+        foreach ($t in $targets) {
+            if ((Get-Date) -gt $deadline) { break }
+            $probeResult = $null
+            try { $probeResult = & $ProbeScript $t } catch { $probeResult = $null }
+            if ($null -eq $probeResult) { continue }
+            [void]$candidates.Add((ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $t))
+        }
+        return $candidates.ToArray()
+    }
+
+    # 真实探测：先并发 TCP 端口探测，再对开放端口做 Redfish 根资源校验
+    $openTargets = @(Get-HdmOpenTarget -Targets $targets -Deadline $deadline)
+    foreach ($t in $openTargets) {
+        if ((Get-Date) -gt $deadline) { break }
+        $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass
+        if ($null -eq $identity) { continue }
+        [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
+    }
+    return $candidates.ToArray()
+}
+
+# （内部）把本次命中的地址写入会话缓存历史（保留已有 Token，仅供下次发现优先命中）。
+function Save-HdmDiscoveryHit {
+    param($Candidate, [string]$User, [string]$SessionCachePath)
+    try {
+        if ($env:H3C_NO_SESSION_CACHE -eq '1') { return }
+        $base = [string]$Candidate.Base
+        if ([string]::IsNullOrWhiteSpace($base)) { return }
+        $userName = [string]$User
+        $key = Get-HdmSessionCacheKey -Base $base -User $userName
+        $file = Get-HdmSessionCachePath -Path $SessionCachePath
+        $cache = Get-HdmSessionCache -Path $file
+        $token = ''
+        $sessionId = ''
+        $expiresUtc = $null
+        if ($cache.Entries.ContainsKey($key)) {
+            $existing = $cache.Entries[$key]
+            $token = [string]$existing.token
+            $sessionId = [string]$existing.sessionId
+            if ($null -ne $existing.expiresUtc) { $expiresUtc = [string]$existing.expiresUtc }
+        }
+        $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+        Set-HdmSessionCacheEntry $key @{
+            base = $base; user = $userName; vendor = [string]$Candidate.Vendor
+            token = $token; sessionId = $sessionId; expiresUtc = $expiresUtc
+            updatedUtc = $nowUtc; lastOkUtc = $nowUtc
+        } -Path $file
+    } catch { }
+}
+
+# 发现入口：先探测历史地址（最多 3 条，命中即返回），未命中再全量扫描。
+# 0 台 throw（含扫描网段与排查提示，禁止静默回退 10.0.0.10）；
+# 多台且非交互 throw 并列出全部候选；多台交互时 Read-Host 选择；单台直接返回。
+function Resolve-HdmEndpoint {
+    param(
+        [string]$User,
+        [string]$Pass,
+        [switch]$NonInteractive,
+        [string[]]$Subnets,
+        [int]$TimeoutSec = 15,
+        [string]$SessionCachePath,
+        [string[]]$CommonTargets,
+        [scriptblock]$ProbeScript
+    )
+    $budget = 15
+    $parsedBudget = 0
+    if ([int]::TryParse([string]$TimeoutSec, [ref]$parsedBudget) -and $parsedBudget -gt 0) { $budget = $parsedBudget }
+    $deadline = (Get-Date).AddSeconds($budget)
+
+    # 1) 历史地址：lastOkUtc 倒序，最多 3 条，命中即返回
+    $history = @(Get-HdmHistoryTargets -SessionCachePath $SessionCachePath -Max 3)
+    foreach ($h in $history) {
+        if ((Get-Date) -gt $deadline) { break }
+        $candidate = $null
+        if ($null -ne $ProbeScript) {
+            $probeResult = $null
+            try { $probeResult = & $ProbeScript $h } catch { $probeResult = $null }
+            if ($null -ne $probeResult) { $candidate = ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $h }
+        } else {
+            $identity = Get-HdmRedfishIdentity -Target $h -User $User -Pass $Pass
+            if ($null -ne $identity) { $candidate = New-HdmCandidateFromIdentity -Target $h -Identity $identity }
+        }
+        if ($null -ne $candidate) {
+            Save-HdmDiscoveryHit -Candidate $candidate -User $User -SessionCachePath $SessionCachePath
+            return $candidate
+        }
+    }
+
+    # 2) 全量扫描
+    $remainingSec = [int][Math]::Ceiling(($deadline - (Get-Date)).TotalSeconds)
+    if ($remainingSec -lt 1) { $remainingSec = 1 }
+    $findArgs = @{ Subnets = $Subnets; TimeoutSec = $remainingSec; User = $User; Pass = $Pass }
+    if ($PSBoundParameters.ContainsKey('SessionCachePath')) { $findArgs['SessionCachePath'] = $SessionCachePath }
+    if ($PSBoundParameters.ContainsKey('CommonTargets')) { $findArgs['CommonTargets'] = $CommonTargets }
+    if ($null -ne $ProbeScript) { $findArgs['ProbeScript'] = $ProbeScript }
+    $cands = @(Find-HdmCandidates @findArgs)
+
+    if ($cands.Count -eq 0) {
+        $scannedSubnets = @(Get-HdmDiscoverySubnets -Subnets $Subnets)
+        $scannedText = if ($scannedSubnets.Count -gt 0) { $scannedSubnets -join '、' } else { '（无可用本机网段）' }
+        throw ("未发现 BMC。已扫描网段：{0}（端口 443/80，超时 {1} 秒）。排查建议：确认网线与交换机已连通、BMC 与本机在同一网段、BMC 已启用 Redfish/HTTPS、防火墙放行 443/80；也可用 -Base 显式指定 BMC 地址。" -f $scannedText, $budget)
+    }
+
+    if ($cands.Count -gt 1) {
+        $isInteractive = -not ($NonInteractive -or $env:H3C_NONINTERACTIVE -eq '1' -or [Console]::IsInputRedirected)
+        $lines = @()
+        for ($i = 0; $i -lt $cands.Count; $i++) {
+            $lines += ("  {0}) {1}（{2}）" -f ($i + 1), $cands[$i].Ip, $cands[$i].Vendor)
+        }
+        if (-not $isInteractive) {
+            throw ("发现 {0} 台 BMC，非交互模式无法选择。请用 -Base 显式指定目标：`n{1}" -f $cands.Count, ($lines -join "`n"))
+        }
+        Write-Host '发现多台 BMC，请选择目标：'
+        foreach ($line in $lines) { Write-Host $line }
+        $choice = 0
+        while ($true) {
+            $answer = Read-Host ("请输入序号 1-{0}" -f $cands.Count)
+            if ([int]::TryParse([string]$answer, [ref]$choice) -and $choice -ge 1 -and $choice -le $cands.Count) { break }
+            Write-Host '输入无效，请重试'
+        }
+        $selected = $cands[$choice - 1]
+        Save-HdmDiscoveryHit -Candidate $selected -User $User -SessionCachePath $SessionCachePath
+        return $selected
+    }
+
+    Save-HdmDiscoveryHit -Candidate $cands[0] -User $User -SessionCachePath $SessionCachePath
+    return $cands[0]
+}
+
 # 连接 HDM：优先复用缓存的 Session Token；未命中/失效则 Basic 探测 /redfish/v1/ → 200 即 Basic；
 # 401 / Basic 被拒 → Session 登录。
 # 设置 $script:Base / $script:Token / $script:AuthMode；失败 throw。
@@ -329,9 +959,12 @@ function Connect-HDM {
         [string[]]$Subnets,
         [scriptblock]$ProbeScript
     )
+    # 未显式传 -Base：自动发现 BMC（显式传入时不做任何扫描/探测）
     if ([string]::IsNullOrWhiteSpace($Base)) {
-        # Task 3 将在此接入 BMC 自动发现；本任务先要求显式地址
-        throw '未指定 HDM 地址（Base）'
+        $endpoint = Resolve-HdmEndpoint -User $User -Pass $Pass -NonInteractive:$NonInteractive `
+            -Subnets $Subnets -SessionCachePath $SessionCachePath -ProbeScript $ProbeScript
+        $Base = $endpoint.Base
+        Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor)
     }
     $script:Base = $Base.TrimEnd('/')
     $script:BaseUser = $User

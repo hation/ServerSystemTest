@@ -212,9 +212,9 @@
 
 | 配置项 | GUI 菜单路径（6W116 原文） | Redfish 属性名 | API 端点+方法 | 允许值 | 能否用 API | 备注 |
 |---|---|---|---|---|---|---|
-| 设置管理员密码 | Security → 设置管理员密码 | （Bios.ChangePassword Action） | POST /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | 8~20 位，含大小写/数字两类 + 特殊字符（6W116 2.7.2） | 待核实（需机房验证） | 6W104 4.3.18 列出 Action target 但未给请求体/参数，调用方式需机房验证 |
-| 设置用户密码 | Security → 设置用户密码 | （Bios.ChangePassword Action） | POST /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | 同上 | 待核实（需机房验证） | 同上 |
-| 设置开机密码 | Security → 设置开机密码 | （Bios.ChangePassword Action） | POST /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | 同上 | 待核实（需机房验证） | 同上 |
+| 设置管理员密码 | Security → 设置管理员密码 | （Bios.ChangePassword Action） | PATCH /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | UserName: Admin；Password 8~20 位，含大小写/数字两类 + 特殊字符（6W104 4.3.21） | 待核实（需机房验证） | 6W104 4.3.21 给出完整请求体（UserName/Password）与响应 204；真机一致性需机房验证 |
+| 设置用户密码 | Security → 设置用户密码 | （Bios.ChangePassword Action） | PATCH /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | UserName: User；Password 规则同上 | 待核实（需机房验证） | 6W104 4.3.21 给出完整请求体（UserName/Password）与响应 204；真机一致性需机房验证 |
+| 设置开机密码 | Security → 设置开机密码 | （Bios.ChangePassword Action） | PATCH /redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword | UserName 仅支持 Admin/User（6W104 4.3.21），开机密码无对应取值 | 待核实（需机房验证） | 6W104 4.3.21 未列开机密码对应的 UserName 取值，调用方式需机房验证 |
 | TPM选择 | Security → TPM选择 | TPMSelect | PATCH /redfish/v1/Systems/1/Bios/Settings | DTPM（缺省）/ FTPM / Disabled | 是（6W104 §5.4.4） | DTPM 板载芯片；FTPM 海光 CPU 提供 |
 | TCG2配置 | Security → TCG2配置 | （TPM 状态只读） | — | — | 待核实（需机房验证） | 6W104 无 TCG2/TPM 状态字段；TPM 相关参数见 TPM 模块指导 |
 | 硬盘密码 | Security → 硬盘密码 | — | — | 1~32 位，空密码删除 | 仅 GUI | 盘级密码（存储加密），Redfish 无 BIOS 属性对应 |
@@ -240,7 +240,7 @@
 
 | 配置项 | GUI 菜单路径（6W116 原文） | Redfish 属性名 | API 端点+方法 | 允许值 | 能否用 API | 备注 |
 |---|---|---|---|---|---|---|
-| 恢复初始值（恢复BIOS缺省设置） | Exit → 恢复初始值 | （Bios.ResetBios Action） | POST /redfish/v1/Systems/1/Bios/Actions/Bios.ResetBios | ResetType: Reset | 是（6W104 4.3.18） | 恢复 BIOS 项默认配置；等价 GUI 任意界面按 F3 |
+| 恢复初始值（恢复BIOS缺省设置） | Exit → 恢复初始值 | （Bios.ResetBios Action） | POST /redfish/v1/Systems/1/Bios/Actions/Bios.ResetBios | ResetType: Reset | 是（6W104 4.3.22） | 恢复 BIOS 项默认配置；等价 GUI 任意界面按 F3 |
 | BIOS固件更新 | Exit → BIOS固件更新 | — | — | 选择文件更新 | 仅 GUI | BIOS 固件升级，Redfish 无对应端点（走 HDM Web/iFIST） |
 
 ## 七、HDM 网络配置明细（非 BIOS Attributes，走 Manager 资源）
@@ -266,7 +266,7 @@
 | 硬盘密码 / TCM配置（国密）/ TCG2 详情 | 盘级/可信计算模块级操作，6W104 无字段 |
 | BIOS固件更新 | Redfish 无 BIOS 升级端点 |
 | 安全启动密钥管理（PK/KEK/DB/DBX/DBT）、模式切换、恢复出厂证书 | 6W104 仅列 SecureBoot 开关，密钥管理无 API |
-| BIOS Setup 密码（管理员/用户/开机密码） | 仅有 Bios.ChangePassword Action target，无参数说明，调用方式待机房验证 |
+| BIOS Setup 密码（管理员/用户/开机密码） | 6W104 4.3.21 已给出 ChangePassword 请求体（UserName/Password）与响应 204，但真机一致性未实测，调用方式待机房验证 |
 | 系统日期/时间本体（时区除外） | 6W104 无独立端点 |
 
 ## 附：13 实测项来源对照（bios-targets.json + 内置确认项）

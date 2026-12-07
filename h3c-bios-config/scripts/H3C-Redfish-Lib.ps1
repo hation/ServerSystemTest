@@ -279,6 +279,16 @@ function Test-HdmSessionEntryNotExpired {
     }
 }
 
+# 会话资源路径归一化：绝对 URL 取 PathAndQuery（供与 $Base 拼接），相对路径原样返回。
+function ConvertTo-HdmSessionPath {
+    param([string]$SessionRef)
+    if ([string]::IsNullOrWhiteSpace($SessionRef)) { return '' }
+    $value = $SessionRef.Trim()
+    $uri = $null
+    if ([Uri]::TryCreate($value, [UriKind]::Absolute, [ref]$uri)) { return $uri.PathAndQuery }
+    return $value
+}
+
 # 写缓存前清理被替换的旧会话：旧条目 Token 可解密、未过期且 sessionId 变化时 DELETE 旧会话（失败忽略）。
 function Remove-HdmReplacedSession {
     param([string]$CachePath, [string]$Key, [string]$NewSessionId)
@@ -286,24 +296,26 @@ function Remove-HdmReplacedSession {
         $oldCache = Get-HdmSessionCache -Path $CachePath
         if (-not $oldCache.Entries.ContainsKey($Key)) { return }
         $oldEntry = $oldCache.Entries[$Key]
-        $oldSessionId = [string]$oldEntry.sessionId
+        $oldSessionPath = ConvertTo-HdmSessionPath ([string]$oldEntry.sessionId)
+        $newSessionPath = ConvertTo-HdmSessionPath $NewSessionId
         $oldTokenText = [string]$oldEntry.token
-        if ([string]::IsNullOrEmpty($oldSessionId) -or [string]::IsNullOrEmpty($oldTokenText)) { return }
-        if ($oldSessionId -eq $NewSessionId) { return }
+        if ([string]::IsNullOrEmpty($oldSessionPath) -or [string]::IsNullOrEmpty($oldTokenText)) { return }
+        if ($oldSessionPath -eq $newSessionPath) { return }
         if (-not (Test-HdmSessionEntryNotExpired $oldEntry)) { return }
         $oldToken = ConvertFrom-HdmProtectedToken $oldTokenText
         if ([string]::IsNullOrEmpty($oldToken)) { return }
         $savedToken = $script:Token
         try {
             $script:Token = $oldToken
-            Invoke-CurlRaw -Method 'DELETE' -Path $oldSessionId | Out-Null
+            Invoke-CurlRaw -Method 'DELETE' -Path $oldSessionPath | Out-Null
         } finally {
             $script:Token = $savedToken
         }
     } catch { }
 }
 
-# 连接 HDM：Basic 探测 /redfish/v1/ → 200 即 Basic；401 / Basic 被拒则先尝试缓存 Session Token，再走 Session 登录。
+# 连接 HDM：优先复用缓存的 Session Token；未命中/失效则 Basic 探测 /redfish/v1/ → 200 即 Basic；
+# 401 / Basic 被拒 → Session 登录。
 # 设置 $script:Base / $script:Token / $script:AuthMode；失败 throw。
 # 缓存读写全部容错：任何缓存异常按“未命中/跳过写入”处理，不阻断登录。
 function Connect-HDM {
@@ -348,41 +360,9 @@ function Connect-HDM {
         }
     }
 
-    $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
-    $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
-    if ($probe.Status -eq -1) {
-        throw "HDM 连接失败：$($probe.Body)"
-    }
-    # 根资源 200 只说明服务可达——部分 HDM（含现场这台）根服务不做鉴权，错误密码也返回 200；
-    # 必须再用 Basic 读一个受保护资源验证凭据：
-    #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
-    #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
-    if ($probe.Status -eq 200) {
-        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
-        if ($verify.Status -eq 200) {
-            $script:AuthMode = 'Basic'
-            if ($useCache) {
-                # Basic 设备写空 Token 条目：下次连接不再尝试 Token 复用
-                try {
-                    Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId ''
-                    $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
-                    $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
-                    Set-HdmSessionCacheEntry $cacheKey @{
-                        base = $script:Base; user = $User; vendor = $vendor
-                        token = ''; sessionId = ''; expiresUtc = $null
-                        updatedUtc = $nowUtc; lastOkUtc = $nowUtc
-                    } -Path $cachePath
-                } catch { }
-            }
-            return
-        }
-    } elseif ($probe.Status -ne 401) {
-        throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
-    }
-
-    # 缓存复用：Basic 探测/验证未能建立认证时，先验证缓存 Token（避免每次重新登录）。
-    #   200 → 复用会话并更新 lastOkUtc；401/403 → 删除条目；其他状态 → 保留条目并回退登录。
-    #   任何缓存异常（损坏/权限/DPAPI 失败）一律视为未命中，不阻断后续登录。
+    # 缓存复用（优先于 Basic 探测）：先按 key 取 Token 验证会话，命中则免登录。
+    #   200 → 复用会话并更新 lastOkUtc；401/403 → 删除条目；其他状态 → 保留条目并回退探测。
+    #   任何缓存异常（损坏/权限/DPAPI 失败）一律视为未命中，不阻断后续流程。
     if ($useCache) {
         try {
             $entry = $null
@@ -417,6 +397,38 @@ function Connect-HDM {
         }
     }
 
+    $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
+    $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
+    if ($probe.Status -eq -1) {
+        throw "HDM 连接失败：$($probe.Body)"
+    }
+    # 根资源 200 只说明服务可达——部分 HDM（含现场这台）根服务不做鉴权，错误密码也返回 200；
+    # 必须再用 Basic 读一个受保护资源验证凭据：
+    #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
+    #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
+    if ($probe.Status -eq 200) {
+        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
+        if ($verify.Status -eq 200) {
+            $script:AuthMode = 'Basic'
+            if ($useCache) {
+                # Basic 设备写空 Token 条目：下次连接不再尝试 Token 复用
+                try {
+                    Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId ''
+                    $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+                    $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
+                    Set-HdmSessionCacheEntry $cacheKey @{
+                        base = $script:Base; user = $User; vendor = $vendor
+                        token = ''; sessionId = ''; expiresUtc = $null
+                        updatedUtc = $nowUtc; lastOkUtc = $nowUtc
+                    } -Path $cachePath
+                } catch { }
+            }
+            return
+        }
+    } elseif ($probe.Status -ne 401) {
+        throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
+    }
+
     # probe 401（根要求鉴权）或 Basic 验证失败（根开放但资源拒绝 Basic）→ Session 登录
     $loginJson = @{ UserName = $User; Password = $Pass } | ConvertTo-Json -Compress
     $login = Invoke-CurlRaw -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $loginJson -BasicCred $cred
@@ -430,11 +442,12 @@ function Connect-HDM {
             $script:AuthMode = 'Session'
             if ($useCache) {
                 try {
-                    # 会话资源路径取登录响应 Location 头
+                    # 会话资源路径取登录响应 Location 头；绝对 URL 归一化为 PathAndQuery
                     $newSessionId = ''
                     foreach ($line in ($login.Headers -split "\r?\n")) {
                         if ($line -match '(?i)^Location:\s*(.+)$') { $newSessionId = $Matches[1].Trim(); break }
                     }
+                    $newSessionId = ConvertTo-HdmSessionPath $newSessionId
                     # SessionTimeout（缺失/读取失败用 1800 秒）；expiresUtc = now + timeout - 60
                     $timeoutSeconds = 1800
                     try {

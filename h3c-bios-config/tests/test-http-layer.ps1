@@ -8,6 +8,10 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
+# 测试隔离：本文件只验证 HTTP 层与认证模式判定，关闭会话缓存，
+# 避免同进程早先用例写入的有效 Token 被后续用例（如“错误密码必须失败”）复用而失去确定性。
+$env:H3C_NO_SESSION_CACHE = '1'
+
 $MockBase = 'http://127.0.0.1:19080'
 
 # ==== 1. Basic 连接 + 通用请求 ====

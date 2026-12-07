@@ -1,0 +1,123 @@
+﻿# tests/test-connect-cache.ps1
+# Task 2 测试：Connect-HDM 复用 Redfish Session Token 缓存
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-connect-cache.ps1
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
+. (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
+
+$MockBase = 'http://127.0.0.1:19080'
+$cache = Join-Path $env:TEMP ('h3c-connect-cache-' + [guid]::NewGuid().ToString('N') + '.json')
+$key = Get-HdmSessionCacheKey -Base $MockBase -User 'admin'
+$loginPattern = '^POST /redfish/v1/SessionService/Sessions '
+
+function Put-Entry([string]$Token, [datetime]$Expires) {
+    Set-HdmSessionCacheEntry $key @{
+        base = $MockBase; user = 'admin'; vendor = 'Unknown'; token = (ConvertTo-HdmProtectedToken $Token)
+        sessionId = '/redfish/v1/SessionService/Sessions/9'
+        expiresUtc = $Expires.ToUniversalTime().ToString('o')
+        updatedUtc = (Get-Date).ToUniversalTime().ToString('o')
+        lastOkUtc  = (Get-Date).ToUniversalTime().ToString('o')
+    } -Path $cache
+}
+
+# 1) Session 登录写缓存，第二次不发登录请求
+Start-Mock -AuthMode Session401
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
+    $first = (ConvertFrom-HdmProtectedToken (Get-HdmSessionCache -Path $cache).Entries[$key].token)
+    Assert-Equal $first 'testtoken' -Msg '首次 Session 登录应写缓存 Token'
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
+    $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
+    Assert-Equal (@($log | Where-Object { $_ -match $loginPattern }).Count) 1 -Msg '第二次连接不应再登录'
+    Assert-Equal $script:AuthMode 'Session'
+    Assert-Equal $script:Token 'testtoken'
+
+    # 1b) 子进程二次调用：验证缓存可跨进程复用（DPAPI 同一用户可解密）
+    $libPath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
+    $childCode = @"
+`$ErrorActionPreference = 'Stop'
+. '$libPath'
+Connect-HDM -Base '$MockBase' -User admin -Pass admin -SessionCachePath '$cache'
+[pscustomobject]@{ AuthMode = `$script:AuthMode; Token = `$script:Token } | ConvertTo-Json -Compress
+"@
+    $childOut = & powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand ([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($childCode))) 2>$null
+    $childResult = (@($childOut) | Where-Object { $_ -match '^\s*\{' } | Select-Object -Last 1) | ConvertFrom-Json
+    Assert-Equal $childResult.AuthMode 'Session' -Msg '子进程应复用缓存会话'
+    Assert-Equal $childResult.Token 'testtoken'
+    $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
+    Assert-Equal (@($log | Where-Object { $_ -match $loginPattern }).Count) 1 -Msg '子进程不应再登录'
+} finally { Stop-Mock }
+
+# 2) Token 401 → 删除并回退登录
+Put-Entry 'badtoken' (Get-Date).AddHours(1)
+Start-Mock -AuthMode Basic -ProtectedAuthRequired
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
+    Assert-Equal $script:AuthMode 'Session' -Msg '坏 Token 应回退 Session 登录'
+    $newToken = ConvertFrom-HdmProtectedToken (Get-HdmSessionCache -Path $cache).Entries[$key].token
+    Assert-Equal $newToken 'testtoken' -Msg '401 后应写入新 Token'
+    $log = Get-Content -LiteralPath $script:MockLogFile -Raw -Encoding UTF8
+    Assert-Equal ($log -match 'GET /redfish/v1/Systems/1 401') $true -Msg '应先发生 Token 校验 401'
+} finally { Stop-Mock }
+
+# 3) 过期 → 直接登录，不做 Token 校验
+Put-Entry 'testtoken' (Get-Date).AddMinutes(-5)
+Start-Mock -AuthMode Session401
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache
+    $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
+    Assert-Equal ($log[0] -match '^GET /redfish/v1/ ') $true -Msg '过期条目应直接走 Basic 探测'
+    Assert-Equal (@($log | Where-Object { $_ -match $loginPattern }).Count) 1
+} finally { Stop-Mock }
+
+# 4) Basic 设备写空 token 条目
+$cache2 = Join-Path $env:TEMP ('h3c-connect-cache-basic-' + [guid]::NewGuid().ToString('N') + '.json')
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache2
+    $e = (Get-HdmSessionCache -Path $cache2).Entries[$key]
+    Assert-Equal $e.token '' -Msg 'Basic 条目 token 应为空'
+    Assert-Equal $e.expiresUtc $null
+} finally { Stop-Mock }
+
+# 5) 损坏 JSON → 重建且继续
+$cache3 = Join-Path $env:TEMP ('h3c-connect-cache-broken-' + [guid]::NewGuid().ToString('N') + '.json')
+[IO.File]::WriteAllText($cache3, '{broken')
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache3
+    Assert-Equal $script:AuthMode 'Basic'
+    Assert-Equal ((Get-HdmSessionCache -Path $cache3).Entries.Count) 1 -Msg '损坏后应重建条目'
+} finally { Stop-Mock }
+
+# 6) 无法解密的 Token → 视为未命中
+$cache4 = Join-Path $env:TEMP ('h3c-connect-cache-badtoken-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-HdmSessionCacheEntry $key @{ base = $MockBase; user = 'admin'; vendor = ''; token = 'DPAPI:zzz'; sessionId = ''; expiresUtc = (Get-Date).AddHours(1).ToUniversalTime().ToString('o'); updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o') } -Path $cache4
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache4
+    Assert-Equal $script:AuthMode 'Basic' -Msg '坏密文应回退登录'
+} finally { Stop-Mock }
+
+# 7) -NoSessionCache 不落盘
+$cache5 = Join-Path $env:TEMP ('h3c-connect-cache-off-' + [guid]::NewGuid().ToString('N') + '.json')
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache5 -NoSessionCache
+    Assert-Equal (Test-Path -LiteralPath $cache5) $false -Msg '-NoSessionCache 不应写文件'
+} finally { Stop-Mock }
+
+# 8) 端口隔离：别的端口条目不影响本端口
+$cache6 = Join-Path $env:TEMP ('h3c-connect-cache-port-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-HdmSessionCacheEntry '127.0.0.1:19081|admin' @{ base = 'http://127.0.0.1:19081'; user = 'admin'; vendor = ''; token = (ConvertTo-HdmProtectedToken 'badtoken'); sessionId = ''; expiresUtc = (Get-Date).AddHours(1).ToUniversalTime().ToString('o'); updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o') } -Path $cache6
+Start-Mock -AuthMode Session401
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache6
+    Assert-Equal $script:AuthMode 'Session'
+    Assert-Equal ((Get-HdmSessionCache -Path $cache6).Entries.ContainsKey($key)) $true -Msg '应写入本端口 key'
+} finally { Stop-Mock }
+
+Remove-Item -Force $cache, $cache2, $cache3, $cache4, $cache5, $cache6 -ErrorAction SilentlyContinue
+Write-Output 'PASS: test-connect-cache.ps1 全部通过'

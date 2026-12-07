@@ -32,6 +32,8 @@ param(
     [string]$StateFile = '',
     [string]$LogFile = '',
     [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+    [string]$User = 'admin',
+    [string]$Pass = 'admin',
     [switch]$NoRegistry,
     [switch]$NoComplexity,
     [switch]$RejectComplexityPatch,
@@ -39,7 +41,9 @@ param(
     [switch]$BasicOldPw401AfterAdminReset,
     [switch]$NoSettingsAttributes,
     [switch]$ProtectedAuthRequired,
-    [switch]$EnforceAccountPolicy
+    [switch]$EnforceAccountPolicy,
+    [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
+    [switch]$FailFirstFruPatch412
 )
 
 # ---- 通用内部工具 ----
@@ -65,7 +69,65 @@ function Get-MockAllowed {
     return $Allowed.$Name
 }
 
+# 解析 application/x-www-form-urlencoded 请求体（客户端用 EscapeDataString，故 '+' 已被编码为 %2B）。
+function ConvertFrom-MockForm {
+    param([string]$Text)
+    $result = @{}
+    if (-not $Text) { return $result }
+    foreach ($pair in ($Text -split '&')) {
+        if (-not $pair) { continue }
+        $idx = $pair.IndexOf('=')
+        if ($idx -lt 0) {
+            $result[[uri]::UnescapeDataString($pair)] = ''
+        } else {
+            $k = [uri]::UnescapeDataString($pair.Substring(0, $idx))
+            $v = [uri]::UnescapeDataString($pair.Substring($idx + 1))
+            $result[$k] = $v
+        }
+    }
+    return $result
+}
+
+# 从 Cookie 请求头取指定 cookie 值；缺失返回 ''。
+function Get-MockCookieValue {
+    param([string]$CookieHeader, [string]$Name)
+    if (-not $CookieHeader) { return '' }
+    foreach ($seg in ($CookieHeader -split ';')) {
+        $s = $seg.Trim()
+        if (-not $s) { continue }
+        $idx = $s.IndexOf('=')
+        if ($idx -lt 0) { continue }
+        if ($s.Substring(0, $idx).Trim() -ieq $Name) { return $s.Substring($idx + 1).Trim() }
+    }
+    return ''
+}
+
 # ---- 测试辅助函数（dot-source 使用）----
+
+# 新版 BMC（中科可控 XorcoreBMC / OpenBMC 风格）默认 FRU 文档：与真机 GET /redfish/v1/Systems/1/FruInfo 结构一致
+function Get-MockDefaultBmcFru {
+    return [ordered]@{
+        Chassis   = [ordered]@{
+            PartNumber   = 'MOCK-BMC-CHASSIS-PN'
+            SerialNumber = 'MOCK-BMC-CHASSIS-SN'
+        }
+        MainBoard = [ordered]@{
+            Manufacturer = 'Sugon'
+            PartNumber   = 'MOCK-BMC-BOARD-PN'
+            PrettyName   = 'MOCK-BMC-BOARD'
+            SerialNumber = 'MOCK-BMC-BOARD-SN'
+        }
+        Product   = [ordered]@{
+            AssetTag          = 'N/A'
+            ConfigrationModel = ''
+            Manufacturer      = 'Sugon'
+            PartNumber        = 'MOCK-BMC-PRODUCT-PN'
+            PrettyName        = 'MOCK-BMC-PRODUCT'
+            SerialNumber      = 'MOCK-BMC-SN'
+            Version           = 'V2.0'
+        }
+    }
+}
 
 # 由 sample-data 组装 StateFile：bios / settings / allowed(从注册表派生) / registry / accounts / password_policy / eth1
 function Set-MockDb {
@@ -181,6 +243,29 @@ function Set-MockDb {
         Members                = @()
     }
 
+    # FRU：默认 1 台设备（device.id=0），结构与 HDM /api/fru 真机返回一致
+    $fru = @(
+        [ordered]@{
+            device  = [ordered]@{ id = 0; name = 'System Board' }
+            chassis = [ordered]@{ part_number = 'MOCK-CHASSIS-PN'; serial_number = 'MOCK-CHASSIS-SN' }
+            board   = [ordered]@{
+                manufacturer = 'H3C'
+                product_name = 'MOCK-BOARD'
+                serial_number = 'MOCK-BOARD-SN-0'
+                part_number  = 'MOCK-BOARD-PN'
+            }
+            product = [ordered]@{
+                manufacturer        = 'H3C'
+                product_name        = 'MOCK-PRODUCT'
+                part_number         = 'MOCK-PRODUCT-PN'
+                product_version     = 'V1.0'
+                serial_number       = 'MOCK-SN-0'
+                asset_tag           = 'MOCK-ASSET'
+                configuration_model = 'MOCK-CFG'
+            }
+        }
+    )
+
     $db = [ordered]@{
         bios            = $bios
         settings        = $settings
@@ -194,6 +279,9 @@ function Set-MockDb {
         storages        = $storages
         storage1        = $storage1
         volumes         = $volumes
+        fru             = $fru
+        fru_bmc         = (Get-MockDefaultBmcFru)
+        fru_etag        = 1609434379
     }
     $db | ConvertTo-Json -Depth 20 | Set-Content -Path $Path -Encoding UTF8
 }
@@ -202,6 +290,8 @@ function Set-MockDb {
 function Start-Mock {
     param(
         [ValidateSet('Basic', 'Session401')][string]$AuthMode = 'Basic',
+        [string]$User = 'admin',
+        [string]$Pass = 'admin',
         [switch]$NoRegistry,
         [switch]$NoComplexity,
         [switch]$RejectComplexityPatch,
@@ -210,6 +300,8 @@ function Start-Mock {
         [switch]$NoSettingsAttributes,
         [switch]$ProtectedAuthRequired,
         [switch]$EnforceAccountPolicy,
+        [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
+        [switch]$FailFirstFruPatch412,
         [int]$Port = 19080,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -232,7 +324,8 @@ function Start-Mock {
     $stdOut = Join-Path $env:TEMP ('mock-out-' + [guid]::NewGuid().ToString('N') + '.txt')
     $stdErr = Join-Path $env:TEMP ('mock-err-' + [guid]::NewGuid().ToString('N') + '.txt')
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $serverScript,
-                 '-Port', "$Port", '-StateFile', $StateFile, '-LogFile', $LogFile, '-AuthMode', $AuthMode)
+                 '-Port', "$Port", '-StateFile', $StateFile, '-LogFile', $LogFile, '-AuthMode', $AuthMode,
+                 '-User', $User, '-Pass', $Pass)
     if ($NoRegistry) { $argList += '-NoRegistry' }
     if ($NoComplexity) { $argList += '-NoComplexity' }
     if ($RejectComplexityPatch) { $argList += '-RejectComplexityPatch' }
@@ -241,6 +334,8 @@ function Start-Mock {
     if ($NoSettingsAttributes) { $argList += '-NoSettingsAttributes' }
     if ($ProtectedAuthRequired) { $argList += '-ProtectedAuthRequired' }
     if ($EnforceAccountPolicy) { $argList += '-EnforceAccountPolicy' }
+    $argList += @('-FruGen', $FruGen)
+    if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -290,17 +385,123 @@ function Resolve-MockRoute {
         [bool]$NoSettingsAttributes,
         [bool]$ProtectedAuthRequired,
         [bool]$EnforceAccountPolicy,
+        [string]$FruGen = 'Legacy',
+        [bool]$FailFirstFruPatch412,
+        [string]$IfMatchHeader = '',
         [string]$AuthHeader = '',
-        [string]$TokenHeader = ''
+        [string]$TokenHeader = '',
+        [string]$CookieHeader = '',
+        [string]$CsrfHeader = '',
+        [string]$MockUser = 'admin',
+        [string]$MockPass = 'admin'
     )
     $lower = $Path.ToLowerInvariant()
+
+    # 非 H3C 机型（Bmc / BmcNoOem / Unknown）：真机没有 H3C HDM 私有 Web API，/api/* 统一 404 纯文本
+    if ($FruGen -ne 'Legacy' -and $lower -like '/api/*') {
+        return [pscustomobject]@{ Status = 404; Body = 'Not Found'; Headers = @{}; WriteOp = $false }
+    }
+
+    # ---- H3C HDM Web 私有 API（FRU）：gettoken / secure_session / fru / setfru / session ----
+    # 先于 ProtectedAuthRequired 处理：网页 API 使用独立 Cookie + CSRF 鉴权，与 Redfish 认证模式无关。
+    if ($Method -eq 'GET' -and $lower -eq '/api/gettoken') {
+        if ($null -eq $script:MockAuthcodes) { $script:MockAuthcodes = New-Object System.Collections.ArrayList }
+        $code = [guid]::NewGuid().ToString('N').Substring(0, 16)
+        $encCode = [H3CBlowfish]::Encrypt($code, 24)
+        [void]$script:MockAuthcodes.Add($encCode)
+        return [pscustomobject]@{ Status = 200; Body = ('{"authcode":"' + $code + '"}'); Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'POST' -and $lower -eq '/api/secure_session') {
+        if ($null -eq $script:MockAuthcodes) { $script:MockAuthcodes = New-Object System.Collections.ArrayList }
+        if ($null -eq $script:MockSessions) { $script:MockSessions = @{} }
+        $fail = [pscustomobject]@{ Status = 200; Body = '{"ok":1,"error":"invalid credentials"}'; Headers = @{}; WriteOp = $false }
+        $form = ConvertFrom-MockForm -Text $BodyText
+        $encUser = [string]$form['username']
+        $encPass = [string]$form['password']
+        $encAuth = [string]$form['authcode']
+        if (-not $encUser -or -not $encPass -or -not $encAuth) { return $fail }
+        # 服务端独立用 Blowfish 加密 mock 凭据，逐字节验证客户端实现
+        $expUser = [H3CBlowfish]::Encrypt($MockUser, 16)
+        $expPass = [H3CBlowfish]::Encrypt($MockPass, 24)
+        if ($encUser -cne $expUser -or $encPass -cne $expPass) { return $fail }
+        $matchIdx = -1
+        for ($i = 0; $i -lt $script:MockAuthcodes.Count; $i++) {
+            if ([string]$script:MockAuthcodes[$i] -ceq $encAuth) { $matchIdx = $i; break }
+        }
+        if ($matchIdx -lt 0) { return $fail }
+        $script:MockAuthcodes.RemoveAt($matchIdx)
+        $sid = [guid]::NewGuid().ToString('N')
+        $csrf = [guid]::NewGuid().ToString('N')
+        $script:MockSessions[$sid] = $csrf
+        return [pscustomobject]@{ Status = 200; Body = ('{"ok":0,"CSRFToken":"' + $csrf + '"}'); Headers = @{ 'Set-Cookie' = "QSESSIONID=$sid; Path=/; HttpOnly" }; WriteOp = $false }
+    }
+    if ($Method -eq 'DELETE' -and $lower -eq '/api/session') {
+        $sid = Get-MockCookieValue -CookieHeader $CookieHeader -Name 'QSESSIONID'
+        if ($sid -and $null -ne $script:MockSessions -and $script:MockSessions.ContainsKey($sid)) {
+            $script:MockSessions.Remove($sid)
+        }
+        return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{ 'Set-Cookie' = 'QSESSIONID=; Path=/; Max-Age=0' }; WriteOp = $false }
+    }
+    if ($lower -eq '/api/fru' -or $lower -eq '/api/setfru') {
+        if ($null -eq $script:MockSessions) { $script:MockSessions = @{} }
+        $sid = Get-MockCookieValue -CookieHeader $CookieHeader -Name 'QSESSIONID'
+        # 无有效会话 Cookie → 401；会话存在但 CSRF 缺失/不匹配 → 403
+        if (-not $sid -or -not $script:MockSessions.ContainsKey($sid)) {
+            return [pscustomobject]@{ Status = 401; Body = '{"error":"unauthorized"}'; Headers = @{}; WriteOp = $false }
+        }
+        if (-not $CsrfHeader -or [string]$script:MockSessions[$sid] -cne $CsrfHeader) {
+            return [pscustomobject]@{ Status = 403; Body = '{"error":"csrf token invalid"}'; Headers = @{}; WriteOp = $false }
+        }
+        if ($lower -eq '/api/fru') {
+            if ($Method -ne 'GET') { return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false } }
+            $items = @($Db.fru | Where-Object { $null -ne $_ })
+            return [pscustomobject]@{ Status = 200; Body = (ConvertTo-MockJsonArray -Items $items -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        # POST /api/setfru：必须恰好提交 13 个键，值 ≤32 字符，asset_tag 非空
+        if ($Method -ne 'POST') { return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false } }
+        $bad = [pscustomobject]@{ Status = 400; Body = '{"ok":1,"error":"invalid fru payload"}'; Headers = @{}; WriteOp = $false }
+        $obj = $null
+        try { $obj = $BodyText | ConvertFrom-Json } catch { $obj = $null }
+        if ($null -eq $obj) { return $bad }
+        $required = @(
+            'c_part_number_string', 'c_serial_number_string',
+            'b_manufacturer_string', 'b_product_name_string', 'b_serial_number_string', 'b_part_number_string',
+            'manufacturer_string', 'product_name_string', 'part_number_string', 'product_version_string',
+            'serial_number_string', 'asset_tag_string', 'configuration_model_string'
+        )
+        $provided = @($obj.PSObject.Properties.Name)
+        foreach ($k in $required) { if ($provided -notcontains $k) { return $bad } }
+        foreach ($k in $provided) { if ($required -notcontains $k) { return $bad } }
+        foreach ($k in $required) {
+            $v = [string]$obj.$k
+            if ($v.Length -gt 32) { return $bad }
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$obj.asset_tag_string)) { return $bad }
+        $entry = @($Db.fru | Where-Object { $null -ne $_ } | Select-Object -First 1)[0]
+        if ($null -ne $entry) {
+            $entry.chassis.part_number = [string]$obj.c_part_number_string
+            $entry.chassis.serial_number = [string]$obj.c_serial_number_string
+            $entry.board.manufacturer = [string]$obj.b_manufacturer_string
+            $entry.board.product_name = [string]$obj.b_product_name_string
+            $entry.board.serial_number = [string]$obj.b_serial_number_string
+            $entry.board.part_number = [string]$obj.b_part_number_string
+            $entry.product.manufacturer = [string]$obj.manufacturer_string
+            $entry.product.product_name = [string]$obj.product_name_string
+            $entry.product.part_number = [string]$obj.part_number_string
+            $entry.product.product_version = [string]$obj.product_version_string
+            $entry.product.serial_number = [string]$obj.serial_number_string
+            $entry.product.asset_tag = [string]$obj.asset_tag_string
+            $entry.product.configuration_model = [string]$obj.configuration_model_string
+        }
+        return [pscustomobject]@{ Status = 200; Body = '{"ok":0}'; Headers = @{}; WriteOp = $true }
+    }
 
     # -ProtectedAuthRequired：模拟真机"根服务开放（200 不鉴权）+ 受保护资源必须 Session Token"。
     # 用于验证 Connect-HDM 不再把"根 200"误判为 Basic 认证成功：Basic 读受保护资源 401 →
     # 自动转 Session；密码错误则 Session 登录 401 → 脚本给出明确的"认证失败"提示。
     if ($ProtectedAuthRequired) {
         if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
-            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service"}'; Headers = @{}; WriteOp = $false }
+            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service","RedfishVersion":"1.15.0"}'; Headers = @{}; WriteOp = $false }
         }
         if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/sessionservice/sessions') {
             $provided = ''
@@ -340,7 +541,7 @@ function Resolve-MockRoute {
         if ($AuthMode -eq 'Session401') {
             return [pscustomobject]@{ Status = 401; Body = $null; Headers = @{}; WriteOp = $false }
         }
-        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service"}'; Headers = @{}; WriteOp = $false }
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/","Id":"RootService","Name":"Root Service","RedfishVersion":"1.15.0"}'; Headers = @{}; WriteOp = $false }
     }
 
     # POST /redfish/v1/SessionService/Sessions → 201 + X-Auth-Token
@@ -348,9 +549,87 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 201; Body = '{"token":"testtoken"}'; Headers = @{ 'X-Auth-Token' = 'testtoken' }; WriteOp = $false }
     }
 
+    # GET /redfish/v1/SessionService → 会话服务配置（SessionTimeout，秒）
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/sessionservice') {
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/SessionService","Id":"SessionService","SessionTimeout":1800}'; Headers = @{}; WriteOp = $false }
+    }
+
+    # DELETE /redfish/v1/SessionService/Sessions/<id> → 204（登出，空体）
+    if ($Method -eq 'DELETE' -and $lower -match '^/redfish/v1/sessionservice/sessions/[^/]+/?$') {
+        return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
+    }
+
     # GET /redfish/v1/Systems/1/Bios
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/bios') {
         return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+    }
+
+    # ---- 新版 BMC（中科可控 XorcoreBMC / OpenBMC 风格）：Redfish FruInfo + ETag 条件写 ----
+    # BmcNoOem：Systems/1 不提供 Oem.BMC.Fru 指针，仅 FruInfo 资源可用（验证结构插桩分支）
+    if ($FruGen -eq 'Bmc' -or $FruGen -eq 'BmcNoOem') {
+        # 兼容旧 StateFile：缺 fru_bmc / fru_etag 时按需补齐
+        if ($Db.PSObject.Properties.Name -notcontains 'fru_etag') {
+            $Db | Add-Member -NotePropertyName 'fru_etag' -NotePropertyValue 1609434379
+        }
+        if ($Db.PSObject.Properties.Name -notcontains 'fru_bmc') {
+            $Db | Add-Member -NotePropertyName 'fru_bmc' -NotePropertyValue (Get-MockDefaultBmcFru)
+        }
+        $etag = 'W/"' + [string]$Db.fru_etag + '"'
+
+        # GET /redfish/v1/Registries/OpenBMC：OpenBMC 底座注册表存在（真机实测 200；当前品牌识别已不依赖该注册表，仅为贴近真机响应）
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/registries/openbmc') {
+            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/Registries/OpenBMC","Id":"OpenBMC","Name":"OpenBMC Registry","Registry":"OpenBMC"}'; Headers = @{}; WriteOp = $false }
+        }
+
+        # GET /redfish/v1/Systems/1/FruInfo：返回 Db 中的 FRU 文档
+        if ($lower -eq '/redfish/v1/systems/1/fruinfo') {
+            if ($Method -ne 'GET') { return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false } }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.fru_bmc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+
+        # GET / PATCH /redfish/v1/Systems/1
+        if ($lower -eq '/redfish/v1/systems/1') {
+            if ($Method -eq 'GET') {
+                if ($FruGen -eq 'BmcNoOem') {
+                    $body = '{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Name":"Computer System","SerialNumber":"MOCK-BMC-SN"}'
+                } else {
+                    $body = '{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Name":"Computer System","SerialNumber":"MOCK-BMC-SN","Oem":{"BMC":{"Fru":{"@odata.id":"/redfish/v1/Systems/1/FruInfo"}}}}'
+                }
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{ 'ETag' = $etag }; WriteOp = $false }
+            }
+            if ($Method -eq 'PATCH') {
+                # 只接受 If-Match 与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
+                if (-not $IfMatchHeader -or $IfMatchHeader -cne $etag) {
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch -or $patch.PSObject.Properties.Name -notcontains 'AssetTag') {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"AssetTag 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $assetTag = [string]$patch.AssetTag
+                if ([string]::IsNullOrWhiteSpace($assetTag) -or [Text.Encoding]::UTF8.GetByteCount($assetTag) -gt 32) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidAssetTag","message":"AssetTag 为空或超过 32 字节"}}'; Headers = @{}; WriteOp = $false }
+                }
+                # -FailFirstFruPatch412：第一次合法 PATCH 故意 412，验证客户端自动重试
+                if ($FailFirstFruPatch412 -and -not $script:MockFru412Fired) {
+                    $script:MockFru412Fired = $true
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"模拟首次 ETag 冲突"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $Db.fru_bmc.Product.AssetTag = $assetTag
+                $Db.fru_etag = [int]$Db.fru_etag + 1
+                return [pscustomobject]@{ Status = 200; Body = ($Db.fru_bmc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+    }
+
+    # ---- 结构残缺的新版 BMC：FruInfo 返回 200 但缺 Product/MainBoard 有效字段 ----
+    # 用于验证：品牌结构校验判 Unknown；/api/fru 404 回退 FruInfo 时不得误标 RedfishBmc，应抛错说明结构不可用。
+    if ($FruGen -eq 'BmcMalformed') {
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/fruinfo') {
+            return [pscustomobject]@{ Status = 200; Body = '{"Chassis":{"PartNumber":"MOCK-MALFORMED-CHASSIS-PN"},"Product":{},"MainBoard":{"SerialNumber":""}}'; Headers = @{}; WriteOp = $false }
+        }
     }
 
     # GET /redfish/v1/Systems/1（ComputerSystem，含 SerialNumber，供 CSV 服务器标识）
@@ -648,10 +927,19 @@ function Start-MockServer {
         [bool]$BasicOldPw401AfterAdminReset,
         [bool]$NoSettingsAttributes,
         [bool]$ProtectedAuthRequired,
-        [bool]$EnforceAccountPolicy
+        [bool]$EnforceAccountPolicy,
+        [string]$FruGen = 'Legacy',
+        [bool]$FailFirstFruPatch412,
+        [string]$User = 'admin',
+        [string]$Pass = 'admin'
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
+    if (-not ('H3CBlowfish' -as [type])) { Initialize-H3CBlowfish }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    # 内存会话表：QSESSIONID → CSRFToken；已下发 authcode 密文列表
+    $script:MockSessions = @{}
+    $script:MockAuthcodes = New-Object System.Collections.ArrayList
+    $script:MockFru412Fired = $false
 
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add("http://127.0.0.1:$Port/")
@@ -685,9 +973,16 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['Authorization']) { $authHeader = [string]$req.Headers['Authorization'] }
                 $tokenHeader = ''
                 if ($null -ne $req.Headers['X-Auth-Token']) { $tokenHeader = [string]$req.Headers['X-Auth-Token'] }
+                $cookieHeader = ''
+                if ($null -ne $req.Headers['Cookie']) { $cookieHeader = [string]$req.Headers['Cookie'] }
+                $csrfHeader = ''
+                if ($null -ne $req.Headers['X-CSRFTOKEN']) { $csrfHeader = [string]$req.Headers['X-CSRFTOKEN'] }
+                $ifMatchHeader = ''
+                if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -AuthHeader $authHeader -TokenHeader $tokenHeader
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -704,7 +999,8 @@ function Start-MockServer {
             }
             $res.StatusCode = $status
             foreach ($h in $extraHeaders.Keys) {
-                $res.Headers.Add($h, $extraHeaders[$h])
+                # AppendHeader 支持 Set-Cookie 等受限响应头，且对既有 X-Auth-Token 行为一致
+                $res.AppendHeader($h, [string]$extraHeaders[$h])
             }
             if ($null -ne $body) {
                 $bytes = [Text.Encoding]::UTF8.GetBytes([string]$body)
@@ -724,10 +1020,16 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, FruGen, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
+    # 复用公共库的 Blowfish 实现验证客户端加密（dot-source 不会启动任何服务器）。
+    # 注意：库顶层会初始化 $script:AuthMode/$script:Base 等变量，与本脚本同作用域，需先保存再恢复。
+    $savedAuthMode = $AuthMode
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
+    Initialize-H3CBlowfish
+    $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
 }

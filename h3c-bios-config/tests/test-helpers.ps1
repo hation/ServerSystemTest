@@ -2,6 +2,11 @@
 # 轻量断言 helper：Assert-Equal <actual> <expected> [-Msg]
 # 不等时输出错误并以非零退出码结束进程（测试脚本 dot-source 本文件）。
 
+# 测试隔离：默认把会话缓存写到临时文件，避免污染真实 %LOCALAPPDATA%
+if ([string]::IsNullOrWhiteSpace($env:H3C_SESSION_CACHE)) {
+    $env:H3C_SESSION_CACHE = Join-Path $env:TEMP ('h3c-test-sessions-' + [guid]::NewGuid().ToString('N') + '.json')
+}
+
 function Assert-Equal {
     param(
         $Actual,

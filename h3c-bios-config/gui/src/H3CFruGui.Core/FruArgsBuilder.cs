@@ -1,0 +1,111 @@
+﻿using System.Text.RegularExpressions;
+
+namespace H3CFruGui.Core;
+
+/// <summary>IPMI 写入通道选项：GUI 传参用；<see cref="Enabled"/> = false 时等价于脚本 -NoIpmi。</summary>
+public record IpmiOptions(string? Tool, string? User, string? Pass, int Port = 623, bool Enabled = true);
+
+/// <summary>
+/// H3C-FRU.ps1 参数装配：把 GUI 页面参数拼成 ps1 -Command 内联字符串（复用 <see cref="ArgsBuilder.JoinArgs"/> 单引号转义）。
+/// 约定：
+///   - 拼参顺序固定 <c>-Base -User -Pass -Action -DeviceId [-Set|-JsonFile|-RestoreImage] [-Force] -Yes -OutDir [-BackupFile] [IpmiArgs]</c>；
+///   - <c>-Yes</c> 恒传（GUI 子进程绝不落到交互提示）；<c>-Json</c>（Show）保证 stdout 纯 JSON；
+///   - 空值省略对应参数对（脚本 <c>-Yes</c> 时缺密码直接报错，不会 Read-Host 挂起）。
+/// </summary>
+public static class FruArgsBuilder
+{
+    private static readonly Regex PassRegex = new(@"(-Pass\s+)(?:'[^']*(?:''[^']*)*'|\S+)", RegexOptions.Compiled);
+    private static readonly Regex IpmiPassRegex = new(@"(-IpmiPass\s+)(?:'[^']*(?:''[^']*)*'|\S+)", RegexOptions.Compiled);
+
+    /// <summary>Show：<c>-Base -User -Pass -Action Show -DeviceId -Json -Yes -OutDir [IpmiArgs]</c>。</summary>
+    public static string Show(string baseUrl, string user, string pass, int deviceId, string outDir, IpmiOptions? ipmi = null)
+    {
+        var a = Common(baseUrl, user, pass);
+        a.Add("-Action"); a.Add("Show");
+        a.Add("-DeviceId"); a.Add(deviceId.ToString());
+        a.Add("-Json");
+        a.Add("-Yes");
+        a.Add("-OutDir"); a.Add(outDir);
+        a.AddRange(IpmiArgs(ipmi));
+        return ArgsBuilder.JoinArgs(a);
+    }
+
+    /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId (-Set key=val 可多次 | -JsonFile &lt;path&gt;) [-Force] -Yes -OutDir [-BackupFile] [IpmiArgs]</c>。</summary>
+    public static string Set(string baseUrl, string user, string pass, int deviceId, IReadOnlyList<string>? setItems,
+        string? jsonFile, bool force, bool yes, string outDir, string? backupFile, IpmiOptions? ipmi = null)
+    {
+        var a = Common(baseUrl, user, pass);
+        a.Add("-Action"); a.Add("Set");
+        a.Add("-DeviceId"); a.Add(deviceId.ToString());
+        if (setItems != null)
+        {
+            foreach (var item in setItems)
+            {
+                if (!string.IsNullOrEmpty(item)) { a.Add("-Set"); a.Add(item); }
+            }
+        }
+        if (!string.IsNullOrEmpty(jsonFile)) { a.Add("-JsonFile"); a.Add(jsonFile); }
+        if (force) a.Add("-Force");
+        if (yes) a.Add("-Yes");
+        a.Add("-OutDir"); a.Add(outDir);
+        if (!string.IsNullOrEmpty(backupFile)) { a.Add("-BackupFile"); a.Add(backupFile); }
+        a.AddRange(IpmiArgs(ipmi));
+        return ArgsBuilder.JoinArgs(a);
+    }
+
+    /// <summary>
+    /// 镜像恢复：<c>-Base -User -Pass -Action Show -DeviceId -RestoreImage &lt;path&gt; -Yes -OutDir [IpmiArgs]</c>。
+    /// 脚本以 <c>$RestoreImage</c> 分支触发恢复（位于 Show/Set 分支之前），<c>-Action</c> 取值不影响恢复流程。
+    /// </summary>
+    public static string RestoreImage(string baseUrl, string user, string pass, int deviceId, string imagePath,
+        bool yes, string outDir, IpmiOptions? ipmi = null)
+    {
+        var a = Common(baseUrl, user, pass);
+        a.Add("-Action"); a.Add("Show");
+        a.Add("-DeviceId"); a.Add(deviceId.ToString());
+        a.Add("-RestoreImage"); a.Add(imagePath);
+        if (yes) a.Add("-Yes");
+        a.Add("-OutDir"); a.Add(outDir);
+        a.AddRange(IpmiArgs(ipmi));
+        return ArgsBuilder.JoinArgs(a);
+    }
+
+    /// <summary>打码日志行中的 <c>-Pass</c> / <c>-IpmiPass</c> 及其值（单引号包裹或裸 token）→ <c>***</c>。</summary>
+    public static string Redact(string line)
+        => IpmiPassRegex.Replace(PassRegex.Replace(line, "${1}***"), "${1}***");
+
+    /// <summary>规范化主机名：去 http(s):// 前缀、去尾斜杠、小写（与脚本 Get-NormalizedHost 一致，用于备份跨主机校验）。</summary>
+    public static string NormalizeHost(string address)
+    {
+        var s = address ?? string.Empty;
+        if (s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) { s = s["https://".Length..]; }
+        else if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) { s = s["http://".Length..]; }
+        return s.TrimEnd('/').ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// IPMI 参数：ipmi 为 null → 空；Enabled = false → <c>-NoIpmi</c>；Enabled = true → <c>-IpmiTool/-IpmiUser/-IpmiPass/-IpmiPort</c>。
+    /// Tool/User/Pass 空值省略（脚本侧 <c>if ($optIpmiUser) {…} else { $User }</c> 回退，行为等价）。
+    /// </summary>
+    public static IReadOnlyList<string> IpmiArgs(IpmiOptions? ipmi)
+    {
+        if (ipmi is null) { return Array.Empty<string>(); }
+        if (!ipmi.Enabled) { return new[] { "-NoIpmi" }; }
+        var a = new List<string>();
+        if (!string.IsNullOrEmpty(ipmi.Tool)) { a.Add("-IpmiTool"); a.Add(ipmi.Tool); }
+        if (!string.IsNullOrEmpty(ipmi.User)) { a.Add("-IpmiUser"); a.Add(ipmi.User); }
+        if (!string.IsNullOrEmpty(ipmi.Pass)) { a.Add("-IpmiPass"); a.Add(ipmi.Pass); }
+        a.Add("-IpmiPort"); a.Add(ipmi.Port.ToString());
+        return a;
+    }
+
+    /// <summary>-Base/-User/-Pass（空值省略：脚本 -Yes 时缺密码直接报错，绝不 Read-Host 挂起）。</summary>
+    private static List<string> Common(string baseUrl, string user, string pass)
+    {
+        var a = new List<string>();
+        if (!string.IsNullOrEmpty(baseUrl)) { a.Add("-Base"); a.Add(baseUrl); }
+        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
+        if (!string.IsNullOrEmpty(pass)) { a.Add("-Pass"); a.Add(pass); }
+        return a;
+    }
+}

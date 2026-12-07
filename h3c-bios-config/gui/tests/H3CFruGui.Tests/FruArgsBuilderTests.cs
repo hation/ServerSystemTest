@@ -1,0 +1,158 @@
+﻿using H3CFruGui.Core;
+
+namespace H3CFruGui.Tests;
+
+/// <summary>FruArgsBuilder：ps1 参数装配（-Base/-User/-Pass/-Action/-DeviceId/-Set/-JsonFile/-RestoreImage/-Yes/-OutDir）+ 打码 + host 规范化 + IPMI 参数。</summary>
+public class FruArgsBuilderTests
+{
+    // ---- Show ----
+    [Fact]
+    public void Show_AssemblesFixedOrderWithJsonYes()
+    {
+        var s = FruArgsBuilder.Show("https://10.0.0.10", "admin", "pwd 123", 0, @"C:\out");
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action Show -DeviceId 0 -Json -Yes -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void Show_PassWithSingleQuote_DoublesQuote()
+    {
+        var s = FruArgsBuilder.Show("https://10.0.0.10", "admin", "p'wd", 1, @"C:\out");
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'p''wd' -Action Show -DeviceId 1 -Json -Yes -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void Show_EmptyPass_Omitted()
+    {
+        // 约定：空密码省略 -Pass（脚本 -Yes 时缺密码直接报错，绝不 Read-Host 挂起；
+        // 空字符串经 JoinArgs 无法安全表示为 ps1 字面量，传空引号会被误转义成字面 ''）
+        var s = FruArgsBuilder.Show("https://10.0.0.10", "admin", "", 0, @"C:\out");
+        Assert.DoesNotContain("-Pass", s);
+    }
+
+    // ---- Set ----
+    [Fact]
+    public void Set_WithSetItems_QuotesApostropheValue()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd 123", 0,
+            new[] { "asset_tag=A'B" }, null, force: true, yes: true, @"C:\out", null);
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action Set -DeviceId 0 -Set 'asset_tag=A''B' -Force -Yes -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void Set_WithJsonFileAndBackup_OmitsSet()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd 123", 0,
+            null, @"C:\data\set file.json", force: false, yes: true, @"C:\out", @"C:\bak\fru bak.json");
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action Set -DeviceId 0 -JsonFile 'C:\data\set file.json' -Yes -OutDir C:\out -BackupFile 'C:\bak\fru bak.json'", s);
+    }
+
+    [Fact]
+    public void Set_ForceFalse_OmitsForceKeepsYes()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd 123", 0,
+            new[] { "asset_tag=ASSET-001" }, null, force: false, yes: true, @"C:\out", null);
+        Assert.DoesNotContain("-Force", s);
+        Assert.Contains("-Yes", s);
+    }
+
+    [Fact]
+    public void Set_MultipleSetItems_EachEmitted()
+    {
+        var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd 123", 0,
+            new[] { "asset_tag=ASSET-001", "product_serial_number=SN123", "" }, null, force: true, yes: true, @"C:\out", null);
+        Assert.Contains("-Set asset_tag=ASSET-001", s);
+        Assert.Contains("-Set product_serial_number=SN123", s);
+        // 空项跳过
+        Assert.Equal(2, CountOccurrences(s, "-Set "));
+    }
+
+    // ---- RestoreImage ----
+    [Fact]
+    public void RestoreImage_IncludesRestoreImageYesOutDir()
+    {
+        // 约定：含 -Action Show（脚本以 $RestoreImage 分支触发，先于 -Action 分支，取值不影响恢复流程）
+        var s = FruArgsBuilder.RestoreImage("https://10.0.0.10", "admin", "pwd 123", 0,
+            @"C:\img\fru backup.bin", yes: true, @"C:\out");
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action Show -DeviceId 0 -RestoreImage 'C:\img\fru backup.bin' -Yes -OutDir C:\out", s);
+    }
+
+    // ---- Redact ----
+    [Theory]
+    [InlineData("-Pass 'a b c'", "-Pass ***")]
+    [InlineData("-Pass abc", "-Pass ***")]
+    [InlineData("-Pass ''", "-Pass ***")]
+    [InlineData("-Pass 'a''b'", "-Pass ***")]
+    [InlineData("-IpmiPass 'x y'", "-IpmiPass ***")]
+    [InlineData("-IpmiPass qq", "-IpmiPass ***")]
+    public void Redact_MasksPassAndIpmiPass(string line, string expected)
+        => Assert.Equal(expected, FruArgsBuilder.Redact(line));
+
+    [Fact]
+    public void Redact_LeavesPasswordFileAndUnrelatedText()
+    {
+        Assert.Equal(@"-PasswordFile C:\p.txt -Base https://10.0.0.10",
+            FruArgsBuilder.Redact(@"-PasswordFile C:\p.txt -Base https://10.0.0.10"));
+        Assert.Equal("hello world", FruArgsBuilder.Redact("hello world"));
+    }
+
+    // ---- NormalizeHost ----
+    [Theory]
+    [InlineData("https://10.0.0.10/", "10.0.0.10")]
+    [InlineData("http://10.0.0.10", "10.0.0.10")]
+    [InlineData("HTTPS://10.0.0.10///", "10.0.0.10")]
+    [InlineData("10.0.0.10", "10.0.0.10")]
+    [InlineData("https://BMC-01.example.com", "bmc-01.example.com")]
+    public void NormalizeHost_StripsProtocolSlashesLowercases(string address, string expected)
+        => Assert.Equal(expected, FruArgsBuilder.NormalizeHost(address));
+
+    // ---- IpmiArgs ----
+    [Fact]
+    public void IpmiArgs_Null_IsEmpty()
+        => Assert.Empty(FruArgsBuilder.IpmiArgs(null));
+
+    [Fact]
+    public void IpmiArgs_Disabled_IsNoIpmi()
+        => Assert.Equal(new[] { "-NoIpmi" }, FruArgsBuilder.IpmiArgs(new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd") { Enabled = false }));
+
+    [Fact]
+    public void IpmiArgs_Enabled_EmitsToolUserPassPort()
+        => Assert.Equal(new[] { "-IpmiTool", "ipmitool.exe", "-IpmiUser", "admin", "-IpmiPass", "ipmi pwd", "-IpmiPort", "623" },
+            FruArgsBuilder.IpmiArgs(new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd")));
+
+    [Fact]
+    public void IpmiArgs_Enabled_EmptyToolUserPass_EmitsPortOnly()
+        => Assert.Equal(new[] { "-IpmiPort", "623" }, FruArgsBuilder.IpmiArgs(new IpmiOptions(null, null, null)));
+
+    [Fact]
+    public void IpmiArgs_Enabled_CustomPort()
+    {
+        var a = FruArgsBuilder.IpmiArgs(new IpmiOptions("ipmitool.exe", "admin", "p", Port: 10000));
+        Assert.Contains("-IpmiPort", a);
+        Assert.Contains("10000", a);
+    }
+
+    // ---- 组合：Show + IpmiArgs ----
+    [Fact]
+    public void Show_WithEnabledIpmi_AppendsIpmiArgs()
+    {
+        var s = FruArgsBuilder.Show("https://10.0.0.10", "admin", "pwd", 0, @"C:\out",
+            new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd"));
+        Assert.EndsWith("-IpmiTool ipmitool.exe -IpmiUser admin -IpmiPass 'ipmi pwd' -IpmiPort 623", s);
+    }
+
+    [Fact]
+    public void Show_WithDisabledIpmi_AppendsNoIpmi()
+    {
+        var s = FruArgsBuilder.Show("https://10.0.0.10", "admin", "pwd", 0, @"C:\out",
+            new IpmiOptions(null, null, null) { Enabled = false });
+        Assert.EndsWith("-NoIpmi", s);
+    }
+
+    private static int CountOccurrences(string s, string needle)
+    {
+        var count = 0;
+        var idx = 0;
+        while ((idx = s.IndexOf(needle, idx, StringComparison.Ordinal)) >= 0) { count++; idx += needle.Length; }
+        return count;
+    }
+}

@@ -116,6 +116,29 @@ try {
     Assert-Equal (-not [string]::IsNullOrWhiteSpace([string]$guarded[0].Vendor)) $true -Msg 'Vendor 不应为空'
 } finally { Stop-Mock }
 
+# 5c) 裸 401（根资源直接要求鉴权）→ Basic 重试仍 401，仍为候选且 AuthRequired=$true
+Start-Mock -AuthMode Session401
+try {
+    $bare = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @(19080) -TimeoutSec 10 -User admin -Pass admin)
+    Assert-Equal $bare.Count 1 -Msg "根资源 401 也应作为候选（实际：$($bare.Count)）"
+    Assert-Equal $bare[0].AuthRequired $true -Msg '根资源 401 + Basic 重试仍 401 应标记 AuthRequired'
+    Assert-Equal $bare[0].Port 19080
+} finally { Stop-Mock }
+
+# 5d) 历史里的主机名（非 IPv4 字面量）不参与 TCP 预扫，由 curl 直接探测命中
+$cache5 = Join-Path $env:TEMP ('h3c-disc-c5-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base 'http://localhost:19080' -User 'admin') @{
+    base = 'http://localhost:19080'; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
+    expiresUtc = $null
+    updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
+} -Path $cache5
+Start-Mock -AuthMode Basic
+try {
+    $byHost = @(Find-HdmCandidates -Subnets @('192.0.2.0/32') -SessionCachePath $cache5 -CommonTargets @() -Ports @(19080) -TimeoutSec 10)
+    Assert-Equal (@($byHost | Where-Object { $_.Ip -eq 'localhost' -and $_.Port -eq 19080 -and $_.Source -eq 'cache' }).Count) 1 -Msg '历史主机名应由 curl 直接探测命中'
+} finally { Stop-Mock }
+Remove-Item -Force $cache5 -ErrorAction SilentlyContinue
+
 # 6) 显式 -Base 的 Connect-HDM 不触发发现（发现函数被替换后仍可连接）
 $cache2 = Join-Path $env:TEMP ('h3c-disc-c2-' + [guid]::NewGuid().ToString('N') + '.json')
 Start-Mock -AuthMode Basic

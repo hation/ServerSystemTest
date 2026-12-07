@@ -705,10 +705,10 @@ function Get-HdmRedfishIdentity {
         $doc = ConvertFrom-HdmJsonText $resp.Body
         if ($null -eq $doc) { return $null }
     } elseif ($resp.Status -eq 401 -or $resp.Status -eq 403) {
+        # 根资源就已要求鉴权：带 Basic 重试一次；超预算则跳过重试，
+        # 但仍按“已确认需鉴权”返回候选（只有明确连不上时才返回 $null）
         $authRequired = $true
-        if ($cred) {
-            # 超预算时跳过 Basic 重试
-            if ((Get-Date) -gt $Deadline) { return $null }
+        if ($cred -and (Get-Date) -le $Deadline) {
             $retry = Invoke-HdmDiscoverRequest -Url $url -BasicCred $cred
             if ($retry.Status -eq 200) {
                 $doc = ConvertFrom-HdmJsonText $retry.Body
@@ -852,10 +852,23 @@ function Find-HdmCandidates {
         return $candidates.ToArray()
     }
 
-    # 真实探测：先并发 TCP 端口探测，再对开放端口做 Redfish 根资源校验（每次请求前都校验总预算）
-    $openTargets = @(Get-HdmOpenTarget -Targets $targets -Deadline $deadline)
-    foreach ($t in $openTargets) {
+    # 真实探测：IPv4 字面量目标先并发 TCP 预扫；历史里的主机名不做预扫
+    # （BeginConnect 会对主机名做无超时的同步 DNS 解析，可能长时间卡住），直接交给 curl 探测
+    # （curl 自带 --connect-timeout 2 --max-time 3）。随后按目标原顺序做 Redfish 校验。
+    $ipv4Targets = @($targets | Where-Object { Test-HdmIPv4 ([string]$_.Ip) })
+    $openKeys = @{}
+    if ($ipv4Targets.Count -gt 0) {
+        foreach ($t in @(Get-HdmOpenTarget -Targets $ipv4Targets -Deadline $deadline)) {
+            $openKeys[("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()] = $true
+        }
+    }
+    foreach ($t in $targets) {
         if ((Get-Date) -gt $deadline) { break }
+        $isIPv4 = Test-HdmIPv4 ([string]$t.Ip)
+        if ($isIPv4) {
+            $key = ("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()
+            if (-not $openKeys.ContainsKey($key)) { continue }
+        }
         $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass -Deadline $deadline
         if ($null -eq $identity) { continue }
         [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
@@ -921,7 +934,7 @@ function Resolve-HdmEndpoint {
             try { $probeResult = & $ProbeScript $h } catch { $probeResult = $null }
             if ($null -ne $probeResult) { $candidate = ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $h }
         } else {
-            $identity = Get-HdmRedfishIdentity -Target $h -User $User -Pass $Pass
+            $identity = Get-HdmRedfishIdentity -Target $h -User $User -Pass $Pass -Deadline $deadline
             if ($null -ne $identity) { $candidate = New-HdmCandidateFromIdentity -Target $h -Identity $identity }
         }
         if ($null -ne $candidate) {

@@ -10,6 +10,12 @@
 #   Read-YesNo [-Prompt]
 #   Get-Manifest -Path / New-BiosPlan -Manifest -Current -Settings -Allowed
 #   Get-AccountList / Disable-PasswordComplexity / Ensure-Account -Username -Password
+#   Invoke-CurlWebRaw -Method -Path [-Json] [-Form] [-Anonymous] [-NoCsrf]（HDM Web 会话 HTTP）
+#   Connect-HdmWeb -Base -User -Pass / Disconnect-HdmWeb
+#   Get-BmcVendor（只读探测设备品牌）
+#   Connect-FruSession -Base -User -Pass / Invoke-FruApi -Method -Path [-Json]
+#   Get-FruFieldValue / Get-FruInfo [-DeviceId] / Select-FruDevice / New-FruPayload / Set-FruInfo
+#   （内部）Initialize-H3CBlowfish / Get-JsonPropertyValue / Get-TextPreview
 #
 # 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
 #       超时 connect 10 / max 30；响应 >=400 时 throw（含响应体）。
@@ -29,13 +35,15 @@ function Invoke-CurlRaw {
         [Parameter(Mandatory = $true)][string]$Method,
         [Parameter(Mandatory = $true)][string]$Path,
         [string]$Json = '',
-        [string]$BasicCred = ''
+        [string]$BasicCred = '',
+        [string[]]$Headers = @()
     )
     $url = $script:Base + $Path
     $tmpBody = [IO.Path]::GetTempFileName()
     $tmpHdr = [IO.Path]::GetTempFileName()
     $tmpErr = [IO.Path]::GetTempFileName()
     $tmpIn = $null
+    $tmpReqHdr = $null
     try {
         $curlArgs = @('-sk', '--http1.1', '--noproxy', '*',
                       '--connect-timeout', '10', '--max-time', '30',
@@ -46,6 +54,13 @@ function Invoke-CurlRaw {
             $tmpIn = [IO.Path]::GetTempFileName()
             [IO.File]::WriteAllText($tmpIn, $Json, (New-Object System.Text.UTF8Encoding($false)))
             $curlArgs += @('-H', 'Content-Type: application/json', '--data-binary', "@$tmpIn")
+        }
+        if ($Headers -and @($Headers).Count -gt 0) {
+            # 额外请求头同样写入临时文件，用 curl 的 --header @file 传入：
+            # PS5.1 把原生参数交给 curl.exe 时会吞掉内嵌双引号（如 If-Match: W/"..." → W/...），导致 412。
+            $tmpReqHdr = [IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllText($tmpReqHdr, ((@($Headers) -join "`r`n") + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+            $curlArgs += @('--header', "@$tmpReqHdr")
         }
         if ($script:Token) {
             $curlArgs += @('-H', "X-Auth-Token: $script:Token")
@@ -68,6 +83,185 @@ function Invoke-CurlRaw {
     } finally {
         Remove-Item -Force $tmpBody, $tmpHdr, $tmpErr -ErrorAction SilentlyContinue
         if ($tmpIn) { Remove-Item -Force $tmpIn -ErrorAction SilentlyContinue }
+        if ($tmpReqHdr) { Remove-Item -Force $tmpReqHdr -ErrorAction SilentlyContinue }
+    }
+}
+
+# ===== 会话缓存存储层 =====
+# 缓存文件结构：{ "version": 1, "entries": { "<host[:port]>|<user>": { ... } } }
+# Token 使用 Windows DPAPI（CurrentUser 作用域）加密，磁盘不落明文；
+# 条目上限 20，按 lastOkUtc 升序淘汰最旧；写文件采用同目录临时文件 + Move-Item -Force 原子替换。
+
+# 解析缓存文件路径：显式 -Path > 环境变量 H3C_SESSION_CACHE > %LOCALAPPDATA%\h3c-bios-config\sessions.json
+function Get-HdmSessionCachePath {
+    param([string]$Path = '')
+    if (-not [string]::IsNullOrWhiteSpace($Path)) {
+        return [IO.Path]::GetFullPath($Path)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:H3C_SESSION_CACHE)) {
+        return [IO.Path]::GetFullPath($env:H3C_SESSION_CACHE)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        return [IO.Path]::Combine($env:LOCALAPPDATA, 'h3c-bios-config', 'sessions.json')
+    }
+    return [IO.Path]::Combine($env:TEMP, 'h3c-bios-config-sessions.json')
+}
+
+# 读取缓存：文件缺失/内容损坏都按空表处理；损坏文件改名为 <文件名>.corrupt-<yyyyMMddHHmmss> 后重建。
+function Get-HdmSessionCache {
+    param([string]$Path = '')
+    $file = Get-HdmSessionCachePath -Path $Path
+    $empty = { [pscustomobject]@{ Version = 1; Entries = @{} } }
+    if (-not (Test-Path -LiteralPath $file)) { return (& $empty) }
+
+    $content = $null
+    try {
+        $content = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8)
+    } catch {
+        return (& $empty)
+    }
+    if ([string]::IsNullOrWhiteSpace($content)) { return (& $empty) }
+
+    $raw = $null
+    try {
+        $raw = $content | ConvertFrom-Json
+    } catch {
+        $raw = $null
+    }
+    $entriesNode = $null
+    if ($null -ne $raw -and $raw -is [System.Management.Automation.PSCustomObject]) {
+        $prop = $raw.PSObject.Properties['Entries']
+        if ($null -ne $prop) { $entriesNode = $prop.Value }
+    }
+    if ($null -eq $entriesNode -or $entriesNode -isnot [System.Management.Automation.PSCustomObject]) {
+        # 解析失败：改名备份，不中断业务
+        try {
+            $stamp = (Get-Date).ToString('yyyyMMddHHmmss')
+            Move-Item -LiteralPath $file -Destination ($file + '.corrupt-' + $stamp) -Force -ErrorAction Stop
+        } catch { }
+        return (& $empty)
+    }
+
+    $entries = @{}
+    foreach ($p in $entriesNode.PSObject.Properties) {
+        $entries[$p.Name] = $p.Value
+    }
+    return [pscustomobject]@{ Version = 1; Entries = $entries }
+}
+
+# 写入/覆盖一条缓存条目并落盘；超过 20 条时按 lastOkUtc 升序删除最旧。
+function Set-HdmSessionCacheEntry {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [Parameter(Mandatory = $true)]$Entry,
+        [string]$Path = ''
+    )
+    $file = Get-HdmSessionCachePath -Path $Path
+    $cache = Get-HdmSessionCache -Path $file
+    $cache.Entries[$Key] = $Entry
+
+    $maxEntries = 20
+    if ($cache.Entries.Count -gt $maxEntries) {
+        $orderedKeys = @($cache.Entries.Keys | Sort-Object { [string]$cache.Entries[$_].lastOkUtc })
+        $removeCount = $cache.Entries.Count - $maxEntries
+        for ($i = 0; $i -lt $removeCount; $i++) {
+            $cache.Entries.Remove($orderedKeys[$i])
+        }
+    }
+
+    $dir = [IO.Path]::GetDirectoryName($file)
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    }
+    $payload = [pscustomobject]@{ version = 1; entries = $cache.Entries } | ConvertTo-Json -Depth 6
+    $tmp = [IO.Path]::GetTempFileName()
+    if ([IO.Path]::GetDirectoryName($tmp) -ne $dir) {
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+        $tmp = Join-Path $dir ('.sessions.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    }
+    [IO.File]::WriteAllText($tmp, $payload, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $file -Force
+}
+
+# 删除一条缓存条目；文件或条目不存在时直接返回。
+function Remove-HdmSessionCacheEntry {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string]$Path = ''
+    )
+    $file = Get-HdmSessionCachePath -Path $Path
+    if (-not (Test-Path -LiteralPath $file)) { return }
+    $cache = Get-HdmSessionCache -Path $file
+    if (-not $cache.Entries.ContainsKey($Key)) { return }
+    $cache.Entries.Remove($Key)
+
+    $payload = [pscustomobject]@{ version = 1; entries = $cache.Entries } | ConvertTo-Json -Depth 6
+    $tmp = [IO.Path]::GetTempFileName()
+    if ([IO.Path]::GetDirectoryName($tmp) -ne [IO.Path]::GetDirectoryName($file)) {
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+        $tmp = Join-Path ([IO.Path]::GetDirectoryName($file)) ('.sessions.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    }
+    [IO.File]::WriteAllText($tmp, $payload, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $file -Force
+}
+
+# 清空缓存（保留一个空缓存文件）；文件不存在时直接返回。
+function Clear-HdmSessionCache {
+    param([string]$Path = '')
+    $file = Get-HdmSessionCachePath -Path $Path
+    if (-not (Test-Path -LiteralPath $file)) { return }
+
+    $payload = [pscustomobject]@{ version = 1; entries = @{} } | ConvertTo-Json -Depth 6
+    $tmp = [IO.Path]::GetTempFileName()
+    if ([IO.Path]::GetDirectoryName($tmp) -ne [IO.Path]::GetDirectoryName($file)) {
+        Remove-Item -Force $tmp -ErrorAction SilentlyContinue
+        $tmp = Join-Path ([IO.Path]::GetDirectoryName($file)) ('.sessions.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    }
+    [IO.File]::WriteAllText($tmp, $payload, (New-Object System.Text.UTF8Encoding($false)))
+    Move-Item -LiteralPath $tmp -Destination $file -Force
+}
+
+# 缓存 key：host[:port]|user；host 小写，https=443 / http=80 时省略端口。
+function Get-HdmSessionCacheKey {
+    param(
+        [Parameter(Mandatory = $true)][string]$Base,
+        [Parameter(Mandatory = $true)][string]$User
+    )
+    $uri = [Uri]$Base
+    $hostName = $uri.Host.ToLowerInvariant()
+    $port = $uri.Port
+    if (($uri.Scheme -eq 'https' -and $port -eq 443) -or ($uri.Scheme -eq 'http' -and $port -eq 80)) {
+        return "$hostName|$User"
+    }
+    return "$hostName`:$port|$User"
+}
+
+# Token → DPAPI 密文（'DPAPI:<base64>'）；空 Token 返回空串。
+function ConvertTo-HdmProtectedToken {
+    param([string]$Token)
+    if ([string]::IsNullOrEmpty($Token)) { return '' }
+    if (-not ('System.Security.Cryptography.ProtectedData' -as [type])) {
+        Add-Type -AssemblyName System.Security
+    }
+    $bytes = [Text.Encoding]::UTF8.GetBytes($Token)
+    $protected = [Security.Cryptography.ProtectedData]::Protect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return 'DPAPI:' + [Convert]::ToBase64String($protected)
+}
+
+# DPAPI 密文 → 明文；前缀不符或解密失败返回 $null（不抛异常）。
+function ConvertFrom-HdmProtectedToken {
+    param([string]$Protected)
+    if ([string]::IsNullOrEmpty($Protected)) { return $null }
+    if (-not $Protected.StartsWith('DPAPI:')) { return $null }
+    try {
+        if (-not ('System.Security.Cryptography.ProtectedData' -as [type])) {
+            Add-Type -AssemblyName System.Security
+        }
+        $bytes = [Convert]::FromBase64String($Protected.Substring(6))
+        $plain = [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        return [Text.Encoding]::UTF8.GetString($plain)
+    } catch {
+        return $null
     }
 }
 
@@ -86,6 +280,12 @@ function Connect-HDM {
     $script:AuthMode = $null
     $script:BiosRegistryCache = $null
     $script:BiosRegistryAttempted = $null
+    # 同进程切换设备时清理上一台设备的品牌/FRU 会话残留
+    $script:BmcVendor = $null
+    $script:BmcVendorDetail = $null
+    $script:FruInfoPath = $null
+    $script:FruAuthMode = $null
+    Reset-IpmiFruSession
 
     $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
     $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
@@ -701,3 +901,751 @@ function Ensure-Account {
     $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json $body
     return 'created'
 }
+
+# ===== FRU / HDM Web 会话支持（新增）=====
+# H3C HDM 的 FRU 修改不是 Redfish，而是 HDM Web 私有 API（/api/fru、/api/setfru），
+# 需要网页会话：GET /api/gettoken → Blowfish(key=megarac) 加密凭据 → POST /api/secure_session，
+# 之后请求带 Cookie + X-CSRFTOKEN；若网页登录不可用，则回退用已建立的 Redfish 凭据访问 /api/fru。
+
+$script:WebCookieJar = $null
+$script:CsrfToken = $null
+$script:FruAuthMode = $null   # 'Web' | 'Redfish'（/api/fru）| 'RedfishBmc'（Redfish FruInfo）
+$script:BmcVendor = $null           # 'H3C' | 'Xorcore' | 'Unknown'（按能力指纹识别）
+$script:BmcVendorDetail = ''        # 品牌识别证据（可读字符串）
+$script:FruInfoPath = $null         # Xorcore 的 FruInfo 资源路径（如 /redfish/v1/Systems/1/FruInfo）
+$script:WebLoginError = $null
+
+# 懒加载 Blowfish 实现（标准 Blowfish ECB，key=megarac，明文 0x00 补齐到指定长度）。
+# 已与设备前端 JS 逐字节核对，参考向量见任务说明。
+function Initialize-H3CBlowfish {
+    if ('H3CBlowfish' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Text;
+public static class H3CBlowfish {
+    static readonly uint[] P;
+    static readonly uint[][] S;
+    static H3CBlowfish() {
+        string phex = "243f6a8885a308d313198a2e03707344a4093822299f31d0082efa98ec4e6c89452821e638d01377be5466cf34e90c6cc0ac29b7c97c50dd3f84d5b5b54709179216d5d98979fb1b";
+        string shex = "d1310ba698dfb5ac2ffd72dbd01adfb7b8e1afed6a267e96ba7c9045f12c7f9924a19947b3916cf70801f2e2858efc16636920d871574e69a458fea3f4933d7e0d95748f728eb658718bcd5882154aee7b54a41dc25a59b59c30d5392af26013c5d1b023286085f0ca417918b8db38ef8e79dcb0603a180e6c9e0e8bb01e8a3ed71577c1bd314b2778af2fda55605c60e65525f3aa55ab945748986263e8144055ca396a2aab10b6b4cc5c341141e8cea15486af7c72e993b3ee1411636fbc2a2ba9c55d741831f6ce5c3e169b87931eafd6ba336c24cf5c7a325381289586773b8f48986b4bb9afc4bfe81b6628219361d809ccfb21a991487cac605dec8032ef845d5de98575b1dc262302eb651b8823893e81d396acc50f6d6ff383f442392e0b4482a484200469c8f04a9e1f9b5e21c66842f6e96c9a670c9c61abd388f06a51a0d2d8542f68960fa728ab5133a36eef0b6c137a3be4ba3bf0507efb2a98a1f1651d39af017666ca593e82430e888cee8619456f9fb47d84a5c33b8b5ebee06f75d885c12073401a449f56c16aa64ed3aa62363f77061bfedf72429b023d37d0d724d00a1248db0fead349f1c09b075372c980991b7b25d479d8f6e8def7e3fe501ab6794c3b976ce0bd04c006bac1a94fb6409f60c45e5c9ec2196a246368fb6faf3e6c53b51339b2eb3b52ec6f6dfc511f9b30952ccc814544af5ebd09bee3d004de334afd660f2807192e4bb3c0cba85745c8740fd20b5f39b9d3fbdb5579c0bd1a60320ad6a100c6402c7279679f25fefb1fa3cc8ea5e9f8db3222f83c7516dffd616b152f501ec8ad0552ab323db5fafd23876053317b483e00df829e5c57bbca6f8ca01a87562edf1769dbd542a8f6287effc3ac6732c68c4f5573695b27b0bbca58c8e1ffa35db8f011a010fa3d98fd2183b84afcb56c2dd1d35b9a53e479b6f84565d28e49bc4bfb9790e1ddf2daa4cb7e3362fb1341cee4c6e8ef20cada36774c01d07e9efe2bf11fb495dbda4dae909198eaad8e716b93d5a0d08ed1d0afc725e08e3c5b2f8e7594b78ff6e2fbf2122b648888b812900df01c4fad5ea0688fc31cd1cff191b3a8c1ad2f2f2218be0e1777ea752dfe8b021fa1e5a0cc0fb56f74e818acf3d6ce89e299b4a84fe0fd13e0b77cc43b81d2ada8d9165fa2668095770593cc7314211a1477e6ad206577b5fa86c75442f5fb9d35cfebcdaf0c7b3e89a0d6411bd3ae1e7e4900250e2d2071b35e226800bb57b8e0af2464369bf009b91e5563911d59dfa6aa78c14389d95a537f207d5ba202e5b9c5832603766295cfa911c819684e734a41b3472dca7b14a94a1b5100529a532915d60f573fbc9bc6e42b60a47681e6740008ba6fb5571be91ff296ec6b2a0dd915b6636521e7b9f9b6ff34052ec585566453b02d5da99f8fa108ba47996e85076a4b7a70e9b5b32944db75092ec4192623ad6ea6b049a7df7d9cee60b88fedb266ecaa8c71699a17ff5664526cc2b19ee1193602a575094c29a0591340e4183a3e3f54989a5b429d656b8fe4d699f73fd6a1d29c07efe830f54d2d38e6f0255dc14cdd20868470eb266382e9c6021ecc5e09686b3f3ebaefc93c9718146b6a70a1687f358452a0e286b79c5305aa5007373e07841c7fdeae5c8e7d44ec5716f2b8b03ada37f0500c0df01c1f040200b3ffae0cf51a3cb574b225837a58dc0921bdd19113f97ca92ff69432477322f547013ae5e58137c2dadcc8b576349af3dda7a94461460fd0030eecc8c73ea4751e41e238cd993bea0e2f3280bba1183eb3314e548b384f6db9086f420d03f60a04bf2cb8129024977c795679b072bcaf89afde9a771fd9930810b38bae12dccf3f2e5512721f2e6b7124501adde69f84cd877a5847187408da17bc9f9abce94b7d8cec7aec3adb851dfa63094366c464c3d2ef1c18473215d908dd433b3724c2ba1612a14d432a65c45150940002133ae4dd71dff89e10314e5581ac77d65f11199b043556f1d7a3c76b3c11183b5924a509f28fe6ed97f1fbfa9ebabf2c1e153c6e86e34570eae96fb1860e5e0a5a3e2ab3771fe71c4e3d06fa2965dcb999e71d0f803e89d65266c8252e4cc9789c10b36ac6150eba94e2ea78a5fc3c531e0a2df4f2f74ea7361d2b3d1939260f19c279605223a708f71312b6ebadfe6eeac31f66e3bc4595a67bc883b17f37d1018cff28c332ddefbe6c5aa56558218568ab9802eecea50fdb2f953b2aef7dad5b6e2f841521b62829076170ecdd4775619f151013cca830eb61bd960334fe1eaa0363cfb5735c904c70a239d59e9e0bcbaade14eecc86bc60622ca79cab5cabb2f3846e648b1eaf19bdf0caa02369b9655abb5040685a323c2ab4b3319ee9d5c021b8f79b540b19875fa09995f7997e623d7da8f837889a97e32d7711ed935f166812810e358829c7e61fd696dedfa17858ba9957f584a51b2272639b83c3ff1ac24696cdb30aeb532e30548fd948e46dbc312858ebf2ef34c6ffeafe28ed61ee7c3c735d4a14d9e864b7e342105d14203e13e045eee2b6a3aaabeadb6c4f15facb4fd0c742f442ef6abbb5654f3b1d41cd2105d81e799e86854dc7e44b476a3d816250cf62a1f25b8d2646fc8883a0c1c7b6a37f1524c369cb749247848a0b5692b285095bbf00ad19489d1462b17423820e0058428d2a0c55f5ea1dadf43e233f70613372f0928d937e41d65fecf16c223bdb7cde3759cbee74604085f2a7ce77326ea607808419f8509ee8efd85561d99735a969a7aac50c06c25a04abfc800bcadc9e447a2ec3453484fdd567050e1e9ec9db73dbd3105588cd675fda79e3674340c5c43465713e38d83d28f89ef16dff20153e21e78fb03d4ae6e39f2bdb83adf7e93d5a68948140f7f64c261c94692934411520f77602d4f7bcf46b2ed4a20068d40824713320f46a43b7d4b7500061af1e39f62e9724454614214f74bf8b88404d95fc1d96b591af70f4ddd366a02f45bfbc09ec03bd97857fac6dd031cb850496eb27b355fd3941da2547e6abca0a9a28507825530429f40a2c86dae9b66dfb68dc1462d7486900680ec0a427a18dee4f3ffea2e887ad8cb58ce0067af4d6b6aace1e7cd3375fecce78a399406b2a4220fe9e35d9f385b9ee39d7ab3b124e8b1dc9faf74b6d185626a36631eae397b23a6efa74dd5b43326841e7f7ca7820fbfb0af54ed8feb397454056acba48952755533a3a20838d87fe6ba9b7d096954b55a867bca1159a58cca9296399e1db33a62a4a563f3125f95ef47e1c9029317cfdf8e80204272f7080bb155c05282ce395c11548e4c66d2248c1133fc70f86dc07f9c9ee41041f0f404779a45d886e17325f51ebd59bc0d1f2bcc18f41113564257b7834602a9c60dff8e8a31f636c1b0e12b4c202e1329eaf664fd1cad181156b2395e0333e92e13b240b62eebeb92285b2a20ee6ba0d99de720c8c2da2f728d012784595b794fd647d0862e7ccf5f05449a36f877d48fac39dfd27f33e8d1e0a476341992eff743a6f6eabf4f8fd37a812dc60a1ebddf8991be14cdb6e6b0dc67b55106d672c372765d43bdcd0e804f1290dc7cc00ffa3b5390f92690fed0b667b9ffbcedb7d9ca091cf0bd9155ea3bb132f88515bad247b9479bf763bd6eb37392eb3cc1159798026e297f42e312d6842ada7c66a2b3b12754ccc782ef11c6a124237b79251e706a1bbe64bfb63501a6b101811caedfa3d25bdd8e2e1c3c9444216590a121386d90cec6ed5abea2a64af674eda86a85fbebfe98864e4c3fe9dbc8057f0f7c08660787bf86003604dd1fd8346f6381fb07745ae04d736fccc83426b33f01eab71b08041873c005e5f77a057bebde8ae2455464299bf582e614e58f48ff2ddfda2f474ef388789bdc25366f9c3c8b38e74b475f25546fcd9b97aeb26618b1ddf84846a0e79915f95e2466e598e20b457708cd55591c902de4cb90bace1bb8205d011a862487574a99eb77f19b6e0a9dc09662d09a1c4324633e85a1f0209f0be8c4a99a0251d6efe101ab93d1d0ba5a4dfa186f20f2868f169dcb7da83573906fea1e2ce9b4fcd7f5250115e01a70683faa002b5c40de6d0279af88c27773f8641c3604c0661a806b5f0177a28c0f586e0006058aa30dc7d6211e69ed72338ea6353c2dd94c2c21634bbcbee5690bcb6deebfc7da1ce591d766f05e4094b7c018839720a3d7c927c2486e3725f724d9db91ac15bb4d39eb8fced54557808fca5b5d83d7cd34dad0fc41e50ef5eb161e6f8a28514d96c51133c6fd5c7e756e14ec4362abfceddc6c837d79a323492638212670efa8e406000e03a39ce37d3faf5cfabc277375ac52d1b5cb0679e4fa33742d382274099bc9bbed5118e9dbf0f7315d62d1c7ec700c47bb78c1b6b21a19045b26eb1be6a366eb45748ab2fbc946e79c6a376d26549c2c8530ff8ee468dde7dd5730a1d4cd04dc62939bbdba9ba4650ac9526e8be5ee304a1fad5f06a2d519a63ef8ce29a86ee22c089c2b843242ef6a51e03aa9cf2d0a483c061ba9be96a4d8fe51550ba645bd62826a2f9a73a3ae14ba99586ef5562e9c72fefd3f752f7da3f046f6977fa0a5980e4a91587b086019b09e6ad3b3ee593e990fd5a9e34d7972cf0b7d9022b8b5196d5ac3a017da67dd1cf3ed67c7d2d281f9f25cfadf2b89b5ad6b4725a88f54ce029ac71e019a5e647b0acfded93fa9be8d3c48d283b57ccf8d5662979132e28785f0191ed756055f7960e44e3d35e8c15056dd488f46dba03a161250564f0bdc3eb9e153c9057a297271aeca93a072a1b3f6d9b1e6321f5f59c66fb26dcf3197533d928b155fdf5035634828aba3cbb28517711c20ad9f8abcc5167ccad925f4de817513830dc8e379d58629320f991ea7a90c2fb3e7bce5121ce64774fbe32a8b6e37ec3293d4648de53696413e680a2ae0810dd6db22469852dfd09072166b39a460a6445c0dd586cdecf1c20c8ae5bbef7dd1b588d40ccd2017f6bb4e3bbdda26a7e3a59ff453e350a44bcb4cdd572eacea8fa6484bb8d6612aebf3c6f47d29be463542f5d9eaec2771bf64e6370740e0d8de75b1357f8721671af537d5d4040cb084eb4e2cc34d2466a0115af84e1b0042895983a1d06b89fb4ce6ea0486f3f3b823520ab82011a1d4b277227f8611560b1e7933fdcbb3a792b344525bda08839e151ce794b2f32c9b7a01fbac9e01cc87ebcc7d1f6cf0111c3a1e8aac71a908749d44fbd9ad0dadecbd50ada380339c32ac69136678df9317ce0b12b4ff79e59b743f5bb3af2d519ff27d9459cbf97222c15e6fc2a0f91fc719b941525fae59361ceb69cebc2a8645912baa8d1b6c1075ee3056a0c10d25065cb03a442e0ec6e0e1698db3b4c98a0be3278e9649f1f9532e0d392dfd3a0342b8971f21e1b0a74414ba3348cc5be7120c37632d8df359f8d9b992f2ee60b6f470fe3f11de54cda541edad891ce6279cfcd3e7e6f1618b166fd2c1d05848fd2c5f6fb2299f523f357a632762393a8353156cccd02acf081625a75ebb56e16369788d273ccde96629281b949d04c50901b71c65614e6c6c7bd327a140a45e1d006c3f27b9ac9aa53fd62a80f00bb25bfe235bdd2f671126905b2040222b6cbcf7ccd769c2b53113ec01640e3d338abbd602547adf0ba38209cf746ce7677afa1c52075606085cbfe4e8ae88dd87aaaf9b04cf9aa7e1948c25c02fb8a8c01c36ae4d6ebe1f990d4f869a65cdea03f09252dc208e69fb74e6132ce77e25b578fdfe33ac372e6";
+        P = new uint[18];
+        for (int i = 0; i < 18; i++) P[i] = Convert.ToUInt32(phex.Substring(i * 8, 8), 16);
+        S = new uint[4][];
+        for (int b = 0; b < 4; b++) {
+            S[b] = new uint[256];
+            for (int i = 0; i < 256; i++) S[b][i] = Convert.ToUInt32(shex.Substring((b * 256 + i) * 8, 8), 16);
+        }
+    }
+    public static string Encrypt(string input, int length) {
+        uint[] p = (uint[])P.Clone();
+        uint[][] s = new uint[4][];
+        for (int i = 0; i < 4; i++) s[i] = (uint[])S[i].Clone();
+        byte[] key = ToBytes("megarac");
+        int j = 0;
+        for (int i = 0; i < 18; i++) {
+            uint v = 0;
+            for (int k = 0; k < 4; k++) { v = (v << 8) | key[j]; j = (j + 1) % key.Length; }
+            p[i] ^= v;
+        }
+        uint l = 0, r = 0;
+        for (int i = 0; i < 18; i += 2) { Enc(ref l, ref r, p, s); p[i] = l; p[i + 1] = r; }
+        for (int b = 0; b < 4; b++) for (int i = 0; i < 256; i += 2) { Enc(ref l, ref r, p, s); s[b][i] = l; s[b][i + 1] = r; }
+        byte[] data = new byte[length];
+        byte[] src = ToBytes(input);
+        Array.Copy(src, data, Math.Min(src.Length, length));
+        for (int off = 0; off < length; off += 8) {
+            uint ll = ((uint)data[off] << 24) | ((uint)data[off + 1] << 16) | ((uint)data[off + 2] << 8) | data[off + 3];
+            uint rr = ((uint)data[off + 4] << 24) | ((uint)data[off + 5] << 16) | ((uint)data[off + 6] << 8) | data[off + 7];
+            Enc(ref ll, ref rr, p, s);
+            data[off] = (byte)(ll >> 24); data[off + 1] = (byte)(ll >> 16); data[off + 2] = (byte)(ll >> 8); data[off + 3] = (byte)ll;
+            data[off + 4] = (byte)(rr >> 24); data[off + 5] = (byte)(rr >> 16); data[off + 6] = (byte)(rr >> 8); data[off + 7] = (byte)rr;
+        }
+        return Convert.ToBase64String(data);
+    }
+    static byte[] ToBytes(string s) {
+        byte[] b = new byte[s.Length];
+        for (int i = 0; i < s.Length; i++) b[i] = (byte)(s[i] & 0xFF);
+        return b;
+    }
+    static void Enc(ref uint l, ref uint r, uint[] p, uint[][] s) {
+        for (int i = 0; i < 16; i++) { l ^= p[i]; r ^= Fs(l, s); uint t = l; l = r; r = t; }
+        uint tt = l; l = r; r = tt;
+        r ^= p[16]; l ^= p[17];
+    }
+    static uint Fs(uint x, uint[][] s) {
+        return unchecked(((s[0][(x >> 24) & 0xff] + s[1][(x >> 16) & 0xff]) ^ s[2][(x >> 8) & 0xff]) + s[3][x & 0xff]);
+    }
+}
+'@
+}
+
+# JSON 对象属性大小写不敏感取值（兼容 PSCustomObject 与字典）。
+function Get-JsonPropertyValue {
+    param(
+        [AllowNull()]$Object,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    if ($null -eq $Object) { return $null }
+    if ($Object -is [System.Collections.IDictionary]) {
+        foreach ($k in $Object.Keys) { if ([string]$k -ieq $Name) { return $Object[$k] } }
+        return $null
+    }
+    foreach ($p in $Object.PSObject.Properties) { if ($p.Name -ieq $Name) { return $p.Value } }
+    return $null
+}
+
+# 文本预览（用于错误消息截断）。
+function Get-TextPreview {
+    param(
+        [AllowNull()]$Text,
+        [int]$Length = 200
+    )
+    if ($null -eq $Text) { return '' }
+    $t = ([string]$Text).Trim()
+    if ($t.Length -le $Length) { return $t }
+    return $t.Substring(0, $Length)
+}
+
+# Web 会话版 curl：共享 Cookie jar，可带 CSRF 头；-Form 用 --data-urlencode，-Json 用临时文件。
+# 返回 { Status; Body; Headers }，不 throw；Status=-1 表示 curl 失败。
+function Invoke-CurlWebRaw {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = '',
+        [string[]]$Form = @(),
+        [switch]$Anonymous,
+        [switch]$NoCsrf
+    )
+    $url = $script:Base + $Path
+    $tmpBody = [IO.Path]::GetTempFileName()
+    $tmpHdr = [IO.Path]::GetTempFileName()
+    $tmpErr = [IO.Path]::GetTempFileName()
+    $tmpIn = $null
+    try {
+        $curlArgs = @('-sk', '--http1.1', '--noproxy', '*',
+                      '--connect-timeout', '10', '--max-time', '30',
+                      '-X', $Method, '-o', $tmpBody, '-D', $tmpHdr, '-w', '%{http_code}',
+                      '--stderr', $tmpErr)
+        if ($script:WebCookieJar) {
+            $curlArgs += @('-b', $script:WebCookieJar, '-c', $script:WebCookieJar)
+        }
+        if ($Form -and @($Form).Count -gt 0) {
+            # 表单写临时文件后用 --data-binary 提交，避免凭据出现在 curl 进程命令行
+            $pairs = @()
+            foreach ($f in @($Form)) {
+                $text = [string]$f
+                $eq = $text.IndexOf('=')
+                if ($eq -lt 0) {
+                    $pairs += [uri]::EscapeDataString($text)
+                } else {
+                    $pairs += ([uri]::EscapeDataString($text.Substring(0, $eq)) + '=' + [uri]::EscapeDataString($text.Substring($eq + 1)))
+                }
+            }
+            $tmpIn = [IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllText($tmpIn, ($pairs -join '&'), (New-Object System.Text.UTF8Encoding($false)))
+            $curlArgs += @('-H', 'Content-Type: application/x-www-form-urlencoded', '--data-binary', "@$tmpIn")
+        }
+        if ($Json) {
+            $tmpIn = [IO.Path]::GetTempFileName()
+            [IO.File]::WriteAllText($tmpIn, $Json, (New-Object System.Text.UTF8Encoding($false)))
+            $curlArgs += @('-H', 'Content-Type: application/json', '--data-binary', "@$tmpIn")
+        }
+        if (-not $Anonymous -and -not $NoCsrf -and $script:CsrfToken) {
+            $curlArgs += @('-H', "X-CSRFTOKEN: $($script:CsrfToken)")
+        }
+        $curlArgs += $url
+        $statusText = (& curl.exe @curlArgs) 2>$null
+        if ($LASTEXITCODE -ne 0) {
+            $errMsg = if (Test-Path $tmpErr) { [IO.File]::ReadAllText($tmpErr) } else { "curl 退出码 $LASTEXITCODE" }
+            return [pscustomobject]@{ Status = -1; Body = $errMsg.Trim(); Headers = '' }
+        }
+        $status = [int](([string]($statusText -join '')).Trim())
+        $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
+        $headers = if (Test-Path $tmpHdr) { [IO.File]::ReadAllText($tmpHdr, [Text.Encoding]::UTF8) } else { '' }
+        return [pscustomobject]@{ Status = $status; Body = $body; Headers = $headers }
+    } finally {
+        Remove-Item -Force $tmpBody, $tmpHdr, $tmpErr -ErrorAction SilentlyContinue
+        if ($tmpIn) { Remove-Item -Force $tmpIn -ErrorAction SilentlyContinue }
+    }
+}
+
+# HDM 网页会话登录：gettoken → Blowfish 加密 → secure_session。成功设置 CSRF 与 FruAuthMode='Web'。
+function Connect-HdmWeb {
+    param(
+        [string]$Base,
+        [string]$User,
+        [string]$Pass
+    )
+    if ($Base) { $script:Base = $Base.TrimEnd('/') }
+    if ($User) { $script:BaseUser = $User } else { $User = $script:BaseUser }
+    if ($Pass) { $script:BasePass = $Pass } else { $Pass = $script:BasePass }
+    if (-not $script:Base) { throw 'HDM 网页登录失败：未设置 HDM 地址（Base）' }
+    if (-not $User) { throw 'HDM 网页登录失败：未设置用户名（User）' }
+    if (-not $Pass) { throw 'HDM 网页登录失败：未设置密码（Pass）' }
+
+    $script:CsrfToken = $null
+    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
+        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+    }
+    $script:WebCookieJar = Join-Path ([IO.Path]::GetTempPath()) ("h3c-web-cookies-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
+
+    # 1) 取 authcode
+    $tok = Invoke-CurlWebRaw -Method 'GET' -Path '/api/gettoken' -Anonymous -NoCsrf
+    if ($tok.Status -eq -1) {
+        throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $tok.Body)）"
+    }
+    $authcode = $null
+    try {
+        $tj = $tok.Body | ConvertFrom-Json
+        $authcode = Get-JsonPropertyValue -Object $tj -Name 'authcode'
+    } catch { $authcode = $null }
+    if (-not $authcode) {
+        throw "HDM 网页登录失败：获取 authcode 失败（HTTP $($tok.Status)）：$(Get-TextPreview $tok.Body 200)"
+    }
+    $authcode = [string]$authcode
+
+    # 2) 长度校验（Blowfish 明文按 16/24/24 补零，超长不静默截断）
+    if ($User.Length -gt 16) { throw "HDM 网页登录失败：用户名长度 $($User.Length) 超过 16 字符限制" }
+    if ($Pass.Length -gt 24) { throw "HDM 网页登录失败：密码长度 $($Pass.Length) 超过 24 字符限制" }
+    if ($authcode.Length -gt 24) { throw "HDM 网页登录失败：authcode 长度 $($authcode.Length) 超过 24 字符限制" }
+
+    # 3) Blowfish 加密并登录
+    Initialize-H3CBlowfish
+    $encUser = [H3CBlowfish]::Encrypt($User, 16)
+    $encPass = [H3CBlowfish]::Encrypt($Pass, 24)
+    $encCode = [H3CBlowfish]::Encrypt($authcode, 24)
+    $form = @("username=$encUser", "password=$encPass", "authcode=$encCode")
+    $resp = Invoke-CurlWebRaw -Method 'POST' -Path '/api/secure_session' -Form $form -Anonymous -NoCsrf
+
+    # 4) 结果：ok=0（int）且 CSRFToken 非空为成功
+    $okVal = $null; $csrf = $null
+    if ($resp.Status -ne -1 -and $resp.Body) {
+        try {
+            $rj = $resp.Body | ConvertFrom-Json
+            $okVal = Get-JsonPropertyValue -Object $rj -Name 'ok'
+            $csrf = Get-JsonPropertyValue -Object $rj -Name 'CSRFToken'
+        } catch { }
+    }
+    $okInt = $null
+    if ($null -ne $okVal) { try { $okInt = [int]$okVal } catch { $okInt = $null } }
+    if ($null -ne $okInt -and $okInt -eq 0 -and $csrf) {
+        $script:CsrfToken = [string]$csrf
+        $script:FruAuthMode = 'Web'
+        return
+    }
+
+    # 失败：清理 Cookie jar 并抛错（响应体前 200 字符，保留 MAX_NUM_SESSIONS_ALREADY_IN_USE 等原始信息）
+    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
+        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+    }
+    $script:WebCookieJar = $null
+    if ($resp.Status -eq -1) {
+        throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $resp.Body)）"
+    }
+    $okShow = if ($null -eq $okVal) { '<无>' } else { [string]$okVal }
+    throw "HDM 网页登录失败：HTTP $($resp.Status)，ok=$okShow。响应：$(Get-TextPreview $resp.Body 200)"
+}
+
+# 注销 Web 会话并清理本地状态。
+function Disconnect-HdmWeb {
+    if ($script:FruAuthMode -eq 'Web' -and $script:WebCookieJar) {
+        try { $null = Invoke-CurlWebRaw -Method 'DELETE' -Path '/api/session' } catch { }
+    }
+    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
+        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+    }
+    $script:CsrfToken = $null
+    $script:WebCookieJar = $null
+    $script:FruAuthMode = $null
+}
+
+# 判断 FRU 子节点（Product / MainBoard）是否为对象且至少有一个非空字符串字段。
+function Test-FruNodeHasString {
+    param(
+        [AllowNull()]$Node,
+        [Parameter(Mandatory = $true)][string[]]$Names
+    )
+    if ($null -eq $Node -or $Node -is [string]) { return $false }
+    foreach ($n in $Names) {
+        $v = Get-JsonPropertyValue -Object $Node -Name $n
+        if ($v -is [string] -and -not [string]::IsNullOrWhiteSpace($v)) { return $true }
+    }
+    return $false
+}
+
+# 只读探测设备品牌（Redfish 正向识别），绝不 throw（异常回退 Unknown）。
+# 判定顺序：
+#   1) GET /redfish/v1/Systems/1：200 且 JSON 可解析时取 Oem.BMC.Fru.@odata.id，
+#      以 /redfish/ 开头（大小写不敏感）即作为候选 FruInfo 路径；
+#   2) 无论 Systems/1 是否 200/可解析，都继续探测 FruInfo：有候选路径用候选路径，
+#      否则用 /redfish/v1/Systems/1/FruInfo；候选路径返回 404 时回退探测默认路径；
+#   3) 仅当 FruInfo 返回 200、JSON 可解析、Product 与 MainBoard 均为对象且各自至少有一个
+#      非空字符串字段（Product：SerialNumber/PrettyName/PartNumber/AssetTag；
+#      MainBoard：SerialNumber/PrettyName/PartNumber）时，才判定 Xorcore，
+#      并把 $script:FruInfoPath 设为实际读取成功的路径；
+#   4) 其余情况一律 Unknown。
+# 注意：本函数不再探测 /api/fru（H3C 私有路由由 Connect-FruSession 的 Legacy 分支在网页登录后判定），
+#       避免在网页登录前产生失败认证；也不再探测 OpenBMC 注册表。
+# 调用时机为 Connect-HDM 之后，此时可用 Token / Basic 凭据。
+function Get-BmcVendor {
+    $vendor = 'Unknown'
+    $detail = ''
+    $fruInfoPath = $null
+    try {
+        # 1) Systems/1 仅用于取候选 FruInfo 指针，不决定成败
+        $candidate = $null
+        $sys = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+        $sysSt = if ($sys.Status -eq -1) { '连接失败' } else { "HTTP $($sys.Status)" }
+        if ($sys.Status -eq 200) {
+            $sysObj = $null
+            try { $sysObj = $sys.Body | ConvertFrom-Json } catch { $sysObj = $null }
+            if ($null -ne $sysObj -and -not ($sysObj -is [string])) {
+                $oid = Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $sysObj -Name 'Oem') -Name 'BMC') -Name 'Fru'
+                $oid = Get-JsonPropertyValue -Object $oid -Name '@odata.id'
+                if ($oid -and ([string]$oid -match '^/redfish/')) { $candidate = [string]$oid }
+            }
+        }
+
+        # 2) 无论 Systems/1 结果如何，都探测 FruInfo（候选路径优先）
+        $probePath = if ($candidate) { $candidate } else { '/redfish/v1/Systems/1/FruInfo' }
+        $fi = Invoke-CurlRaw -Method 'GET' -Path $probePath
+        $fallbackNote = ''
+        # 候选路径 404 时回退探测默认路径（部分固件 Oem.BMC.Fru 指针失效但默认资源仍可用）
+        if ($candidate -and $fi.Status -eq 404) {
+            $probePath = '/redfish/v1/Systems/1/FruInfo'
+            $fi = Invoke-CurlRaw -Method 'GET' -Path $probePath
+            $fallbackNote = "（候选 $candidate 返回 404，已回退默认路径）"
+        }
+        $fiSt = if ($fi.Status -eq -1) { '连接失败' } else { "HTTP $($fi.Status)" }
+        $fiObj = $null
+        if ($fi.Status -eq 200) {
+            try { $fiObj = $fi.Body | ConvertFrom-Json } catch { $fiObj = $null }
+        }
+        if ($null -ne $fiObj -and -not ($fiObj -is [string])) {
+            $prod = Get-JsonPropertyValue -Object $fiObj -Name 'Product'
+            $board = Get-JsonPropertyValue -Object $fiObj -Name 'MainBoard'
+            $hasProd = Test-FruNodeHasString -Node $prod -Names @('SerialNumber', 'PrettyName', 'PartNumber', 'AssetTag')
+            $hasBoard = Test-FruNodeHasString -Node $board -Names @('SerialNumber', 'PrettyName', 'PartNumber')
+            if ($hasProd -and $hasBoard) {
+                $vendor = 'Xorcore'
+                $fruInfoPath = $probePath
+                $detail = "Redfish: $probePath 含可用的 Product 与 MainBoard$fallbackNote"
+            } else {
+                $detail = "Redfish: $probePath 结构不完整（Product/MainBoard 缺少非空字符串字段）$fallbackNote"
+            }
+        } else {
+            $ptr = if ($candidate) { "Oem.BMC.Fru -> $candidate" } else { 'Systems/1 无 Oem.BMC.Fru' }
+            $detail = "Redfish: Systems/1 -> $sysSt（$ptr）；FruInfo $probePath -> $fiSt$fallbackNote"
+        }
+    } catch {
+        $vendor = 'Unknown'
+        $fruInfoPath = $null
+        $detail = "品牌探测异常：$($_.Exception.Message)"
+    }
+    $script:BmcVendor = $vendor
+    $script:BmcVendorDetail = $detail
+    $script:FruInfoPath = $fruInfoPath
+    return [pscustomobject]@{ Vendor = $vendor; Detail = $detail; FruInfoPath = $fruInfoPath }
+}
+
+# 旧版 FRU 会话建立逻辑（v1.2.0 原样）：网页登录 → Redfish 凭据 GET /api/fru → 可选 FruInfo 回退。
+# -AllowFruInfoFallback $true 时，/api/fru 为 404 会再探测 FruInfo，成功则返回 RedfishBmc。
+# Connect-FruSession 对 H3C / Unknown 统一传入 $true（v1.2.0 旧行为）。
+function Connect-FruSessionLegacy {
+    param(
+        [string]$Base,
+        [string]$User,
+        [string]$Pass,
+        [bool]$AllowFruInfoFallback = $true
+    )
+    try {
+        Connect-HdmWeb -Base $Base -User $User -Pass $Pass
+        return 'Web'
+    } catch {
+        $script:WebLoginError = $_.Exception.Message
+        # 登录失败可能已创建 Cookie jar（gettoken 后失败），这里统一清理，避免残留
+        if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
+            Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+        }
+        $script:WebCookieJar = $null
+        $script:CsrfToken = $null
+    }
+    if ($script:Base -and $script:BaseUser) {
+        $resp = Invoke-CurlRaw -Method 'GET' -Path '/api/fru'
+        if ($resp.Status -eq 200) {
+            $script:FruAuthMode = 'Redfish'
+            return 'Redfish'
+        }
+        if ($resp.Status -eq 404) {
+            if (-not $AllowFruInfoFallback) {
+                throw "网页登录失败：$($script:WebLoginError)；该设备不支持 /api/fru（HTTP 404）"
+            }
+            # 新版 BMC（如中科可控 OpenBMC 风格设备）没有 /api/fru，改探测 Redfish FruInfo 资源。
+            # 仅当 FruInfo 结构可用（Product 与 MainBoard 均为对象且各含非空字符串字段）时才认定为
+            # RedfishBmc，避免把结构残缺的响应误标为中科可控。
+            $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1/FruInfo'
+            if ($probe.Status -eq 200) {
+                $probeObj = $null
+                try { $probeObj = $probe.Body | ConvertFrom-Json } catch { $probeObj = $null }
+                if ($null -ne $probeObj -and -not ($probeObj -is [string])) {
+                    $prod = Get-JsonPropertyValue -Object $probeObj -Name 'Product'
+                    $board = Get-JsonPropertyValue -Object $probeObj -Name 'MainBoard'
+                    $hasProd = Test-FruNodeHasString -Node $prod -Names @('SerialNumber', 'PrettyName', 'PartNumber', 'AssetTag')
+                    $hasBoard = Test-FruNodeHasString -Node $board -Names @('SerialNumber', 'PrettyName', 'PartNumber')
+                    if ($hasProd -and $hasBoard) {
+                        $script:FruAuthMode = 'RedfishBmc'
+                        return 'RedfishBmc'
+                    }
+                }
+                throw "网页登录失败：$($script:WebLoginError)；该设备不支持 /api/fru（HTTP 404），且 FruInfo 资源结构不可用（Product/MainBoard 缺少有效字段）"
+            }
+            $pst = if ($probe.Status -eq -1) { '连接失败' } else { "HTTP $($probe.Status)" }
+            throw "网页登录失败：$($script:WebLoginError)；该设备不支持 /api/fru（HTTP 404），也不支持 Redfish FRU 资源（$pst）"
+        }
+        $st = if ($resp.Status -eq -1) { '连接失败' } else { "HTTP $($resp.Status)" }
+        throw "网页登录失败：$($script:WebLoginError)；Redfish 访问 /api/fru 返回 $st"
+    }
+    throw "网页登录失败：$($script:WebLoginError)"
+}
+
+# 建立 FRU 会话：先由 Redfish 正向识别品牌，再按品牌选择策略。
+#   判定顺序：
+#     1) Get-BmcVendor 命中 Xorcore（FruInfo 结构已校验可用）→ 直接 Redfish FRU 模式（RedfishBmc）；
+#     2) 其余（H3C / Unknown）→ 旧版 Legacy 逻辑（网页登录优先，失败后用 Redfish 凭据访问 /api/fru，
+#        并允许 FruInfo 回退）；返回 'Web' / 'Redfish' 时品牌记为 H3C，
+#        返回 'RedfishBmc'（/api/fru 404 但 FruInfo 200）时品牌记为 Xorcore 并记录 FruInfoPath。
+# 这样 H3C 的登录方式、错误消息与 /api/fru 404 行为与改造前一致，且网页登录前不再请求 /api/fru。
+# 返回 'Web' | 'Redfish' | 'RedfishBmc'。
+function Connect-FruSession {
+    param(
+        [string]$Base,
+        [string]$User,
+        [string]$Pass
+    )
+    $detect = Get-BmcVendor
+    if ($detect.Vendor -eq 'Xorcore') {
+        $script:FruAuthMode = 'RedfishBmc'
+        return 'RedfishBmc'
+    }
+    $mode = Connect-FruSessionLegacy -Base $Base -User $User -Pass $Pass -AllowFruInfoFallback $true
+    switch ($mode) {
+        'Web' {
+            $script:BmcVendor = 'H3C'
+            $script:BmcVendorDetail = 'H3C HDM：网页会话登录成功'
+        }
+        'Redfish' {
+            $script:BmcVendor = 'H3C'
+            $script:BmcVendorDetail = 'H3C HDM：网页登录不可用，使用 Redfish 凭据访问 /api/fru'
+        }
+        'RedfishBmc' {
+            $script:BmcVendor = 'Xorcore'
+            $script:FruInfoPath = '/redfish/v1/Systems/1/FruInfo'
+            $script:BmcVendorDetail = 'Redfish：/api/fru 不可用（404），回退 FruInfo 资源'
+        }
+    }
+    return $mode
+}
+
+# FRU 请求统一入口：非 Web 模式（Redfish/RedfishBmc）走 Invoke-CurlRaw（带 token/Basic），否则走 Web 会话（带 CSRF）。
+# Status=-1 / >=400 抛错；有 body 时尝试 JSON 解析，失败返回原始字符串；空 body 返回 $null。
+function Invoke-FruApi {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = ''
+    )
+    if ($script:FruAuthMode -ne 'Web') {
+        $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json
+    } else {
+        $resp = Invoke-CurlWebRaw -Method $Method -Path $Path -Json $Json
+    }
+    if ($resp.Status -eq -1) {
+        throw "HDM 请求失败：$(Get-TextPreview $resp.Body 300)"
+    }
+    if ($resp.Status -ge 400) {
+        throw "HDM 请求失败：$Method $Path -> HTTP $($resp.Status)：$(Get-TextPreview $resp.Body 300)"
+    }
+    if ($resp.Body) {
+        try { return ($resp.Body | ConvertFrom-Json) } catch { return $resp.Body }
+    }
+    return $null
+}
+
+# FRU 字段映射：友好键 → { Label(中文名); Path(JSON 路径); Api(setfru 键) }
+$script:FruFields = [ordered]@{
+    'chassis_part_number'   = @{ Label = '机箱部件号';   Path = @('chassis', 'part_number');           Api = 'c_part_number_string' }
+    'chassis_serial_number' = @{ Label = '机箱序列号';   Path = @('chassis', 'serial_number');         Api = 'c_serial_number_string' }
+    'board_manufacturer'    = @{ Label = '主板制造商';   Path = @('board', 'manufacturer');            Api = 'b_manufacturer_string' }
+    'board_product_name'    = @{ Label = '主板产品名称'; Path = @('board', 'product_name');            Api = 'b_product_name_string' }
+    'board_serial_number'   = @{ Label = '主板序列号';   Path = @('board', 'serial_number');           Api = 'b_serial_number_string' }
+    'board_part_number'     = @{ Label = '主板部件号';   Path = @('board', 'part_number');             Api = 'b_part_number_string' }
+    'product_manufacturer'  = @{ Label = '产品制造商';   Path = @('product', 'manufacturer');          Api = 'manufacturer_string' }
+    'product_name'          = @{ Label = '产品名称';     Path = @('product', 'product_name');          Api = 'product_name_string' }
+    'product_part_number'   = @{ Label = '产品部件号';   Path = @('product', 'part_number');           Api = 'part_number_string' }
+    'product_version'       = @{ Label = '产品版本';     Path = @('product', 'product_version');       Api = 'product_version_string' }
+    'product_serial_number' = @{ Label = '产品序列号';   Path = @('product', 'serial_number');         Api = 'serial_number_string' }
+    'asset_tag'             = @{ Label = '资产标签';     Path = @('product', 'asset_tag');             Api = 'asset_tag_string' }
+    'configuration_model'   = @{ Label = '配置型号';     Path = @('product', 'configuration_model');   Api = 'configuration_model_string' }
+}
+
+# 可写字段：Redfish FRU 模式（新版 BMC）仅资产标签可写，其余模式全部字段可写。
+function Get-FruWritableKeys {
+    if ($script:FruWriteMode -eq 'Ipmi') {
+        return @($script:FruFields.Keys | Where-Object { $_ -ne 'configuration_model' })
+    }
+    if ($script:FruAuthMode -eq 'RedfishBmc') { return @('asset_tag') }
+    return @($script:FruFields.Keys)
+}
+
+# 按路径安全取 FRU 字段值（大小写不敏感）；缺失返回 $null。
+function Get-FruFieldValue {
+    param(
+        [AllowNull()]$Fru,
+        [Parameter(Mandatory = $true)][string[]]$Path
+    )
+    $cur = $Fru
+    foreach ($seg in @($Path)) {
+        if ($null -eq $cur) { return $null }
+        if ($cur -is [System.Collections.IDictionary]) {
+            $found = $false
+            foreach ($k in $cur.Keys) {
+                if ([string]$k -ieq $seg) { $cur = $cur[$k]; $found = $true; break }
+            }
+            if (-not $found) { return $null }
+        } else {
+            $prop = $cur.PSObject.Properties | Where-Object { $_.Name -ieq $seg } | Select-Object -First 1
+            if ($null -eq $prop) { return $null }
+            $cur = $prop.Value
+        }
+    }
+    return $cur
+}
+
+# 读取 Redfish FRU（新版 BMC：GET <FruInfoPath>），
+# 映射为与 /api/fru 单设备一致的结构，供 Get-FruFieldValue / New-FruPayload 复用。
+# 路径优先取品牌探测结果 $script:FruInfoPath；为空则从 Systems/1 的 Oem.BMC.Fru.@odata.id 解析；
+# 仍为空则回退 '/redfish/v1/Systems/1/FruInfo'。
+function Get-RedfishFru {
+    $path = $script:FruInfoPath
+    if (-not $path) {
+        try {
+            $sys = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+            if ($sys.Status -eq 200 -and $sys.Body) {
+                $sysObj = $sys.Body | ConvertFrom-Json
+                $oid = Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $sysObj -Name 'Oem') -Name 'BMC') -Name 'Fru'
+                $oid = Get-JsonPropertyValue -Object $oid -Name '@odata.id'
+                if ($oid -and ([string]$oid -match '^/redfish/')) { $path = [string]$oid }
+            }
+        } catch { $path = $null }
+    }
+    if (-not $path) { $path = '/redfish/v1/Systems/1/FruInfo' }
+    $script:FruInfoPath = $path
+    $resp = Invoke-CurlRaw -Method 'GET' -Path $path
+    if ($resp.Status -eq -1) {
+        throw "无法连接 $($script:Base)$path：$(Get-TextPreview $resp.Body 300)"
+    }
+    if ($resp.Status -ge 400) {
+        throw "Redfish 请求失败：GET $path -> HTTP $($resp.Status)：$(Get-TextPreview $resp.Body 300)"
+    }
+    $data = $null
+    try { $data = $resp.Body | ConvertFrom-Json } catch { $data = $null }
+    if ($null -eq $data -or $data -is [string]) {
+        throw "Redfish FRU 响应不是 JSON 对象：$(Get-TextPreview $resp.Body 200)"
+    }
+    $chassis = Get-JsonPropertyValue -Object $data -Name 'Chassis'
+    $board = Get-JsonPropertyValue -Object $data -Name 'MainBoard'
+    $product = Get-JsonPropertyValue -Object $data -Name 'Product'
+    if ($null -eq $product) {
+        throw 'Redfish FRU 响应缺少 Product 节点，无法解析'
+    }
+    # 设备固件拼写为 ConfigrationModel，个别固件为 ConfigurationModel，两种都兼容
+    $cfg = Get-JsonPropertyValue -Object $product -Name 'ConfigrationModel'
+    if ($null -eq $cfg) { $cfg = Get-JsonPropertyValue -Object $product -Name 'ConfigurationModel' }
+    return [ordered]@{
+        device  = [ordered]@{ id = 0; name = 'System' }
+        chassis = [ordered]@{
+            part_number   = [string](Get-JsonPropertyValue -Object $chassis -Name 'PartNumber')
+            serial_number = [string](Get-JsonPropertyValue -Object $chassis -Name 'SerialNumber')
+        }
+        board   = [ordered]@{
+            manufacturer  = [string](Get-JsonPropertyValue -Object $board -Name 'Manufacturer')
+            product_name  = [string](Get-JsonPropertyValue -Object $board -Name 'PrettyName')
+            serial_number = [string](Get-JsonPropertyValue -Object $board -Name 'SerialNumber')
+            part_number   = [string](Get-JsonPropertyValue -Object $board -Name 'PartNumber')
+        }
+        product = [ordered]@{
+            manufacturer        = [string](Get-JsonPropertyValue -Object $product -Name 'Manufacturer')
+            product_name        = [string](Get-JsonPropertyValue -Object $product -Name 'PrettyName')
+            part_number         = [string](Get-JsonPropertyValue -Object $product -Name 'PartNumber')
+            product_version     = [string](Get-JsonPropertyValue -Object $product -Name 'Version')
+            serial_number       = [string](Get-JsonPropertyValue -Object $product -Name 'SerialNumber')
+            asset_tag           = [string](Get-JsonPropertyValue -Object $product -Name 'AssetTag')
+            configuration_model = [string]$cfg
+        }
+    }
+}
+
+# 查询 FRU：返回 /api/fru 的完整数组；-DeviceId >=0 时返回匹配 device.id 的单个对象。
+function Get-FruInfo {
+    param([int]$DeviceId = -1)
+    if ($script:FruAuthMode -eq 'RedfishBmc') {
+        if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
+        $one = Get-RedfishFru
+        # IPMI 写入模式下展示 EEPROM 实际值（Redfish 只读字段可能与 EEPROM 不一致）
+        if ($script:FruWriteMode -eq 'Ipmi') { $one = Merge-IpmiFruValues -Fru $one }
+        if ($DeviceId -ge 0) { return $one }
+        return $one
+    }
+    $data = Invoke-FruApi -Method 'GET' -Path '/api/fru'
+    if ($data -is [string]) { throw ("HDM 返回的 FRU 数据不是 JSON：{0}" -f (Get-TextPreview $data 200)) }
+    # 注意：@($null) 会得到一个含 $null 的数组，必须过滤空元素再判断
+    $arr = @($data | Where-Object { $null -ne $_ })
+    if ($arr.Count -eq 0) { throw 'HDM 未返回 FRU 信息' }
+    if ($DeviceId -ge 0) {
+        foreach ($f in $arr) {
+            $id = Get-FruFieldValue -Fru $f -Path @('device', 'id')
+            if ($null -ne $id -and [string]$id -eq [string]$DeviceId) { return $f }
+        }
+        throw "未找到设备 ID 为 $DeviceId 的 FRU"
+    }
+    # 返回数组本身：调用方用 @() 收集时才不会变成"单元素数组（元素是整个数组）"
+    return $arr
+}
+
+# 从 FRU 数组选择设备：DeviceId<0 取第一个，否则按 device.id 匹配。
+function Select-FruDevice {
+    param(
+        [AllowNull()]$Frus,
+        [int]$DeviceId = -1
+    )
+    $list = @($Frus | Where-Object { $null -ne $_ })
+    if ($list.Count -eq 0) { throw 'HDM 未返回 FRU 信息' }
+    if ($DeviceId -lt 0) {
+        if ($list.Count -gt 1) {
+            throw ("检测到 {0} 个 FRU 设备，请用 -DeviceId 指定要修改的设备（先执行 Show 查看设备 id）" -f $list.Count)
+        }
+        return $list[0]
+    }
+    foreach ($f in $list) {
+        $id = Get-FruFieldValue -Fru $f -Path @('device', 'id')
+        if ($null -ne $id -and [string]$id -eq [string]$DeviceId) { return $f }
+    }
+    throw "未找到设备 ID 为 $DeviceId 的 FRU"
+}
+
+# 由当前 FRU 生成 setfru payload：始终包含 13 个 API 键，默认 '' 再用当前值填充（$null→''）。
+function New-FruPayload {
+    param([AllowNull()]$Fru)
+    $payload = [ordered]@{}
+    foreach ($key in $script:FruFields.Keys) {
+        $payload[$script:FruFields[$key].Api] = ''
+    }
+    foreach ($key in $script:FruFields.Keys) {
+        $val = Get-FruFieldValue -Fru $Fru -Path $script:FruFields[$key].Path
+        if ($null -eq $val) { $val = '' } else { $val = [string]$val }
+        $payload[$script:FruFields[$key].Api] = $val
+    }
+    return $payload
+}
+
+# Redfish FRU 模式写入：该设备仅开放资产标签（AssetTag）。
+# 写前必须重新 GET /redfish/v1/Systems/1 取 ETag（每次 PATCH 成功后 ETag 都会变化），
+# 再 PATCH /redfish/v1/Systems/1 并带 If-Match。If-Match 通过头文件方式传入，
+# 规避 PS5.1 把原生参数交给 curl.exe 时吞掉内嵌双引号（W/"..." → W/...）的问题。
+function Set-FruInfoRedfish {
+    param(
+        [Parameter(Mandatory = $true)][AllowNull()]$Fru,
+        [Parameter(Mandatory = $true)][hashtable]$Changes
+    )
+    if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定修改内容' }
+    $val = $null
+    foreach ($rawKey in $Changes.Keys) {
+        $key = $null
+        foreach ($k in $script:FruFields.Keys) { if ($k -ieq [string]$rawKey) { $key = $k; break } }
+        if (-not $key) {
+            throw ("未知的 FRU 字段：{0}。可用字段：{1}" -f $rawKey, ($script:FruFields.Keys -join ', '))
+        }
+        if ($key -ne 'asset_tag') {
+            throw ("该设备为 Redfish FRU 模式，仅支持修改资产标签（asset_tag）；字段 {0} 为只读" -f $key)
+        }
+        $val = [string]$Changes[$rawKey]
+    }
+    if ([string]::IsNullOrWhiteSpace($val)) { throw '资产标签（asset_tag）不能为空' }
+    $bytes = [Text.Encoding]::UTF8.GetByteCount($val)
+    if ($bytes -gt 32) {
+        throw ("资产标签（asset_tag）长度 {0} 字节，超过 32 字节限制（一个汉字按 3 字节计）" -f $bytes)
+    }
+    $json = @{ AssetTag = $val } | ConvertTo-Json -Compress
+    # 写前重新取 ETag；若首次 PATCH 返回 412（ETag 已被其他请求刷新），自动重取 ETag 重试一次。
+    $patch = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+        if ($getResp.Status -eq -1) {
+            throw "读取资源版本失败：$(Get-TextPreview $getResp.Body 300)"
+        }
+        if ($getResp.Status -ge 400) {
+            throw ("读取资源版本失败：GET /redfish/v1/Systems/1 -> HTTP {0}：{1}" -f $getResp.Status, (Get-TextPreview $getResp.Body 300))
+        }
+        $etag = $null
+        foreach ($line in ($getResp.Headers -split "\r?\n")) {
+            if ($line -match '(?i)^ETag:\s*(.+)$') { $etag = $Matches[1].Trim(); break }
+        }
+        if (-not $etag) { throw 'Redfish 响应缺少 ETag，无法安全修改资产标签' }
+        $patch = Invoke-CurlRaw -Method 'PATCH' -Path '/redfish/v1/Systems/1' -Json $json -Headers @("If-Match: $etag")
+        if ($patch.Status -eq 412) {
+            if ($attempt -lt 2) { continue }
+            throw '资源版本已变化（HTTP 412），请重试'
+        }
+        break
+    }
+    if ($null -eq $patch) { throw '未能读取资源版本或写入资产标签（重试后仍未发出 PATCH 请求）' }
+    if ($patch.Status -eq -1) { throw "写入资产标签失败：$(Get-TextPreview $patch.Body 300)" }
+    if ($patch.Status -ge 400) {
+        throw ("写入资产标签失败：PATCH /redfish/v1/Systems/1 -> HTTP {0}：{1}" -f $patch.Status, (Get-TextPreview $patch.Body 300))
+    }
+    return [ordered]@{ asset_tag_string = $val }
+}
+
+# 修改 FRU：Changes 键为友好键，合并进完整 payload 后 POST /api/setfru，返回 payload（有序字典）。
+function Set-FruInfo {
+    param(
+        [Parameter(Mandatory = $true)][AllowNull()]$Fru,
+        [Parameter(Mandatory = $true)][hashtable]$Changes
+    )
+    if ($script:FruWriteMode -eq 'Ipmi') { return Set-FruInfoIpmi -Fru $Fru -Changes $Changes }
+    if ($script:FruAuthMode -eq 'RedfishBmc') { return Set-FruInfoRedfish -Fru $Fru -Changes $Changes }
+    $payload = New-FruPayload -Fru $Fru
+    foreach ($rawKey in $Changes.Keys) {
+        $key = $null
+        foreach ($k in $script:FruFields.Keys) { if ($k -ieq [string]$rawKey) { $key = $k; break } }
+        if (-not $key) {
+            throw ("未知的 FRU 字段：{0}。可用字段：{1}" -f $rawKey, ($script:FruFields.Keys -join ', '))
+        }
+        $val = [string]$Changes[$rawKey]
+        $payload[$script:FruFields[$key].Api] = $val
+    }
+    # 全量提交：所有字段（含未修改的现有值）都必须满足设备端 32 字符限制
+    foreach ($k in $script:FruFields.Keys) {
+        $api = $script:FruFields[$k].Api
+        $v = [string]$payload[$api]
+        if ($v.Length -gt 32) {
+            throw ("字段 {0}（{1}）长度 {2} 超过 32 字符限制" -f $script:FruFields[$k].Label, $k, $v.Length)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace([string]$payload['asset_tag_string'])) {
+        throw '资产标签（asset_tag）不能为空'
+    }
+    $json = $payload | ConvertTo-Json -Compress -Depth 5
+    $resp = Invoke-FruApi -Method 'POST' -Path '/api/setfru' -Json $json
+    $okInt = $null
+    if ($null -ne $resp -and -not ($resp -is [string])) {
+        $ok = Get-JsonPropertyValue -Object $resp -Name 'ok'
+        if ($null -ne $ok) { try { $okInt = [int]$ok } catch { $okInt = $null } }
+    }
+    if ($null -ne $okInt -and $okInt -ne 0) { throw ("HDM 拒绝写入 FRU（ok={0}）" -f $okInt) }
+    return $payload
+}
+
+# IPMI FRU 写入通道（中科可控 Xorcore / OpenBMC 风格设备）。必须最后加载：其函数依赖本文件的 $script:FruFields 等。
+. "$PSScriptRoot\H3C-IpmiFru.ps1"

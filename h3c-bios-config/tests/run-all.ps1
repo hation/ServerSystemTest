@@ -14,6 +14,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 # 固定顺序（与任务划分一致）
 $script:testFiles = @(
     'test-http-layer.ps1',
+    'test-session-cache.ps1',
     'test-registry.ps1',
     'test-plan.ps1',
     'test-accounts.ps1',
@@ -22,7 +23,9 @@ $script:testFiles = @(
     'test-verdict.ps1',
     'test-check.ps1',
     'test-dhcp.ps1',
-    'test-rev.ps1'
+    'test-rev.ps1',
+    'test-fru.ps1',
+    'test-fru-ipmi.ps1'
 )
 
 $script:passed = 0

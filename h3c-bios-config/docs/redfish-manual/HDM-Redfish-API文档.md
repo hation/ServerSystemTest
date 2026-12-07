@@ -32,7 +32,7 @@ curl -sk --http1.1 --noproxy "*" -u admin:PASS [OPTIONS] https://192.168.18.18/r
 | 6 | `/redfish/v1/Systems/1/Bios/Settings` | GET、PATCH | 查询/设置待生效（Pending）的 BIOS 选项。PATCH 后重启才生效。 | **实测** 6W104 4.3.19 / 4.3.20 |
 | 7 | `/redfish/v1/Registries` | GET | 查询消息/属性归档（Registry）。BIOS 属性注册表本体在 {id}.json，Attributes 为数组格式（AttributeName+Value），是 BIOS 字段允许值（AllowableValues）的唯一权威来源。 | **实测** 6W104 4.1.5 / 4.1.6 |
 | 8 | `/redfish/v1/AccountService/Accounts` | DELETE、GET、PATCH、POST | HDM 用户账号的增删改查。非 admin 用户只能查询/修改自身。 | **实测** 6W104 4.5.3 ~ 4.5.7 |
-| 9 | `/redfish/v1/AccountService/PasswordPolicy` | GET、PATCH | 查询/关闭密码复杂度策略。不同 HDM 版本字段命名存在变体：部分版本有独立 /AccountService/PasswordPolicy 资源，部分版本策略字段在 /AccountService 响应内（Oem.Public.PassWordRule 或顶层布尔字段）。 | 实测（H3C-Redfish-Lib.ps1 探测逻辑）+ 6W104 4.5.1 / 4.5.2 |
+| 9 | `/redfish/v1/AccountService/PasswordPolicy` | GET（PATCH 见详情） | 查询/关闭密码复杂度策略。不同 HDM 版本字段命名存在变体：部分版本有独立 /AccountService/PasswordPolicy 资源，部分版本策略字段在 /AccountService 响应内（Oem.Public.PassWordRule 或顶层布尔字段）。 | 实测（H3C-Redfish-Lib.ps1 探测逻辑）+ 6W104 4.5.1 / 4.5.2 |
 | 10 | `/redfish/v1/Managers/1` | GET | HDM 管理资源总览：固件版本、网口/服务/日志等子资源入口、HDM 重启/主备切换操作。manager_id 当前所有机型取值为 1。 | 6W104 4.4.2 |
 | 11 | `/redfish/v1/Managers/1/NetworkProtocol` | GET、PATCH | 查询/设置 HTTPS、IPMI、KVM(iKVM)、SNMP、SSH、虚拟媒体、VNC 等服务端口与使能状态。每次 PATCH 只修改一个服务。 | 6W104 4.4.18 / 4.4.19 |
 | 12 | `/redfish/v1/Managers/1/EthernetInterfaces/{id}` | GET、PATCH | 查询/设置 BMC 网口（eth0 共享口、eth1 专用口）的 IP 地址、来源、VLAN、主机名、DNS 等。 | **实测** 6W104 4.4.22 ~ 4.4.25 |
@@ -367,7 +367,7 @@ curl -sk --http1.1 --noproxy "*" -u admin:PASS https://192.168.18.18/redfish/v1/
 **curl 示例**：
 
 ```bash
-curl -sk --http1.1 --noproxy "*" -u admin:PASS -H "Content-Type: application/json" -X POST -d '{"UserName":"taobao","Password":"Passw0rd@_","RoleId":"Administrator","Locked":false,"Enabled":true}' https://192.168.18.18/redfish/v1/AccountService/Accounts
+curl -sk --http1.1 --noproxy "*" -u admin:PASS -H "Content-Type: application/json" -X POST -d '{"UserName":"newuser","Password":"Passw0rd@_","RoleId":"Administrator","Locked":false,"Enabled":true}' https://192.168.18.18/redfish/v1/AccountService/Accounts
 ```
 
 #### PATCH `/redfish/v1/AccountService/Accounts/{user_id}`
@@ -511,9 +511,9 @@ curl -sk --http1.1 --noproxy "*" -u admin:PASS https://192.168.18.18/redfish/v1/
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `ServerType` | 必填 | 待设置的服务类型：IPMI / KVMIP / SNMP / SSH / CD-Media / VNC / Remote-Xdp|iHDT |
-| `ServerType.Port` | 可选 | 服务端口号（IPMI 为时指非安全端口） |
-| `ServerType.ProtocolEnabled` | 必填 | 服务的使能状态：true / false |
+| `服务类型名（如 IPMI，作顶层键）` | 必填 | 待设置的服务类型：IPMI / KVMIP / SNMP / SSH / CD-Media / VNC / Remote-Xdp|iHDT |
+| `服务类型名.Port` | 可选 | 服务端口号（IPMI 为时指非安全端口） |
+| `服务类型名.ProtocolEnabled` | 必填 | 服务的使能状态：true / false |
 
 **响应要点**：200，返回更新后的 ManagerNetworkProtocol 资源。
 

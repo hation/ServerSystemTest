@@ -7,7 +7,8 @@ H3C UniServer R4930 G5 BIOS/BMC 配置工具 打包脚本（PowerShell 5.1）
 
 行为：
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
-  - 打包内容：scripts/（全部脚本+清单）+ 运维文档（使用手册×2、参数说明、参数对照表）+ VERSION；
+  - 打包内容：scripts/（全部脚本+清单）+ 运维文档（使用手册×2、参数说明、参数对照表）
+#    + Redfish 知识库（docs/redfish-manual/）+ 工具集（tools/，含 mock）+ VERSION；
   - 产出两个 zip（内容一致）：dist/h3c-bios-config.zip（使用版，无版本号，日常复制用）
                                      dist/h3c-bios-config-v<版本>.zip（备份版，带版本号，留档）
   - 版本递增规则（改代码后手动更新 VERSION）：修复/小改动补丁号+1、新增功能次版本号+1、破坏性变更主版本号+1。
@@ -30,6 +31,14 @@ New-Item -ItemType Directory -Force -Path (Join-Path $inner 'docs') | Out-Null
 Copy-Item -Path (Join-Path $root 'scripts') -Destination (Join-Path $inner 'scripts') -Recurse
 foreach ($doc in @('使用手册-命令版.md', '使用手册-详细讲解版.md', 'BIOS-BMC-参数说明.md', 'BIOS-BMC-参数对照表.xlsx')) {
     Copy-Item (Join-Path $root ("docs\" + $doc)) -Destination (Join-Path $inner 'docs') -Force
+}
+# Redfish 知识库文档（docs/redfish-manual/ 全部，含文字版手册/对照表/API 文档/能力核实）
+if (Test-Path (Join-Path $root 'docs\redfish-manual')) {
+    Copy-Item -Path (Join-Path $root 'docs\redfish-manual') -Destination (Join-Path $inner 'docs\redfish-manual') -Recurse -Force
+}
+# 工具集（tools/：mock 平台 + PDF 提取脚本）
+if (Test-Path (Join-Path $root 'tools')) {
+    Copy-Item -Path (Join-Path $root 'tools') -Destination (Join-Path $inner 'tools') -Recurse -Force
 }
 # cmd.txt 位于工具根目录，打包到 zip 根目录（与源目录一致）
 if (Test-Path (Join-Path $root 'cmd.txt')) {

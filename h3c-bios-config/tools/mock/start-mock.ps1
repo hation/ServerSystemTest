@@ -91,7 +91,7 @@ function Invoke-MockCurl {
 function Get-MockSessionToken {
     $tmpHdr = [IO.Path]::GetTempFileName()
     try {
-        $json = '{"UserName":"' + $script:credUser + '","Password":"' + $script:credPass + '"}'
+        $json = @{ UserName = $script:credUser; Password = $script:credPass } | ConvertTo-Json -Compress
         $code = Invoke-MockCurl -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $json -DumpHeaderFile $tmpHdr
         if ($code -ne '201') { return '' }
         foreach ($line in [IO.File]::ReadAllLines($tmpHdr)) {
@@ -297,7 +297,7 @@ if ($AuthMode -eq 'Session401') {
     }
 
     Test-MockCheck '错误密码 GET /Systems/1 401（Basic 鉴权生效）' {
-        (Invoke-MockCurl -Method 'GET' -Path '/redfish/v1/Systems/1' -CredUser 'admin' -CredPass 'WRONG') -eq '401'
+        (Invoke-MockCurl -Method 'GET' -Path '/redfish/v1/Systems/1' -CredUser $script:credUser -CredPass ($script:credPass + 'x')) -eq '401'
     }
 
     Test-MockCheck 'StateFile 持久化：PATCH 后 state 文件含 IOMMU=Enabled' {

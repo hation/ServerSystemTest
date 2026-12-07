@@ -79,3 +79,29 @@ CSV 结果默认输出到 `h3c-bios-config/outputs/`（时间戳文件名，37 �
 ## 提交
 
 13 个 commit，范围 `1ad009d..e0d6aba`（全部在 main，沿用本仓库惯例）。
+
+---
+
+## 2026-12-07 追加交付：Redfish 知识库与 Mock 平台（v1.1.0）
+
+SDD 计划 `2026-12-07-h3c-redfish-api-plan`（Task 1~6）新增交付物：
+
+| 新增文件 | 说明 |
+|---|---|
+| `docs/redfish-manual/6W104-Redfish参考手册-文字版.md` | 6W104《HDM Redfish 参考手册》PDF 文字版提取（T1） |
+| `docs/redfish-manual/6W116-BIOS用户指南-文字版.md` | 6W116《BIOS 用户指南》PDF 文字版提取（5.51 及以上版本，T1） |
+| `docs/redfish-manual/配置项-界面API对照表.md` / `.xlsx` | 全量菜单树 → BIOS 配置项 ↔ 界面 ↔ Redfish API 字段对照表（T2） |
+| `docs/redfish-manual/HDM-Redfish-API文档.md` / `.html` | 结构化 API 文档（端点清单+详情+curl 示例，真机实测契约标【实测】；html 可搜索版无外链）（T3） |
+| `docs/redfish-manual/API能力核实.md` | API 能力核实：能做/不能做 + 正确调法（T5） |
+| `tools/mock/`（start-mock.ps1 + HDM-Mock-Server.ps1 + mock-sample-data + README.md） | 独立 HDM Redfish mock（本机 curl 调试；Basic/Session401 两模式；自检断言 Basic 9 项 / Session401 10 项；默认 127.0.0.1:19080）（T4） |
+| `tools/extract-pdfs.ps1` / `extract_pdfs.py` | PDF → 文字版手册提取脚本（T1） |
+| `VERSION 1.0.21 → 1.1.0` | 新增功能次版本号 +1 |
+| `pack.ps1` | 打包清单新增 `docs/redfish-manual/`（循环拷贝）与 `tools/`（含 mock） |
+
+版本行为与回归：
+- 全量回归 `tests/run-all.ps1` 10/10 PASS（生产脚本未动；T6 顺带修正仅触及 API 文档措辞与 mock 脚本）；
+- mock 自检重跑：Basic 9/9、Session401 10/10 全 PASS，输出"自检通过"；
+- T6 顺带修正：① API 文档 PasswordPolicy 总表方法列改"GET（PATCH 见详情）"（PATCH 目标实为 /AccountService）、NetworkProtocol PATCH 字段表占位字段 ServerType 改"服务类型名（如 IPMI，作顶层键）"、Accounts POST 示例用户名 taobao → newuser（md/html 同步）；② start-mock.ps1 Session 登录 JSON 改 ConvertTo-Json 拼接、Basic 错误密码断言改基于配置凭据；HDM-Mock-Server.ps1 StateFile 落盘加 try/catch；③ 删除 tests/tmp-pdfinfo.py 遗留临时脚本；
+- 打包验证：使用版+备份版 zip（v1.1.0），zip 内含 docs/redfish-manual/ 与 tools/mock/。
+
+提交：base `7e0c8e9` → `feat(h3c-bios): Redfish 知识库与 Mock 平台交付；版本 1.1.0`（精确文件清单提交，未含用户并行改动 H3C-Redfish-Lib.ps1 / H3C-FRU.ps1）。

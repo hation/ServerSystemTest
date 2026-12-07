@@ -621,9 +621,13 @@ function Start-MockServer {
             }
             # 日志：每个请求一行 METHOD PATH STATUS（AppendAllText 无 BOM，避免 PS5.1 Add-Content 重复写 BOM）
             [IO.File]::AppendAllText($LogFile, "$method $path $status`r`n", (New-Object System.Text.UTF8Encoding($false)))
-            # 写操作先持久化 StateFile，再响应
+            # 写操作先持久化 StateFile，再响应（写失败仅告警，不影响响应）
             if ($writeOp) {
-                $db | ConvertTo-Json -Depth 20 | Set-Content -Path $StateFile -Encoding UTF8
+                try {
+                    $db | ConvertTo-Json -Depth 20 | Set-Content -Path $StateFile -Encoding UTF8
+                } catch {
+                    Write-Warning "StateFile 落盘失败（$StateFile）：$($_.Exception.Message)"
+                }
             }
             $res.StatusCode = $status
             foreach ($h in $extraHeaders.Keys) {

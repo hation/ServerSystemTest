@@ -334,7 +334,7 @@ const DATA = [
       "IPMIEnable / WebEnable / SnmpV3Enable 等扩展权限"
      ]
     ],
-    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X POST -d '{\"UserName\":\"taobao\",\"Password\":\"Passw0rd@_\",\"RoleId\":\"Administrator\",\"Locked\":false,\"Enabled\":true}' https://192.168.18.18/redfish/v1/AccountService/Accounts",
+    "curl": "curl -sk --http1.1 --noproxy \"*\" -u admin:PASS -H \"Content-Type: application/json\" -X POST -d '{\"UserName\":\"newuser\",\"Password\":\"Passw0rd@_\",\"RoleId\":\"Administrator\",\"Locked\":false,\"Enabled\":true}' https://192.168.18.18/redfish/v1/AccountService/Accounts",
     "resp": "创建成功返回 201（含新账号资源）；参数非法返回 400。"
    },
    {
@@ -390,6 +390,7 @@ const DATA = [
   "id": "password-policy",
   "title": "AccountService：密码策略（PasswordPolicy）",
   "path": "/redfish/v1/AccountService/PasswordPolicy",
+  "methodsDisplay": "GET（PATCH 见详情）",
   "summary": "查询/关闭密码复杂度策略。不同 HDM 版本字段命名存在变体：部分版本有独立 /AccountService/PasswordPolicy 资源，部分版本策略字段在 /AccountService 响应内（Oem.Public.PassWordRule 或顶层布尔字段）。",
   "source": "实测（H3C-Redfish-Lib.ps1 探测逻辑）+ 6W104 4.5.1 / 4.5.2",
   "tested": true,
@@ -461,17 +462,17 @@ const DATA = [
     "purpose": "设置单个服务使能/端口（每次只改一个）",
     "fields": [
      [
-      "ServerType",
+      "服务类型名（如 IPMI，作顶层键）",
       "必填",
       "待设置的服务类型：IPMI / KVMIP / SNMP / SSH / CD-Media / VNC / Remote-Xdp|iHDT"
      ],
      [
-      "ServerType.Port",
+      "服务类型名.Port",
       "可选",
       "服务端口号（IPMI 为时指非安全端口）"
      ],
      [
-      "ServerType.ProtocolEnabled",
+      "服务类型名.ProtocolEnabled",
       "必填",
       "服务的使能状态：true / false"
      ]
@@ -655,7 +656,7 @@ function render(){
   const details = $('#details');
   tbody.innerHTML=''; details.innerHTML='';
   DATA.forEach((ep,i)=>{
-    const methods = [...new Set(ep.ops.map(o=>o.method))];
+    const methods = ep.methodsDisplay ? [ep.methodsDisplay] : [...new Set(ep.ops.map(o=>o.method))];
     const tr = document.createElement('tr');
     tr.className='row-click';
     tr.dataset.id=ep.id;

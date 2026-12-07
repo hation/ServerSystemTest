@@ -11,18 +11,32 @@ public enum BackupType
     Image,
 }
 
-/// <summary>备份条目：Host/Time/Type 从文件名 <c>&lt;host&gt;-&lt;yyyyMMddHHmmss&gt;-backup.&lt;ext&gt;</c> 解析。</summary>
+/// <summary>备份条目：Host/Time/Type 从文件名解析（字段 <c>&lt;host&gt;-&lt;yyyyMMddHHmmss&gt;-backup.json</c>，镜像 <c>FRU-&lt;host&gt;-&lt;yyyyMMddHHmmss&gt;.bin</c>）。</summary>
 public record BackupEntry(string Path, string FileName, string Host, DateTime Time, BackupType Type);
 
 /// <summary>
 /// 备份文件管理：<see cref="List"/> 扫 <c>backupRoot</c> 下 .json/.bin 备份；
-/// <see cref="IsSameHost"/> 用 <see cref="FruArgsBuilder.NormalizeHost"/> 比对备份归属主机（字段备份读文件内 host 字段，镜像读文件名前缀）。
+/// <see cref="IsSameHost"/> 比对备份归属主机（字段备份读文件内 host 字段，镜像读文件名前缀）。
 /// 约定：损坏 JSON（字段备份无法解析）跳过；.bin 镜像不做内容校验；文件名不符合命名规则的文件跳过。
+/// 兼容脚本实际命名：字段备份 <c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>；IPMI 镜像 <c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>（<c>Get-IpmiHostPart</c> 清洗后的主机名）。
 /// </summary>
 public class BackupManager
 {
-    private static readonly Regex FileNameRegex = new(
-        @"^(?<host>.+)-(?<ts>\d{14})-backup\.(?<ext>json|bin)$", RegexOptions.Compiled);
+    /// <summary>字段备份：<c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>（GUI FileName(Field) 命名、脚本照写）。</summary>
+    private static readonly Regex FieldFileNameRegex = new(
+        @"^(?<host>.+)-(?<ts>\d{14})-backup\.json$", RegexOptions.Compiled);
+
+    /// <summary>IPMI 镜像：<c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>（脚本 Backup-IpmiFruImage 自动产出）。</summary>
+    private static readonly Regex FruImageFileNameRegex = new(
+        @"^FRU-(?<host>.+)-(?<ts>\d{14})\.bin$", RegexOptions.Compiled);
+
+    /// <summary>旧 GUI 命名 <c>&lt;host&gt;-&lt;ts&gt;-backup.bin</c>（仅解析兼容，不再产出）。</summary>
+    private static readonly Regex LegacyImageFileNameRegex = new(
+        @"^(?<host>.+)-(?<ts>\d{14})-backup\.bin$", RegexOptions.Compiled);
+
+    /// <summary>脚本 Get-IpmiHostPart 同款非法字符清洗：<c>[^A-Za-z0-9._-]</c> → <c>-</c>。</summary>
+    private static readonly Regex InvalidHostCharsRegex = new(
+        @"[^A-Za-z0-9._-]", RegexOptions.Compiled);
 
     private readonly string _backupRoot;
 
@@ -31,9 +45,14 @@ public class BackupManager
         _backupRoot = backupRoot;
     }
 
-    /// <summary>生成备份文件名：<c>&lt;host&gt;-&lt;ts&gt;-backup.json|.bin</c>。</summary>
+    /// <summary>
+    /// 生成备份文件名：字段 <c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>；镜像 <c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>，
+    /// 其中 host 按脚本 Get-IpmiHostPart 规则清洗（去协议/尾斜杠、非 <c>[A-Za-z0-9._-]</c> → <c>-</c>、小写、空 → <c>unknown</c>）。
+    /// </summary>
     public string FileName(string host, string ts, BackupType type)
-        => $"{host}-{ts}-backup.{(type == BackupType.Image ? "bin" : "json")}";
+        => type == BackupType.Image
+            ? $"FRU-{ImageHostPart(host)}-{ts}.bin"
+            : $"{host}-{ts}-backup.json";
 
     /// <summary>列出全部备份（按时间倒序）；目录缺失/为空 → 空列表；损坏字段备份 JSON 与命名不合规文件跳过。</summary>
     public IReadOnlyList<BackupEntry> List()
@@ -56,39 +75,59 @@ public class BackupManager
         return entries.OrderByDescending(e => e.Time).ThenBy(e => e.FileName, StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary>备份是否归属给定主机（协议/尾斜杠/大小写差异经 NormalizeHost 归一）。</summary>
+    /// <summary>备份是否归属给定主机（协议/尾斜杠/大小写差异经 NormalizeHost + 镜像清洗规则归一）。</summary>
     public bool IsSameHost(string file, string host)
     {
         var type = TypeOf(file);
         if (type is null) { return false; }
-        var normalized = FruArgsBuilder.NormalizeHost(host);
 
         if (type == BackupType.Field)
         {
             var backupHost = TryReadHostField(file);
+            var normalized = FruArgsBuilder.NormalizeHost(host);
             return backupHost is not null &&
                    string.Equals(FruArgsBuilder.NormalizeHost(backupHost), normalized, StringComparison.Ordinal);
         }
 
+        // 镜像：从文件名前缀 FRU-<host>- 解析 host（脚本产出时已按 Get-IpmiHostPart 清洗），
+        // 与传入 host（NormalizeHost + 同款清洗规则）比对。
         var parsed = TryParseEntry(file);
         return parsed is not null &&
-               string.Equals(FruArgsBuilder.NormalizeHost(parsed.Host), normalized, StringComparison.Ordinal);
+               string.Equals(parsed.Host, ImageHostPart(host), StringComparison.Ordinal);
     }
 
     /// <summary>按文件名解析条目；命名不合规或时间戳无法解析 → null。</summary>
     private static BackupEntry? TryParseEntry(string file)
     {
-        var m = FileNameRegex.Match(Path.GetFileName(file));
-        if (!m.Success) { return null; }
+        var name = Path.GetFileName(file);
+
+        var m = FieldFileNameRegex.Match(name);
+        if (m.Success) { return BuildEntry(file, name, m, BackupType.Field); }
+
+        m = FruImageFileNameRegex.Match(name);
+        if (m.Success) { return BuildEntry(file, name, m, BackupType.Image); }
+
+        m = LegacyImageFileNameRegex.Match(name);
+        if (m.Success) { return BuildEntry(file, name, m, BackupType.Image); }
+
+        return null;
+    }
+
+    private static BackupEntry? BuildEntry(string file, string name, Match m, BackupType type)
+    {
         if (!DateTime.TryParseExact(m.Groups["ts"].Value, "yyyyMMddHHmmss",
                 CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
         {
             return null;
         }
-        var type = m.Groups["ext"].Value.Equals("bin", StringComparison.OrdinalIgnoreCase)
-            ? BackupType.Image
-            : BackupType.Field;
-        return new BackupEntry(file, Path.GetFileName(file), m.Groups["host"].Value, time, type);
+        return new BackupEntry(file, name, m.Groups["host"].Value, time, type);
+    }
+
+    /// <summary>镜像文件名 host 部分清洗，对齐脚本 Get-IpmiHostPart：去协议/尾斜杠、非法字符 → '-'、小写、空 → unknown。</summary>
+    private static string ImageHostPart(string host)
+    {
+        var s = InvalidHostCharsRegex.Replace(FruArgsBuilder.NormalizeHost(host), "-");
+        return string.IsNullOrEmpty(s) ? "unknown" : s;
     }
 
     /// <summary>字段备份 JSON 可解析性校验（脚本写盘带 UTF8 BOM，去 BOM 后解析）。</summary>

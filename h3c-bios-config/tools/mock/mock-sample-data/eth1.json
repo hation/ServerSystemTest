@@ -1,0 +1,42 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces/eth1",
+  "@odata.type": "#EthernetInterface.v1_3_0.EthernetInterface",
+  "Id": "eth1",
+  "Name": "Ethernet Interface eth1",
+  "MACAddress": "7C:6A:D7:E3:6C:A4",
+  "PermanentMACAddress": "7C:6A:D7:E3:6C:A4",
+  "SpeedMbps": 1000,
+  "InterfaceEnabled": true,
+  "IPv4Addresses": [
+    {
+      "Address": "192.168.1.2",
+      "AddressOrigin": "Static",
+      "Gateway": "0.0.0.0",
+      "SubnetMask": "255.255.255.0"
+    }
+  ],
+  "IPv6Addresses": [],
+  "IPv6DefaultGateway": "",
+  "HostName": "h3c-hdm",
+  "FQDN": "h3c-hdm",
+  "VLAN": {
+    "VLANEnable": false,
+    "VLANId": 0
+  },
+  "NameServers": [],
+  "MTUSize": 1500,
+  "Oem": {
+    "Public": {
+      "IPv4Enabled": true,
+      "IPv6Enabled": true,
+      "PortMode": "Normal",
+      "NcsiEnabled": false,
+      "ManagementNetworkPort": [
+        {
+          "Type": "Dedicated",
+          "Port": "shared"
+        }
+      ]
+    }
+  }
+}

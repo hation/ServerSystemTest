@@ -1,0 +1,17 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1/Storages/1",
+  "@odata.type": "#Storage.v1_4_0.Storage",
+  "Id": "1",
+  "Name": "Storage 1",
+  "StorageControllers": [
+    {
+      "@odata.id": "/redfish/v1/Systems/1/Storages/1#/StorageControllers/0",
+      "MemberId": "0",
+      "Model": "HBA-LSI-9500-LP-8i",
+      "SupportedRAIDLevels": []
+    }
+  ],
+  "Volumes": {
+    "@odata.id": "/redfish/v1/Systems/1/Storages/1/Volumes"
+  }
+}

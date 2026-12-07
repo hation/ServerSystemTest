@@ -1,0 +1,61 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1",
+  "@odata.type": "#ComputerSystem.v1_7_0.ComputerSystem",
+  "Id": "1",
+  "Name": "Computer System",
+  "SystemType": "Physical",
+  "SerialNumber": "210235A566526BN0006V",
+  "UUID": "00000000-0000-0000-0000-000000000001",
+  "Manufacturer": "H3C",
+  "Model": "R4930 G5",
+  "PowerState": "On",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "Boot": {
+    "BootSourceOverrideEnabled": "Disabled",
+    "BootSourceOverrideTarget": "None"
+  },
+  "MemorySummary": {
+    "TotalSystemMemoryGiB": 256,
+    "Status": {
+      "State": "Enabled",
+      "Health": "OK"
+    }
+  },
+  "Bios": {
+    "@odata.id": "/redfish/v1/Systems/1/Bios"
+  },
+  "Actions": {
+    "#ComputerSystem.Reset": {
+      "ResetType@Redfish.AllowableValues": [
+        "On",
+        "ForceOff",
+        "ForceRestart",
+        "GracefulShutdown",
+        "Nmi",
+        "ForcePowerCycle"
+      ],
+      "target": "/redfish/v1/Systems/1/Actions/ComputerSystem.Reset"
+    }
+  },
+  "Links": {
+    "Chassis": [
+      {
+        "@odata.id": "/redfish/v1/Chassis/1"
+      }
+    ],
+    "ManagedBy": [
+      {
+        "@odata.id": "/redfish/v1/Managers/1"
+      }
+    ]
+  },
+  "Oem": {
+    "Public": {
+      "BiosVendor": "Byosoft",
+      "PowerOnStrategy": "AlwaysOn"
+    }
+  }
+}

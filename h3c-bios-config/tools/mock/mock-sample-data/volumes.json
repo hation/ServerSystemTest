@@ -1,0 +1,8 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1/Storages/1/Volumes",
+  "@odata.type": "#VolumeCollection.VolumeCollection",
+  "Id": "Volumes",
+  "Name": "Volume Collection",
+  "Members@odata.count": 0,
+  "Members": []
+}

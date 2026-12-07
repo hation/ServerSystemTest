@@ -1,0 +1,11 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1/Storages",
+  "@odata.type": "#StorageCollection.StorageCollection",
+  "Name": "Storage Collection",
+  "Members@odata.count": 1,
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Systems/1/Storages/1"
+    }
+  ]
+}

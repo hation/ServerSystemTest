@@ -1,0 +1,20 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1/NetworkProtocol",
+  "@odata.type": "#ManagerNetworkProtocol.v1_3_0.ManagerNetworkProtocol",
+  "Id": "NetworkProtocol",
+  "Name": "Network Protocol",
+  "HostName": "h3c-hdm",
+  "FQDN": "h3c-hdm",
+  "HTTPS": { "ProtocolEnabled": true, "Port": 443 },
+  "HTTP": { "ProtocolEnabled": false, "Port": 80 },
+  "IPMI": { "ProtocolEnabled": true, "Port": 623 },
+  "KVMIP": { "ProtocolEnabled": true, "Port": 7578 },
+  "SNMP": { "ProtocolEnabled": false, "Port": 161 },
+  "SSH": { "ProtocolEnabled": false, "Port": 22 },
+  "CD-Media": { "ProtocolEnabled": false, "Port": 0 },
+  "FD-Media": { "ProtocolEnabled": false, "Port": 0 },
+  "HD-Media": { "ProtocolEnabled": false, "Port": 0 },
+  "Remote-Xdp|iHDT": { "ProtocolEnabled": false, "Port": 6868 },
+  "VNC": { "ProtocolEnabled": false, "Port": 5900 },
+  "Telnet": { "ProtocolEnabled": false, "Port": 23 }
+}

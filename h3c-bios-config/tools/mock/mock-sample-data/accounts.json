@@ -1,0 +1,37 @@
+{
+  "@odata.id": "/redfish/v1/AccountService/Accounts",
+  "Name": "Accounts Collection",
+  "Members@odata.count": 2,
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/AccountService/Accounts/1",
+      "Id": "1",
+      "UserName": "admin",
+      "RoleId": "Administrator",
+      "Enabled": true,
+      "Locked": false,
+      "Oem": {
+        "Public": {
+          "IPMIEnable": true,
+          "WebEnable": true,
+          "SnmpV3Enable": true
+        }
+      }
+    },
+    {
+      "@odata.id": "/redfish/v1/AccountService/Accounts/2",
+      "Id": "2",
+      "UserName": "taobao",
+      "RoleId": "Administrator",
+      "Enabled": true,
+      "Locked": false,
+      "Oem": {
+        "Public": {
+          "IPMIEnable": true,
+          "WebEnable": true,
+          "SnmpV3Enable": false
+        }
+      }
+    }
+  ]
+}

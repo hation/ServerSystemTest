@@ -1,0 +1,112 @@
+{
+  "@odata.type": "#AttributeRegistry.v1_1_0.AttributeRegistry",
+  "@odata.id": "/redfish/v1/Registries/BiosAttributeRegistryH65.5.97.json",
+  "Id": "BiosAttributeRegistryH65.5.97",
+  "Name": "H65 BIOS Attribute Registry",
+  "Language": "en-US",
+  "OwningEntity": "Byosoft",
+  "RegistryEntries": {
+    "Attributes": [
+      { "AttributeName": "CorePerformanceBoost", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Disabled" }
+      ] },
+      { "AttributeName": "IOMMU", "DefaultValue": "Disabled", "Type": "Enumeration", "Value": [
+        { "ValueName": "Disabled" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "Memoryinterleaving", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "None" },
+        { "ValueName": "Channel" },
+        { "ValueName": "Die" },
+        { "ValueName": "Socket" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "Memoryinterleavingsize", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "256 Bytes" },
+        { "ValueName": "512 Bytes" },
+        { "ValueName": "1 KB" },
+        { "ValueName": "2 KB" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "Channelinterleavinghash", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Disabled" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "DeterminismSlider", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Auto" },
+        { "ValueName": "Power" },
+        { "ValueName": "Performance" }
+      ] },
+      { "AttributeName": "TerminalType", "DefaultValue": "AUTO", "Type": "Enumeration", "Value": [
+        { "ValueName": "AUTO" },
+        { "ValueName": "VT100" },
+        { "ValueName": "VT100+" },
+        { "ValueName": "Linux" },
+        { "ValueName": "Xterm R6" },
+        { "ValueName": "VT-400" },
+        { "ValueName": "SCO" },
+        { "ValueName": "ANSI" },
+        { "ValueName": "VT-UTF8" }
+      ] },
+      { "AttributeName": "AESMode", "DefaultValue": "Enabled", "Type": "Enumeration", "Value": [
+        { "ValueName": "Disabled" },
+        { "ValueName": "Enabled" }
+      ] },
+      { "AttributeName": "BootOrder1", "DefaultValue": "Hard Disk", "Type": "Enumeration", "Value": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Network" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ] },
+      { "AttributeName": "BootOrder2", "DefaultValue": "CD/DVD", "Type": "Enumeration", "Value": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Network" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ] },
+      { "AttributeName": "BootOrder3", "DefaultValue": "Network", "Type": "Enumeration", "Value": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Network" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ] },
+      { "AttributeName": "BootOrder4", "DefaultValue": "Other Device", "Type": "Enumeration", "Value": [
+        { "ValueName": "Hard Disk" },
+        { "ValueName": "CD/DVD" },
+        { "ValueName": "Network" },
+        { "ValueName": "Other Device" },
+        { "ValueName": "Disabled" }
+      ] },
+      { "AttributeName": "BootMode", "DefaultValue": "UEFI", "Type": "Enumeration", "Value": [
+        { "ValueName": "UEFI" },
+        { "ValueName": "Legacy" }
+      ] },
+      { "AttributeName": "RDSEEDandRDRANDControl", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Disabled" },
+        { "ValueName": "Enabled" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "XHCI2enable(MCM1/Die0)", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "XHCI3enable(MCM1/Die1)", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" },
+        { "ValueName": "Auto" }
+      ] },
+      { "AttributeName": "XHCIController1enable(Die1)", "DefaultValue": "Auto", "Type": "Enumeration", "Value": [
+        { "ValueName": "Enabled" },
+        { "ValueName": "Disabled" },
+        { "ValueName": "Auto" }
+      ] }
+    ]
+  }
+}

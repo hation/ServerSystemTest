@@ -1,0 +1,48 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1",
+  "@odata.type": "#Manager.v1_8_0.Manager",
+  "Id": "1",
+  "Name": "HDM",
+  "ManagerType": "BMC",
+  "Model": "HDM",
+  "FirmwareVersion": "5.98",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "EthernetInterfaces": {
+    "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces"
+  },
+  "NetworkProtocol": {
+    "@odata.id": "/redfish/v1/Managers/1/NetworkProtocol"
+  },
+  "LogServices": {
+    "@odata.id": "/redfish/v1/Managers/1/LogServices"
+  },
+  "VirtualMedia": {
+    "@odata.id": "/redfish/v1/Managers/1/VirtualMedia"
+  },
+  "Actions": {
+    "#Manager.Reset": {
+      "ResetType@Redfish.AllowableValues": [
+        "ForceRestart"
+      ],
+      "target": "/redfish/v1/Managers/1/Actions/Manager.Reset"
+    },
+    "#Manager.RollBack": {
+      "target": "/redfish/v1/Managers/1/Actions/Manager.RollBack"
+    }
+  },
+  "Links": {
+    "ManagerForServers": [
+      {
+        "@odata.id": "/redfish/v1/Systems/1"
+      }
+    ],
+    "ManagerForChassis": [
+      {
+        "@odata.id": "/redfish/v1/Chassis/1"
+      }
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "@odata.id": "/redfish/v1/Chassis/1",
+  "@odata.type": "#Chassis.v1_9_0.Chassis",
+  "Id": "1",
+  "Name": "Chassis 1",
+  "ChassisType": "RackMount",
+  "Manufacturer": "H3C",
+  "Model": "R4930 G5",
+  "SerialNumber": "210235A566526BN0006V",
+  "AssetTag": "",
+  "Status": {
+    "State": "Enabled",
+    "Health": "OK"
+  },
+  "PowerState": "On",
+  "Oem": {
+    "Public": {
+      "DeviceMaxNum": {
+        "CPUNum": 2,
+        "FanNum": 4,
+        "MemoryNum": 32,
+        "PowerSupplyNum": 2,
+        "PCIeNum": 8,
+        "DiskNum": 12,
+        "StorageCardNum": 2
+      },
+      "Mainboard": {
+        "BoardName": "H3C R4930 G5 Mainboard",
+        "SerialNumber": "MB210235A566526BN0006"
+      }
+    }
+  },
+  "Links": {
+    "ComputerSystems": [
+      {
+        "@odata.id": "/redfish/v1/Systems/1"
+      }
+    ],
+    "ManagedBy": [
+      {
+        "@odata.id": "/redfish/v1/Managers/1"
+      }
+    ],
+    "Power": {
+      "@odata.id": "/redfish/v1/Chassis/1/Power"
+    },
+    "Thermal": {
+      "@odata.id": "/redfish/v1/Chassis/1/Thermal"
+    },
+    "Drives": {
+      "@odata.id": "/redfish/v1/Chassis/1/Drives"
+    }
+  }
+}

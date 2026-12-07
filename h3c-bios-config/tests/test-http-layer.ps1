@@ -106,12 +106,13 @@ try {
     Assert-Equal $acc.Members[0].'@odata.id' '/redfish/v1/AccountService/Accounts/1'
     $pp = Get-Rf '/redfish/v1/AccountService/PasswordPolicy'
     Assert-Equal $pp.Id 'PasswordPolicy'
-    # eth1：GET + PATCH 回读
+    # eth1：GET + PATCH 回读（切换 DHCP 只带 AddressOrigin，真机 IPMI 语义）
     $eth1 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
     Assert-Equal $eth1.MACAddress '7C:6A:D7:E3:6C:A4'
     Assert-Equal $eth1.IPv4Addresses[0].AddressOrigin 'Static'
-    $r = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json '{"IPv4Addresses":[{"Address":"0.0.0.0","AddressOrigin":"DHCP","Gateway":"0.0.0.0","SubnetMask":"0.0.0.0"}]}'
+    $r = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json '{"IPv4Addresses":[{"AddressOrigin":"DHCP"}]}'
     Assert-Equal $r.IPv4Addresses[0].AddressOrigin 'DHCP'
+    Assert-Equal $r.IPv4Addresses[0].Address '192.168.1.2' -Msg '最小 body 应保留地址字段原值'
     $eth1b = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
     Assert-Equal $eth1b.IPv4Addresses[0].AddressOrigin 'DHCP'
 } finally {

@@ -1,0 +1,604 @@
+{
+  "@Redfish.Copyright": "Copyright 2017 Distributed Management Task Force, Inc. (DMTF). All rights reserved.",
+  "@Redfish.Settings": {
+    "@odata.type": "Settings.v1_0_4.Settings",
+    "SettingsObject": {
+      "@odata.id": "/redfish/v1/Systems/1/Bios/Settings"
+    }
+  },
+  "@odata.context": "/redfish/v1/$metadata#Bios.Bios",
+  "@odata.id": "/redfish/v1/Systems/1/Bios",
+  "@odata.type": "#Bios.v1_0_3.Bios",
+  "Actions": {
+    "#Bios.ChangePassword": {
+      "target": "/redfish/v1/Systems/1/Bios/Actions/Bios.ChangePassword"
+    },
+    "#Bios.ResetBios": {
+      "ResetType@Redfish.AllowableValues": [
+        "Reset"
+      ],
+      "target": "/redfish/v1/Systems/1/Bios/Actions/Bios.ResetBios"
+    }
+  },
+  "AttributeRegistry": "BiosAttributeRegistryH65.5.97",
+  "Attributes": {
+    "ACSEnable": "Auto",
+    "AESMode": "Enabled",
+    "APEIEINJCPUCESupport": "Enabled",
+    "ASPMSupport": "Disabled",
+    "Above4GDecoding": "Enabled",
+    "AddressHashBank": "Auto",
+    "AddressHashCS": "Auto",
+    "AggresiveSATADeviceSleepPort0": "Auto",
+    "AggresiveSATADeviceSleepPort1": "Auto",
+    "Allowsettingmemoryfrequency": "Auto",
+    "AutoRefreshRate": "1X",
+    "Available PSP CCP VQ count": 0,
+    "BankGroupSwap": "Auto",
+    "BankGroupSwapAlt": "Auto",
+    "BootMode": "UEFI",
+    "BootOrder1": "Hard Disk",
+    "BootOrder2": "Network",
+    "BootOrder3": "CD/DVD",
+    "BootOrder4": "Other Device",
+    "BootupNumLockState": "On",
+    "CC6memoryregionencryption": "Auto",
+    "Channelinterleavinghash": "Auto",
+    "ChipselectInterleaving": "Auto",
+    "ConsoleMode": "80 X 25",
+    "ConsoleRedirection": "Enabled",
+    "CorePerformanceBoost": "Auto",
+    "DPUS5PowerHoldFeature": "Disabled",
+    "DRAMRedirectscrubber": "Auto",
+    "DRAMscrubtime": "Auto",
+    "DataBits": "8",
+    "DataPoisoning": "Auto",
+    "DataScramble": "Auto",
+    "DebugMode": "Disabled",
+    "DeterminismSlider": "Auto",
+    "DisableDFsyncfloodpropagation": "Auto",
+    "Downcorecontrol": "Auto",
+    "EnableIBS": "Auto",
+    "FRB2WatchdogTimer": "Enabled",
+    "FRB2WatchdogTimerPolicy": "Reset",
+    "FRB2WatchdogTimerTimeout": "15 minutes",
+    "FlowControl": "None",
+    "FreezeDFmodulequeuesonerror": "Auto",
+    "GMIencryptioncontrol": "Auto",
+    "GlobalC-stateControl": "Disabled",
+    "HttpBoot": "Disabled",
+    "I2C0Enable": "Auto",
+    "I2C1Enable": "Auto",
+    "I2C2Enable": "Auto",
+    "I2C3Enable": "Auto",
+    "I2C4Enable": "Auto",
+    "I2C5Enable": "Auto",
+    "IOMMU": "Disabled",
+    "InternalShell": "Disabled",
+    "L1StreamHWPrefetcher": "Auto",
+    "L2StreamHWPrefetcher": "Auto",
+    "L2TLBAssociativity": "Auto",
+    "Locationofprivatememoryregions": "Auto",
+    "MCAErrorThreshEnable": "Disabled",
+    "MemoryCeAccumulationThreshold": "Disabled",
+    "MemoryCeStormThreshold": "Disabled",
+    "MemoryClear": "Auto",
+    "MemoryLeakyBucketDropOutCount": "3600",
+    "MemoryLeakyBucketInterval": 1,
+    "Memoryinterleaving": "Auto",
+    "Memoryinterleavingsize": "Auto",
+    "NUMA": "Enabled",
+    "NetBootIPVersion": "IPv4",
+    "NetworkBoot": "Enabled",
+    "OCP3.0": "Enabled",
+    "OCP3.0Pxe": "Enabled",
+    "OSBootWatchdogTimer": "Disabled",
+    "OpcacheControl": "Auto",
+    "P-stateControl": "Enabled",
+    "PCIE Hotplug support": "Enabled",
+    "PCIEMaxPayloadSize": "Auto",
+    "PCIEMaxReadRequestSize": "Auto",
+    "PCIEWake": "Enabled",
+    "Parity": "None",
+    "Pcie CE Threshold": 0,
+    "PlatformFirstErrorHandle": "Enabled",
+    "PlatformLang": "zh-Hans",
+    "PowerDownEnable": "Auto",
+    "PrimaryGraphicsAdapter": "IGD",
+    "PsfControl": "Disabled",
+    "PxeRetryCount": 1,
+    "RDSEEDandRDRANDControl": "Auto",
+    "RedirectForReturnDis": "1",
+    "ResetCpuOnSyncFlood": "Enabled",
+    "Riser1PxeSlot2": "Enabled",
+    "Riser1Slot2": "Enabled",
+    "Riser2PxeSlot5": "Enabled",
+    "Riser2Slot5": "Enabled",
+    "Riser2Slot5Port1": "Enabled",
+    "Riser2Slot5Port2": "Enabled",
+    "SATA1Port1": "Enabled",
+    "SATA1Port2": "Enabled",
+    "SATA1Port3": "Enabled",
+    "SATA1Port4": "Enabled",
+    "SATA1Port5": "Enabled",
+    "SATA1Port6": "Enabled",
+    "SATA1Port7": "Enabled",
+    "SATA1Port8": "Enabled",
+    "SATA2Port1": "Enabled",
+    "SATA2Port2": "Enabled",
+    "SATA2Port3": "Enabled",
+    "SATA2Port4": "Enabled",
+    "SATA2Port5": "Enabled",
+    "SATA2Port6": "Enabled",
+    "SATA2Port7": "Enabled",
+    "SATA2Port8": "Enabled",
+    "SATA3Port1": "Enabled",
+    "SATA3Port2": "Enabled",
+    "SATA3Port3": "Enabled",
+    "SATA3Port4": "Enabled",
+    "SATA3Port5": "Enabled",
+    "SATA3Port6": "Enabled",
+    "SATA3Port7": "Enabled",
+    "SATA3Port8": "Enabled",
+    "SATA4Port1": "Enabled",
+    "SATA4Port2": "Enabled",
+    "SATA4Port3": "Enabled",
+    "SATA4Port4": "Enabled",
+    "SATA4Port5": "Enabled",
+    "SATA4Port6": "Enabled",
+    "SATA4Port7": "Enabled",
+    "SATA4Port8": "Enabled",
+    "SATAController1": "Enabled",
+    "SATAController2": "Enabled",
+    "SATAController3": "Enabled",
+    "SATAController4": "Enabled",
+    "SEV-ESASIDSpaceLimit": 1,
+    "SMEEControl": "Enabled",
+    "SMTMode": "Enabled",
+    "SOCAVSControl": "Enable",
+    "SRIOVSupport": "Enabled",
+    "SVMControl": "Enabled",
+    "SataDisabledAHCIPrefetchFunction": "Auto",
+    "SataRASSupport": "Auto",
+    "SecureBoot": "Disabled",
+    "SerialPortBaudrate": "115200",
+    "StopBits": "1",
+    "StreamingStoresControl": "Auto",
+    "Systemprobefilter": "Auto",
+    "TPMSelect": "DTPM",
+    "TSME": "Auto",
+    "TerminalType": "AUTO",
+    "UserWaitTime": 5,
+    "WorkloadProfileConfiguration": "Custom",
+    "XHCI2enable(MCM1/Die0)": "Auto",
+    "XHCI3enable(MCM1/Die1)": "Auto",
+    "XHCIController1enable(Die1)": "Auto",
+    "cTDPControl": "Auto",
+    "xGMIencryptioncontrol": "Auto"
+  },
+  "BscBootInfo": {
+    "CurrentBootMode": "UEFI",
+    "CurrentFirstBootDevice": "HDD"
+  },
+  "Description": "BIOS Configuration Current Settings",
+  "Id": "Bios",
+  "Name": "BIOS Configuration Current Settings"
+}
+
+{
+  "@odata.context": "/redfish/v1/$metadata#EthernetInterfaceCollection.EthernetInterfaceCollection",
+  "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces",
+  "@odata.type": "#EthernetInterfaceCollection.EthernetInterfaceCollection",
+  "Description": "Collection of Ethernet Interfaces for this Manager",
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces/eth0"
+    },
+    {
+      "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces/eth1"
+    }
+  ],
+  "Members@odata.count": 2,
+  "Name": "Ethernet Network Interface Collection",
+  "Oem": {
+    "Public": {
+      "NcsiEnabled": true,
+      "PortMode": "Normal"
+    }
+  }
+}
+
+------
+
+{
+  "@odata.context": "/redfish/v1/$metadata#EthernetInterface.EthernetInterface",
+  "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces/eth0",
+  "@odata.type": "#EthernetInterface.v1_4_0.EthernetInterface",
+  "AutoNeg": false,
+  "Description": "Ethernet Interface eth0",
+  "FQDN": "HDM210235A566526BN0006V.",
+  "FullDuplex": false,
+  "HostName": "HDM210235A566526BN0006V",
+  "IPv4Addresses": [
+    {
+      "Address": "0.0.0.0",
+      "AddressOrigin": "DHCP",
+      "Gateway": "0.0.0.0",
+      "SubnetMask": "0.0.0.0"
+    }
+  ],
+  "IPv6Addresses": [
+    {
+      "Address": "fe80::7e6a:d7ff:fee3:6ca5",
+      "AddressOrigin": "LinkLocal",
+      "PrefixLength": 64
+    }
+  ],
+  "IPv6DefaultGateway": "::",
+  "IPv6StaticAddresses": [],
+  "Id": "eth0",
+  "InterfaceEnabled": true,
+  "Links": {
+    "Oem": {
+      "Public": {
+        "EthernetInterface": {
+          "@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces"
+        }
+      }
+    }
+  },
+  "MACAddress": "7C:6A:D7:E3:6C:A5",
+  "MTUSize": 1500,
+  "MaxIPv6StaticAddresses": 16,
+  "Name": "eth0",
+  "NameServers": [
+    "::"
+  ],
+  "Oem": {
+    "Public": {
+      "AdaptiveFlag": false,
+      "IPv4Enabled": true,
+      "IPv6Enabled": true,
+      "ManagementNetworkPort@Redfish.AllowableValues": [
+        {
+          "LinkStatus": "Connected",
+          "Location": "mainboard",
+          "Type": "Dedicated"
+        }
+      ]
+    }
+  },
+  "PermanentMACAddress": "7C:6A:D7:E3:6C:A5",
+  "SpeedMbps": 10,
+  "Status": {
+    "Health": "OK",
+    "State": "Enabled"
+  },
+  "VLAN": {
+    "VLANEnable": false,
+    "VLANId": 0
+  }
+}
+
+{
+  "@odata.context": "/redfish/v1/$metadata#EthernetInterface.EthernetInterface",
+  "@odata.id": "/redfish/v1/Managers/1/EthernetInterfaces/eth1",
+  "@odata.type": "#EthernetInterface.v1_4_0.EthernetInterface",
+  "AutoNeg": true,
+  "Description": "Ethernet Interface eth1",
+  "FQDN": "HDM210235A566526BN0006V.",
+  "FullDuplex": true,
+  "HostName": "HDM210235A566526BN0006V",
+  "IPv4Addresses": [
+    {
+      "Address": "192.168.1.2",
+      "AddressOrigin": "Static",
+      "Gateway": "0.0.0.0",
+      "SubnetMask": "255.255.255.0"
+    }
+  ],
+  "IPv6Addresses": [
+    {
+      "Address": "fe80::7e6a:d7ff:fee3:6ca4",
+      "AddressOrigin": "LinkLocal",
+      "PrefixLength": 64
+    }
+  ],
+  "IPv6DefaultGateway": "::",
+  "IPv6StaticAddresses": [],
+  "Id": "eth1",
+  "InterfaceEnabled": true,
+  "Links": {
+    "Oem": {
+      "Public": {
+        "EthernetInterface": {
+          "@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces"
+        }
+      }
+    }
+  },
+  "MACAddress": "7C:6A:D7:E3:6C:A4",
+  "MTUSize": 1500,
+  "MaxIPv6StaticAddresses": 16,
+  "Name": "eth1",
+  "NameServers": [
+    "::"
+  ],
+  "Oem": {
+    "Public": {
+      "AdaptiveFlag": false,
+      "ManagementNetworkPort@Redfish.AllowableValues": [
+        {
+          "LinkStatus": "Connected",
+          "Location": "mainboard",
+          "Type": "Dedicated"
+        }
+      ]
+    }
+  },
+  "PermanentMACAddress": "7C:6A:D7:E3:6C:A4",
+  "SpeedMbps": 1000,
+  "Status": {
+    "Health": "OK",
+    "State": "Enabled"
+  },
+  "VLAN": {
+    "VLANEnable": false,
+    "VLANId": 0
+  }
+}
+-----
+
+{
+  "@odata.context": "/redfish/v1/$metadata#ManagerNetworkProtocol.ManagerNetworkProtocol",
+  "@odata.id": "/redfish/v1/Managers/1/NetworkProtocol",
+  "@odata.type": "#ManagerNetworkProtocol.v1_2_0.ManagerNetworkProtocol",
+  "CD-Media": {
+    "Port": 5120,
+    "ProtocolEnabled": true
+  },
+  "Description": "Network Protocol Details",
+  "FD-Media": {
+    "Port": 5122,
+    "ProtocolEnabled": true
+  },
+  "FQDN": "HDM210235A566526BN0006V.",
+  "HD-Media": {
+    "Port": 5123,
+    "ProtocolEnabled": true
+  },
+  "HTTP": {
+    "Port": 80,
+    "ProtocolEnabled": true
+  },
+  "HTTPS": {
+    "Port": 443,
+    "ProtocolEnabled": true
+  },
+  "HostName": "HDM210235A566526BN0006V",
+  "IPMI": {
+    "Port": 623,
+    "ProtocolEnabled": true
+  },
+  "Id": "NetworkProtocol",
+  "KVMIP": {
+    "Port": 7578,
+    "ProtocolEnabled": true
+  },
+  "Name": "Manager Network Protocol",
+  "SNMP": {
+    "Port": 161,
+    "ProtocolEnabled": true
+  },
+  "SSH": {
+    "Port": 22,
+    "ProtocolEnabled": true
+  },
+  "Status": {
+    "Health": "OK",
+    "State": "Enabled"
+  },
+  "Telnet": {
+    "Port": 23,
+    "ProtocolEnabled": false
+  },
+  "VNC": {
+    "Port": 5900,
+    "ProtocolEnabled": false
+  }
+}
+
+----
+{
+  "@odata.context": "/redfish/v1/$metadata#KvmService.KvmService(PersistentUSBConnectionEnabled,NumberOfActivatedSessions,SessionTimeoutMinutes,MaximumNumberOfSessions)",
+  "@odata.id": "/redfish/v1/Managers/1/KvmService",
+  "@odata.type": "#KvmService.v1_0_0.KvmService",
+  "MaximumNumberOfSessions": 4,
+  "NumberOfActivatedSessions": 0,
+  "PersistentUSBConnectionEnabled": true,
+  "SessionTimeoutMinutes": 30
+}
+
+
+-----
+{
+  "@odata.context": "/redfish/v1/$metadata#StorageCollection.StorageCollection",
+  "@odata.id": "/redfish/v1/Systems/1/Storages",
+  "@odata.type": "#StorageCollection.StorageCollection",
+  "Members": [
+    {
+      "@odata.id": "/redfish/v1/Systems/1/Storages/RAIDStorage0"
+    }
+  ],
+  "Members@odata.count": 1,
+  "Name": "Storage Collection"
+}
+
+-----
+
+{
+  "@odata.context": "/redfish/v1/$metadata#Storage.Storage(*)",
+  "@odata.id": "/redfish/v1/Systems/1/Storages/RAIDStorage0",
+  "@odata.type": "#Storage.v1_4_0.Storage",
+  "Drives": [
+    {
+      "@odata.id": "/redfish/v1/Chassis/1/Drives/DiskFront23"
+    }
+  ],
+  "Drives@odata.count": 1,
+  "Id": "RAIDStorage0",
+  "Name": "RAIDStorage0",
+  "StorageControllers": [
+    {
+      "@odata.id": "/redfish/v1/Systems/1/Storages/RAIDStorage0#/StorageControllers/0",
+      "AssetTag": "HBA-LSI-9500-LP-8i",
+      "FirmwareVersion": "33.00.00.00",
+      "Manufacturer": "Broadcom",
+      "MemberId": "0",
+      "Model": "HBA-LSI-9500-LP-8i",
+      "Name": "HBA-LSI-9500-LP-8i",
+      "Oem": {
+        "Public": {
+          "AssociatedCard": {
+            "@odata.id": "/redfish/v1/Chassis/1/PCIeDevices/2"
+          },
+          "BBUstate": null,
+          "ConfigurationVersion": "32.01.00.26",
+          "CopyBackState": null,
+          "DDRECCCount": 0,
+          "JBODState": null,
+          "MaintainPDFailHistory": null,
+          "MaxStripeSizeBytes": null,
+          "MemorySizeMiB": null,
+          "MinStripeSizeBytes": null,
+          "Mode": null,
+          "PackageVersion": null,
+          "SASAddress": null,
+          "SupportedRAIDLevels": null,
+          "TemperatureCelsius": 52
+        }
+      },
+      "SerialNumber": "SKF1981262",
+      "SpeedGbps": 12,
+      "Status": {
+        "Health": "OK",
+        "State": "Enabled"
+      },
+      "SupportedDeviceProtocols": [
+        "SAS"
+      ]
+    }
+  ],
+  "StorageControllers@odata.count": 1,
+  "Volumes": {
+    "@odata.id": "/redfish/v1/Systems/1/Storages/RAIDStorage0/Volumes"
+  }
+}
+
+{
+  "@odata.context": "/redfish/v1/$metadata#VolumeCollection.VolumeCollection",
+  "@odata.id": "/redfish/v1/Systems/1/Storages/RAIDStorage0/Volumes",
+  "@odata.type": "#VolumeCollection.VolumeCollection",
+  "Members": [],
+  "Members@odata.count": 0,
+  "Name": "Volume Collection"
+}
+
+{
+  "@odata.context": "/redfish/v1/$metadata#Drive.Drive(*)",
+  "@odata.id": "/redfish/v1/Chassis/1/Drives/DiskFront23",
+  "@odata.type": "#Drive.v1_4_0.Drive",
+  "CapableSpeedGbs": 6,
+  "CapacityBytes": 480102187008,
+  "FailurePredicted": false,
+  "HotspareType": null,
+  "Id": "DiskFront23",
+  "IndicatorLED": "OFF",
+  "Location": [
+    {
+      "Info": "DiskFront23",
+      "InfoFormat": "DeviceName"
+    }
+  ],
+  "Manufacturer": "Samsung",
+  "MediaErrCount": 0,
+  "MediaType": "SSD",
+  "Model": "SAMSUNG MZ7L3480HCHQ-00B7C",
+  "Name": "DiskFront23",
+  "NegotiatedSpeedGbs": 6,
+  "Oem": {
+    "Public": {
+      "CapableSpeedGTs": null,
+      "ConnectionID": 1,
+      "DriveNumberInBios": 7,
+      "DriveNumberInOS": 7,
+      "FirmwareStatus": "JBOD",
+      "HoursOfPoweredUp": null,
+      "NegotiatedSpeedGTs": null,
+      "Panel": "Front 23",
+      "PatrolState": "DoneOrNotPatrolled",
+      "RebuildProgress": null,
+      "RebuildState": "DoneOrNotRebuilt",
+      "SASAddress": [
+        "300062B2228E8747",
+        ""
+      ],
+      "SpareforLogicalDrives": [],
+      "TemperatureCelsius": 39
+    }
+  },
+  "PredictedMediaLifeLeftPercent": null,
+  "PredictiveFailureCount": 0,
+  "Protocol": "SATA",
+  "Revision": "JXTC904Q",
+  "SerialNumber": "S6KLNN0YB17146",
+  "Status": {
+    "Health": "OK",
+    "State": "Enabled"
+  },
+  "StatusIndicator": "OK"
+}
+
+
+
+
+-----
+
+
+-------------------
+"aes:Enabled 确认  "AESMode": "Enabled",
+bmc_network_configuration:DynamicBmcDhcp    修改
+boot_mode:UEFI 确认 "BootMode": "UEFI",
+boot_order:HDD > Network > USB 确认
+c_state:Disabled 确认  "GlobalC-stateControl": "Disabled",
+console_redirection:Enabled 确认  "ConsoleRedirection": "Enabled",
+core_performance_boost:Enabled 确认  "CorePerformanceBoost": "Auto",
+iommu:Enabled 修改  "IOMMU": "Disabled",
+memory_interleaving:socket 确认  "Memoryinterleaving": "Auto",
+p_state:P0 performance 修改 "P-stateControl": "Enabled",
+pxe_boot:Enabled 确认  "OCP3.0Pxe": "Enabled"
+rdrand:Enabled 确认  RDSEEDandRDRANDControl  auto
+smt_mode:Enabled 确认  "SMTMode": "Enabled",
+sr_io_v:Enabled 确认  "SRIOVSupport": "Enabled",
+svm_mode:Enabled 确认  "SVMControl": "Enabled",
+usb_3_0:Enabled" 待定  "OCP3.0": "Enabled",
+
+
+"bmc_ip_source:dhcp 修改
+bmc_mgmt_port:Dedicated 
+default_account:admin/admin,taobao/9ijn0okm 待定
+factory_default_configuration_accounts:Enabled(BMC、IPMI Lan、SOL) 待定 | 确认
+ikvm:enable, activate a license if any  待定 | 确认
+ipmi_lan_access:Enabled 待定 | 确认
+terminal_bit_rate:115200 确认  "SerialPortBaudrate": "115200",
+terminal_flow_control:None 确认  "FlowControl": "None",
+terminal_type:VT100" 确认  "TerminalType": "AUTO",
+
+
+"I/O_policy:
+auto_rebuild: 待定
+boot_drive:PD:0,boot tag 待定
+disk_cache_policy:enable 待定
+raid_level:No 待定
+read_policy: 待定
+write_policy:"

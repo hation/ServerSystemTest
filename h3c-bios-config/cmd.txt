@@ -2,6 +2,7 @@ cd C:\h3c-bios-config
 
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -MemoryInterleave Socket -Confirm -AdminPassword <该台admin新密码> -TaobaoPassword <该台taobao新密码>
 
-
-
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -MemoryInterleave Socket -Confirm -AdminPassword <该台admin新密码> -TaobaoPassword <该台taobao新密码>
+
+rem 备份（防电脑损坏资料丢失；目标目录换你实际的位置）：
+powershell -NoProfile -ExecutionPolicy Bypass -File backup.ps1 -Target D:\h3c-backup

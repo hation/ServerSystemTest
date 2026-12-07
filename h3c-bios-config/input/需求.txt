@@ -1,0 +1,38 @@
+
+-------------------
+"aes:Enabled 确认  "AESMode": "Enabled",
+bmc_network_configuration:DynamicBmcDhcp    修改
+boot_mode:UEFI 确认 "BootMode": "UEFI",
+boot_order:HDD > Network > USB 确认
+c_state:Disabled 确认  "GlobalC-stateControl": "Disabled",
+console_redirection:Enabled 确认  "ConsoleRedirection": "Enabled",
+core_performance_boost:Enabled 确认  "CorePerformanceBoost": "Auto",
+iommu:Enabled 修改  "IOMMU": "Disabled",
+memory_interleaving:socket 确认  "Memoryinterleaving": "Auto",
+p_state:P0 performance 修改 "P-stateControl": "Enabled",
+pxe_boot:Enabled 确认  "OCP3.0Pxe": "Enabled"
+rdrand:Enabled 确认  RDSEEDandRDRANDControl  auto
+smt_mode:Enabled 确认  "SMTMode": "Enabled",
+sr_io_v:Enabled 确认  "SRIOVSupport": "Enabled",
+svm_mode:Enabled 确认  "SVMControl": "Enabled",
+usb_3_0:Enabled" 待定  "OCP3.0": "Enabled",
+
+
+"bmc_ip_source:dhcp 修改
+bmc_mgmt_port:Dedicated 
+default_account:admin/admin,taobao/9ijn0okm 待定
+factory_default_configuration_accounts:Enabled(BMC、IPMI Lan、SOL) 待定 | 确认
+ikvm:enable, activate a license if any  待定 | 确认
+ipmi_lan_access:Enabled 待定 | 确认
+terminal_bit_rate:115200 确认  "SerialPortBaudrate": "115200",
+terminal_flow_control:None 确认  "FlowControl": "None",
+terminal_type:VT100" 确认  "TerminalType": "AUTO",
+
+
+"I/O_policy:
+auto_rebuild: 待定
+boot_drive:PD:0,boot tag 待定
+disk_cache_policy:enable 待定
+raid_level:No 待定
+read_policy: 待定
+write_policy:"

@@ -35,6 +35,10 @@ foreach ($doc in @('使用手册-命令版.md', '使用手册-详细讲解版.md
 if (Test-Path (Join-Path $root 'cmd.txt')) {
     Copy-Item (Join-Path $root 'cmd.txt') -Destination (Join-Path $inner 'cmd.txt') -Force
 }
+# 备份脚本也随 zip 打包（根目录，与 backup.ps1 源位置一致）
+if (Test-Path (Join-Path $root 'backup.ps1')) {
+    Copy-Item (Join-Path $root 'backup.ps1') -Destination (Join-Path $inner 'backup.ps1') -Force
+}
 # 本地密码文件 passwords.json 也打包到 zip 根目录（用户可直接在 zip/解压目录里改密码值）
 if (Test-Path (Join-Path $root 'passwords.json')) {
     Copy-Item (Join-Path $root 'passwords.json') -Destination (Join-Path $inner 'passwords.json') -Force

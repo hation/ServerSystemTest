@@ -1,0 +1,17 @@
+PS C:\h3c-bios-config> powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -Base http://192.168.1.2 -User admin
+已连接 http://192.168.1.2（认证方式：Basic）
+
+=== BMC eth1 改为 DHCP（当前连接将断开！）===
+eth1 MAC：D4:25:DE:AD:9F:59
+eth1 当前地址：192.168.1.2（来源：Static）
+eth1 速率：1000 Mbps（链路启用：True）
+eth0（共享口）状态：地址 0.0.0.0（来源：DHCP），链路启用：True
+
+安全建议（改 DHCP 前请先做好以下保底）：
+  方案 A（推荐）：先在 DHCP 服务器上为该端口 MAC（D4:25:DE:AD:9F:59）做地址保留，DHCP 每次下发同一固定 IP，永远可访问。
+  方案 B（保底）：先给 eth0（共享口）配置一个静态 IP，再改 eth1 为 DHCP；断连后用 eth0 静态地址访问 BMC。
+  方案 C（兜底）：保持一个 HDM Web 远程控制台 / 物理控制台连接，以备失联时恢复。
+
+确认将 eth1 改为 DHCP？当前连接将立即断开！(Y/N): Y
+eth1 切换 DHCP 失败：Redfish 请求失败：PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 -> HTTP 400。响应：{"error":{"@Message.ExtendedInfo":[{"@odata.type":"/redfish/v1/$metadata#Message.v1_0_5.Message","Message":"DHCPv4 enabled","MessageId":"IPMI.1.0.DHCPEnabled","Resolution":"Disable DHCP to perform this operation","Severity":"Warning"}],"code":"IPMI.1.0.DHCPEnabled","message":"DHCPv4 enabled"}}
+PS C:\h3c-bios-config>

@@ -28,17 +28,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1   
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1 -Port 19081 # 自定义端口
 ```
 
-启动后脚本执行自检（GET 根 200 / GET Bios 200 / PATCH 合法值 200 / PATCH 非法值 400 /
-建号缺 Locked 400 / 改密缺 RoleId 400 / eth1 切 DHCP 带地址 400 / 错误密码 401 /
-StateFile 持久化），全部通过输出"自检通过"，**Mock 保持后台运行**，退出码 0。
-自检失败则自动停止并退出码 1。
+启动后脚本按 `-AuthMode` 执行相应自检，全部通过输出"自检通过"，**Mock 保持后台运行**，
+退出码 0。自检失败则自动停止并退出码 1。
+
+- **Basic 模式**自检（9 项）：GET 根 200 / GET Bios 200（Basic 凭据）/ PATCH 合法值 200 /
+  PATCH 非法值 400 / 建号缺 Locked 400 / 改密缺 RoleId 400 / eth1 切 DHCP 带地址 400 /
+  错误密码 401 / StateFile 持久化。
+- **Session401 模式**自检（10 项）：GET 根 401（Basic 探测被拒）/ Session 登录 201 + 取
+  X-Auth-Token / 带 token GET Bios 200 / 无 token 401 / 其余 400 校验断言与 StateFile 同 Basic。
+  就绪判定为"服务可达"（根返回 401 或 200 任一即就绪），与 Basic 模式一致不卡死。
 
 ### 认证模式（-AuthMode，对齐真机两种认证方式）
 
 - **`Basic`（默认）**：根 `/redfish/v1/` 不鉴权（对齐真机：错误密码也返回 200）；
   受保护资源（/Systems/1、/Bios、账号等）校验 Basic 凭据，默认 `admin:PASS`
-  （可用 `-BasicUser/-BasicPass` 覆盖），错误凭据 → 401。Task 3 文档的
-  `curl -u admin:PASS ...` 示例在默认模式下直接可用。
+  （可用 `-BasicUser/-BasicPass` 覆盖，自检与 Session 登录均使用该凭据），错误凭据 → 401。
+  Task 3 文档的 `curl -u admin:PASS ...` 示例在默认模式下直接可用。
 - **`Session401`**：Basic 探测（含根）→ 401，客户端转 Session 登录
   （POST /redfish/v1/SessionService/Sessions，校验 Basic 凭据）→ 201 +
   `X-Auth-Token: testtoken`；后续请求带该 token 访问，无 token → 401。
@@ -46,6 +51,8 @@ StateFile 持久化），全部通过输出"自检通过"，**Mock 保持后台�
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/mock/start-mock.ps1 -Port 19080 -AuthMode Session401
 ```
+
+Session401 模式启动后自检已覆盖登录 → 取 token → 带 token 访问全链路，照文档执行即可成功。
 
 ### StateFile 持久化（-StateFile）
 

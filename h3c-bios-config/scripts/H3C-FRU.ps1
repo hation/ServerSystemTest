@@ -1,0 +1,389 @@
+﻿# scripts/H3C-FRU.ps1
+# H3C HDM FRU 信息查询与修改（Web 私有 API：/api/fru、/api/setfru；必要时回退 Redfish 凭据）
+# 兼容中科可控 XorcoreBMC / OpenBMC 风格设备（Redfish FruInfo；仅资产标签 asset_tag 可写，其它字段只读）
+#
+# 品牌识别（只读探测，不写设备；Redfish 正向识别 + Legacy 回退）：
+#   - 先由 Redfish /redfish/v1/Systems/1 的 Oem.BMC.Fru.@odata.id（或默认 FruInfo 路径）探测
+#     FruInfo 资源，结构校验通过才判定 Xorcore；
+#   - 未命中则按旧逻辑建立会话：网页登录优先，失败后用 Redfish 凭据访问 /api/fru，成功即记为 H3C；
+#   - /api/fru 返回 404 但 FruInfo 可用时回退 Redfish FRU 模式（仅资产标签可写），记为 Xorcore。
+#   注意：网页登录前不再请求 /api/fru，避免产生失败认证。
+#
+# 用法示例：
+#   查看全部 FRU：
+#     powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-FRU.ps1 `
+#         -Base https://10.0.0.10 -User admin -Pass <pwd> -Action Show
+#   导出原始 JSON：
+#     ... -Action Show -Json
+#   批量设置（可多次 -Set，或 -JsonFile 指定 JSON 对象；键可用友好键或 API 键）：
+#     ... -Action Set -DeviceId 0 -Set product_serial_number=ABC123 -Set asset_tag=ASSET-001 -Force
+#   交互式逐字段修改（回车保留当前值）：
+#     ... -Action Interactive -DeviceId 0
+#
+# 说明：
+#   - H3C HDM 的 FRU 修改是 Web 私有 API（非 Redfish），需网页会话（gettoken + Blowfish 加密登录）；
+#     若网页登录不可用，会用已建立的 Redfish 凭据访问 /api/fru。
+#   - 修改不可撤销；提交后会回读校验。
+#   - 所有字段长度限制 32 字符；资产标签（asset_tag）必填非空。
+#   - 新版 BMC（如 10.0.0.12，中科可控 XorcoreBMC / OpenBMC 风格设备）没有 /api/fru，会自动改用 Redfish FruInfo
+#     只读展示，且仅支持修改资产标签（asset_tag）；其它字段只读。
+
+[CmdletBinding()]
+param(
+    [string]$Base = 'https://10.0.0.10',
+    [string]$User = 'admin',
+    [string]$Pass,
+    [string]$PasswordFile,
+    [ValidateSet('Show', 'Set', 'Interactive')][string]$Action = 'Show',
+    [string[]]$Set = @(),
+    [string]$JsonFile,
+    [int]$DeviceId = -1,
+    [switch]$Force,
+    [switch]$Json,
+    [switch]$Yes,
+    [string]$OutDir,
+    [string]$BackupFile
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+# lib 顶层 $script:Base 与脚本 param $Base 同名，dot-source 前先保存后恢复
+$paramBase = $Base
+. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+$Base = $paramBase
+
+# SecureString → 明文（内存中即时使用，不落盘）
+function Get-PlainText {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+# 友好键 / API 键 → 友好键；未知返回 $null。
+function Resolve-FruKey {
+    param([string]$Name)
+    foreach ($k in $script:FruFields.Keys) {
+        if ($k -ieq $Name) { return $k }
+        if ($script:FruFields[$k].Api -ieq $Name) { return $k }
+    }
+    return $null
+}
+
+# ---- GUI 契约辅助（仅 -Yes/-OutDir/-BackupFile 启用；不带这些参数时行为与改动前完全一致）----
+
+# 规范化主机名：去协议前缀、去尾斜杠、小写（备份 host 字段与跨主机恢复校验共用）
+function Get-NormalizedHost {
+    param([string]$Address)
+    $h = [string]$Address
+    $h = $h -replace '(?i)^https?://', ''
+    $h = $h.TrimEnd('/')
+    return $h.ToLowerInvariant()
+}
+
+# 追加一行 progress.jsonl（JSON Lines：{"type":"stage","data":{"stage":"<stage>"}}；无 BOM 保证每行独立）
+function Write-FruProgress {
+    param([string]$Stage)
+    if (-not $OutDir) { return }
+    $line = @{ type = 'stage'; data = @{ stage = $Stage } } | ConvertTo-Json -Compress
+    [IO.File]::AppendAllText((Join-Path $OutDir 'progress.jsonl'), ($line + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 写 result.json（GUI 结论唯一来源；结构见设计规格第 5 节）
+function Write-FruResult {
+    param($Body)
+    if (-not $OutDir) { return }
+    [IO.File]::WriteAllText((Join-Path $OutDir 'result.json'), ($Body | ConvertTo-Json -Compress -Depth 6), (New-Object System.Text.UTF8Encoding($true)))
+}
+
+# FRU 字段 → result.fields（{key,label,value} 数组）
+function Get-FruFieldsForResult {
+    param([AllowNull()]$Fru)
+    $list = @()
+    if ($null -eq $Fru) { return $list }
+    foreach ($key in $script:FruFields.Keys) {
+        $meta = $script:FruFields[$key]
+        $val = Get-FruFieldValue -Fru $Fru -Path $meta.Path
+        if ($null -eq $val) { $val = '' }
+        $list += [pscustomobject]@{ key = $key; label = $meta.Label; value = [string]$val }
+    }
+    return $list
+}
+
+# 组装 result.json 公共结构
+function New-FruResultBody {
+    param(
+        [bool]$Success,
+        [string]$Action,
+        [string]$Verify = 'noop',
+        $Fields = @(),
+        [string[]]$Writable = @(),
+        $Written = @(),
+        [bool]$SkippedAssetTag = $false,
+        [string]$BackupFile = '',
+        [int]$DeviceId = -1
+    )
+    $mode = $null
+    if ($null -ne $script:FruAuthMode) { $mode = [string]$script:FruAuthMode }
+    $vendor = $null
+    if ($null -ne $script:BmcVendor) { $vendor = [string]$script:BmcVendor }
+    return [ordered]@{
+        success         = [bool]$Success
+        action          = [string]$Action
+        mode            = $mode
+        vendor          = $vendor
+        deviceId        = $DeviceId
+        host            = (Get-NormalizedHost -Address $Base)
+        fields          = @($Fields)
+        writable        = @($Writable)
+        written         = @($Written)
+        verify          = [string]$Verify
+        skippedAssetTag = [bool]$SkippedAssetTag
+        backupFile      = [string]$BackupFile
+    }
+}
+
+# 生成 Show 可读文本报告行（与既有非 -Json 打印循环逐行一致，控制台/落盘复用）
+function Get-FruReportLines {
+    param($Frus)
+    $lines = New-Object System.Collections.Generic.List[string]
+    $idx = 0
+    foreach ($f in $Frus) {
+        $name = Get-FruFieldValue -Fru $f -Path @('device', 'name')
+        if ($null -eq $name) { $name = '' }
+        $devId = Get-FruFieldValue -Fru $f -Path @('device', 'id')
+        if ($null -eq $devId) { $devId = $idx }
+        $lines.Add(("=== FRU 信息（设备 id={0}，{1}）===" -f $devId, $name))
+        foreach ($key in $script:FruFields.Keys) {
+            $meta = $script:FruFields[$key]
+            $val = Get-FruFieldValue -Fru $f -Path $meta.Path
+            if ($null -eq $val) { $val = '' }
+            $lines.Add(("  {0}（{1}）：{2}" -f $meta.Label, $key, $val))
+        }
+        $lines.Add('')
+        $idx++
+    }
+    return $lines
+}
+
+# ---- 主流程 ----
+# GUI 契约：-OutDir 提供时第一步即建目录并写首行 progress（此后每条退出路径都先写 result.json）
+$resultAction = if ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
+$script:skippedAssetTag = $false
+$backupFileAbs = ''
+if ($OutDir) {
+    New-Item -Force -ItemType Directory -Path $OutDir | Out-Null
+    Write-FruProgress -Stage 'connect'
+}
+try {
+    # 1. 密码补全（-Yes 门控：无密码时不再交互，直接报错，避免 GUI 子进程挂起）
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
+    if (-not $Pass -and -not $Yes) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
+    if (-not $Pass) { throw 'HDM 密码不能为空' }
+
+    # 2. 先验证 Redfish 凭据（失败即报错）
+    Connect-HDM -Base $Base -User $User -Pass $Pass
+
+    # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据
+    $mode = Connect-FruSession -Base $Base -User $User -Pass $Pass
+    # -Json 时保持标准输出只有 JSON（便于重定向/管道解析）；非 -Json 先输出品牌识别结果
+    if (-not $Json) {
+        switch ($script:BmcVendor) {
+            'H3C' { Write-Host '已识别设备品牌：H3C（HDM 私有接口）' }
+            'Xorcore' { Write-Host '已识别设备品牌：中科可控（XorcoreBMC / Redfish）' }
+            default { Write-Host '已识别设备品牌：未知（按能力自动探测）' }
+        }
+        switch ($mode) {
+            'Web' { Write-Host '已登录 HDM（Web 会话）' }
+            'Redfish' { Write-Host '已登录 HDM（Redfish 凭据访问 /api/fru）' }
+            'RedfishBmc' { Write-Host '已登录 HDM（Redfish FRU 模式：仅资产标签可修改）' }
+            default { Write-Host '已登录 HDM（Web 会话）' }
+        }
+    }
+
+    try {
+        # 4. 查看
+        if ($Action -eq 'Show') {
+            Write-FruProgress -Stage 'query'
+            if ($DeviceId -ge 0) { $frus = @(Get-FruInfo -DeviceId $DeviceId) } else { $frus = @(Get-FruInfo) }
+            $reportLines = Get-FruReportLines -Frus $frus
+            if ($OutDir) {
+                $ts = Get-Date -Format 'yyyyMMddHHmmss'
+                $jsonText = ConvertTo-Json -InputObject @($frus) -Depth 6
+                [IO.File]::WriteAllText((Join-Path $OutDir ("fru-$ts.json")), $jsonText, (New-Object System.Text.UTF8Encoding($true)))
+                [IO.File]::WriteAllText((Join-Path $OutDir ("fru-$ts.txt")), (@($reportLines) -join [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($true)))
+            }
+            if ($Json) {
+                if (-not $OutDir) { $jsonText = ConvertTo-Json -InputObject @($frus) -Depth 6 }
+                Write-Output $jsonText
+            } else {
+                foreach ($line in $reportLines) { Write-Host $line }
+            }
+            Write-FruProgress -Stage 'done'
+            Write-FruResult (New-FruResultBody -Success $true -Action 'Show' -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $frus[0]) -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+            return
+        }
+
+        # 5. Set / Interactive：定位设备并读取当前 payload
+        Write-FruProgress -Stage 'query'
+        $frus = @(Get-FruInfo)
+        $fru = Select-FruDevice -Frus $frus -DeviceId $DeviceId
+        $original = New-FruPayload -Fru $fru
+        $selDeviceId = Get-FruFieldValue -Fru $fru -Path @('device', 'id')
+        if ($null -eq $selDeviceId) { $selDeviceId = $DeviceId }
+
+        # 收集修改项：-JsonFile（友好键或 API 键）→ -Set（key=value，可多次）
+        $changes = @{}
+        $script:skippedAssetTag = $false
+        if ($JsonFile) {
+            if (-not (Test-Path -LiteralPath $JsonFile -PathType Leaf)) { throw "JSON 文件不存在：$JsonFile" }
+            $raw = Get-Content -LiteralPath $JsonFile -Raw -Encoding UTF8
+            if (-not $raw) { throw "JSON 文件内容为空：$JsonFile" }
+            $obj = $null
+            try { $obj = $raw | ConvertFrom-Json } catch { throw "JSON 解析失败：$JsonFile（$($_.Exception.Message)）" }
+            if ($null -eq $obj) { throw "JSON 文件内容为空：$JsonFile" }
+            foreach ($p in $obj.PSObject.Properties) {
+                # 备份文件内的 host 字段：跨主机恢复硬性禁止（写入不可撤销，禁止把 A 机身份字段写到 B 机）
+                if ($p.Name -ieq 'host') {
+                    $backupHost = Get-NormalizedHost -Address ([string]$p.Value)
+                    $curHost = Get-NormalizedHost -Address $Base
+                    if ($backupHost -ne $curHost) { throw '备份主机与当前 HDM 不一致，禁止跨主机恢复' }
+                    continue
+                }
+                $key = Resolve-FruKey -Name $p.Name
+                if (-not $key) { throw ("JSON 中的字段 {0} 不是有效的 FRU 字段（可用友好键或 API 键）" -f $p.Name) }
+                # 备份中 asset_tag 为空 → 跳过该键不提交（设备端 asset_tag 必填非空，提交空值必然失败）
+                if ($key -eq 'asset_tag' -and [string]::IsNullOrWhiteSpace([string]$p.Value)) {
+                    $script:skippedAssetTag = $true
+                    continue
+                }
+                $changes[$key] = [string]$p.Value
+            }
+        }
+        foreach ($item in @($Set)) {
+            if ([string]::IsNullOrEmpty([string]$item)) { continue }
+            $eq = ([string]$item).IndexOf('=')
+            if ($eq -lt 1) { throw "无效的 -Set 参数：$item（格式应为 key=value）" }
+            $rawKey = ([string]$item).Substring(0, $eq)
+            $rawVal = ([string]$item).Substring($eq + 1)
+            $key = Resolve-FruKey -Name $rawKey
+            if (-not $key) { throw ("未知的 FRU 字段：{0}。可用字段：{1}" -f $rawKey, ($script:FruFields.Keys -join ', ')) }
+            $changes[$key] = $rawVal
+        }
+        if ($Action -eq 'Set' -and $changes.Count -eq 0) {
+            throw '未指定修改内容：请使用 -Set key=value 或 -JsonFile <路径>'
+        }
+
+        # Redfish FRU 模式：仅资产标签可写，提前失败（避免走到提交阶段才发现）
+        if ($script:FruAuthMode -eq 'RedfishBmc') {
+            $bad = @($changes.Keys | Where-Object { $_ -ine 'asset_tag' })
+            if ($bad.Count -gt 0) { throw ("该设备仅支持修改资产标签（asset_tag）；以下字段只读：{0}" -f ($bad -join ', ')) }
+        }
+
+        # 交互式：逐字段提示，回车保留（已通过 -Set/-JsonFile 提交的值作为当前值）；-Yes 时跳过提示（保留当前值）
+        if ($Action -eq 'Interactive') {
+            $writable = @(Get-FruWritableKeys)
+            if ($writable.Count -eq 1 -and $writable[0] -eq 'asset_tag') {
+                Write-Host '该设备仅支持修改资产标签（asset_tag），其余字段只读。'
+            }
+            if (-not $Yes) {
+                foreach ($key in $writable) {
+                    $meta = $script:FruFields[$key]
+                    $cur = if ($changes.ContainsKey($key)) { [string]$changes[$key] } else { [string]$original[$meta.Api] }
+                    $prompt = "  {0}（{1}）当前：{2}，新值（回车保留）" -f $meta.Label, $key, $cur
+                    $newVal = Read-Host -Prompt $prompt
+                    if (-not [string]::IsNullOrEmpty([string]$newVal)) { $changes[$key] = [string]$newVal }
+                }
+            }
+        }
+
+        # 6. 计算差异（只显示最终值与原 payload 不同的字段）
+        $diffs = @()
+        foreach ($key in $script:FruFields.Keys) {
+            $meta = $script:FruFields[$key]
+            $old = [string]$original[$meta.Api]
+            $new = if ($changes.ContainsKey($key)) { [string]$changes[$key] } else { $old }
+            if ($new -cne $old) {
+                $diffs += [pscustomobject]@{ Key = $key; Label = $meta.Label; Old = $old; New = $new }
+            }
+        }
+        # no-diff：备份值 == 当前值（写入从未生效）→ result {success:true, verify:"noop"}
+        if ($diffs.Count -eq 0) {
+            Write-Host '未修改任何字段。'
+            Write-FruProgress -Stage 'done'
+            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+            return
+        }
+
+        Write-Host '即将修改：'
+        foreach ($d in $diffs) {
+            $oldShow = if ($d.Old) { $d.Old } else { '<空>' }
+            $newShow = if ($d.New) { $d.New } else { '<空>' }
+            Write-Host ("  {0}（{1}）：{2} -> {3}" -f $d.Label, $d.Key, $oldShow, $newShow)
+        }
+
+        # 写前确认：-Force 或 -Yes 任一满足即跳过交互确认
+        if (-not $Force -and -not $Yes) {
+            if (-not (Read-YesNo -Prompt '确认写入 FRU（不可撤销）？')) {
+                Write-Host '已取消。'
+                Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+                return
+            }
+        }
+
+        # 修改前自动备份：当前可写字段现值（扁平 API 键 JSON）+ host（规范化主机名）
+        if ($BackupFile) {
+            Write-FruProgress -Stage 'backup'
+            $backup = [ordered]@{}
+            foreach ($key in @(Get-FruWritableKeys)) {
+                $backup[$script:FruFields[$key].Api] = [string]$original[$script:FruFields[$key].Api]
+            }
+            $backup['host'] = Get-NormalizedHost -Address $Base
+            [IO.File]::WriteAllText($BackupFile, ($backup | ConvertTo-Json -Compress -Depth 5), (New-Object System.Text.UTF8Encoding($true)))
+            $backupFileAbs = [IO.Path]::GetFullPath($BackupFile)
+        }
+
+        # 7. 提交并回读校验
+        $submit = @{}
+        foreach ($d in $diffs) { $submit[$d.Key] = $d.New }
+        Write-FruProgress -Stage 'write'
+        $null = Set-FruInfo -Fru $fru -Changes $submit
+
+        Write-FruProgress -Stage 'verify'
+        $after = Select-FruDevice -Frus @(Get-FruInfo) -DeviceId $DeviceId
+        $mismatch = @()
+        foreach ($d in $diffs) {
+            $got = Get-FruFieldValue -Fru $after -Path $script:FruFields[$d.Key].Path
+            if ($null -eq $got) { $got = '' }
+            if ([string]$got -cne [string]$d.New) {
+                $mismatch += ("{0}（期望 {1}，实际 {2}）" -f $d.Label, $d.New, $got)
+            }
+        }
+        $writtenList = @($diffs | ForEach-Object { [pscustomobject]@{ key = $_.Key; label = $_.Label; old = $_.Old; new = $_.New } })
+        if ($mismatch.Count -eq 0) {
+            Write-Host 'FRU 已更新，回读校验通过。'
+            Write-FruProgress -Stage 'done'
+            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'passed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+        } else {
+            Write-Host ("FRU 回读校验失败：{0}" -f ($mismatch -join '；')) -ForegroundColor Red
+            Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'failed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+            exit 1
+        }
+    } finally {
+        Disconnect-HdmWeb
+    }
+} catch {
+    Write-Host ("错误：" + $_.Exception.Message) -ForegroundColor Red
+    # 异常路径也必须先写 result.json 再 exit 1（GUI ProgressScanner 依赖 result.json 出现 = 进度 1.0）
+    $catchFields = @()
+    if ($null -ne $frus -and @($frus).Count -gt 0) { $catchFields = Get-FruFieldsForResult -Fru @($frus)[0] }
+    $catchWritable = @()
+    if ($script:FruAuthMode) { $catchWritable = @(Get-FruWritableKeys) }
+    $catchWritten = @()
+    if ($null -ne $diffs -and @($diffs).Count -gt 0) {
+        $catchWritten = @($diffs | ForEach-Object { [pscustomobject]@{ key = $_.Key; label = $_.Label; old = $_.Old; new = $_.New } })
+    }
+    Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'noop' -Fields $catchFields -Writable $catchWritable -Written $catchWritten -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs)
+    exit 1
+}

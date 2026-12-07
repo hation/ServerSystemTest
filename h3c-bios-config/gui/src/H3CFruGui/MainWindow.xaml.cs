@@ -50,6 +50,14 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         set { _editStatus = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EditStatus))); }
     }
 
+    // ---- 备份/恢复页状态（徽章 DataTrigger 语义色：Idle / Success / Failed / Noop）----
+    private string _restoreStatus = "Idle";
+    public string RestoreStatus
+    {
+        get => _restoreStatus;
+        set { _restoreStatus = value; PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RestoreStatus))); }
+    }
+
     // ---- 修改页数据（加载后由 result.writable 决定可编辑字段集，GUI 不硬编码字段）----
     private List<FieldRow> _editRows = new();      // 加载的字段行
     private List<ChangeItem> _diffs = new();       // 当前改动明细（旧→新）
@@ -62,6 +70,12 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>最近一次提交结果的备份文件路径（Task 11 恢复页接线用；为空时恢复入口不可用）。</summary>
     internal string LastBackupFile => _lastBackupFile;
 
+    /// <summary>当前备份/恢复页选中的备份条目（跨主机校验与恢复执行的对象）。</summary>
+    private BackupEntry? _selectedBackup;
+
+    /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（凭据管理器命名空间，与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
+    private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
+
     /// <summary>设备端字段长度限制（脚本 Set-FruInfo 同款：超 32 直接拒绝）。</summary>
     private const int MaxFieldBytes = 32;
 
@@ -72,6 +86,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>修改场景进度段：连接→查询→备份→写入→校验→完成。</summary>
     private static readonly (string Label, int StageIdx)[] EditMilestones =
         { ("连接中", 0), ("查询中", 1), ("备份中", 2), ("写入中", 3), ("校验中", 4), ("完成", 6) };
+
+    /// <summary>镜像恢复场景进度段：连接→查询→恢复→完成（restore 阶段下标 5；字段恢复复用 <see cref="EditMilestones"/>）。</summary>
+    private static readonly (string Label, int StageIdx)[] RestoreMilestones =
+        { ("连接中", 0), ("查询中", 1), ("恢复中", 5), ("完成", 6) };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -85,6 +103,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         FitToScreen();   // 窗口显示后（句柄/监视器 DPI 已确定）按屏幕收窄，避免内容被裁
         ThemeBtn.Content = App.CurrentApp?.IsDarkTheme == true ? "主题：深色" : "主题：浅色";
         LoadHostsAndIpmi();
+        RefreshBackupList();
     }
 
     // ---------------- 存储加载 ----------------
@@ -132,7 +151,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>读取目标主机的 HDM 与 IPMI 凭据填充输入框（无保存则不覆盖用户输入）。</summary>
     private void FillCredentials(string host)
     {
-        var target = FruArgsBuilder.NormalizeHost(host);
+        var target = CredTarget(host);
         var hdm = _credentials.Read(target);
         if (hdm != null)
         {
@@ -224,7 +243,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (string.IsNullOrEmpty(pass))
         {
             // 密码空时回退读保存的凭据（免重复输入）
-            var cred = _credentials.Read(FruArgsBuilder.NormalizeHost(host));
+            var cred = _credentials.Read(CredTarget(host));
             if (cred != null)
             {
                 user = cred.User;
@@ -239,7 +258,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RememberHost(host);   // 连接后地址加入记忆列表
 
         // 凭据保存（勾选"保存凭据"时写入；未勾选则不覆盖已有凭据）
-        if (SaveCredCheck.IsChecked == true) { _credentials.Write(FruArgsBuilder.NormalizeHost(host), user, pass); }
+        if (SaveCredCheck.IsChecked == true) { _credentials.Write(CredTarget(host), user, pass); }
 
         // IPMI 配置：IpmiOptionsStore 持久化（Save 不含密码）+ 密码入凭据管理器
         var ipmi = new IpmiOptions(
@@ -251,7 +270,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _ipmiStore.Save(ipmi);
         if (ipmi.Enabled && !string.IsNullOrEmpty(ipmi.User) && !string.IsNullOrEmpty(ipmi.Pass))
         {
-            _credentials.Write(FruArgsBuilder.NormalizeHost(host) + ":ipmi", ipmi.User, ipmi.Pass);
+            _credentials.Write(CredTarget(host) + ":ipmi", ipmi.User, ipmi.Pass);
         }
         return (host, user, pass, ipmi);
     }
@@ -435,7 +454,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RestoreBtn.IsEnabled = !IsRunning && !string.IsNullOrEmpty(_lastBackupFile);
     }
 
-    /// <summary>恢复入口：跳转到备份/恢复页（Task 11 接线完整恢复流程；本任务仅入口 + 参数传递 <see cref="LastBackupFile"/>）。</summary>
+    /// <summary>恢复入口（修改页「从备份恢复」）：跳转备份/恢复页并选中最近提交的备份，用户确认后点「恢复」执行。</summary>
     private void RestoreEntry_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrEmpty(_lastBackupFile))
@@ -443,8 +462,178 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             Growl.Warning("当前没有可用的备份文件（提交成功或未产生备份时无恢复入口）。");
             return;
         }
-        TabMain.SelectedIndex = 2;
-        Growl.Info($"已定位备份 {Path.GetFileName(_lastBackupFile)}，恢复流程将在备份/恢复页提供（后续版本）。");
+        TabMain.SelectedIndex = 2;   // 切页触发 TabMain_SelectionChanged → 刷新备份列表
+        var entry = _backupManager.List()
+            .FirstOrDefault(b => string.Equals(b.Path, _lastBackupFile, StringComparison.OrdinalIgnoreCase));
+        if (entry is null)
+        {
+            Growl.Info($"备份文件 {Path.GetFileName(_lastBackupFile)} 不在当前列表（可能已被移动 / 删除），可点「刷新列表」。");
+            return;
+        }
+        BackupGrid.SelectedItem = entry;
+        BackupGrid.ScrollIntoView(entry);
+        Growl.Info($"已选中备份 {entry.FileName}（主机 {entry.Host}，{entry.Time:yyyy-MM-dd HH:mm:ss}），确认无误后点「恢复」。");
+    }
+
+    // ---------------- 备份/恢复页 ----------------
+
+    /// <summary>切页到备份/恢复页（索引 2）时刷新备份列表（含修改页「从备份恢复」跳转触发的刷新）。</summary>
+    private void TabMain_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (TabMain.SelectedIndex == 2) { RefreshBackupList(); }
+    }
+
+    private void RefreshBackup_Click(object sender, RoutedEventArgs e) => RefreshBackupList();
+
+    /// <summary>刷新备份列表：空状态引导 + 选中清理（ItemsSource 重置后旧选中失效，防误恢复已删文件）。</summary>
+    private void RefreshBackupList()
+    {
+        var entries = _backupManager.List();
+        BackupGrid.ItemsSource = entries.Count > 0 ? entries : null;
+        EmptyBackupHint.Visibility = entries.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        BackupCountText.Text = entries.Count > 0
+            ? $"共 {entries.Count} 个备份（修改 FRU 自动生成）"
+            : "修改 FRU 会自动生成备份；尚无备份";
+        _selectedBackup = null;
+        UpdateRestoreSelection();
+    }
+
+    private void BackupGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        _selectedBackup = BackupGrid.SelectedItem as BackupEntry;
+        UpdateRestoreSelection();
+    }
+
+    /// <summary>按选中备份更新恢复动作区：类型 / 文件名 / 主机 / 时间 + 恢复按钮可用性（运行中禁用）。</summary>
+    private void UpdateRestoreSelection()
+    {
+        var entry = _selectedBackup;
+        if (entry is null)
+        {
+            RestoreSelText.Text = "从列表选择备份后点击恢复";
+            RestoreExecBtn.IsEnabled = !IsRunning;
+            return;
+        }
+        var type = entry.Type == BackupType.Image ? "EEPROM 镜像" : "字段备份";
+        RestoreSelText.Text = $"{type}：{entry.FileName}（主机 {entry.Host}，备份于 {entry.Time:yyyy-MM-dd HH:mm:ss}）";
+        RestoreExecBtn.IsEnabled = !IsRunning;
+    }
+
+    /// <summary>
+    /// 恢复：跨主机校验（硬性禁止，写入不可撤销）→ 强确认（输入「确认恢复」）→ 执行。
+    /// 字段备份走 <c>Set -JsonFile &lt;backup&gt; -Force -Yes</c>；镜像走 <c>RestoreImage</c>（要求已启用 IPMI）。
+    /// 复用连接参数（地址/账号/密码/IPMI 配置），onExit 读 result.json 展示 verify。
+    /// </summary>
+    private void RestoreExec_Click(object sender, RoutedEventArgs e)
+    {
+        var entry = _selectedBackup;
+        if (entry is null) { Growl.Warning("请先在列表中选择一个备份。"); return; }
+        var conn = TryCollectConnection();
+        if (conn is null) return;
+        var (host, user, pass, ipmi) = conn.Value;
+        var deviceId = (int)DeviceIdBox.Value;
+
+        // 跨主机校验：备份归属主机与当前连接 HDM 必须一致（写入不可撤销；脚本侧对字段备份同样硬性拒绝）
+        if (!_backupManager.IsSameHost(entry.Path, host))
+        {
+            System.Windows.MessageBox.Show(
+                $"备份主机 {entry.Host} 与当前连接的 HDM {FruArgsBuilder.NormalizeHost(host)} 不一致。" +
+                "跨主机恢复会把 A 机的 FRU 身份字段写入 B 机，已禁止执行。",
+                "跨主机恢复已禁止", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Growl.Error("备份主机与当前 HDM 不一致，已禁止跨主机恢复。");
+            return;
+        }
+
+        // 镜像恢复依赖 IPMI 写入通道（脚本侧同样拒绝）；未启用时先提示启用
+        if (entry.Type == BackupType.Image && !ipmi.Enabled)
+        {
+            Growl.Warning("EEPROM 镜像恢复需要 IPMI 写入通道，请先在「IPMI 配置」勾选启用并填写 ipmitool 路径。");
+            return;
+        }
+
+        var ts = $"{entry.Time:yyyy-MM-dd HH:mm:ss}";
+        var prompt = entry.Type == BackupType.Field
+            ? $"恢复字段备份将覆盖当前 FRU 字段值（主机 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}"
+            : $"EEPROM 镜像恢复将整块覆盖当前 FRU 内容（主机 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}";
+        if (!ConfirmDialog.Show(prompt, "确认恢复")) { return; }
+
+        var batch = "R" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = entry.Type == BackupType.Field
+            ? FruArgsBuilder.Set(host, user, pass, deviceId, setItems: null, jsonFile: entry.Path,
+                force: true, yes: true, outDir, backupFile: null, ipmi,
+                backupDir: ipmi.Enabled ? ScriptPaths.BackupRoot : null)
+            : FruArgsBuilder.RestoreImage(host, user, pass, deviceId, entry.Path, yes: true, outDir, ipmi);
+
+        RestoreStatus = "Idle";
+        RestoreStatusBadge.Text = "恢复中";
+        RestoreResultMeta.Text = "";
+        RestoreGrid.ItemsSource = null;
+        EmptyRestoreHint.Visibility = Visibility.Visible;
+        RunTask(ScriptPaths.FruScript, args, outDir, ParseRestoreResult,
+            entry.Type == BackupType.Field ? EditMilestones : RestoreMilestones);
+    }
+
+    /// <summary>恢复流程结束：展示 verify（passed/failed/noop）+ 明细（字段恢复 = written 旧→新；镜像恢复 = 恢复后字段列表）。</summary>
+    private void ParseRestoreResult(string outDir)
+    {
+        var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
+        var items = result.Written.Count > 0 ? result.Written : result.Fields;
+        RestoreGrid.ItemsSource = items.Count > 0 ? items : null;
+        EmptyRestoreHint.Visibility = items.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+        switch (result.Verify)
+        {
+            case "passed" when result.Success:
+                RestoreStatus = "Success";
+                RestoreStatusBadge.Text = "校验通过";
+                RestoreResultMeta.Text = $"恢复完成，回读校验通过（{result.Fields.Count} 项字段）。";
+                Growl.Success("备份已恢复，回读校验通过。");
+                break;
+            case "failed":
+                RestoreStatus = "Failed";
+                RestoreStatusBadge.Text = "校验失败";
+                RestoreResultMeta.Text = "恢复后回读校验失败：写入与回读不一致，详见运行日志。";
+                Growl.Error("恢复失败：回读校验不一致。");
+                break;
+            case "noop" when result.Success:
+                RestoreStatus = "Noop";
+                RestoreStatusBadge.Text = "无改动";
+                RestoreResultMeta.Text = "备份值与当前 FRU 一致，无需恢复。";
+                Growl.Info("备份值与当前 FRU 一致，未做修改。");
+                break;
+            default:
+                RestoreStatus = "Failed";
+                RestoreStatusBadge.Text = "恢复失败";
+                RestoreResultMeta.Text = "恢复失败：详见运行日志。";
+                Growl.Error("恢复失败：详见运行日志。");
+                break;
+        }
+    }
+
+    // ---------------- 凭据管理入口 ----------------
+
+    /// <summary>保存当前输入框的 HDM 凭据（target = H3CFruGui/Bmc/&lt;host&gt;，与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
+    private void SaveCred_Click(object sender, RoutedEventArgs e)
+    {
+        var host = HostBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写上方 HDM 地址。"); return; }
+        var user = UserBox.Text?.Trim() ?? "";
+        var pass = PassBox.Password;
+        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)) { Growl.Warning("请先填写用户名与密码。"); return; }
+        _credentials.Write(CredTarget(host), user, pass);
+        CredHostText.Text = $"当前主机：{host}    已保存凭据";
+        Growl.Success($"已保存 {host} 的 HDM 凭据。");
+    }
+
+    /// <summary>删除当前 HDM 地址的已存凭据（无则无操作）。</summary>
+    private void DeleteCred_Click(object sender, RoutedEventArgs e)
+    {
+        var host = HostBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写上方 HDM 地址。"); return; }
+        _credentials.Delete(CredTarget(host));
+        CredHostText.Text = $"当前主机：{host}    已删除凭据";
+        Growl.Success($"已删除 {host} 的 HDM 凭据。");
     }
 
     /// <summary>按 result.Fields + result.Writable 渲染字段行（加载 / 提交成功后刷新共用）。</summary>
@@ -558,6 +747,11 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         SubmitEditBtn.IsEnabled = !running && _submitEnabled;
         EditGrid.IsEnabled = !running;
         RestoreBtn.IsEnabled = !running && !string.IsNullOrEmpty(_lastBackupFile);
+        // 备份/恢复页：运行中锁列表刷新 / 恢复 / 凭据管理
+        RefreshBackupBtn.IsEnabled = !running;
+        RestoreExecBtn.IsEnabled = !running && _selectedBackup != null;
+        SaveCredBtn.IsEnabled = !running;
+        DeleteCredBtn.IsEnabled = !running;
         if (!running)
         {
             _progressTimer?.Stop();

@@ -1,0 +1,7 @@
+# 构建产物
+bin/
+obj/
+
+# 例外：src/bin/ 是模板的 ps1 脚本目录（demo_task.ps1 及脚本约定输出 out\），需保留
+!src/bin/
+!src/bin/**

@@ -3,7 +3,7 @@
     "source": "6W116-BIOS用户指南-文字版.md（H3C G5 Hygon C86-3G BIOS 用户指南 5.51+，109 页）",
     "purpose": "6W116 全量 BIOS 菜单树（临时树，供『配置项-界面API对照表』消费与后续机房逐项验证）",
     "created": "2026-12-07",
-    "note": "每条 GUI 路径为 6W116 原文逐级路径；只读展示项单独标注（只读）"
+    "note": "每条 GUI 路径为 6W116 原文逐级路径；只读展示项单独标注（只读）。收录边界：本树收录『菜单项 + 可配置项』；纯页面显示字段（如 Main 页固件厂商/固件版本、服务管理页 HDM 自检状态/HDM Firmware 版本/IPMI 版本等）不入树。已按 6W116 全部『表3-XX』表格入口逐一核对，无遗漏的同层级子菜单。"
   },
   "groups": [
     {
@@ -166,7 +166,8 @@
         { "id": "umc.bankgroup", "name": "Bank组互换", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → Bank组互换", "readonly": false },
         { "id": "umc.bankgroupalt", "name": "Bank组互换Alt", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → Bank组互换Alt", "readonly": false },
         { "id": "umc.hashbank", "name": "地址哈希bank", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希bank", "readonly": false },
-        { "id": "umc.hashcs", "name": "地址哈希CS", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希CS", "readonly": false }
+        { "id": "umc.hashcs", "name": "地址哈希CS", "path": "Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希CS", "readonly": false },
+        { "id": "umc.databus", "name": "数据总线配置", "path": "Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → 数据总线配置", "readonly": false }
       ]
     },
     {
@@ -191,7 +192,18 @@
         { "id": "fch.xhci1", "name": "启用XHCI控制器1（Die1）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI控制器1（Die1）", "readonly": false },
         { "id": "fch.xhci2", "name": "启用XHCI2（MCM1/Die0）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI2（MCM1/Die0）", "readonly": false },
         { "id": "fch.xhci3", "name": "启用XHCI3（MCM1/Die1）", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI3（MCM1/Die1）", "readonly": false },
-        { "id": "fch.i2c", "name": "I2C X使能", "path": "Advanced → 海光设置 → FCH常用选项 → I2C配置选项 → I2C X使能", "readonly": false }
+        { "id": "fch.i2c", "name": "I2C X使能", "path": "Advanced → 海光设置 → FCH常用选项 → I2C配置选项 → I2C X使能", "readonly": false },
+        { "id": "fch.mcmusb", "name": "MCM USB启用", "path": "Advanced → 海光设置 → FCH常用选项 → USB配置选项 → MCM USB启用", "readonly": false },
+        { "id": "fch.acloss", "name": "交流电源丢失选项", "path": "Advanced → 海光设置 → FCH常用选项 → 交流电源丢失选项", "readonly": false },
+        { "id": "fch.uart", "name": "UART配置选项", "path": "Advanced → 海光设置 → FCH常用选项 → UART配置选项", "readonly": false },
+        { "id": "fch.spi", "name": "SPI配置", "path": "Advanced → 海光设置 → FCH常用选项 → SPI配置", "readonly": false }
+      ]
+    },
+    {
+      "group": "高级界面（Advanced）— 海光设置 · NTB常用选项",
+      "page": "6W116 3.3.5 表3-26（仅菜单入口，正文无展开参数表）",
+      "items": [
+        { "id": "ntb.ntb", "name": "NTB常用选项", "path": "Advanced → 海光设置 → NTB常用选项", "readonly": false }
       ]
     },
     {

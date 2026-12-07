@@ -8,6 +8,8 @@
 > - **待核实（需机房验证）**：有线索但无文档/实测依据，绝不臆造，需机房核对字段名。
 > - **仅 GUI**：该配置项无 Redfish 对应字段或操作（含只读展示项）。
 >
+> 收录边界：本表收录"菜单项 + 可配置项"（已按 6W116 全部"表3-XX"表格入口逐一核对，无遗漏的同层级子菜单）；纯页面显示字段（如 Main 页固件厂商/固件版本、服务管理页 HDM 自检状态/HDM Firmware 版本/IPMI 版本等）不入表。仅菜单入口、正文无展开参数表的项（如 NTB常用选项、数据总线配置、SPI配置等）也收录一行并标"仅 GUI"，避免后续 Q&A 漏项。
+>
 > API 端点说明：BIOS 属性一律 `GET /redfish/v1/Systems/1/Bios`（读当前）、`GET /redfish/v1/Systems/1/Bios/Settings`（读待生效）、`PATCH /redfish/v1/Systems/1/Bios/Settings`（修改，body 为 `{"Attributes":{...}}`，需带 If-Match）。HDM 网络走 `Managers/1/EthernetInterfaces/{id}` 与 `Managers/1/NetworkProtocol`。
 
 ## 一、主页界面（Main）
@@ -164,6 +166,7 @@
 | Bank组互换Alt | Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → Bank组互换Alt | BankGroupSwapAlt | PATCH /redfish/v1/Systems/1/Bios/Settings | Auto（缺省）/ Enabled / Disabled | 是（6W104 §5.4.3） | — |
 | 地址哈希bank | Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希bank | AddressHashBank | PATCH /redfish/v1/Systems/1/Bios/Settings | Auto（缺省）/ Enabled / Disabled | 是（6W104 §5.4.3） | — |
 | 地址哈希CS | Advanced → 海光设置 → UMC常用选项 → DRAM内存映射 → 地址哈希CS | AddressHashCS | PATCH /redfish/v1/Systems/1/Bios/Settings | Auto（缺省）/ Enabled / Disabled | 是（6W104 §5.4.3） | — |
+| 数据总线配置 | Advanced → 海光设置 → UMC常用选项 → DDR4通用选项 → 数据总线配置 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-33 仅列菜单入口 |
 
 ### 3.9 海光设置 · NBIO常用选项
 
@@ -187,8 +190,18 @@
 | 启用XHCI2（MCM1/Die0） | Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI2（MCM1/Die0） | XHCI2enable(MCM1/Die0) | PATCH /redfish/v1/Systems/1/Bios/Settings | Enabled（实测）/ Disabled / Auto（缺省） | 是（实测；6W104 §5.4.3） | 13 实测项 usb_3_0 之一 |
 | 启用XHCI3（MCM1/Die1） | Advanced → 海光设置 → FCH常用选项 → USB配置选项 → 启用XHCI3（MCM1/Die1） | XHCI3enable(MCM1/Die1) | PATCH /redfish/v1/Systems/1/Bios/Settings | Enabled（实测）/ Disabled / Auto（缺省） | 是（实测；6W104 §5.4.3） | 13 实测项 usb_3_0 之一 |
 | I2C X使能 | Advanced → 海光设置 → FCH常用选项 → I2C配置选项 → I2C X使能 | I2C0Enable ~ I2C5Enable | PATCH /redfish/v1/Systems/1/Bios/Settings | Auto（缺省）/ Enabled / Disabled | 是（6W104 §5.4.3） | 6W104 列出 I2C0~I2C5 |
+| MCM USB启用 | Advanced → 海光设置 → FCH常用选项 → USB配置选项 → MCM USB启用 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-46 仅列菜单入口（图3-49） |
+| 交流电源丢失选项 | Advanced → 海光设置 → FCH常用选项 → 交流电源丢失选项 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-44 仅列菜单入口 |
+| UART配置选项 | Advanced → 海光设置 → FCH常用选项 → UART配置选项 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-44 仅列菜单入口 |
+| SPI配置 | Advanced → 海光设置 → FCH常用选项 → SPI配置 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-44 仅列菜单入口 |
 
-### 3.11 UEFI HII配置
+### 3.11 海光设置 · NTB常用选项
+
+| 配置项 | GUI 菜单路径（6W116 原文） | Redfish 属性名 | API 端点+方法 | 允许值 | 能否用 API | 备注 |
+|---|---|---|---|---|---|---|
+| NTB常用选项 | Advanced → 海光设置 → NTB常用选项 | — | — | — | 仅 GUI（菜单入口，正文无展开参数表，6W104 无字段依据） | 6W116 表3-26 仅列菜单入口；NTB（Non-Transparent Bridging，非透明桥接） |
+
+### 3.12 UEFI HII配置
 
 | 配置项 | GUI 菜单路径（6W116 原文） | Redfish 属性名 | API 端点+方法 | 允许值 | 能否用 API | 备注 |
 |---|---|---|---|---|---|---|

@@ -49,11 +49,11 @@ function Get-PlainText {
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
-    if (-not $Base) { $Base = Read-Host -Prompt 'HDM 地址（如 http://192.168.1.2）' }
+    # 未传 -Base 时由 Connect-HDM 自动发现 BMC（不再交互询问地址）
     if (-not $User) { $User = Read-Host -Prompt 'HDM 用户名' }
     if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
-    Connect-HDM -Base $Base -User $User -Pass $Pass
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
     # 2. 清单：目标接口/来源从 bmc_network 读取（PS5.1 单元素数组折叠，@() 包裹遍历）

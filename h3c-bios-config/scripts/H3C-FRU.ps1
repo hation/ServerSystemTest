@@ -30,7 +30,7 @@
 
 [CmdletBinding()]
 param(
-    [string]$Base = 'https://10.0.0.10',
+    [string]$Base = '',
     [string]$User = 'admin',
     [string]$Pass,
     [string]$PasswordFile,
@@ -42,8 +42,22 @@ param(
     [switch]$Json,
     [switch]$Yes,
     [string]$OutDir,
-    [string]$BackupFile
+    [string]$BackupFile,
+    [string]$IpmiTool,
+    [string]$IpmiUser,
+    [string]$IpmiPass,
+    [int]$IpmiPort = 623,
+    [switch]$NoIpmi,
+    [string]$BackupDir,
+    [string]$RestoreImage
 )
+
+# IPMI 参数先保存：dot-source lib 会在本脚本作用域初始化 $script:IpmiTool/IpmiUser/IpmiPass/IpmiPort，
+# 与同名参数冲突；Connect-HDM 内的 Reset-IpmiFruSession 还会再次清空。保存到局部变量后使用。
+$optIpmiTool = $IpmiTool
+$optIpmiUser = $IpmiUser
+$optIpmiPass = $IpmiPass
+$optIpmiPort = $IpmiPort
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -169,7 +183,7 @@ function Get-FruReportLines {
 
 # ---- 主流程 ----
 # GUI 契约：-OutDir 提供时第一步即建目录并写首行 progress（此后每条退出路径都先写 result.json）
-$resultAction = if ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
+$resultAction = if ($RestoreImage) { 'Restore' } elseif ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
 $script:skippedAssetTag = $false
 $backupFileAbs = ''
 if ($OutDir) {
@@ -182,8 +196,9 @@ try {
     if (-not $Pass -and -not $Yes) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     if (-not $Pass) { throw 'HDM 密码不能为空' }
 
-    # 2. 先验证 Redfish 凭据（失败即报错）
-    Connect-HDM -Base $Base -User $User -Pass $Pass
+    # 2. 先验证 Redfish 凭据（失败即报错）；-Base 为空时由 Connect-HDM 自动发现 BMC，
+    #    -Yes / -OutDir（GUI 非交互）下发现多台直接报错，不会挂起等待输入
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir)
 
     # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据
     $mode = Connect-FruSession -Base $Base -User $User -Pass $Pass
@@ -202,7 +217,76 @@ try {
         }
     }
 
+    # 3.5 中科可控设备：尝试启用 IPMI FRU 写入通道（ipmitool 按字段编辑，避免整块模板写乱码）。
+    # 找不到 ipmitool 或初始化失败时不中断 Show，继续以 Redfish 只读方式展示。
+    if ($script:BmcVendor -eq 'Xorcore' -and -not $NoIpmi) {
+        $ipmiAddress = Get-IpmiAddressFromBase -Base $Base
+        $ipmiUser = if ($optIpmiUser) { $optIpmiUser } else { $User }
+        $ipmiPass = if ($optIpmiPass) { $optIpmiPass } else { $Pass }
+        $ipmiToolPath = Resolve-IpmiToolPath -Explicit $optIpmiTool
+        if (-not $ipmiToolPath) {
+            if (-not $Json) {
+                Write-Host '未找到 ipmitool：FRU 字段将以只读方式展示；如需修改非资产标签字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL' -ForegroundColor Yellow
+            }
+        } else {
+            try {
+                Initialize-IpmiFruSession -Tool $ipmiToolPath -Address $ipmiAddress -Port $optIpmiPort -User $ipmiUser -Pass $ipmiPass -BackupDir $BackupDir
+                if (-not $Json) { Write-Host '已启用 IPMI FRU 写入通道（ipmitool）' }
+            } catch {
+                if (-not $Json) {
+                    Write-Host ("IPMI FRU 通道初始化失败：{0}；将以只读方式展示" -f $_.Exception.Message) -ForegroundColor Yellow
+                }
+            }
+        }
+    }
+
     try {
+        # 4. 镜像恢复（要求已启用 IPMI）：在 Show/Set 分支前处理
+        if ($RestoreImage) {
+            if ($script:FruWriteMode -ne 'Ipmi') {
+                throw '未启用 IPMI 写入通道，无法执行 -RestoreImage（仅中科可控设备且找到 ipmitool 时可用）'
+            }
+            if (-not $Yes -and -not $Force) {
+                if (-not (Read-YesNo -Prompt ("即将用镜像恢复 FRU EEPROM：{0}，继续？输入 Y 确认，直接回车取消" -f $RestoreImage))) {
+                    Write-Host '已取消，未做任何修改。'
+                    Write-FruResult (New-FruResultBody -Success $true -Action 'Restore' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+                    return
+                }
+            }
+            Write-FruProgress -Stage 'restore'
+            $restoreOk = $true
+            $restoreErr = ''
+            $restoreFieldsMap = $null
+            try {
+                Restore-IpmiFruImage -ImagePath $RestoreImage
+                $restoreFieldsMap = Get-IpmiFruFields
+            } catch {
+                $restoreOk = $false
+                $restoreErr = $_.Exception.Message
+            }
+            if ($restoreOk -and -not $Json) {
+                Write-Host 'FRU 镜像已恢复，当前 EEPROM 字段：'
+                foreach ($key in $script:FruFields.Keys) {
+                    if ($key -eq 'configuration_model') { continue }
+                    $val = ''
+                    if ($null -ne $restoreFieldsMap -and $restoreFieldsMap.Contains($key)) { $val = [string]$restoreFieldsMap[$key] }
+                    Write-Host ("  {0}（{1}）：{2}" -f $script:FruFields[$key].Label, $key, $val)
+                }
+            }
+            $restoreAfter = $null
+            try { $restoreAfter = Get-FruInfo -DeviceId $DeviceId } catch { $restoreAfter = $null }
+            $restoreResultFields = @()
+            if ($null -ne $restoreAfter) { $restoreResultFields = Get-FruFieldsForResult -Fru $restoreAfter }
+            $restoreVerify = if ($restoreOk) { 'passed' } else { 'failed' }
+            Write-FruProgress -Stage 'done'
+            Write-FruResult (New-FruResultBody -Success $restoreOk -Action 'Restore' -Verify $restoreVerify -Fields $restoreResultFields -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+            if (-not $restoreOk) {
+                Write-Host ("错误：FRU 镜像恢复失败：{0}" -f $restoreErr) -ForegroundColor Red
+                exit 1
+            }
+            return
+        }
+
         # 4. 查看
         if ($Action -eq 'Show') {
             Write-FruProgress -Stage 'query'
@@ -275,10 +359,20 @@ try {
             throw '未指定修改内容：请使用 -Set key=value 或 -JsonFile <路径>'
         }
 
-        # Redfish FRU 模式：仅资产标签可写，提前失败（避免走到提交阶段才发现）
-        if ($script:FruAuthMode -eq 'RedfishBmc') {
+        # Redfish FRU 模式：仅资产标签可写，提前失败（避免走到提交阶段才发现）；已启用 IPMI 时不走该限制。
+        if ($script:FruAuthMode -eq 'RedfishBmc' -and $script:FruWriteMode -ne 'Ipmi') {
             $bad = @($changes.Keys | Where-Object { $_ -ine 'asset_tag' })
-            if ($bad.Count -gt 0) { throw ("该设备仅支持修改资产标签（asset_tag）；以下字段只读：{0}" -f ($bad -join ', ')) }
+            if ($bad.Count -gt 0) {
+                $msg = "该设备仅支持修改资产标签（asset_tag）；以下字段只读：{0}" -f ($bad -join ', ')
+                if ($script:BmcVendor -eq 'Xorcore') {
+                    $msg += '。如需修改其它字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL（仅改 asset_tag 仍可走 Redfish）'
+                }
+                throw $msg
+            }
+        }
+        # IPMI 模式：configuration_model 不在 12 个可写字段内，提前给出明确错误。
+        if ($script:FruWriteMode -eq 'Ipmi' -and $changes.ContainsKey('configuration_model')) {
+            throw '字段 configuration_model（配置型号）在 IPMI 模式下只读，无法修改'
         }
 
         # 交互式：逐字段提示，回车保留（已通过 -Set/-JsonFile 提交的值作为当前值）；-Yes 时跳过提示（保留当前值）
@@ -325,8 +419,8 @@ try {
 
         # 写前确认：-Force 或 -Yes 任一满足即跳过交互确认
         if (-not $Force -and -not $Yes) {
-            if (-not (Read-YesNo -Prompt '确认写入 FRU（不可撤销）？')) {
-                Write-Host '已取消。'
+            if (-not (Read-YesNo -Prompt '确认写入 FRU（不可撤销）？输入 Y 确认，直接回车取消')) {
+                Write-Host '已取消，未做任何修改。'
                 Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
                 return
             }
@@ -349,6 +443,8 @@ try {
         foreach ($d in $diffs) { $submit[$d.Key] = $d.New }
         Write-FruProgress -Stage 'write'
         $null = Set-FruInfo -Fru $fru -Changes $submit
+        # IPMI 写入会自动整块备份 EEPROM；result.json 的 backupFile 使用该镜像更有价值。
+        if ($script:IpmiLastBackup) { $backupFileAbs = [IO.Path]::GetFullPath([string]$script:IpmiLastBackup) }
 
         Write-FruProgress -Stage 'verify'
         $after = Select-FruDevice -Frus @(Get-FruInfo) -DeviceId $DeviceId

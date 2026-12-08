@@ -763,10 +763,16 @@ function Get-ManagementInterfaces {
         $id = [string](Get-JsonPropertyValue -Object $doc -Name 'Id')
         if ([string]::IsNullOrWhiteSpace($id)) { $id = Get-RfPathId $path }
 
+        # IPv4 展示：优先 Address 非空且非 0.0.0.0 的条目；全部无效时回退首条（用于展示来源/地址）。
         $ip0 = $null
+        $firstIp = $null
         foreach ($a in @(Get-JsonPropertyValue -Object $doc -Name 'IPv4Addresses')) {
-            if ($null -ne $a) { $ip0 = $a; break }
+            if ($null -eq $a) { continue }
+            if ($null -eq $firstIp) { $firstIp = $a }
+            $candidateAddr = [string](Get-JsonPropertyValue -Object $a -Name 'Address')
+            if (-not [string]::IsNullOrWhiteSpace($candidateAddr) -and $candidateAddr -ne '0.0.0.0') { $ip0 = $a; break }
         }
+        if ($null -eq $ip0) { $ip0 = $firstIp }
         $address = ''
         $origin = ''
         if ($null -ne $ip0) {

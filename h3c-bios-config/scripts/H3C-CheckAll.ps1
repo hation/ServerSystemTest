@@ -329,7 +329,9 @@ try {
                 if ([string]$i.Id -ieq $ifaceName) { $targetIface = $i; break }
             }
         }
-        if ($null -eq $targetIface -and $null -ne $selectedMgmt) { $targetIface = $selectedMgmt }
+        # 清单指定接口缺失：H3C 保持“查询失败（清单指定接口不可读）”语义；
+        # 非 H3C 的编译清单 interface 可能只是 fallback 字面量，回退到 profile 选中的管理口。
+        if ((-not $isH3C) -and $null -eq $targetIface -and $null -ne $selectedMgmt) { $targetIface = $selectedMgmt }
         if ($null -eq $targetIface) {
             Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
                 -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "清单指定接口 $ifaceName 不可读或不存在"

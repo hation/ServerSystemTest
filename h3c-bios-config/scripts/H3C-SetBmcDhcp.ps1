@@ -199,6 +199,31 @@ try {
         Write-Host ("注意：连接即将断开！请到 DHCP 服务器查询 {0} 新地址（或查看地址保留记录）恢复访问；" -f $iface)
         if ($isH3C) { Write-Host '如失联，请用 eth0 静态地址或 HDM 控制台兜底恢复。' }
         else { Write-Host '如失联，请用其他管理网口静态地址或 BMC 控制台兜底恢复。' }
+
+        # 品牌钩子返回的补充提示（如 HPE iLO 需重启）——由主脚本统一在成功提示之后打印
+        if ($null -ne $result.PSObject.Properties['Guidance']) {
+            foreach ($line in @($result.Guidance)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$line)) { Write-Host ([string]$line) }
+            }
+        }
+
+        # 可选：品牌钩子给出 ResetPath 时，交互确认后执行（非交互不自动重启）
+        $resetPath = ''
+        if ($null -ne $result.PSObject.Properties['ResetPath']) { $resetPath = [string]$result.ResetPath }
+        if (-not [string]::IsNullOrWhiteSpace($resetPath) -and [string]::IsNullOrWhiteSpace($env:H3C_AUTO_YES)) {
+            $resetPrompt = '是否立即重启管理控制器？(Y/N)'
+            if ($null -ne $result.PSObject.Properties['ResetPrompt'] -and -not [string]::IsNullOrWhiteSpace([string]$result.ResetPrompt)) {
+                $resetPrompt = [string]$result.ResetPrompt
+            }
+            if (Read-YesNo -Prompt $resetPrompt) {
+                try {
+                    $null = Post-Rf -Path $resetPath -Json '{"ResetType":"ForceRestart"}'
+                    Write-Host '已提交管理控制器重启。'
+                } catch {
+                    Write-Host ("管理控制器重启失败：{0}；请按上述方式手动重启。" -f $_.Exception.Message)
+                }
+            }
+        }
     } else {
         $err = '未知错误'
         if ($null -ne $result -and $result.Error) { $err = [string]$result.Error }

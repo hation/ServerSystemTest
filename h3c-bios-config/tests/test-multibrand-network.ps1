@@ -176,7 +176,12 @@ try {
     Assert-Equal $r.ExitCode 0 -Msg ('HPE DHCP 应正常退出(0)（输出：' + $r.Output + '）')
     Assert-Contains $r.Output '可用 BMC 管理网口' 'HPE DHCP 应先展示所有管理网口'
     Assert-Contains $r.Output '重启 iLO' 'HPE 应打印 iLO reset 提示'
+    Assert-Contains $r.Output 'Manager.Reset' 'HPE 应给出 Redfish Manager.Reset 重启指引'
+    Assert-Equal ($r.Output -match '切换 DHCP 失败') $false -Msg 'HPE PATCH 成功后不应误报切换失败'
+    Assert-Contains $r.Output '连接即将断开' 'HPE 成功后应打印断连提示'
+    Assert-Contains $r.Output '恢复访问' 'HPE 成功后应打印恢复指引'
     $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -like 'POST*' }).Count 0 -Msg '非交互（H3C_AUTO_YES=Y）不应自动 POST 重启 iLO'
     Assert-Equal @($log | Where-Object { $_ -like 'PATCH*' }).Count 1 -Msg 'HPE 应只 PATCH 选中接口 1 次'
     Assert-Equal ($log -contains 'PATCH /redfish/v1/Managers/1/EthernetInterfaces/1 200') $true -Msg 'HPE 应 PATCH /Managers/1/EthernetInterfaces/1'
     Assert-Equal @($log | Where-Object { $_ -match '^PATCH .*EthernetInterfaces/eth1' }).Count 0 -Msg 'HPE 不应 PATCH eth1'

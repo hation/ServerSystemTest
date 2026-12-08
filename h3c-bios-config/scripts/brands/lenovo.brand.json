@@ -34,6 +34,8 @@
     "biosJob": false,
     "assetTagWrite": true,
     "passwordPolicyWrite": "standard",
+    "accountsWrite": true,
+    "accountRole": "Administrator",
     "dhcpWrite": "patch",
     "documented": true
   },

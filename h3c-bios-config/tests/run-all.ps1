@@ -47,7 +47,8 @@ $script:testFiles = @(
     'test-brand-resolver.ps1',
     'test-h3c-resolver-parity.ps1',
     'test-bios-profiles.ps1',
-    'test-multibrand-bios.ps1'
+    'test-multibrand-bios.ps1',
+    'test-multibrand-accounts.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈

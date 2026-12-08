@@ -1630,9 +1630,44 @@ function Get-Verdict {
     return '不符合'
 }
 
-# 账号列表：GET /redfish/v1/AccountService/Accounts 读集合，逐个 GET 成员取 {Id,UserName,RoleId,Enabled}。
+# 账号/密码策略品牌钩子上下文：仅暴露 $Ctx 约定字段，钩子不得读写 $script:Base 等核心全局变量。
+function New-RfAccountHookContext {
+    param([string]$Brand)
+    $caps = @{}
+    if ($null -ne $script:RfRes -and $null -ne $script:RfRes.Capabilities) { $caps = $script:RfRes.Capabilities }
+    return [pscustomobject]@{
+        Brand        = $Brand
+        Resources    = $script:RfRes
+        Capabilities = $caps
+        Base         = $script:Base
+        User         = $script:BaseUser
+        Pass         = $script:BasePass
+        Get          = { param($p) Get-Rf -Path $p }
+        Patch        = { param($p, $j) Patch-Rf -Path $p -Json $j }
+        Post         = { param($p, $j) Post-Rf -Path $p -Json $j }
+        Sleep        = { param($s) Start-Sleep -Seconds $s }
+    }
+}
+
+# 取当前 $script:RfRes 的品牌名（未连接/未解析时返回空串）。
+function Get-RfCurrentBrandName {
+    if ($null -ne $script:RfRes) {
+        $b = Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand'
+        if ($null -ne $b) { return [string]$b }
+    }
+    return ''
+}
+
+# 账号列表：读 $script:RfRes.Accounts 解析出的集合（Dell 在 Manager 下，其他品牌在根），
+# 逐个 GET 成员取 {Id,UserName,RoleId,Enabled}。未连接/未解析时回退根集合，保持旧行为。
 function Get-AccountList {
-    $coll = Get-Rf '/redfish/v1/AccountService/Accounts'
+    $accountsPath = ''
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'Accounts'
+        if ($null -ne $v) { $accountsPath = [string]$v }
+    }
+    if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = '/redfish/v1/AccountService/Accounts' }
+    $coll = Get-Rf $accountsPath
     if ($null -eq $coll) { return @() }
     $result = @()
     foreach ($m in @($coll.Members)) {
@@ -1649,7 +1684,111 @@ function Get-AccountList {
     return $result
 }
 
-# 关闭密码复杂度校验：按候选端点顺序探测。候选顺序：
+# 标准品牌（非 H3C）密码策略关闭：RfRes.PasswordPolicy → AccountService OEM/内嵌 → profile SetPasswordPolicy 钩子。
+# 全部不可用时写入手动步骤到 $script:LastComplexityManualSteps（调用方提示，不阻断账号创建）。
+function Invoke-RfStandardPasswordComplexityDisable {
+    param([string]$Brand)
+    $script:LastComplexityError = ''
+    $script:LastComplexityManualSteps = ''
+    $fieldCandidates = @('PasswordComplexityCheck', 'RequireComplexity', 'ComplexityEnabled',
+                         'EnableComplexity', 'PasswordComplexityEnabled', 'PasswordStrengthCheck',
+                         'PasswordPolicyEnabled', 'Enabled')
+    $manual = '密码复杂度校验无法通过 API 关闭，请通过 BMC Web 界面手动关闭（账号/安全 → 密码策略 → 复杂度校验）；账号创建仍会继续'
+
+    # 1) 统一资源解析出的 PasswordPolicy 端点优先
+    $ppPath = ''
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'PasswordPolicy'
+        if ($null -ne $v) { $ppPath = [string]$v }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ppPath)) {
+        $pp = $null
+        try { $pp = Get-Rf $ppPath } catch { $pp = $null }
+        if ($null -ne $pp) {
+            foreach ($f in $fieldCandidates) {
+                if (($pp.PSObject.Properties.Name -contains $f) -and ($pp.$f -is [bool])) {
+                    try {
+                        $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                        return $true
+                    } catch {
+                        $script:LastComplexityError = $_.Exception.Message
+                    }
+                }
+            }
+        }
+    }
+
+    # 2) AccountService 内嵌 PasswordPolicy / OEM 复杂度字段
+    $asPath = ''
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'AccountService'
+        if ($null -ne $v) { $asPath = [string]$v }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($asPath)) {
+        $as = $null
+        try { $as = Get-Rf $asPath } catch { $as = $null }
+        if ($null -ne $as) {
+            if ($null -ne $as.PasswordPolicy) {
+                $embeddedPath = $asPath.TrimEnd('/') + '/PasswordPolicy'
+                if ($null -ne $as.PasswordPolicy.'@odata.id') { $embeddedPath = [string]$as.PasswordPolicy.'@odata.id' }
+                foreach ($f in $fieldCandidates) {
+                    if (($as.PasswordPolicy.PSObject.Properties.Name -contains $f) -and ($as.PasswordPolicy.$f -is [bool])) {
+                        try {
+                            $null = Patch-Rf -Path $embeddedPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                            return $true
+                        } catch {
+                            $script:LastComplexityError = $_.Exception.Message
+                        }
+                    }
+                }
+            }
+            if ($null -ne $as.Oem) {
+                $oemFields = @('PasswordComplexityCheck', 'ComplexityEnabled', 'EnableComplexity',
+                               'PasswordComplexityEnabled', 'PasswordPolicyEnabled')
+                foreach ($pn in $as.Oem.PSObject.Properties) {
+                    $node = $pn.Value
+                    if ($null -eq $node) { continue }
+                    foreach ($f in $oemFields) {
+                        if (($node.PSObject.Properties.Name -contains $f) -and ($node.$f -is [bool])) {
+                            try {
+                                $body = @{ Oem = @{ $pn.Name = @{ $f = $false } } } | ConvertTo-Json -Compress -Depth 6
+                                $null = Patch-Rf -Path $asPath -Json $body
+                                return $true
+                            } catch {
+                                $script:LastComplexityError = $_.Exception.Message
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    # 3) 品牌钩子（HPE iLO / Dell iDRAC 等无法通过标准路径关闭时返回手动步骤）
+    $ctx = New-RfAccountHookContext -Brand $Brand
+    $hookResult = Invoke-RfBrandHook -Name 'SetPasswordPolicy' -Arguments @{ Brand = $Brand; Ctx = $ctx; Enabled = $false } -Default $null
+    if ($null -ne $hookResult) {
+        if ($hookResult -is [pscustomobject] -and $hookResult.Success -eq $true) { return $true }
+        $hookMsg = ''
+        if ($hookResult -is [pscustomobject]) {
+            foreach ($w in @($hookResult.Warnings)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$w)) { $hookMsg = [string]$w; break }
+            }
+            if ([string]::IsNullOrWhiteSpace($hookMsg) -and -not [string]::IsNullOrWhiteSpace([string]$hookResult.Error)) {
+                $hookMsg = [string]$hookResult.Error
+            }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($hookMsg)) { $manual = $hookMsg }
+    }
+
+    $script:LastComplexityError = $manual
+    $script:LastComplexityManualSteps = $manual
+    return $false
+}
+
+# 关闭密码复杂度校验：H3C/XorcoreBMC 走既有候选顺序（行为与消息不变）；
+# 标准品牌先走 RfRes.PasswordPolicy，其次 AccountService OEM，再其次 profile 钩子。
+# 候选顺序（H3C）：
 #   0. 6W104 文档标准路径：PATCH /redfish/v1/AccountService，
 #      body {"Oem":{"Public":{"PassWordRule":{"PasswordComplexityCheckEnabled":false}}}}；
 #      仅当响应中确实存在 Oem.Public.PassWordRule 子对象时才发 PATCH（不存在则跳过，不盲发）；
@@ -1661,6 +1800,14 @@ function Get-AccountList {
 # 失败原因记录在 $script:LastComplexityError（供调用方现场定位）；探测与写入全程 try/catch，绝不 throw。
 function Disable-PasswordComplexity {
     $script:LastComplexityError = ''
+    $script:LastComplexityManualSteps = ''
+
+    $brandName = Get-RfCurrentBrandName
+    $isLegacyPath = ($brandName -eq 'H3C' -or $brandName -eq 'XorcoreBMC' -or [string]::IsNullOrWhiteSpace($brandName))
+    if (-not $isLegacyPath) {
+        return (Invoke-RfStandardPasswordComplexityDisable -Brand $brandName)
+    }
+
     $fieldCandidates = @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck',
                          'ComplexityEnabled', 'EnableComplexity', 'PasswordComplexityEnabled',
                          'PasswordStrengthCheck', 'PasswordPolicyEnabled')
@@ -1823,23 +1970,38 @@ function Get-LocalPassword {
     return $null
 }
 
-# 读取 HDM 密码策略最小长度；读取失败/字段缺失回退 8。用于改密前校验，避免盲发被 400。
+# 读取 BMC 密码策略最小长度；优先 $script:RfRes.PasswordPolicy，其次 AccountService 内嵌 PasswordPolicy，
+# 最后回退旧固定端点。读取失败/字段缺失回退 8。用于改密前校验，避免盲发被 400。
 function Get-PasswordMinLength {
     $min = 8
-    try {
-        $pp = Get-Rf '/redfish/v1/AccountService/PasswordPolicy'
-        if ($null -ne $pp -and $null -ne $pp.MinPasswordLength) { return [int]$pp.MinPasswordLength }
-    } catch { }
-    try {
-        $as = Get-Rf '/redfish/v1/AccountService'
-        if ($null -ne $as -and $null -ne $as.PasswordPolicy -and $null -ne $as.PasswordPolicy.MinPasswordLength) {
-            return [int]$as.PasswordPolicy.MinPasswordLength
-        }
-    } catch { }
+    $paths = New-Object System.Collections.ArrayList
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'PasswordPolicy'
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { [void]$paths.Add([string]$v) }
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'AccountService'
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { [void]$paths.Add([string]$v) }
+    }
+    [void]$paths.Add('/redfish/v1/AccountService/PasswordPolicy')
+    [void]$paths.Add('/redfish/v1/AccountService')
+    $seen = @{}
+    foreach ($path in $paths) {
+        $key = ([string]$path).ToLowerInvariant()
+        if ($seen.ContainsKey($key)) { continue }
+        $seen[$key] = $true
+        try {
+            $doc = Get-Rf $path
+            if ($null -eq $doc) { continue }
+            if ($null -ne $doc.MinPasswordLength) { return [int]$doc.MinPasswordLength }
+            if ($null -ne $doc.PasswordPolicy -and $null -ne $doc.PasswordPolicy.MinPasswordLength) {
+                return [int]$doc.PasswordPolicy.MinPasswordLength
+            }
+        } catch { }
+    }
     return $min
 }
 
-# 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（RoleId=Administrator，'created'）。
+# 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（默认 RoleId=Administrator，'created'）。
+# 账号集合取 $script:RfRes.Accounts（Dell 在 Manager 下，其他品牌在根）；角色默认经 GetRoleId 品牌钩子解析。
 # 注意：真机 HDM 的账号 PATCH 重置密码也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），
 # POST 创建必须带 Locked（布尔）字段（否则 400 PropertyValueTypeError）；Enabled 一并带上。
 function Ensure-Account {
@@ -1847,15 +2009,31 @@ function Ensure-Account {
         [Parameter(Mandatory = $true)][string]$Username,
         [Parameter(Mandatory = $true)][string]$Password
     )
+    $accountsPath = ''
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'Accounts'
+        if ($null -ne $v) { $accountsPath = [string]$v }
+    }
+    if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = '/redfish/v1/AccountService/Accounts' }
+
+    $brandName = Get-RfCurrentBrandName
+    $defaultRole = { param($Ctx, [string]$Role) if ([string]::IsNullOrWhiteSpace($Role)) { return 'Administrator' } return $Role }
+    $roleId = (Invoke-RfBrandHook -Name 'GetRoleId' -Arguments @{
+        Brand = $brandName
+        Ctx   = (New-RfAccountHookContext -Brand $brandName)
+        Role  = 'Administrator'
+    } -Default $defaultRole)
+    if (-not ($roleId -is [string]) -or [string]::IsNullOrWhiteSpace($roleId)) { $roleId = 'Administrator' }
+
     $existing = @(Get-AccountList | Where-Object { $_.UserName -eq $Username })
     if ($existing.Count -gt 0) {
         $acc = $existing[0]
-        $roleId = if ($acc.RoleId) { [string]$acc.RoleId } else { 'Administrator' }
-        $null = Patch-Rf -Path "/redfish/v1/AccountService/Accounts/$($acc.Id)" -Json (@{ Password = $Password; RoleId = $roleId } | ConvertTo-Json -Compress)
+        $resetRole = if ($acc.RoleId) { [string]$acc.RoleId } else { [string]$roleId }
+        $null = Patch-Rf -Path ($accountsPath.TrimEnd('/') + '/' + $acc.Id) -Json (@{ Password = $Password; RoleId = $resetRole } | ConvertTo-Json -Compress)
         return 'reset'
     }
-    $body = @{ UserName = $Username; Password = $Password; RoleId = 'Administrator'; Locked = $false; Enabled = $true } | ConvertTo-Json -Compress
-    $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json $body
+    $body = @{ UserName = $Username; Password = $Password; RoleId = [string]$roleId; Locked = $false; Enabled = $true } | ConvertTo-Json -Compress
+    $null = Post-Rf -Path $accountsPath -Json $body
     return 'created'
 }
 

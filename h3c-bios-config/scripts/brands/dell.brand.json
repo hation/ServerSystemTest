@@ -34,6 +34,8 @@
     "biosJob": true,
     "assetTagWrite": true,
     "passwordPolicyWrite": "standard",
+    "accountsWrite": true,
+    "accountRole": "Administrator",
     "dhcpWrite": "patch",
     "documented": true,
     "fruFromOem": "DellAttributes/ServerInformation"

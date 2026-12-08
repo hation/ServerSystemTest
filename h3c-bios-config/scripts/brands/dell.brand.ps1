@@ -4,6 +4,25 @@
 # 入参 $Ctx 固定字段：Brand / Resources / Capabilities / Base / User / Pass / Get / Patch / Post / PatchRaw / Sleep。
 # 返回值统一为 [pscustomobject]@{ Success; Written=@(); Skipped=@(); Warnings=@(); Error }。
 @{
+    # iDRAC 账号角色：优先沿用现有 RoleId；新建账号默认 Administrator。
+    # 若某代 iDRAC 拒绝标准 RoleId，可在此改为 OEM 角色名，不改核心库。
+    GetRoleId = {
+        param($Ctx, [string]$Role)
+        if ([string]::IsNullOrWhiteSpace($Role)) { return 'Administrator' }
+        return $Role
+    }
+    # iDRAC 未确认可通过 Redfish 关闭密码复杂度时返回手动步骤，不阻断账号创建。
+    SetPasswordPolicy = {
+        param($Ctx, [bool]$Enabled)
+        $note = 'Dell iDRAC 未确认可通过 Redfish 关闭密码复杂度，请登录 iDRAC Web 界面（iDRAC Settings → User Authentication）手动关闭，账号创建仍会继续'
+        return [pscustomobject]@{
+            Success  = $false
+            Written  = @()
+            Skipped  = @()
+            Warnings = @($note)
+            Error    = $note
+        }
+    }
     InvokeBiosWrite = {
         param($Ctx, [hashtable]$Body)
         $written = @()

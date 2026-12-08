@@ -34,6 +34,8 @@
     "biosJob": false,
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
+    "accountsWrite": false,
+    "accountsWriteReason": "未知品牌，未确认账号写能力",
     "dhcpWrite": "patch",
     "documented": false
   },

@@ -155,10 +155,11 @@ try {
     $csv = Import-Csv -LiteralPath $applyCsv
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcAes' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'HPE confirm 行应跳过'
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'IntelProcVtd' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'HPE iommu 应成功'
-    # 能力门控：非 H3C 未声明 accountsWrite → 不得写任何账号/密码策略，且给出跳过提示
-    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST|DELETE) /redfish/v1/AccountService' }).Count) 0 -Msg '非 H3C Apply 不应写 AccountService'
-    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.结果 -eq '跳过' -and $_.说明 -match '已跳过账号' }).Count) 1 -Msg '非 H3C CSV 应含账号跳过行'
-    Assert-Contains $r.Output '已跳过账号' '非 H3C Apply 屏幕输出应含账号跳过提示'
+    # 能力门控：HPE 在 Task 10 已声明 accountsWrite=true → 账号写入应实际发生，不再出现跳过提示
+    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService/Accounts' }).Count -ge 2) $true -Msg 'HPE Apply 应写入账号集合'
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true -Msg 'HPE 应重置 admin 密码'
+    Assert-Equal ($log -contains 'POST /redfish/v1/AccountService/Accounts 201') $true -Msg 'HPE 应创建 taobao'
+    Assert-Equal ($r.Output -match '已跳过账号') $false -Msg 'HPE 不应出现账号跳过提示'
 } finally {
     Stop-Mock
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue

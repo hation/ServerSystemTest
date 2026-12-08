@@ -773,21 +773,33 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
 
-        # 根 AccountService / Accounts（非 H3C 最小支持：让 Apply 账号步骤可运行）
-        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/accountservice') {
-            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+        # AccountService / Accounts：Dell 在 Managers/<id>/AccountService，其他品牌在根。
+        # （设计 §9.1：账号资源路径由 Resolve-RfResources 解析，不在核心脚本写死。）
+        $rootAsPath = '/redfish/v1/accountservice'
+        $mgrAsPath = ($mgrDocBase + '/AccountService').ToLowerInvariant()
+        $rootAccountsPath = '/redfish/v1/AccountService/Accounts'
+        $mgrAccountsPath = $mgrDocBase + '/AccountService/Accounts'
+        $accountsDisplayPath = $rootAccountsPath
+        if ($cfg.Brand -eq 'Dell') { $accountsDisplayPath = $mgrAccountsPath }
+        $accountsBase = $accountsDisplayPath.ToLowerInvariant()
+
+        if ($Method -eq 'GET' -and $lower -eq $rootAsPath) {
+            if ($cfg.Brand -eq 'Dell') {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
+            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"' + $rootAccountsPath + '"}}'
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
-        if ($Method -eq 'GET' -and $lower -eq (($mgrDocBase + '/AccountService').ToLowerInvariant())) {
-            $body = '{"@odata.id":"' + $mgrDocBase + '/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+        if ($Method -eq 'GET' -and $lower -eq $mgrAsPath) {
+            $body = '{"@odata.id":"' + $mgrDocBase + '/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"' + $accountsDisplayPath + '"}}'
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
-        if ($lower -eq '/redfish/v1/accountservice/accounts') {
+        if ($lower -eq $accountsBase) {
             if ($Method -eq 'GET') {
                 $accounts = @($Db.accounts)
-                $members = @($accounts | ForEach-Object { [ordered]@{ '@odata.id' = "/redfish/v1/AccountService/Accounts/$($_.Id)" } })
+                $members = @($accounts | ForEach-Object { [ordered]@{ '@odata.id' = ($accountsDisplayPath + '/' + $_.Id) } })
                 $membersJson = ConvertTo-MockJsonArray -Items $members
-                $body = '{"@odata.id":"/redfish/v1/AccountService/Accounts","Name":"Accounts Collection","Members@odata.count":' + $accounts.Count + ',"Members":' + $membersJson + '}'
+                $body = '{"@odata.id":"' + $accountsDisplayPath + '","Name":"Accounts Collection","Members@odata.count":' + $accounts.Count + ',"Members":' + $membersJson + '}'
                 return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
             }
             if ($Method -eq 'POST') {
@@ -809,7 +821,7 @@ function Resolve-MockRoute {
             }
             return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
         }
-        if ($lower -match '^/redfish/v1/accountservice/accounts/[^/]+$') {
+        if ($lower -match ('^' + [regex]::Escape($accountsBase) + '/[^/]+$')) {
             $id = ($Path -split '/')[-1]
             $target = @($Db.accounts) | Where-Object { [string]$_.Id -eq $id } | Select-Object -First 1
             if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }

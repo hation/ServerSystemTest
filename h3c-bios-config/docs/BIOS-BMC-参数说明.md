@@ -120,7 +120,7 @@ h3c-bios-config/
 | Huawei | 0 | 18 | 2 | 6 | `requirements.json` + `huawei.map.json`（全部待确认，首版不写） |
 | Inspur | 0 | 18 | 2 | 6 | `requirements.json` + `inspur.map.json`（全部待确认，首版不写） |
 | XorcoreBMC | 0 | 18 | 2 | 6 | `requirements.json` + `xorcore.map.json`（全部待确认，首版不写） |
-| Unknown | — | — | — | — | 无 `unknown.map.json`；`CheckAll`/`Apply` 报“品牌 BIOS 映射不存在”，需 `-MapPath` 或先补全待确认映射 |
+| Unknown | — | — | — | — | 无 `unknown.map.json`；`CheckAll`/`Apply` 报 `品牌 BIOS 映射（Unknown）不存在：<path>`，需 `-MapPath` 或先补全待确认映射 |
 
 > `unsupported` 当前为 RAID 相关项（`raid_mode` / `raid_cache`）；HPE 另有 `svm`。
 

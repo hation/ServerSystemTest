@@ -13,6 +13,7 @@ H3C FRU GUI 发布打包脚本（PowerShell 5.1）
     H3C-IpmiFru.ps1 / H3C-Brand-Lib.ps1 被 dot-source，缺一不可）
     + scripts\brands\（品牌 profile 与钩子，H3C-Brand-Lib.ps1 按相对路径加载）
     + scripts\bios-profiles\（requirements / 品牌 BIOS 映射 / FRU 映射）
+    + VERSION（包内版本号，供部署后核对）
     + tools/（ipmitool.exe + 4 个 Cygwin DLL，源目录 -IpmiToolsSource，默认 debug_tool\Fru_tools）；
   - 产出两个 zip（内容一致）：dist/h3c-fru-gui.zip（使用版，无版本号，日常复制用）
                                 dist/h3c-fru-gui-v<版本>.zip（备份版，带版本号，留档）
@@ -61,6 +62,9 @@ $inner = Join-Path $stage 'h3c-fru-gui'
 $scriptsSrc = Join-Path $repoRoot 'scripts'
 New-Item -ItemType Directory -Force -Path (Join-Path $inner 'scripts') | Out-Null
 Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
+$versionSrc = Join-Path $root 'VERSION'
+if (-not (Test-Path $versionSrc)) { throw "缺少版本文件：$versionSrc" }
+Copy-Item $versionSrc -Destination (Join-Path $inner 'VERSION') -Force
 $scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name
@@ -95,7 +99,9 @@ $brandJsonCount = @(Get-ChildItem $brandsStaged -Filter '*.brand.json' -File -Er
 if ($brandJsonCount -lt 1) { throw "组包结果 brands\ 下没有 *.brand.json：$brandsStaged" }
 $profileJsonCount = @(Get-ChildItem $profilesStaged -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
 if ($profileJsonCount -lt 1) { throw "组包结果 bios-profiles\ 下没有 *.json：$profilesStaged" }
-Write-Host ("==> 断言通过：scripts\brands\（{0} 个 brand.json）与 scripts\bios-profiles\（{1} 个 json）已就位" -f $brandJsonCount, $profileJsonCount)
+$stagedVersion = (Get-Content (Join-Path $inner 'VERSION') -Raw).Trim()
+if ($stagedVersion -ne $Version) { throw ("组包结果 VERSION 不一致：包内 {0}，期望 {1}" -f $stagedVersion, $Version) }
+Write-Host ("==> 断言通过：scripts\brands\（{0} 个 brand.json）与 scripts\bios-profiles\（{1} 个 json）已就位，VERSION={2}" -f $brandJsonCount, $profileJsonCount, $stagedVersion)
 
 # 5. 两个 zip：先删旧再建，内容一致
 $dist = Join-Path $repoRoot 'dist'
@@ -133,6 +139,7 @@ Write-Host '==> 校验通过：两个 zip 包内文件列表一致（Compare-Obj
 
 $required = @(
     'h3c-fru-gui\H3C-FRU-Gui.exe',
+    'h3c-fru-gui\VERSION',
     'h3c-fru-gui\scripts\H3C-FRU.ps1',
     'h3c-fru-gui\scripts\H3C-Redfish-Lib.ps1',
     'h3c-fru-gui\scripts\H3C-IpmiFru.ps1',
@@ -147,7 +154,7 @@ $required = @(
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
-Write-Host '==> 校验通过：exe、scripts/ 6 个 ps1、brands/、bios-profiles/ 与 tools/ 齐全'
+Write-Host '==> 校验通过：exe、VERSION、scripts/ 6 个 ps1、brands/、bios-profiles/ 与 tools/ 齐全'
 Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
 
 # 7. 清理

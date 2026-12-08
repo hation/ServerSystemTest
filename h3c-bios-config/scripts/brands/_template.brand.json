@@ -3,6 +3,8 @@
   "displayName": "新品牌模板",
   "identity": {
     "oemKeys": [],
+    "requiresOemSubPath": null,
+    "excludesOemSubPath": null,
     "manufacturerPatterns": [],
     "modelPatterns": [],
     "managerIdPatterns": [],

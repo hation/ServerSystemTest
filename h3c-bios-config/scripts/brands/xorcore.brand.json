@@ -3,6 +3,8 @@
   "displayName": "Xorcore BMC (中科可控)",
   "identity": {
     "oemKeys": ["BMC"],
+    "requiresOemSubPath": "Fru",
+    "excludesOemSubPath": null,
     "fruOemKey": "BMC.Fru",
     "manufacturerPatterns": ["(?i)Xorcore", "(?i)Sugon", "中科可控"],
     "modelPatterns": [],

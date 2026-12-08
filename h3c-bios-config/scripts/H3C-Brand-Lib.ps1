@@ -46,6 +46,19 @@ function Resolve-RfBrandFilePath {
     return $null
 }
 
+# 读取并解析单个 profile 文件；缺失/解析失败返回 $null（不抛）。
+function Read-RfBrandProfileFile {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+        return ($text | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
 # 读取品牌 profile：brands/<brand>.brand.json；未知/空/文件缺失/解析失败 → _default。
 # 结果按品牌名（小写）缓存，同一会话内返回同一对象。
 function Get-RfBrandProfile {
@@ -61,23 +74,29 @@ function Get-RfBrandProfile {
     if ([string]::IsNullOrWhiteSpace($name)) { $name = '_default' }
     # 品牌名只允许作为文件名使用，禁止路径分隔符/通配符
     if ($name -match '[\\/\*\?\:\|\<\>"]') { $name = '_default' }
-    # 统一品牌名 → profile 文件基名：XorcoreBMC 的 profile 文件为 xorcore.brand.json
-    if ($name -ieq 'XorcoreBMC') { $name = 'xorcore' }
 
     $dir = Join-Path $script:RfBrandLibDir 'brands'
     $path = Resolve-RfBrandFilePath -Directory $dir -Name $name -Extension '.brand.json'
+    if ($null -eq $path -and $name -ine '_default') {
+        # 文件名与统一品牌名不一致时（如 brand=XorcoreBMC、文件 xorcore.brand.json），
+        # 按 profile 内的 brand 字段反查，避免在代码里写死品牌名。
+        foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.brand.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+            $candidate = Read-RfBrandProfileFile -Path $f.FullName
+            if ($null -eq $candidate) { continue }
+            $candidateBrand = [string](Get-JsonPropertyValue -Object $candidate -Name 'brand')
+            if (-not [string]::IsNullOrWhiteSpace($candidateBrand) -and $candidateBrand -ieq $name) {
+                $path = $f.FullName
+                break
+            }
+        }
+    }
     if ($null -eq $path) {
         $path = Resolve-RfBrandFilePath -Directory $dir -Name '_default' -Extension '.brand.json'
     }
 
     $profile = $null
     if ($null -ne $path) {
-        try {
-            $text = Get-Content -LiteralPath $path -Raw -Encoding UTF8
-            $profile = $text | ConvertFrom-Json
-        } catch {
-            $profile = $null
-        }
+        $profile = Read-RfBrandProfileFile -Path $path
     }
     if ($null -eq $profile) {
         # 连 _default.brand.json 都不可用时的最小内存兜底（保证调用方拿到可用对象）
@@ -93,7 +112,38 @@ function Get-RfBrandProfile {
     return $profile
 }
 
+# 读取参与品牌识别的 profile 列表（排除 _default/_template），按文件名排序保证结果稳定。
+# 不做列表缓存：新增/删除 brands/*.brand.json 立即生效（加新品牌无需修改本文件）。
+function Get-RfBrandProfileEntries {
+    $dir = Join-Path $script:RfBrandLibDir 'brands'
+    $entries = New-Object System.Collections.ArrayList
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.brand.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $base = $f.Name.Substring(0, $f.Name.Length - '.brand.json'.Length)
+        if ($base -ieq '_default' -or $base -ieq '_template') { continue }
+        $profile = Get-RfBrandProfile -Brand $base
+        if ($null -eq $profile) { continue }
+        $brand = [string](Get-JsonPropertyValue -Object $profile -Name 'brand')
+        if ([string]::IsNullOrWhiteSpace($brand) -or $brand -ieq '_default') { continue }
+        [void]$entries.Add([pscustomobject]@{ Brand = $brand; Profile = $profile })
+    }
+    return $entries.ToArray()
+}
+
+# 判断 OEM 值对象按点分路径（如 "Fru"）是否存在非 $null 子节点；空路径视为满足。
+function Test-RfOemSubPath {
+    param($Object, [string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $true }
+    $cur = $Object
+    foreach ($seg in $Path.Split('.')) {
+        if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+        $cur = Get-JsonPropertyValue -Object $cur -Name $seg
+        if ($null -eq $cur) { return $false }
+    }
+    return $true
+}
+
 # 品牌识别。优先级：Override → OEM 键 → Manufacturer/Product（含 Model）正则 → System Id 正则 → Unknown。
+# 完全由 brands/*.brand.json 的 identity 驱动：新增品牌只需加 profile，不改本函数。
 # 参数允许为 $null；文档可以是 PSCustomObject 或字典。
 function Resolve-RfBrand {
     param(
@@ -108,7 +158,10 @@ function Resolve-RfBrand {
         if ($null -ne $forced) { return $forced }
     }
 
-    # 1) OEM 键：Root → System → Manager；Oem.BMC 含 Fru 视为 XorcoreBMC，否则 H3C。
+    $entries = @(Get-RfBrandProfileEntries)
+
+    # 1) OEM 键：Root → System → Manager；命中 identity.oemKeys，并用 requiresOemSubPath /
+    #    excludesOemSubPath 消歧（H3C 与 XorcoreBMC 同用 BMC 键：含 Fru → XorcoreBMC，否则 H3C）。
     foreach ($doc in @($RootDoc, $SystemDoc, $ManagerDoc)) {
         if ($null -eq $doc) { continue }
         $oem = Get-JsonPropertyValue -Object $doc -Name 'Oem'
@@ -128,24 +181,30 @@ function Resolve-RfBrand {
             }
         }
         foreach ($n in $names) {
-            $ln = $n.ToLowerInvariant()
-            switch ($ln) {
-                'dell' { return 'Dell' }
-                'hpe' { return 'HPE' }
-                'hp' { return 'HPE' }
-                'huawei' { return 'Huawei' }
-                'lenovo' { return 'Lenovo' }
-                'inspur' { return 'Inspur' }
-                'bmc' {
-                    $fru = Get-JsonPropertyValue -Object $values[$ln] -Name 'Fru'
-                    if ($null -ne $fru) { return 'XorcoreBMC' }
-                    return 'H3C'
+            $oemValue = $values[$n.ToLowerInvariant()]
+            foreach ($entry in $entries) {
+                $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
+                if ($null -eq $identity) { continue }
+                $keys = @(Get-JsonPropertyValue -Object $identity -Name 'oemKeys')
+                $keyHit = $false
+                foreach ($k in $keys) {
+                    if ($null -ne $k -and ([string]$k) -ieq $n) { $keyHit = $true; break }
                 }
+                if (-not $keyHit) { continue }
+                $requires = [string](Get-JsonPropertyValue -Object $identity -Name 'requiresOemSubPath')
+                if (-not [string]::IsNullOrWhiteSpace($requires)) {
+                    if (-not (Test-RfOemSubPath -Object $oemValue -Path $requires)) { continue }
+                }
+                $excludes = [string](Get-JsonPropertyValue -Object $identity -Name 'excludesOemSubPath')
+                if (-not [string]::IsNullOrWhiteSpace($excludes)) {
+                    if (Test-RfOemSubPath -Object $oemValue -Path $excludes) { continue }
+                }
+                return $entry.Brand
             }
         }
     }
 
-    # 2) Manufacturer/Product/Model/Vendor 文本正则（profile identity 驱动）
+    # 2) Manufacturer/Product/Model/Vendor 文本正则（profile identity.manufacturerPatterns / modelPatterns）
     $textParts = New-Object System.Collections.Generic.List[string]
     foreach ($doc in @($SystemDoc, $RootDoc, $ManagerDoc)) {
         if ($null -eq $doc) { continue }
@@ -157,15 +216,14 @@ function Resolve-RfBrand {
     }
     $text = ($textParts -join ' ')
     if (-not [string]::IsNullOrWhiteSpace($text)) {
-        foreach ($brand in @('XorcoreBMC', 'Dell', 'HPE', 'Huawei', 'Lenovo', 'Inspur', 'H3C')) {
-            $profile = Get-RfBrandProfile -Brand $brand
-            $identity = Get-JsonPropertyValue -Object $profile -Name 'identity'
+        foreach ($entry in $entries) {
+            $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
             if ($null -eq $identity) { continue }
             foreach ($key in @('manufacturerPatterns', 'modelPatterns')) {
                 $patterns = Get-JsonPropertyValue -Object $identity -Name $key
                 foreach ($pat in @($patterns)) {
                     if ($null -eq $pat -or [string]::IsNullOrWhiteSpace([string]$pat)) { continue }
-                    if ($text -match [string]$pat) { return $brand }
+                    if ($text -match [string]$pat) { return $entry.Brand }
                 }
             }
         }
@@ -185,19 +243,37 @@ function Resolve-RfBrand {
         }
     }
     if (-not [string]::IsNullOrWhiteSpace($sysId)) {
-        foreach ($brand in @('Dell', 'Inspur', 'HPE', 'Huawei', 'Lenovo', 'H3C', 'XorcoreBMC')) {
-            $profile = Get-RfBrandProfile -Brand $brand
-            $identity = Get-JsonPropertyValue -Object $profile -Name 'identity'
+        foreach ($entry in $entries) {
+            $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
             if ($null -eq $identity) { continue }
             $patterns = Get-JsonPropertyValue -Object $identity -Name 'systemIdPatterns'
             foreach ($pat in @($patterns)) {
                 if ($null -eq $pat -or [string]::IsNullOrWhiteSpace([string]$pat)) { continue }
-                if ($sysId -match [string]$pat) { return $brand }
+                if ($sysId -match [string]$pat) { return $entry.Brand }
             }
         }
     }
 
     return 'Unknown'
+}
+
+# 取品牌对应的 profile 文件基名（用于定位同名 .brand.ps1）；找不到 profile 时返回品牌名本身。
+function Get-RfBrandFileBase {
+    param([string]$Brand)
+    if ([string]::IsNullOrWhiteSpace($Brand)) { return '' }
+    $name = $Brand.Trim()
+    $dir = Join-Path $script:RfBrandLibDir 'brands'
+    $direct = Resolve-RfBrandFilePath -Directory $dir -Name $name -Extension '.brand.json'
+    if ($null -ne $direct) { return ([System.IO.Path]::GetFileName($direct) -replace '\.brand\.json$', '') }
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.brand.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $candidate = Read-RfBrandProfileFile -Path $f.FullName
+        if ($null -eq $candidate) { continue }
+        $candidateBrand = [string](Get-JsonPropertyValue -Object $candidate -Name 'brand')
+        if (-not [string]::IsNullOrWhiteSpace($candidateBrand) -and $candidateBrand -ieq $name) {
+            return ($f.Name -replace '\.brand\.json$', '')
+        }
+    }
+    return $name
 }
 
 # 加载品牌钩子：仅当 brands/<brand>.brand.ps1 存在时，用 & 调用（不 dot-source）并缓存返回的 hashtable。
@@ -212,9 +288,8 @@ function Get-RfBrandHook {
     $key = $brandName.ToLowerInvariant()
     if (-not $script:RfBrandHooks.ContainsKey($key)) {
         $table = $null
-        # 与 profile 相同的品牌名 → 文件基名映射（XorcoreBMC → xorcore）
-        $hookBase = $brandName
-        if ($hookBase -ieq 'XorcoreBMC') { $hookBase = 'xorcore' }
+        # 钩子文件与 profile 文件同名（基名一致）；品牌名≠文件名时按 profile 的 brand 字段反查
+        $hookBase = Get-RfBrandFileBase -Brand $brandName
         if ($hookBase -notmatch '[\\/\*\?\:\|\<\>"]') {
             $path = Resolve-RfBrandFilePath -Directory (Join-Path $script:RfBrandLibDir 'brands') -Name $hookBase -Extension '.brand.ps1'
             if ($null -ne $path) {

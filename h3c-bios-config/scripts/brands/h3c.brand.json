@@ -3,6 +3,8 @@
   "displayName": "H3C HDM",
   "identity": {
     "oemKeys": ["BMC"],
+    "requiresOemSubPath": null,
+    "excludesOemSubPath": "Fru",
     "manufacturerPatterns": ["(?i)H3C", "新华三", "(?i)New H3C"],
     "modelPatterns": ["(?i)UniServer"],
     "managerIdPatterns": ["(?i)^1$"],

@@ -21,6 +21,7 @@ $cases = @(
     @{ Name = 'H3C via Oem.BMC';         Root = @{ RedfishVersion = '1.0.0'; Oem = @{ BMC = @{} } }; System = @{ Id = '1'; Manufacturer = 'H3C' }; Manager = $null; Expected = 'H3C' },
     @{ Name = 'H3C via Manufacturer';    Root = $null; System = @{ Id = '1'; Manufacturer = 'New H3C Technologies Co., Ltd.' }; Manager = $null; Expected = 'H3C' },
     @{ Name = 'Xorcore via Oem.BMC.Fru'; Root = $null; System = @{ Id = '1'; Oem = @{ BMC = @{ Fru = @{ Product = @{ SerialNumber = 'SN1' } } } } }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Xorcore via Oem.BMC.Fru + H3C Manufacturer'; Root = $null; System = @{ Id = '1'; Manufacturer = 'H3C'; Oem = @{ BMC = @{ Fru = @{ Product = @{ SerialNumber = 'SN2' } } } } }; Manager = $null; Expected = 'XorcoreBMC' },
     @{ Name = 'Dell via Oem.Dell';       Root = @{ Oem = @{ Dell = @{} } }; System = @{ Id = 'System.Embedded.1' }; Manager = $null; Expected = 'Dell' },
     @{ Name = 'HPE via Oem.Hpe';         Root = @{ Oem = @{ Hpe = @{} } }; System = @{ Id = '1' }; Manager = $null; Expected = 'HPE' },
     @{ Name = 'Huawei via Oem.Huawei';   Root = $null; System = @{ Id = '1'; Oem = @{ Huawei = @{} } }; Manager = $null; Expected = 'Huawei' },
@@ -106,6 +107,36 @@ foreach ($f in $jsonFiles) {
         Assert-Equal ($null -ne $obj.PSObject.Properties[$prop]) $true -Msg ("{0} 缺少字段 {1}" -f $f.Name, $prop)
     }
 }
+
+# ---- 5b. 只加 profile、不改代码即可识别新品牌（动态 profile 用例） ----
+$tmpBrandPath = Join-Path $brandsDir 'zz-test.brand.json'
+Remove-Item -LiteralPath $tmpBrandPath -Force -ErrorAction SilentlyContinue
+$dynamicByOem = $null
+$dynamicByManufacturer = $null
+$dynamicBySystemId = $null
+try {
+    $dynamicProfile = @{
+        brand        = 'ZZTestBrand'
+        identity     = @{
+            oemKeys              = @('ZzTestOem')
+            manufacturerPatterns = @('(?i)ZZTestVendor')
+            modelPatterns        = @()
+            systemIdPatterns     = @('(?i)^ZZ-System-9$')
+        }
+        resources    = @{}
+        capabilities = @{}
+    }
+    [IO.File]::WriteAllText($tmpBrandPath, ($dynamicProfile | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    $dynamicByOem = Resolve-RfBrand -RootDoc (New-Doc @{ Oem = @{ ZzTestOem = @{} } }) -SystemDoc $null -ManagerDoc $null
+    $dynamicByManufacturer = Resolve-RfBrand -RootDoc $null -SystemDoc (New-Doc @{ Id = '1'; Manufacturer = 'ZZTestVendor' }) -ManagerDoc $null
+    $dynamicBySystemId = Resolve-RfBrand -RootDoc $null -SystemDoc (New-Doc @{ Id = 'ZZ-System-9' }) -ManagerDoc $null
+} finally {
+    Remove-Item -LiteralPath $tmpBrandPath -Force -ErrorAction SilentlyContinue
+}
+Assert-Equal $dynamicByOem 'ZZTestBrand' -Msg '只加 profile（唯一 OEM 键）应识别新品牌'
+Assert-Equal $dynamicByManufacturer 'ZZTestBrand' -Msg '只加 profile（Manufacturer 正则）应识别新品牌'
+Assert-Equal $dynamicBySystemId 'ZZTestBrand' -Msg '只加 profile（System Id 正则）应识别新品牌'
+Assert-Equal (Resolve-RfBrand -RootDoc (New-Doc @{ Oem = @{ ZzTestOem = @{} } }) -SystemDoc $null -ManagerDoc $null) 'Unknown' -Msg '删除临时 profile 后应不再识别（profile 列表不缓存）'
 
 # ---- 6. 钩子加载、缓存与回落 ----
 Assert-Equal (Get-RfBrandHook -Brand 'Dell' -Name 'InvokeBiosWrite') $null -Msg '无钩子文件应返回 null'

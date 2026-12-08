@@ -53,3 +53,15 @@ rem 关闭会话缓存（排查认证问题时）
 set H3C_NO_SESSION_CACHE=1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show
 rem 用完可关闭该环境变量：set H3C_NO_SESSION_CACHE=
+
+
+rem ===== v1.7.0：多品牌 Redfish 适配 =====
+
+rem Dell 只读核对（BIOS 映射首版为待确认，CheckAll 只核对不写）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 -Base https://10.0.0.20 -User admin -Brand Dell
+
+rem HPE FRU 查看（自动识别品牌；Redfish 仅资产标签可写，其余字段走 IPMI）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.21 -User admin -Action Show
+
+rem 联想 BIOS 快照（v2，含 brand/resources；写待生效资源为 Bios/Pending）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Bios-Snapshot.ps1 -Action Snapshot -Base https://10.0.0.22 -User admin -OutDir .\snapshots

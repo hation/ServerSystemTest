@@ -107,6 +107,31 @@ h3c-bios-config/
 
 ---
 
+### 2.4 多品牌 BIOS 映射状态（v1.7.0 新增）
+
+`scripts\bios-profiles\requirements.json` 定义 26 个跨品牌语义项；各品牌用 `<brand>.map.json` 声明映射状态（`mapped` / `needs-confirm` / `unsupported` / `not-applicable`）。当前计数如下（`not-applicable` 多为 H3C 专属的内存交错细分项，非 H3C 不适用）：
+
+| 品牌 | mapped | needs-confirm | unsupported | not-applicable | 实际执行来源 |
+|---|---:|---:|---:|---:|---|
+| H3C | 12 | 0 | 2 | 12 | **仍用 `bios-targets.json` 原清单**；`h3c.map.json` 只用于语义一致性核对 |
+| HPE | 10 | 7 | 3 | 6 | `requirements.json` + `hpe.map.json` |
+| Lenovo | 1 | 17 | 2 | 6 | `requirements.json` + `lenovo.map.json`（写 `Bios/Pending`） |
+| Dell | 0 | 18 | 2 | 6 | `requirements.json` + `dell.map.json`（全部待确认，首版不写） |
+| Huawei | 0 | 18 | 2 | 6 | `requirements.json` + `huawei.map.json`（全部待确认，首版不写） |
+| Inspur | 0 | 18 | 2 | 6 | `requirements.json` + `inspur.map.json`（全部待确认，首版不写） |
+| XorcoreBMC | 0 | 18 | 2 | 6 | `requirements.json` + `xorcore.map.json`（全部待确认，首版不写） |
+| Unknown | — | — | — | — | 无 `unknown.map.json`；`CheckAll`/`Apply` 报“品牌 BIOS 映射不存在”，需 `-MapPath` 或先补全待确认映射 |
+
+> `unsupported` 当前为 RAID 相关项（`raid_mode` / `raid_cache`）；HPE 另有 `svm`。
+
+**安全规则（硬约束）：**
+
+1. `mapped` → 按语义项的 `mode` 生成修改/确认行，允许值校验通过后才 PATCH。
+2. `needs-confirm` → 只生成 `mode=confirm` 行，Note 标“品牌映射待确认”；`CheckAll` 末尾单列 **“未支持 / 待确认（品牌映射缺失）”**，`Apply` **只核对、不写**，绝不盲发 PATCH。
+3. `unsupported` / `not-applicable` → 不进入写入行；`CheckAll` 单列“未支持”，`Apply` 不写。
+4. 映射未确认时不要用 `-IncludeConfirm` 强行写入；确需修改时先按厂商手册/注册表补齐映射，或用 `-MapPath` 指定已核实的临时映射。
+5. H3C 传 `-MapPath`、非 H3C 显式传非默认 `-ManifestPath` 只提示“已忽略”，不改变行为；H3C 行为与 1.6.0 一致。
+
 ## 3. 等价值与陷阱（决策依据）
 
 以下 6 点是需求原文与真实字段/取值不一致的地方，**先看这里再动手**：

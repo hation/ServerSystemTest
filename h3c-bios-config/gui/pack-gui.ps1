@@ -9,7 +9,10 @@ H3C FRU GUI 发布打包脚本（PowerShell 5.1）
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
   - dotnet publish 自包含单文件 exe（win-x64，离线零依赖）；
   - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1、
-    H3C-Discover.ps1、H3C-SessionCache.ps1，其中前两者被 H3C-FRU.ps1 dot-source，缺一不可）
+    H3C-Discover.ps1、H3C-SessionCache.ps1、H3C-Brand-Lib.ps1，其中 H3C-Redfish-Lib.ps1 与
+    H3C-IpmiFru.ps1 / H3C-Brand-Lib.ps1 被 dot-source，缺一不可）
+    + scripts\brands\（品牌 profile 与钩子，H3C-Brand-Lib.ps1 按相对路径加载）
+    + scripts\bios-profiles\（requirements / 品牌 BIOS 映射 / FRU 映射）
     + tools/（ipmitool.exe + 4 个 Cygwin DLL，源目录 -IpmiToolsSource，默认 debug_tool\Fru_tools）；
   - 产出两个 zip（内容一致）：dist/h3c-fru-gui.zip（使用版，无版本号，日常复制用）
                                 dist/h3c-fru-gui-v<版本>.zip（备份版，带版本号，留档）
@@ -58,11 +61,18 @@ $inner = Join-Path $stage 'h3c-fru-gui'
 $scriptsSrc = Join-Path $repoRoot 'scripts'
 New-Item -ItemType Directory -Force -Path (Join-Path $inner 'scripts') | Out-Null
 Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
-$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1')
+$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name
     if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
     Copy-Item $src -Destination (Join-Path $inner ("scripts\" + $name)) -Force
+}
+# brands/ 与 bios-profiles/：品牌适配层的数据文件，H3C-Brand-Lib.ps1 以 scripts 目录为基准按相对路径加载；
+# 缺失会导致多品牌识别/映射不可用，故整目录复制并在下方断言非空。
+foreach ($dirName in @('brands', 'bios-profiles')) {
+    $dirSrc = Join-Path $scriptsSrc $dirName
+    if (-not (Test-Path $dirSrc)) { throw "缺少目录：$dirSrc" }
+    Copy-Item $dirSrc -Destination (Join-Path $inner ("scripts\" + $dirName)) -Recurse -Force
 }
 # tools/：ipmitool（Sugon 定制版，Cygwin 版，依赖 4 个 DLL）；IPMI 写入通道依赖它，缺失即中止
 $toolsFiles = @('ipmitool.exe', 'cygwin1.dll', 'cygcrypto-1.0.0.dll', 'cyggcc_s-1.dll', 'cygz.dll')
@@ -73,7 +83,19 @@ New-Item -ItemType Directory -Force -Path (Join-Path $inner 'tools') | Out-Null
 foreach ($name in $toolsFiles) {
     Copy-Item (Join-Path $IpmiToolsSource $name) -Destination (Join-Path $inner ("tools\" + $name)) -Force
 }
-Write-Host '==> 组包完成（exe + scripts/ 5 个 ps1 + tools/）'
+Write-Host '==> 组包完成（exe + scripts/ 6 个 ps1 + brands/ + bios-profiles/ + tools/）'
+
+# 4.1 组包后断言：品牌适配层文件必须在 staging 的 scripts\ 下就位（防止清单漏拷）
+$brandsStaged = Join-Path $inner 'scripts\brands'
+$profilesStaged = Join-Path $inner 'scripts\bios-profiles'
+foreach ($d in @($brandsStaged, $profilesStaged)) {
+    if (-not (Test-Path $d)) { throw "组包结果缺少目录：$d" }
+}
+$brandJsonCount = @(Get-ChildItem $brandsStaged -Filter '*.brand.json' -File -ErrorAction SilentlyContinue).Count
+if ($brandJsonCount -lt 1) { throw "组包结果 brands\ 下没有 *.brand.json：$brandsStaged" }
+$profileJsonCount = @(Get-ChildItem $profilesStaged -Filter '*.json' -File -ErrorAction SilentlyContinue).Count
+if ($profileJsonCount -lt 1) { throw "组包结果 bios-profiles\ 下没有 *.json：$profilesStaged" }
+Write-Host ("==> 断言通过：scripts\brands\（{0} 个 brand.json）与 scripts\bios-profiles\（{1} 个 json）已就位" -f $brandJsonCount, $profileJsonCount)
 
 # 5. 两个 zip：先删旧再建，内容一致
 $dist = Join-Path $repoRoot 'dist'
@@ -116,12 +138,16 @@ $required = @(
     'h3c-fru-gui\scripts\H3C-IpmiFru.ps1',
     'h3c-fru-gui\scripts\H3C-Discover.ps1',
     'h3c-fru-gui\scripts\H3C-SessionCache.ps1',
+    'h3c-fru-gui\scripts\H3C-Brand-Lib.ps1',
+    'h3c-fru-gui\scripts\brands\h3c.brand.json',
+    'h3c-fru-gui\scripts\brands\_default.brand.json',
+    'h3c-fru-gui\scripts\bios-profiles\requirements.json',
     'h3c-fru-gui\tools\ipmitool.exe'
 )
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
-Write-Host '==> 校验通过：exe、scripts/ 5 个 ps1 与 tools/ 齐全'
+Write-Host '==> 校验通过：exe、scripts/ 6 个 ps1、brands/、bios-profiles/ 与 tools/ 齐全'
 Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
 
 # 7. 清理

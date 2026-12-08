@@ -1,0 +1,260 @@
+﻿# tests/test-fru-ipmi.ps1
+# IPMI FRU 写入通道测试（中科可控 XorcoreBMC 风格设备）
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-ipmi.ps1
+#
+# 覆盖：
+#   1. Resolve-IpmiToolPath 显式命中 / 无候选返回 $null
+#   2. Test-IpmiFruValue 中文/超长/空值拒绝，63 字节边界通过
+#   3. Xorcore 设备启用 IPMI 会话，可写键为 12 个（不含 configuration_model）
+#   4. IPMI 按字段写入 + 回读 + 1152 字节整块备份 + Mock 状态变化
+#   5. 注入字段故障时自动恢复镜像
+#   6. Restore-IpmiFruImage 恢复备份镜像
+#   7. 入口脚本子进程：-IpmiTool 写入成功；-NoIpmi 拒绝非资产标签字段
+
+$ErrorActionPreference = 'Stop'
+$script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $script:testRoot 'test-helpers.ps1')
+. (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
+. (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
+
+$MockBase = Get-TestMockBase
+$script:rootDir = Split-Path -Parent $script:testRoot
+$script:fruScript = Join-Path $script:rootDir 'scripts\H3C-FRU.ps1'
+$script:mockCmd = Join-Path $script:testRoot 'mock-ipmitool.cmd'
+$script:LastThrownMessage = ''
+
+function New-TempDir {
+    $d = Join-Path $env:TEMP ('fru-ipmi-test-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $d | Out-Null
+    return $d
+}
+
+function Assert-Throws {
+    param([scriptblock]$Block, [string]$Msg = '')
+    $threw = $false
+    $script:LastThrownMessage = ''
+    try { & $Block } catch { $threw = $true; $script:LastThrownMessage = $_.Exception.Message }
+    Assert-Equal $threw $true -Msg $Msg
+}
+
+function Read-MockIpmiState {
+    param([string]$Path)
+    return ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json)
+}
+
+function Write-MockIpmiState {
+    param([string]$Path, $State)
+    $json = $State | ConvertTo-Json -Depth 6
+    [IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Set-MockFailField {
+    param([string]$Path, [string]$Coord)
+    $s = Read-MockIpmiState -Path $Path
+    $s | Add-Member -NotePropertyName 'failField' -NotePropertyValue $Coord -Force
+    Write-MockIpmiState -Path $Path -State $s
+}
+
+function Invoke-FruScript {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:fruScript) + $ArgList
+    $out = (& powershell.exe @psArgs | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
+
+# ==== 1. Resolve-IpmiToolPath ====
+Write-Output '=== 1. Resolve-IpmiToolPath ==='
+$resolved = Resolve-IpmiToolPath -Explicit $script:mockCmd
+Assert-Equal ([bool]($resolved -and (Test-Path -LiteralPath $resolved -PathType Leaf))) $true -Msg '显式 mock.cmd 应命中'
+
+$oldToolEnv = $env:H3C_IPMITOOL
+$oldPathEnv = $env:PATH
+$oldHome = $HOME
+$fakeHome = New-TempDir
+try {
+    $env:H3C_IPMITOOL = ''
+    $env:PATH = Join-Path $env:SystemRoot 'System32'
+    Set-Variable -Name HOME -Value $fakeHome -Force -Scope Global
+    $missing = Join-Path $env:TEMP ('no-such-ipmitool-' + [guid]::NewGuid().ToString('N') + '.exe')
+    $nullTool = Resolve-IpmiToolPath -Explicit $missing
+    Assert-Equal ($null -eq $nullTool) $true -Msg '无任何候选时应返回 $null'
+} finally {
+    $env:H3C_IPMITOOL = $oldToolEnv
+    $env:PATH = $oldPathEnv
+    Set-Variable -Name HOME -Value $oldHome -Force -Scope Global
+    Remove-Item -LiteralPath $fakeHome -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 1b. Get-IpmiAddressFromBase ====
+Write-Output '=== 1b. Get-IpmiAddressFromBase ==='
+Assert-Equal (Get-IpmiAddressFromBase -Base 'https://10.0.0.12:443/') '10.0.0.12' -Msg '带协议/端口/尾斜杠应去端口与路径'
+Assert-Equal (Get-IpmiAddressFromBase -Base 'https://10.0.0.12') '10.0.0.12' -Msg '仅协议前缀应得到纯 IP'
+Assert-Equal (Get-IpmiAddressFromBase -Base 'http://bmc.local:8080') 'bmc.local' -Msg '主机名带端口应去端口'
+
+# ==== 2. 值校验 ====
+Write-Output '=== 2. Test-IpmiFruValue ==='
+Assert-Throws { Test-IpmiFruValue -Key 'product_name' -Value '中文名称' } '中文应 throw'
+Assert-Equal ([bool]($script:LastThrownMessage -match 'product_name' -and $script:LastThrownMessage -match '中文')) $true -Msg ('错误消息应含字段键与中文提示，实际：' + $script:LastThrownMessage)
+Assert-Throws { Test-IpmiFruValue -Key 'product_name' -Value ('A' * 64) } '64 个 ASCII 应 throw'
+Assert-Equal ([bool]($script:LastThrownMessage -match '63')) $true -Msg '长度错误应说明 63 字节上限'
+Assert-Throws { Test-IpmiFruValue -Key 'product_name' -Value '' } '空值应 throw'
+Assert-Throws { Test-IpmiFruValue -Key 'product_name' -Value '   ' } '全空白应 throw'
+Assert-Equal (Test-IpmiFruValue -Key 'product_name' -Value ('A' * 63)) $true -Msg '63 字节边界应通过'
+
+# ==== 3-6. Mock Redfish + Mock ipmitool 会话 ====
+$tempDir = New-TempDir
+$backupDir = Join-Path $tempDir 'backups'
+Start-Mock -FruGen Bmc
+try {
+    $statePath = Join-Path $tempDir 'ipmi-state.json'
+    $env:MOCK_IPMI_STATE = $statePath
+
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    $mode = Connect-FruSession -Base $MockBase -User admin -Pass admin
+    Assert-Equal $mode 'RedfishBmc' -Msg 'Xorcore Mock 应为 RedfishBmc 模式'
+    Initialize-IpmiFruSession -Tool $script:mockCmd -Address '127.0.0.1' -Port 623 -User admin -Pass admin -BackupDir $backupDir
+    Assert-Equal $script:FruWriteMode 'Ipmi' -Msg '初始化后 FruWriteMode 应为 Ipmi'
+
+    # ==== 4f. 备份镜像按 SN 命名（非法字符清洗 / 空回退 host）====
+    $script:IpmiSn = 'MOCK-BMC-SN'
+    $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SN-NAME' }
+    $imgName = [IO.Path]::GetFileName([string]$script:IpmiLastBackup)
+    Assert-Equal ($imgName -match '^FRU-MOCK-BMC-SN-\d{14}\.bin$') $true -Msg "备份镜像应按 SN 命名（实际：$imgName）"
+    $script:IpmiSn = 'SN:AB /1'
+    $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SN-SANITIZE' }
+    $imgName2 = [IO.Path]::GetFileName([string]$script:IpmiLastBackup)
+    Assert-Equal ($imgName2 -match '^FRU-SN-AB--1-\d{14}\.bin$') $true -Msg "SN 非法字符应清洗为 -（实际：$imgName2）"
+    $script:IpmiSn = ''
+    $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SN-FALLBACK' }
+    $imgName3 = [IO.Path]::GetFileName([string]$script:IpmiLastBackup)
+    Assert-Equal ($imgName3 -match '^FRU-127\.0\.0\.1-\d{14}\.bin$') $true -Msg "SN 为空应回退 host 命名（实际：$imgName3）"
+    $script:IpmiSn = $null
+
+    Write-Output '=== 3. IPMI 可写键 ==='
+    $writable = @(Get-FruWritableKeys)
+    Assert-Equal $writable.Count 12 -Msg 'IPMI 模式可写键应为 12 个'
+    Assert-Equal (@($writable | Where-Object { $_ -eq 'configuration_model' }).Count) 0 -Msg '可写键不应含 configuration_model'
+
+    Write-Output '=== 4. IPMI 按字段写入 + 备份 + 回读 ==='
+    $fru = Get-FruInfo -DeviceId 0
+    $payload = Set-FruInfo -Fru $fru -Changes @{ product_name = '2U Rack Server Test'; product_version = 'V9.9' }
+    Assert-Equal $payload.Count 13 -Msg '返回 payload 应为 13 个 API 键'
+    $fru2 = Get-FruInfo -DeviceId 0
+    Assert-Equal $fru2.product.product_name '2U Rack Server Test' -Msg 'Get-FruInfo 回读 product_name 应为新值'
+    Assert-Equal $fru2.product.product_version 'V9.9' -Msg 'Get-FruInfo 回读 product_version 应为新值'
+    Assert-Equal ([bool]($script:IpmiLastBackup -and (Test-Path -LiteralPath $script:IpmiLastBackup -PathType Leaf))) $true -Msg '应生成整块备份镜像'
+    Assert-Equal ((Get-Item -LiteralPath $script:IpmiLastBackup).Length) 1152 -Msg '备份镜像应为 1152 字节'
+    $state = Read-MockIpmiState -Path $statePath
+    Assert-Equal $state.fields.product_name '2U Rack Server Test' -Msg 'Mock 状态 product_name 应已变化'
+    Assert-Equal $state.fields.product_version 'V9.9' -Msg 'Mock 状态 product_version 应已变化'
+
+    Write-Output '=== 4b. stderr 告警不影响解析（$ErrorActionPreference=Stop）==='
+    $savedPreference = $ErrorActionPreference
+    $env:MOCK_IPMI_STDERR = '1'
+    try {
+        $ErrorActionPreference = 'Stop'
+        $fieldsWithWarn = Get-IpmiFruFields
+        Assert-Equal $fieldsWithWarn['product_name'] '2U Rack Server Test' -Msg 'stderr 告警时仍应成功解析字段'
+        Assert-Equal $fieldsWithWarn['product_version'] 'V9.9' -Msg 'stderr 告警时 product_version 应正确'
+    } finally {
+        $env:MOCK_IPMI_STDERR = $null
+        $ErrorActionPreference = $savedPreference
+    }
+
+    Write-Output '=== 4c. 值未变化跳过写入 ==='
+    $stateBeforeSame = Read-MockIpmiState -Path $statePath
+    $editBefore = [int]$stateBeforeSame.editCount
+    $backupsBefore = @(Get-ChildItem -LiteralPath $backupDir -Filter '*.bin' -ErrorAction SilentlyContinue).Count
+    $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = '2U Rack Server Test'; product_version = 'V9.9' }
+    $stateAfterSame = Read-MockIpmiState -Path $statePath
+    $backupsAfter = @(Get-ChildItem -LiteralPath $backupDir -Filter '*.bin' -ErrorAction SilentlyContinue).Count
+    Assert-Equal ([int]$stateAfterSame.editCount) $editBefore -Msg '值未变化时不应触发 fru edit'
+    Assert-Equal $backupsAfter $backupsBefore -Msg '值未变化时不应产生新备份'
+
+    Write-Output '=== 4d. resize 退出码 1 但已写入成功应回读确认 ==='
+    $env:MOCK_IPMI_RESIZE_EXIT = '1'
+    try {
+        $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'RESIZED-NAME' }
+        Assert-Equal (Read-MockIpmiState -Path $statePath).fields.product_name 'RESIZED-NAME' -Msg 'resize（退出码 1）场景应视为写入成功'
+    } finally {
+        $env:MOCK_IPMI_RESIZE_EXIT = $null
+    }
+
+    Write-Output '=== 4e. FRU 头部越界偏移修复 ==='
+    $brokenImg = Join-Path $tempDir 'broken-header.bin'
+    $bytes = New-Object byte[] 1152
+    for ($i = 0; $i -lt $bytes.Length; $i++) { $bytes[$i] = 0xFF }
+    $bytes[0] = 0x01; $bytes[1] = 0x00; $bytes[2] = 0x01; $bytes[3] = 0x04; $bytes[4] = 0x0B; $bytes[5] = 0xD8; $bytes[6] = 0x00; $bytes[7] = 0x17
+    [IO.File]::WriteAllBytes($brokenImg, $bytes)
+    $fixedImg = Repair-IpmiFruImageHeader -ImagePath $brokenImg
+    Assert-Equal ([bool]($null -ne $fixedImg)) $true -Msg '越界 multirecord 偏移（1728 > 1152）应触发修复'
+    if ($fixedImg) {
+        $fb = [IO.File]::ReadAllBytes($fixedImg)
+        Assert-Equal ([int]$fb[5]) 0 -Msg '越界偏移应被清零'
+        Assert-Equal ([int]$fb[7]) 0xEF -Msg '头部校验和应重算为 EF'
+        Remove-Item -LiteralPath $fixedImg -Force -ErrorAction SilentlyContinue
+    }
+    $validImg = Join-Path $tempDir 'valid-header.bin'
+    $vb = [byte[]]$bytes.Clone()
+    $vb[5] = 0x00; $vb[7] = 0xEF
+    [IO.File]::WriteAllBytes($validImg, $vb)
+    Assert-Equal ([bool]($null -eq (Repair-IpmiFruImageHeader -ImagePath $validImg))) $true -Msg '头部正常时不应返回修复镜像'
+
+    Write-Output '=== 5. 字段故障自动恢复 ==='
+    $beforeName = [string](Read-MockIpmiState -Path $statePath).fields.product_name
+    $beforePart = [string](Read-MockIpmiState -Path $statePath).fields.product_part_number
+    Set-MockFailField -Path $statePath -Coord 'p2'
+    Assert-Throws {
+        Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SHOULD-ROLLBACK'; product_part_number = 'BAD-PART' }
+    } '注入 p2 故障应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '恢复')) $true -Msg ('错误消息应说明自动恢复，实际：' + $script:LastThrownMessage)
+    $afterFail = Read-MockIpmiState -Path $statePath
+    Assert-Equal $afterFail.fields.product_name $beforeName -Msg '失败后 product_name 应回滚到修改前'
+    Assert-Equal $afterFail.fields.product_part_number $beforePart -Msg '失败后 product_part_number 应回滚到修改前'
+    Set-MockFailField -Path $statePath -Coord ''
+
+    Write-Output '=== 6. Restore-IpmiFruImage ==='
+    Set-IpmiFruField -Key 'product_version' -Value 'V-BACKUP'
+    $image = Backup-IpmiFruImage -BackupDir $backupDir
+    Assert-Equal ((Get-Item -LiteralPath $image).Length) 1152 -Msg '手工备份镜像应为 1152 字节'
+    Set-IpmiFruField -Key 'product_version' -Value 'V-CHANGED'
+    $changedFields = Get-IpmiFruFields
+    Assert-Equal $changedFields['product_version'] 'V-CHANGED' -Msg '恢复前字段应为 V-CHANGED'
+    Restore-IpmiFruImage -ImagePath $image
+    $restoredFields = Get-IpmiFruFields
+    Assert-Equal $restoredFields['product_version'] 'V-BACKUP' -Msg '恢复后字段应回到备份时值'
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 7. 入口脚本子进程 ====
+Write-Output '=== 7. 入口脚本子进程 ==='
+$tempDir2 = New-TempDir
+$backupDir2 = Join-Path $tempDir2 'backups'
+Start-Mock -FruGen Bmc
+try {
+    $statePath2 = Join-Path $tempDir2 'ipmi-state.json'
+    $env:MOCK_IPMI_STATE = $statePath2
+    $commonArgs = @(
+        '-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+        '-Action', 'Set', '-DeviceId', '0',
+        '-Set', 'product_name=IPMI-NAME',
+        '-BackupDir', $backupDir2, '-Force'
+    )
+    $r1 = Invoke-FruScript ($commonArgs + @('-IpmiTool', $script:mockCmd))
+    Assert-Equal $r1.ExitCode 0 -Msg ('-IpmiTool 写入应成功，输出：' + $r1.Output)
+    Assert-Equal (Read-MockIpmiState -Path $statePath2).fields.product_name 'IPMI-NAME' -Msg '子进程写入后 Mock 状态应变化'
+
+    $r2 = Invoke-FruScript ($commonArgs + @('-NoIpmi'))
+    Assert-Equal ([bool]($r2.ExitCode -ne 0)) $true -Msg ('-NoIpmi 修改 product_name 应失败，输出：' + $r2.Output)
+    Assert-Equal ([bool]($r2.Output -match 'IPMI|ipmitool')) $true -Msg ('失败输出应提示 IPMI/ipmitool，实际：' + $r2.Output)
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -LiteralPath $tempDir2 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+Write-Output 'ALL TESTS PASSED: test-fru-ipmi.ps1'
+exit 0

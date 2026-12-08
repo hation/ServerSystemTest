@@ -233,7 +233,13 @@ try {
             'Web' { Write-Host '已登录 HDM（Web 会话）' }
             'Redfish' { Write-Host '已登录 HDM（Redfish 凭据访问 /api/fru）' }
             'RedfishBmc' { Write-Host '已登录 HDM（Redfish FRU 模式：仅资产标签可修改）' }
-            default { Write-Host '已登录 HDM（Web 会话）' }
+            default {
+                if ($script:FruWriteMode -eq 'Ipmi') {
+                    Write-Host '已通过 IPMI 通道读取 FRU（ipmitool 兜底）'
+                } else {
+                    Write-Host '已登录 HDM（Web 会话）'
+                }
+            }
         }
     }
 

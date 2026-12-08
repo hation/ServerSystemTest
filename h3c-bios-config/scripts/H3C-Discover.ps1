@@ -5,7 +5,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Discover.ps1 `
 #       [-User <string>] [-Pass <string>] [-Json] [-OutDir <string>] `
 #       [-TimeoutSec <int=15>] [-ScanRanges <cidr[]>] [-Yes]
-#   -ScanRanges 可用逗号分隔多个 CIDR（如 '192.168.1.0/24,10.0.0.0/24'），也兼容 -File 下重复传参；
+#   -ScanRanges 可用逗号分隔多个 CIDR（如 '192.168.1.0/24,10.0.0.0/24'）；
 #   省略时由 lib 枚举本机网段。
 #
 # 输出（-Json，stdout）：

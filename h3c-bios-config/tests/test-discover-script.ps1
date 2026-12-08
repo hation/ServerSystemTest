@@ -89,6 +89,39 @@ try {
     Remove-Item -Force $cacheEmpty -ErrorAction SilentlyContinue
 }
 
+# 多候选 → exit 0、count=2、selected 为空（GUI 据此要求用户用 -Base 明确目标）
+# 两条历史 Base 不同但都指向本地 mock（127.0.0.1 与 localhost），Find-HdmCandidates 会同时命中两个目标；
+# -ScanRanges 固定 TEST-NET，避免枚举本机 /24 干扰。
+$cacheMulti = Join-Path $env:TEMP ('h3c-disc-multi-' + [guid]::NewGuid().ToString('N') + '.json')
+foreach ($b in @('http://127.0.0.1:19080', 'http://localhost:19080')) {
+    Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $b -User $user) @{
+        base = $b; user = $user; vendor = 'H3C'; token = ''; sessionId = ''
+        expiresUtc = $null; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
+    } -Path $cacheMulti
+}
+$env:H3C_SESSION_CACHE = $cacheMulti; $env:H3C_DISCOVER_NO_DEFAULTS = '1'
+$outDirMulti = Join-Path $env:TEMP ('h3c-disc-multi-out-' + [guid]::NewGuid().ToString('N'))
+try {
+    Start-Mock -AuthMode Basic
+    $outMulti = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -User $user -Json `
+        -ScanRanges '192.0.2.0/32' -TimeoutSec 10 -Yes -OutDir $outDirMulti | Out-String)
+    Assert-Equal $LASTEXITCODE 0 -Msg "多候选应 exit 0（输出：$outMulti）"
+    $jm = $outMulti | ConvertFrom-Json
+    Assert-Equal $jm.count 2 -Msg "多候选数量应为 2（实际：$($jm.count)）"
+    Assert-Equal ($null -eq $jm.selected) $true -Msg '多候选时 selected 应为空'
+    $bases = @($jm.candidates | ForEach-Object { [string]$_.base })
+    Assert-Equal ($bases -contains 'http://127.0.0.1:19080') $true -Msg "候选应含 127.0.0.1（实际：$($bases -join ',')）"
+    Assert-Equal ($bases -contains 'http://localhost:19080') $true -Msg "候选应含 localhost（实际：$($bases -join ',')）"
+    $rm = Get-Content -LiteralPath (Join-Path $outDirMulti 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $rm.count 2 -Msg 'result.json 的 count 应与 stdout 一致'
+    Assert-Equal ($null -eq $rm.selected) $true -Msg 'result.json 的 selected 应为空'
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDirMulti -ErrorAction SilentlyContinue
+    $env:H3C_SESSION_CACHE = $oldCache; $env:H3C_DISCOVER_NO_DEFAULTS = $oldSkip
+    Remove-Item -Force $cacheMulti -ErrorAction SilentlyContinue
+}
+
 # 参数错误 → exit 1（整串非法 CIDR，无逗号）
 $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $scriptPath -ScanRanges 'not-a-cidr' -Json 2>&1 | Out-String)
 Assert-Equal $LASTEXITCODE 1 -Msg "非法网段应 exit 1（输出：$out）"

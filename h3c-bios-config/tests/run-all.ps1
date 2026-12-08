@@ -5,6 +5,7 @@
 # 每个测试以独立子进程运行（powershell.exe -File），互不污染函数/变量/环境变量；
 # Mock 服务器端口 19080 在子进程退出后即释放，顺序串行执行无端口冲突。
 # 任一测试失败：输出该测试的退出码与输出详情，以非零退出码结束；
+# 测试文件不存在（精简部署/克隆缺少可选特性测试）：输出 SKIP 后继续，不计入失败；
 # 全部通过：输出汇总 N/N PASS。
 
 $ErrorActionPreference = 'Stop'
@@ -35,9 +36,17 @@ $script:testFiles = @(
 
 $script:passed = 0
 $script:failed = 0
+$script:skipped = 0
 
 foreach ($name in $script:testFiles) {
     $path = Join-Path $script:testRoot $name
+    # 精简部署/克隆可能缺少某些测试文件：输出 SKIP 后继续，不当作失败
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $script:skipped++
+        Write-Output ("SKIP: {0}（文件不存在）" -f $name)
+        Write-Output ''
+        continue
+    }
     Write-Output ("=== 运行 {0} ===" -f $name)
     $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $path | Out-String)
     $code = $LASTEXITCODE
@@ -55,11 +64,13 @@ foreach ($name in $script:testFiles) {
     Write-Output ''
 }
 
-$total = @($script:testFiles).Count
+$total = @($script:testFiles).Count - $script:skipped
 if ($script:failed -gt 0) {
     Write-Output ("FAILED: {0}/{1} 通过（首个失败：退出码非零）" -f $script:passed, $total)
     exit 1
 } else {
-    Write-Output ("PASS: {0}/{1} 全部通过" -f $script:passed, $total)
+    $summary = ("PASS: {0}/{1} 全部通过" -f $script:passed, $total)
+    if ($script:skipped -gt 0) { $summary += ("（跳过 {0} 个不存在的测试文件）" -f $script:skipped) }
+    Write-Output $summary
     exit 0
 }

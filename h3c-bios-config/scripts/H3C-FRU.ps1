@@ -197,8 +197,9 @@ try {
     if (-not $Pass) { throw 'HDM 密码不能为空' }
 
     # 2. 先验证 Redfish 凭据（失败即报错）；-Base 为空时由 Connect-HDM 自动发现 BMC，
-    #    -Yes / -OutDir（GUI 非交互）下发现多台直接报错，不会挂起等待输入
-    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir)
+    #    -Yes / -OutDir（GUI 非交互）下发现多台直接报错，不会挂起等待输入；
+    #    -Json 时传 -Quiet，避免自动发现提示混入标准输出（保持纯 JSON 可解析）
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir) -Quiet:([bool]$Json)
 
     # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据
     $mode = Connect-FruSession -Base $Base -User $User -Pass $Pass

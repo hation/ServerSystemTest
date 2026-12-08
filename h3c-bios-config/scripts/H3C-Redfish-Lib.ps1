@@ -17,6 +17,7 @@
 #   Get-FruFieldValue / Get-FruInfo [-DeviceId] / Select-FruDevice / New-FruPayload / Set-FruInfo
 #   （BMC 发现）Get-HdmDiscoverySubnets / Get-HdmScanTargets / Find-HdmCandidates / Resolve-HdmEndpoint
 #   （会话缓存）Get-HdmSessionCachePath / Get-HdmSessionCache / Set-HdmSessionCacheEntry / Get-HdmSessionCacheKey
+#   （可选）IPMI FRU 通道随 H3C-IpmiFru.ps1 一起加载；该文件缺失时 $script:HdmIpmiAvailable=$false（仅 Redfish 可用）
 #   （内部）Initialize-H3CBlowfish / Get-JsonPropertyValue / Get-TextPreview
 #
 # 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
@@ -319,7 +320,7 @@ function Remove-HdmReplacedSession {
 # ===== BMC 自动发现（Task 3）=====
 # 候选来源与顺序：会话历史（cache）→ 历史地址邻近（neighbor）→ 常用默认地址（common）→ 本机网段（subnet），
 # 按 Ip:Port 去重保留首次出现；端口只探测 443/80（可用 -Ports 覆盖）。
-# 端口探测用 .NET Socket.BeginConnect + WaitHandle 实现并发（单连接 300ms 超时，每批 128 个），
+# 端口探测用 .NET Socket.BeginConnect + WaitHandle 实现并发（单连接 300ms 超时，每批 32 个），
 # 总预算 TimeoutSec（默认 15 秒）到点即返回当前已找到的结果；Redfish 校验一律走 curl.exe。
 
 # 常用默认地址：H3C 常见 192.168.1.2，中科可控常见 10.0.0.10~10.0.0.20。
@@ -992,6 +993,7 @@ function Resolve-HdmEndpoint {
 # 401 / Basic 被拒 → Session 登录。
 # 设置 $script:Base / $script:Token / $script:AuthMode；失败 throw。
 # 缓存读写全部容错：任何缓存异常按“未命中/跳过写入”处理，不阻断登录。
+# -Quiet：抑制本函数内的自动发现提示（供 -Json 等纯机器可读输出场景使用，避免提示混入 stdout）。
 function Connect-HDM {
     param(
         [string]$Base = '',
@@ -1001,14 +1003,15 @@ function Connect-HDM {
         [switch]$NonInteractive,
         [string]$SessionCachePath,
         [string[]]$Subnets,
-        [scriptblock]$ProbeScript
+        [scriptblock]$ProbeScript,
+        [switch]$Quiet
     )
     # 未显式传 -Base：自动发现 BMC（显式传入时不做任何扫描/探测）
     if ([string]::IsNullOrWhiteSpace($Base)) {
         $endpoint = Resolve-HdmEndpoint -User $User -Pass $Pass -NonInteractive:$NonInteractive `
             -Subnets $Subnets -SessionCachePath $SessionCachePath -ProbeScript $ProbeScript
         $Base = $endpoint.Base
-        Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor)
+        if (-not $Quiet) { Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor) }
     }
     $script:Base = $Base.TrimEnd('/')
     $script:BaseUser = $User
@@ -2482,5 +2485,34 @@ function Set-FruInfo {
     return $payload
 }
 
-# IPMI FRU 写入通道（中科可控 Xorcore / OpenBMC 风格设备）。必须最后加载：其函数依赖本文件的 $script:FruFields 等。
-. "$PSScriptRoot\H3C-IpmiFru.ps1"
+# IPMI FRU 写入通道（中科可控 Xorcore / OpenBMC 风格设备）为可选组件。必须最后加载：其函数依赖本文件的 $script:FruFields 等。
+# 精简部署/仅 Redfish 的副本可能没有该文件：缺失时跳过加载并降级为只读，
+# 保证本库与各入口脚本仍能正常启动；$script:HdmIpmiAvailable 标记 IPMI 是否可用。
+$script:HdmIpmiAvailable = $false
+$script:HdmIpmiMissingMessage = '未找到 H3C-IpmiFru.ps1，IPMI 功能不可用；请使用完整发布包'
+$ipmiModulePath = Join-Path $PSScriptRoot 'H3C-IpmiFru.ps1'
+if (Test-Path -LiteralPath $ipmiModulePath -PathType Leaf) {
+    . $ipmiModulePath
+    $script:HdmIpmiAvailable = $true
+} else {
+    # 缺失时的降级实现：Connect-HDM 每次连接都会调用 Reset-IpmiFruSession，因此必须有空实现；
+    # 真正执行 IPMI 动作的入口一律抛中文错误，不静默失败。
+    $script:FruWriteMode = $null
+    function Reset-IpmiFruSession {
+        $script:FruWriteMode = $null
+    }
+    function Get-IpmiAddressFromBase {
+        param([string]$Base)
+        return $null
+    }
+    function Resolve-IpmiToolPath {
+        param([string]$Explicit)
+        # 返回哨兵值而非空：让调用方继续走到 Initialize-IpmiFruSession 并看到“模块缺失”的中文错误，
+        # 而不是误报“未找到 ipmitool”。哨兵不会被真正当成 ipmitool 执行（Initialize 先抛错）。
+        return '__H3C_IPMI_MODULE_MISSING__'
+    }
+    function Initialize-IpmiFruSession {
+        param([string]$Tool, [string]$Address, [int]$Port = 623, [string]$User, [string]$Pass, [string]$BackupDir)
+        throw $script:HdmIpmiMissingMessage
+    }
+}

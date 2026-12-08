@@ -9,5 +9,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User ad
 # 机器可读发现（GUI/脚本集成）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Discover.ps1 -User admin -Json -OutDir .\discover
 
-# 关闭会话缓存（排查认证问题时；入口脚本暂未暴露 -NoSessionCache 开关，库内 Connect-HDM 支持）
-$env:H3C_NO_SESSION_CACHE='1'; powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show
+rem 关闭会话缓存（排查认证问题时）
+set H3C_NO_SESSION_CACHE=1
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show
+rem 用完可关闭该环境变量：set H3C_NO_SESSION_CACHE=

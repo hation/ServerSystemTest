@@ -135,10 +135,11 @@ public class BackupManager
         return new BackupEntry(file, name, m.Groups["host"].Value, time, type);
     }
 
-    /// <summary>标识（SN 或 host）清洗为文件名安全片段：非 <c>[A-Za-z0-9._-]</c> → <c>-</c>，保留大小写（SN 大小写敏感），空 → <c>unknown</c>。</summary>
+    /// <summary>标识（SN 或 host）清洗为文件名安全片段：非 <c>[A-Za-z0-9._-]</c> → <c>-</c>，保留大小写（SN 大小写敏感），空/全空白 → <c>unknown</c>。</summary>
     private static string SnPart(string ident)
     {
-        var s = InvalidHostCharsRegex.Replace(ident ?? "", "-");
+        if (string.IsNullOrWhiteSpace(ident)) { return "unknown"; }   // 全空白须在清洗前判定（清洗后变成 '-'，不再是空白）
+        var s = InvalidHostCharsRegex.Replace(ident, "-");
         return string.IsNullOrEmpty(s) ? "unknown" : s;
     }
 

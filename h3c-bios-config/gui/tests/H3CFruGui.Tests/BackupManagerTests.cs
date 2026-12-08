@@ -22,6 +22,49 @@ public class BackupManagerTests
         Assert.Equal("snLower-20261207120000-backup.json", bm.FileName("snLower", "20261207120000", BackupType.Field)); // 大小写保留
         Assert.Equal("unknown-20261207120000-backup.json", bm.FileName("", "20261207120000", BackupType.Field));      // 空 → unknown
         Assert.Equal("FRU-unknown-20261207120000.bin", bm.FileName("", "20261207120000", BackupType.Image));
+        Assert.Equal("unknown-20261207120000-backup.json", bm.FileName("   ", "20261207120000", BackupType.Field)); // 全空白 → unknown（否则清洗成 '---'，文件名不合规、列表不可见）
+    }
+
+    [Fact]
+    public void IsSameHost_FieldBackup_SnWinsOverHost()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "SN12345-20261207120000-backup.json");
+            File.WriteAllText(file, "{\"sn\":\"SN12345\",\"host\":\"10.1.1.1\"}");
+            // host 不同但 SN 相同 → 同一台设备（IP 变更/复用场景）
+            Assert.True(new BackupManager(dir).IsSameHost(file, "10.1.1.2", "SN12345"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void IsSameHost_FieldBackup_EmptySnFallsBackToHost()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "10.1.1.1-20261207120000-backup.json");
+            File.WriteAllText(file, "{\"sn\":\"\",\"host\":\"10.1.1.1\"}");
+            var bm = new BackupManager(dir);
+            Assert.True(bm.IsSameHost(file, "10.1.1.1", "SN12345"));    // 备份 sn 为空串 → 回退 host
+            Assert.False(bm.IsSameHost(file, "10.1.1.2", "SN12345"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void IsSameHost_Image_SnIsCleanedBeforeCompare()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "FRU-SN-AB-1-20261207120000.bin");
+            File.WriteAllBytes(file, new byte[] { 0, 1 });
+            Assert.True(new BackupManager(dir).IsSameHost(file, "10.1.1.1", "SN:AB 1"));   // 与命名同款清洗后才命中
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     [Fact]

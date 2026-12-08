@@ -378,6 +378,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var (host, user, pass, ipmi) = conn.Value;
         var deviceId = (int)DeviceIdBox.Value;
         _loadedHost = FruArgsBuilder.NormalizeHost(host);
+        _loadedSn = "";                               // 与 host 同属一次加载尝试：加载失败/未回读到 SN 时不得沿用上一次的 SN
         _loadedDeviceId = deviceId;
 
         var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
@@ -402,7 +403,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
 
         RenderFields(result);
-        _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value ?? "";
+        _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";
         EditStatus = "Success";
         EditStatusBadge.Text = "已加载";
         EditResultMeta.Text = "";
@@ -473,6 +474,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
                 Growl.Success("FRU 已更新，回读校验通过。");
                 RenderFields(result);   // 刷新为写入后的当前值，保持编辑区与实际一致
+                _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";   // SN 可能被改写，与编辑区同步
                 break;
             case "failed":
                 EditStatus = "Failed";
@@ -551,7 +553,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         UpdateRestoreSelection();
     }
 
-    /// <summary>按选中备份更新恢复动作区：类型 / 文件名 / 主机 / 时间 + 恢复按钮可用性（运行中禁用）。</summary>
+    /// <summary>按选中备份更新恢复动作区：类型 / 文件名 / 归属 / 时间 + 恢复按钮可用性（运行中禁用）。</summary>
     private void UpdateRestoreSelection()
     {
         var entry = _selectedBackup;

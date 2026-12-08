@@ -10,4 +10,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User ad
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Discover.ps1 -User admin -Json -OutDir .\discover
 
 # 关闭会话缓存（排查认证问题时）
+# 注意：1.5.0 的六个入口脚本未暴露 -NoSessionCache 开关，若提示"找不到与参数名 NoSessionCache 匹配的参数"，
+# 改用环境变量（等效）：$env:H3C_NO_SESSION_CACHE='1' 后再执行原命令；或直接删 %LOCALAPPDATA%\h3c-bios-config\sessions.json
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show -NoSessionCache

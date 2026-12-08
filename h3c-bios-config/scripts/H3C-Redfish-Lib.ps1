@@ -2147,6 +2147,22 @@ function Test-FruNodeHasString {
 #       避免在网页登录前产生失败认证；也不再探测 OpenBMC 注册表。
 # 调用时机为 Connect-HDM 之后，此时可用 Token / Basic 凭据。
 function Get-BmcVendor {
+    # 统一资源解析已识别出标准 Redfish 品牌（HPE/Dell/Huawei/Lenovo/Inspur）时直接返回品牌，
+    # 交由 Connect-FruSession 走标准/OEM FRU 模式；H3C（Legacy Web）与 XorcoreBMC（FruInfo）
+    # 仍走下方原有探测，行为保持不变。
+    $resolvedBrand = ''
+    if ($null -ne $script:RfRes) {
+        $rb = Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand'
+        if ($null -ne $rb) { $resolvedBrand = [string]$rb }
+    }
+    if (Test-FruStandardBrand -Brand $resolvedBrand) {
+        $detail = "Redfish 标准品牌：$resolvedBrand"
+        $script:BmcVendor = $resolvedBrand
+        $script:BmcVendorDetail = $detail
+        $script:FruInfoPath = $null
+        return [pscustomobject]@{ Vendor = $resolvedBrand; Detail = $detail; FruInfoPath = $null }
+    }
+
     $vendor = 'Unknown'
     $detail = ''
     $fruInfoPath = $null
@@ -2282,6 +2298,13 @@ function Connect-FruSession {
         [string]$Pass
     )
     $detect = Get-BmcVendor
+    if (Test-FruStandardBrand -Brand $detect.Vendor) {
+        $mode = Get-FruStandardAuthMode -Brand $detect.Vendor
+        $script:FruAuthMode = $mode
+        $script:BmcVendor = $detect.Vendor
+        $script:BmcVendorDetail = $detect.Detail
+        return $mode
+    }
     if ($detect.Vendor -eq 'Xorcore') {
         $script:FruAuthMode = 'RedfishBmc'
         return 'RedfishBmc'
@@ -2347,12 +2370,13 @@ $script:FruFields = [ordered]@{
     'configuration_model'   = @{ Label = '配置型号';     Path = @('product', 'configuration_model');   Api = 'configuration_model_string' }
 }
 
-# 可写字段：Redfish FRU 模式（新版 BMC）仅资产标签可写，其余模式全部字段可写。
+# 可写字段：IPMI 12 字段；Redfish FRU（新版 BMC）/标准/OEM 品牌仅资产标签可写；其余（H3C Web）全部字段可写。
 function Get-FruWritableKeys {
     if ($script:FruWriteMode -eq 'Ipmi') {
         return @($script:FruFields.Keys | Where-Object { $_ -ne 'configuration_model' })
     }
     if ($script:FruAuthMode -eq 'RedfishBmc') { return @('asset_tag') }
+    if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') { return @('asset_tag') }
     return @($script:FruFields.Keys)
 }
 
@@ -2378,6 +2402,169 @@ function Get-FruFieldValue {
         }
     }
     return $cur
+}
+
+# 标准 Redfish FRU 品牌（HPE/Dell/Huawei/Lenovo/Inspur）：走标准字段映射，仅 asset_tag 可写。
+function Test-FruStandardBrand {
+    param([string]$Brand)
+    if ([string]::IsNullOrWhiteSpace($Brand)) { return $false }
+    foreach ($b in @('HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')) {
+        if ($Brand.Trim() -ieq $b) { return $true }
+    }
+    return $false
+}
+
+# 读取品牌 fru 映射文件（scripts/bios-profiles/<brand>.fru.json）；缺失/解析失败返回 $null。
+function Get-FruMapDoc {
+    param($Profile)
+    if ($null -eq $Profile) { return $null }
+    $fruCfg = Get-JsonPropertyValue -Object $Profile -Name 'fru'
+    $mapFile = [string](Get-JsonPropertyValue -Object $fruCfg -Name 'mapFile')
+    if ([string]::IsNullOrWhiteSpace($mapFile)) { return $null }
+    if ([string]::IsNullOrWhiteSpace($script:RfBrandLibDir)) { return $null }
+    $dir = Join-Path $script:RfBrandLibDir 'bios-profiles'
+    $base = $mapFile
+    if ($base -match '(?i)\.fru\.json$') { $base = $base.Substring(0, $base.Length - '.fru.json'.Length) }
+    else { $base = [IO.Path]::GetFileNameWithoutExtension($mapFile) }
+    $path = Resolve-RfBrandFilePath -Directory $dir -Name $base -Extension '.fru.json'
+    if ($null -eq $path) { return $null }
+    return (Read-RfBrandProfileFile -Path $path)
+}
+
+# 标准模式结果值：fru.json mode=oem → RedfishOem，其余 → RedfishStandard。
+function Get-FruStandardAuthMode {
+    param([string]$Brand)
+    $profile = Get-RfBrandProfile -Brand $Brand
+    $map = Get-FruMapDoc -Profile $profile
+    $mode = [string](Get-JsonPropertyValue -Object $map -Name 'mode')
+    if ($mode -ieq 'oem') { return 'RedfishOem' }
+    return 'RedfishStandard'
+}
+
+# 按 fru.json read 路径（"{system}.X" / "{chassis}.X" / "{manager}.X"）取首个非空字符串值；全缺失返回 ''。
+function Get-FruMapValue {
+    param($ReadMap, [string]$Key, [hashtable]$Docs)
+    foreach ($candidate in @(Get-JsonPropertyValue -Object $ReadMap -Name $Key)) {
+        if ([string]::IsNullOrWhiteSpace([string]$candidate)) { continue }
+        $segs = ([string]$candidate).Split('.')
+        if ($segs.Count -eq 0) { continue }
+        $rootKey = $segs[0].Trim()
+        if (-not $Docs.ContainsKey($rootKey)) { continue }
+        $cur = $Docs[$rootKey]
+        if ($null -eq $cur) { continue }
+        for ($i = 1; $i -lt $segs.Count; $i++) {
+            $seg = $segs[$i]
+            if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+            $cur = Get-JsonPropertyValue -Object $cur -Name $seg
+            if ($null -eq $cur) { break }
+        }
+        if ($null -eq $cur) { continue }
+        if ($cur -is [string] -or $cur -is [ValueType]) {
+            $s = [string]$cur
+            if (-not [string]::IsNullOrWhiteSpace($s)) { return $s }
+        }
+    }
+    return ''
+}
+
+# 标准 Redfish FRU 读取：GET ComputerSystem 与 Chassis，按品牌 fru.json 的 read 路径映射为
+# 与 Get-RedfishFru / /api/fru 归一后一致的嵌套结构（snake_case 键）。缺失字段留空（界面显示 N/A）。
+function Get-StandardFru {
+    param($Profile)
+
+    # read 映射缺失时的通用兜底（与设计 §8.2 相同顺序）
+    $defaultRead = [ordered]@{
+        product_manufacturer    = @('{system}.Manufacturer')
+        product_name            = @('{system}.Model', '{system}.Product')
+        product_part_number     = @('{system}.PartNumber')
+        product_serial_number   = @('{system}.SerialNumber', '{chassis}.SerialNumber')
+        product_version         = @('{system}.BiosVersion')
+        asset_tag               = @('{system}.AssetTag', '{chassis}.AssetTag')
+        chassis_part_number     = @('{chassis}.PartNumber')
+        chassis_serial_number   = @('{chassis}.SerialNumber')
+        board_manufacturer      = @('{chassis}.Manufacturer')
+        board_product_name      = @('{chassis}.Model')
+        board_serial_number     = @('{chassis}.SerialNumber')
+        board_part_number       = @('{chassis}.PartNumber')
+        configuration_model     = @('{system}.SKU')
+    }
+    $readMap = $null
+    $mapDoc = Get-FruMapDoc -Profile $Profile
+    if ($null -ne $mapDoc) { $readMap = Get-JsonPropertyValue -Object $mapDoc -Name 'read' }
+    if ($null -eq $readMap) { $readMap = $defaultRead }
+
+    $systemPath = '/redfish/v1/Systems/1'
+    $chassisCollection = '/redfish/v1/Chassis'
+    $chassisId = '1'
+    $managerPath = ''
+    if ($null -ne $script:RfRes) {
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'System'
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $systemPath = [string]$v }
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'ChassisId'
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $chassisId = [string]$v }
+        $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'ManagementInterface'
+        if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) {
+            $managerPath = [string]$v
+            if ($managerPath -match '^(.*?)/EthernetInterfaces/') { $managerPath = $Matches[1] }
+        }
+    }
+    $resCfg = Get-JsonPropertyValue -Object $Profile -Name 'resources'
+    $chassisCfg = Get-JsonPropertyValue -Object $resCfg -Name 'chassis'
+    $cColl = [string](Get-JsonPropertyValue -Object $chassisCfg -Name 'collection')
+    if (-not [string]::IsNullOrWhiteSpace($cColl)) { $chassisCollection = $cColl }
+
+    $docs = @{
+        '{system}'  = (Get-RfDocSafe -Path $systemPath)
+        '{chassis}' = (Get-RfDocSafe -Path ($chassisCollection.TrimEnd('/') + '/' + $chassisId))
+        '{manager}' = $null
+    }
+    if (-not [string]::IsNullOrWhiteSpace($managerPath)) { $docs['{manager}'] = Get-RfDocSafe -Path $managerPath }
+
+    $out = [ordered]@{
+        device  = [ordered]@{ id = 0; name = 'System' }
+        chassis = [ordered]@{ part_number = ''; serial_number = '' }
+        board   = [ordered]@{ manufacturer = ''; product_name = ''; serial_number = ''; part_number = '' }
+        product = [ordered]@{
+            manufacturer        = ''
+            product_name        = ''
+            part_number         = ''
+            product_version     = ''
+            serial_number       = ''
+            asset_tag           = ''
+            configuration_model = ''
+        }
+    }
+    foreach ($key in $script:FruFields.Keys) {
+        $val = Get-FruMapValue -ReadMap $readMap -Key $key -Docs $docs
+        $path = $script:FruFields[$key].Path
+        $out[$path[0]][$path[1]] = [string]$val
+    }
+    return $out
+}
+
+# 品牌 FRU 分派：H3C → /api/fru；XorcoreBMC → FruInfo；其他标准品牌 → Get-StandardFru。
+function Get-BrandFru {
+    param([string]$Brand, $Context)
+    $normalized = ConvertTo-RfBrandName -Name $Brand
+    if ([string]::IsNullOrWhiteSpace($normalized)) { $normalized = [string]$Brand }
+
+    if ($normalized -eq 'XorcoreBMC') { return (Get-RedfishFru) }
+    if ($normalized -eq 'H3C') {
+        $data = Invoke-FruApi -Method 'GET' -Path '/api/fru'
+        if ($data -is [string]) { throw ("HDM 返回的 FRU 数据不是 JSON：{0}" -f (Get-TextPreview $data 200)) }
+        $arr = @($data | Where-Object { $null -ne $_ })
+        if ($arr.Count -eq 0) { throw 'HDM 未返回 FRU 信息' }
+        return $arr[0]
+    }
+
+    $profile = $null
+    if ($Context -is [System.Collections.IDictionary]) {
+        if ($Context.Contains('Profile')) { $profile = $Context['Profile'] }
+    } elseif ($null -ne $Context) {
+        $profile = Get-JsonPropertyValue -Object $Context -Name 'Profile'
+    }
+    if ($null -eq $profile) { $profile = Get-RfBrandProfile -Brand $normalized }
+    return (Get-StandardFru -Profile $profile)
 }
 
 # 读取 Redfish FRU（新版 BMC：GET <FruInfoPath>），
@@ -2461,6 +2648,17 @@ function Get-FruInfo {
         if ($DeviceId -ge 0) { return $one }
         return $one
     }
+    # 标准/OEM Redfish 品牌：从 ComputerSystem + Chassis 标准字段映射 13 个友好键
+    if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') {
+        if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
+        $brand = ''
+        if ($null -ne $script:RfRes) {
+            $b = Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand'
+            if ($null -ne $b) { $brand = [string]$b }
+        }
+        $profile = Get-RfBrandProfile -Brand $brand
+        return (Get-BrandFru -Brand $brand -Context @{ Profile = $profile })
+    }
     $data = Invoke-FruApi -Method 'GET' -Path '/api/fru'
     if ($data -is [string]) { throw ("HDM 返回的 FRU 数据不是 JSON：{0}" -f (Get-TextPreview $data 200)) }
     # 注意：@($null) 会得到一个含 $null 的数组，必须过滤空元素再判断
@@ -2511,6 +2709,64 @@ function New-FruPayload {
         $payload[$script:FruFields[$key].Api] = $val
     }
     return $payload
+}
+
+# 标准/OEM Redfish FRU 写入：仅 asset_tag 可写，其他字段在发出 PATCH 前直接拒绝。
+# PATCH ComputerSystem（$script:RfRes.System）：GET 响应有 ETag 时带 If-Match，无 ETag 时不带；
+# 首次 412 自动重取 ETag 重试一次（与 RedfishBmc 行为一致，但不强制要求 ETag）。
+function Set-FruInfoStandard {
+    param(
+        [Parameter(Mandatory = $true)][AllowNull()]$Fru,
+        [Parameter(Mandatory = $true)][hashtable]$Changes
+    )
+    if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定修改内容' }
+    $val = $null
+    foreach ($rawKey in $Changes.Keys) {
+        $key = $null
+        foreach ($k in $script:FruFields.Keys) { if ($k -ieq [string]$rawKey) { $key = $k; break } }
+        if (-not $key) {
+            throw ("未知的 FRU 字段：{0}。可用字段：{1}" -f $rawKey, ($script:FruFields.Keys -join ', '))
+        }
+        # 关键约束：非资产标签字段必须在任何 PATCH 之前拒绝，绝不静默跳过或整块覆盖
+        if ($key -ne 'asset_tag') {
+            throw ("该品牌 Redfish 仅资产标签可写，其他字段请启用 IPMI；字段 {0} 为只读" -f $key)
+        }
+        $val = [string]$Changes[$rawKey]
+    }
+    if ([string]::IsNullOrWhiteSpace($val)) { throw '资产标签（asset_tag）不能为空' }
+
+    $sysPath = '/redfish/v1/Systems/1'
+    if ($null -ne $script:RfRes) {
+        $p = Get-JsonPropertyValue -Object $script:RfRes -Name 'System'
+        if ($null -ne $p -and -not [string]::IsNullOrWhiteSpace([string]$p)) { $sysPath = [string]$p }
+    }
+    $json = @{ AssetTag = $val } | ConvertTo-Json -Compress
+
+    $patch = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path $sysPath
+        if ($getResp.Status -eq -1) {
+            throw "读取资源版本失败：$(Get-TextPreview $getResp.Body 300)"
+        }
+        if ($getResp.Status -ge 400) {
+            throw ("读取资源版本失败：GET {0} -> HTTP {1}：{2}" -f $sysPath, $getResp.Status, (Get-TextPreview $getResp.Body 300))
+        }
+        $etag = $null
+        foreach ($line in ($getResp.Headers -split "\r?\n")) {
+            if ($line -match '(?i)^ETag:\s*(.+)$') { $etag = $Matches[1].Trim(); break }
+        }
+        $headers = @()
+        if (-not [string]::IsNullOrWhiteSpace($etag)) { $headers = @("If-Match: $etag") }
+        $patch = Invoke-CurlRaw -Method 'PATCH' -Path $sysPath -Json $json -Headers $headers
+        if ($patch.Status -eq 412 -and $attempt -lt 2) { continue }
+        break
+    }
+    if ($null -eq $patch) { throw '未能读取资源版本或写入资产标签（重试后仍未发出 PATCH 请求）' }
+    if ($patch.Status -eq -1) { throw "写入资产标签失败：$(Get-TextPreview $patch.Body 300)" }
+    if ($patch.Status -ge 400) {
+        throw ("写入资产标签失败：PATCH {0} -> HTTP {1}：{2}" -f $sysPath, $patch.Status, (Get-TextPreview $patch.Body 300))
+    }
+    return [ordered]@{ asset_tag_string = $val }
 }
 
 # Redfish FRU 模式写入：该设备仅开放资产标签（AssetTag）。
@@ -2579,6 +2835,7 @@ function Set-FruInfo {
     )
     if ($script:FruWriteMode -eq 'Ipmi') { return Set-FruInfoIpmi -Fru $Fru -Changes $Changes }
     if ($script:FruAuthMode -eq 'RedfishBmc') { return Set-FruInfoRedfish -Fru $Fru -Changes $Changes }
+    if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') { return Set-FruInfoStandard -Fru $Fru -Changes $Changes }
     $payload = New-FruPayload -Fru $Fru
     foreach ($rawKey in $Changes.Keys) {
         $key = $null

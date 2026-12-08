@@ -125,12 +125,16 @@ function Get-FruFieldsForResult {
     param([AllowNull()]$Fru)
     $list = @()
     if ($null -eq $Fru) { return $list }
+    $isStd = ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem')
     foreach ($key in $script:FruFields.Keys) {
         # 纯 IPMI 数据源（IPMI 兜底或 -IpmiPreferred，无 Redfish FruInfo）只读 12 字段，configuration_model 不展示
         if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc' -and $key -eq 'configuration_model') { continue }
         $meta = $script:FruFields[$key]
         $val = Get-FruFieldValue -Fru $Fru -Path $meta.Path
-        if ($null -eq $val) { $val = '' }
+        # 标准/OEM 品牌缺失字段显示 N/A（设计 §8.2）；其他模式保持原行为（空串）
+        if ($null -eq $val -or [string]::IsNullOrWhiteSpace([string]$val)) {
+            if ($isStd) { $val = 'N/A' } else { $val = '' }
+        }
         $list += [pscustomobject]@{ key = $key; label = $meta.Label; value = [string]$val }
     }
     return $list
@@ -174,6 +178,7 @@ function New-FruResultBody {
 function Get-FruReportLines {
     param($Frus)
     $lines = New-Object System.Collections.Generic.List[string]
+    $isStd = ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem')
     $idx = 0
     foreach ($f in $Frus) {
         $name = Get-FruFieldValue -Fru $f -Path @('device', 'name')
@@ -186,7 +191,9 @@ function Get-FruReportLines {
             if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc' -and $key -eq 'configuration_model') { continue }
             $meta = $script:FruFields[$key]
             $val = Get-FruFieldValue -Fru $f -Path $meta.Path
-            if ($null -eq $val) { $val = '' }
+            if ($null -eq $val -or [string]::IsNullOrWhiteSpace([string]$val)) {
+                if ($isStd) { $val = 'N/A' } else { $val = '' }
+            }
             $lines.Add(("  {0}（{1}）：{2}" -f $meta.Label, $key, $val))
         }
         $lines.Add('')
@@ -228,12 +235,19 @@ try {
         switch ($script:BmcVendor) {
             'H3C' { Write-Host '已识别设备品牌：H3C（HDM 私有接口）' }
             'Xorcore' { Write-Host '已识别设备品牌：中科可控（XorcoreBMC / Redfish）' }
+            'HPE' { Write-Host '已识别设备品牌：HPE（Redfish 标准 FRU）' }
+            'Dell' { Write-Host '已识别设备品牌：Dell（Redfish 标准 FRU）' }
+            'Huawei' { Write-Host '已识别设备品牌：华为（Redfish 标准 FRU）' }
+            'Lenovo' { Write-Host '已识别设备品牌：联想（Redfish 标准 FRU）' }
+            'Inspur' { Write-Host '已识别设备品牌：浪潮（Redfish 标准 FRU）' }
             default { Write-Host '已识别设备品牌：未知（按能力自动探测）' }
         }
         switch ($mode) {
             'Web' { Write-Host '已登录 HDM（Web 会话）' }
             'Redfish' { Write-Host '已登录 HDM（Redfish 凭据访问 /api/fru）' }
             'RedfishBmc' { Write-Host '已登录 HDM（Redfish FRU 模式：仅资产标签可修改）' }
+            'RedfishStandard' { Write-Host '已登录 BMC（Redfish 标准 FRU：仅资产标签可修改）' }
+            'RedfishOem' { Write-Host '已登录 BMC（Redfish OEM FRU：仅资产标签可修改）' }
             default {
                 if ($script:FruWriteMode -eq 'Ipmi') {
                     Write-Host '已通过 IPMI 通道读取 FRU（ipmitool 兜底）'
@@ -416,6 +430,13 @@ try {
                 $msg = "该设备仅支持修改资产标签（asset_tag）；以下字段只读：{0}" -f ($bad -join ', ')
                 $msg += '。如需修改其它字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL（设备需支持 IPMI）'
                 throw $msg
+            }
+        }
+        # Redfish 标准/OEM 品牌：仅资产标签可写，提前失败并明确提示启用 IPMI（绝不静默跳过）
+        if (($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') -and $script:FruWriteMode -ne 'Ipmi') {
+            $bad = @($changes.Keys | Where-Object { $_ -ine 'asset_tag' })
+            if ($bad.Count -gt 0) {
+                throw ("该品牌 Redfish 仅资产标签可写，其他字段请启用 IPMI；以下字段只读：{0}" -f ($bad -join ', '))
             }
         }
         # IPMI 模式：configuration_model 不在 12 个可写字段内，提前给出明确错误。

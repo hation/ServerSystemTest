@@ -30,6 +30,8 @@ public sealed record FruResult
         "Web" => "HDM Web 接口",
         "Redfish" => "Redfish",
         "RedfishBmc" => "Redfish（仅资产标签）",
+        "RedfishStandard" => "Redfish",
+        "RedfishOem" => "Redfish",
         _ => "未知",
     };
 }

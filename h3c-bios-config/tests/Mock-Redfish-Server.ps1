@@ -52,6 +52,7 @@ param(
     [switch]$OemPasswordRule,
     [switch]$EnforceComplexity,
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
+    [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
     [switch]$FailFirstFruPatch412
 )
 
@@ -162,6 +163,90 @@ function Get-MockDefaultBmcFru {
             Version           = 'V2.0'
         }
     }
+}
+
+# 品牌 Mock 配置：System/Manager/Chassis 成员 Id 与标准 ComputerSystem 字段（-Brand 使用）。
+# 返回 $null 表示未启用品牌模式。Etag=$true 的机型在 GET System 时返回 ETag（验证 If-Match 行为）。
+function Get-MockBrandConfig {
+    param([string]$Brand)
+    switch ($Brand) {
+        'HPE' {
+            return [pscustomobject]@{
+                Brand = 'HPE'; OemKey = 'Hpe'; Etag = $true
+                SystemId = '1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'HPE'; Model = 'ProLiant DL380 Gen10'
+                PartNumber = 'HPE-SYS-PN'; SerialNumber = 'HPE-SYS-SN'; SKU = 'HPE-SKU-001'
+                ChassisManufacturer = 'HPE'; ChassisModel = 'ProLiant DL380 Gen10 Chassis'
+                ChassisPartNumber = 'HPE-CHASSIS-PN'; ChassisSerialNumber = 'HPE-CHASSIS-SN'
+            }
+        }
+        'Dell' {
+            return [pscustomobject]@{
+                Brand = 'Dell'; OemKey = 'Dell'; Etag = $true
+                SystemId = 'System.Embedded.1'; ManagerId = 'iDRAC.Embedded.1'; ChassisId = 'System.Embedded.1'
+                Manufacturer = 'Dell Inc.'; Model = 'PowerEdge R750'
+                PartNumber = 'DELL-SYS-PN'; SerialNumber = 'DELL-SYS-SN'; SKU = 'DELL-SKU-001'
+                ChassisManufacturer = 'Dell Inc.'; ChassisModel = 'PowerEdge R750'
+                ChassisPartNumber = 'DELL-CHASSIS-PN'; ChassisSerialNumber = 'DELL-CHASSIS-SN'
+            }
+        }
+        'Huawei' {
+            return [pscustomobject]@{
+                Brand = 'Huawei'; OemKey = 'Huawei'; Etag = $false
+                SystemId = '1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'Huawei'; Model = 'FusionServer 2288H V5'
+                PartNumber = 'HUAWEI-SYS-PN'; SerialNumber = 'HUAWEI-SYS-SN'; SKU = 'HUAWEI-SKU-001'
+                ChassisManufacturer = 'Huawei'; ChassisModel = 'FusionServer 2288H V5 Chassis'
+                ChassisPartNumber = 'HUAWEI-CHASSIS-PN'; ChassisSerialNumber = 'HUAWEI-CHASSIS-SN'
+            }
+        }
+        'Lenovo' {
+            return [pscustomobject]@{
+                Brand = 'Lenovo'; OemKey = 'Lenovo'; Etag = $false
+                SystemId = '1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'Lenovo'; Model = 'ThinkSystem SR650'
+                PartNumber = 'LENOVO-SYS-PN'; SerialNumber = 'LENOVO-SYS-SN'; SKU = 'LENOVO-SKU-001'
+                ChassisManufacturer = 'Lenovo'; ChassisModel = 'ThinkSystem SR650 Chassis'
+                ChassisPartNumber = 'LENOVO-CHASSIS-PN'; ChassisSerialNumber = 'LENOVO-CHASSIS-SN'
+            }
+        }
+        'Inspur' {
+            return [pscustomobject]@{
+                Brand = 'Inspur'; OemKey = 'Inspur'; Etag = $false
+                SystemId = 'System1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'Inspur'; Model = 'NF5280M6'
+                PartNumber = 'INSPUR-SYS-PN'; SerialNumber = 'INSPUR-SYS-SN'; SKU = 'INSPUR-SKU-001'
+                ChassisManufacturer = 'Inspur'; ChassisModel = 'NF5280M6 Chassis'
+                ChassisPartNumber = 'INSPUR-CHASSIS-PN'; ChassisSerialNumber = 'INSPUR-CHASSIS-SN'
+            }
+        }
+        default { return $null }
+    }
+}
+
+# 品牌 Mock：组装 ComputerSystem 文档（AssetTag 取 Db.sys_asset_tag，PATCH 后回读可见）
+function Get-MockBrandSystemDoc {
+    param($Cfg, $Db)
+    $asset = 'MOCK-ASSET-INIT'
+    if (($Db.PSObject.Properties.Name -contains 'sys_asset_tag') -and $null -ne $Db.sys_asset_tag) {
+        $asset = [string]$Db.sys_asset_tag
+    }
+    $oem = [ordered]@{}
+    $oem[$Cfg.OemKey] = [ordered]@{}
+    $doc = [ordered]@{
+        '@odata.id'    = '/redfish/v1/Systems/' + $Cfg.SystemId
+        Id             = $Cfg.SystemId
+        Name           = 'Computer System'
+        Manufacturer   = $Cfg.Manufacturer
+        Model          = $Cfg.Model
+        PartNumber     = $Cfg.PartNumber
+        SerialNumber   = $Cfg.SerialNumber
+        AssetTag       = $asset
+        SKU            = $Cfg.SKU
+        Bios           = [ordered]@{ '@odata.id' = '/redfish/v1/Systems/' + $Cfg.SystemId + '/Bios' }
+        Oem            = $oem
+    }
+    return ($doc | ConvertTo-Json -Depth 10 -Compress)
 }
 
 # 由 sample-data 组装 StateFile：bios / settings / allowed(从注册表派生) / registry / accounts / password_policy / eth1
@@ -327,6 +412,8 @@ function Set-MockDb {
         fru             = $fru
         fru_bmc         = (Get-MockDefaultBmcFru)
         fru_etag        = 1609434379
+        sys_asset_tag   = 'MOCK-ASSET-INIT'
+        last_if_match   = ''
     }
     $db | ConvertTo-Json -Depth 20 | Set-Content -Path $Path -Encoding UTF8
 }
@@ -348,6 +435,7 @@ function Start-Mock {
         [switch]$OemPasswordRule,
         [switch]$EnforceComplexity,
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
+        [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
         [int]$Port = 0,
         [string]$StateFile = '',
@@ -375,6 +463,7 @@ function Start-Mock {
         "OemPasswordRule=$([bool]$OemPasswordRule)",
         "EnforceComplexity=$([bool]$EnforceComplexity)",
         "FruGen=$FruGen",
+        "Brand=$Brand",
         "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)"
     ) -join '|')
     # 显式传入 -StateFile/-LogFile（含显式空串）即禁用复用：按 $PSBoundParameters 判断，而非看值是否为空
@@ -428,6 +517,7 @@ function Start-Mock {
     if ($OemPasswordRule) { $argList += '-OemPasswordRule' }
     if ($EnforceComplexity) { $argList += '-EnforceComplexity' }
     $argList += @('-FruGen', $FruGen)
+    if (-not [string]::IsNullOrWhiteSpace($Brand)) { $argList += @('-Brand', $Brand) }
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
@@ -485,6 +575,7 @@ function Resolve-MockRoute {
         [bool]$OemPasswordRule,
         [bool]$EnforceComplexity,
         [string]$FruGen = 'Legacy',
+        [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
         [string]$IfMatchHeader = '',
         [string]$AuthHeader = '',
@@ -495,6 +586,95 @@ function Resolve-MockRoute {
         [string]$MockPass = 'admin'
     )
     $lower = $Path.ToLowerInvariant()
+
+    # ---- 品牌 Mock（-Brand）：标准 Redfish 文档形态，供多品牌 FRU 标准映射测试 ----
+    # 根/Systems/Managers/Chassis 成员 Id 按品牌返回；System 提供标准 Manufacturer/Model/
+    # PartNumber/SerialNumber/AssetTag/SKU；PATCH System 只接受 AssetTag，其他属性 400。
+    if (-not [string]::IsNullOrWhiteSpace($Brand)) {
+        $cfg = Get-MockBrandConfig -Brand $Brand
+        if ($null -eq $cfg) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+        $sysPath = ('/redfish/v1/systems/' + $cfg.SystemId).ToLowerInvariant()
+        $chassisPath = ('/redfish/v1/chassis/' + $cfg.ChassisId).ToLowerInvariant()
+        $managerPath = ('/redfish/v1/managers/' + $cfg.ManagerId).ToLowerInvariant()
+        $etag = 'W/"mock-' + $cfg.Brand.ToLowerInvariant() + '-1"'
+        $sysHeaders = @{}
+        if ($cfg.Etag) { $sysHeaders = @{ 'ETag' = $etag } }
+
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
+            $oem = [ordered]@{}; $oem[$cfg.OemKey] = [ordered]@{}
+            $doc = [ordered]@{
+                '@odata.id' = '/redfish/v1/'; Id = 'RootService'; Name = 'Root Service'; RedfishVersion = '1.15.0'
+                Systems = [ordered]@{ '@odata.id' = '/redfish/v1/Systems' }
+                Managers = [ordered]@{ '@odata.id' = '/redfish/v1/Managers' }
+                Chassis = [ordered]@{ '@odata.id' = '/redfish/v1/Chassis' }
+                Oem = $oem
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10 -Compress); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems') {
+            $members = ConvertTo-MockJsonArray -Items @([ordered]@{ '@odata.id' = '/redfish/v1/Systems/' + $cfg.SystemId })
+            $body = '{"@odata.id":"/redfish/v1/Systems","Name":"Systems Collection","Members@odata.count":1,"Members":' + $members + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers') {
+            $members = ConvertTo-MockJsonArray -Items @([ordered]@{ '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId })
+            $body = '{"@odata.id":"/redfish/v1/Managers","Name":"Managers Collection","Members@odata.count":1,"Members":' + $members + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/chassis') {
+            $members = ConvertTo-MockJsonArray -Items @([ordered]@{ '@odata.id' = '/redfish/v1/Chassis/' + $cfg.ChassisId })
+            $body = '{"@odata.id":"/redfish/v1/Chassis","Name":"Chassis Collection","Members@odata.count":1,"Members":' + $members + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq $managerPath) {
+            $oem = [ordered]@{}; $oem[$cfg.OemKey] = [ordered]@{}
+            $doc = [ordered]@{
+                '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId; Id = $cfg.ManagerId; Name = 'Manager'
+                EthernetInterfaces = [ordered]@{ '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId + '/EthernetInterfaces' }
+                Oem = $oem
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10 -Compress); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq $chassisPath) {
+            $doc = [ordered]@{
+                '@odata.id' = '/redfish/v1/Chassis/' + $cfg.ChassisId; Id = $cfg.ChassisId; Name = 'Chassis'
+                Manufacturer = $cfg.ChassisManufacturer; Model = $cfg.ChassisModel
+                PartNumber = $cfg.ChassisPartNumber; SerialNumber = $cfg.ChassisSerialNumber
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10 -Compress); Headers = @{}; WriteOp = $false }
+        }
+        if ($lower -eq $sysPath) {
+            if ($Method -eq 'GET') {
+                return [pscustomobject]@{ Status = 200; Body = (Get-MockBrandSystemDoc -Cfg $cfg -Db $Db); Headers = $sysHeaders; WriteOp = $false }
+            }
+            if ($Method -eq 'PATCH') {
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体不是 JSON 对象"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $names = @($patch.PSObject.Properties.Name)
+                if ($names.Count -eq 0) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体为空"}}'; Headers = @{}; WriteOp = $false }
+                }
+                # 只接受 AssetTag；任何其他属性（含 SerialNumber 等）一律 400
+                foreach ($n in $names) {
+                    if ($n -cne 'AssetTag') {
+                        return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PropertyNotWritable","message":"仅 AssetTag 可写"}}'; Headers = @{}; WriteOp = $false }
+                    }
+                }
+                $tag = [string]$patch.AssetTag
+                if ([string]::IsNullOrWhiteSpace($tag)) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidAssetTag","message":"AssetTag 为空"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $Db | Add-Member -NotePropertyName 'sys_asset_tag' -NotePropertyValue $tag -Force
+                $Db | Add-Member -NotePropertyName 'last_if_match' -NotePropertyValue ([string]$IfMatchHeader) -Force
+                return [pscustomobject]@{ Status = 200; Body = (Get-MockBrandSystemDoc -Cfg $cfg -Db $Db); Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+        return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+    }
 
     # 非 H3C 机型（Bmc / BmcNoOem / Unknown）：真机没有 H3C HDM 私有 Web API，/api/* 统一 404 纯文本
     if ($FruGen -ne 'Legacy' -and $lower -like '/api/*') {
@@ -1123,6 +1303,7 @@ function Start-MockServer {
         [bool]$OemPasswordRule,
         [bool]$EnforceComplexity,
         [string]$FruGen = 'Legacy',
+        [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
         [string]$User = 'admin',
         [string]$Pass = 'admin'
@@ -1205,7 +1386,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1244,7 +1425,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1255,5 +1436,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
 }

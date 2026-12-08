@@ -1,0 +1,22 @@
+{
+  "brand": "Lenovo",
+  "mode": "standard",
+  "read": {
+    "product_manufacturer": ["{system}.Manufacturer"],
+    "product_name": ["{system}.Model", "{system}.Product"],
+    "product_part_number": ["{system}.PartNumber"],
+    "product_serial_number": ["{system}.SerialNumber", "{chassis}.SerialNumber"],
+    "product_version": ["{system}.BiosVersion"],
+    "asset_tag": ["{system}.AssetTag", "{chassis}.AssetTag"],
+    "chassis_part_number": ["{chassis}.PartNumber"],
+    "chassis_serial_number": ["{chassis}.SerialNumber"],
+    "board_manufacturer": ["{chassis}.Manufacturer"],
+    "board_product_name": ["{chassis}.Model"],
+    "board_serial_number": ["{chassis}.SerialNumber"],
+    "board_part_number": ["{chassis}.PartNumber"],
+    "configuration_model": ["{system}.SKU"]
+  },
+  "write": {
+    "asset_tag": { "path": "{system}", "body": { "AssetTag": "{value}" } }
+  }
+}

@@ -296,45 +296,48 @@ try {
     }
 
     # ---- 7. BMC 网络（单项读取失败 → 对应行 查询失败，继续）----
-    # 仅当 profile 声明了任一 BMC 相关 checkItems 时读取接口/协议资源
-    $checkBmcIp = Test-CheckItem 'bmc_ip_source'
+    # bmc_ip_source：H3C 由 checkItems 声明；非 H3C 由 manifest.bmc_network（品牌编译结果）驱动。
+    # management_network_port / network_protocol 仍仅 H3C checkItems 执行。
+    $checkBmcIp = (Test-CheckItem 'bmc_ip_source') -or ((-not $isH3C) -and (@($manifest.bmc_network).Count -gt 0))
     $checkMgmtPort = Test-CheckItem 'management_network_port'
     $checkNetProto = Test-CheckItem 'network_protocol'
-    $eth0 = $null
+    $mgmtIfaces = @()
+    $selectedMgmt = $null
     $eth1 = $null
     $np = $null
-    if ($checkBmcIp -or $checkMgmtPort -or $checkNetProto) {
-        try { $eth0 = Get-Rf (Get-RfEthPath 'eth0') } catch { $eth0 = $null }
+    if ($checkBmcIp) {
+        $mgmtIfaces = @(Get-ManagementInterfaces)
+        $selectedMgmt = Select-ManagementInterface
+    }
+    if ($checkMgmtPort) {
         try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch { $eth1 = $null }
+    }
+    if ($checkNetProto) {
         try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch { $np = $null }
     }
 
-    # bmc_ip_source：按清单 interface 字段选定目标接口（默认 eth1），取该接口当前活动地址来源判定
+    # bmc_ip_source：优先清单 interface 命中的管理口；未命中时回退 profile 选中的管理口
     if ($checkBmcIp) {
     foreach ($bm in @($manifest.bmc_network)) {
         $target = [string]$bm.addressOrigin
         $ifaceName = if ($null -ne $bm.interface) { [string]$bm.interface } else { '' }
         $active = $null
         $activeFrom = ''
+        $targetIface = $null
         if ($ifaceName) {
-            $targetIface = @($eth0, $eth1) | Where-Object { $null -ne $_ -and ([string]$_.Id) -ieq $ifaceName } | Select-Object -First 1
-            if ($null -eq $targetIface) {
-                Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
-                    -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "清单指定接口 $ifaceName 不可读或不存在"
-                continue
+            foreach ($i in $mgmtIfaces) {
+                if ([string]$i.Id -ieq $ifaceName) { $targetIface = $i; break }
             }
-            foreach ($ip in @($targetIface.IPv4Addresses)) {
-                if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $targetIface.Id; break }
-            }
-        } else {
-            # 清单未指定 interface → 遍历 eth0/eth1 取首个活动地址
-            foreach ($e in @($eth0, $eth1)) {
-                if ($null -eq $e) { continue }
-                foreach ($ip in @($e.IPv4Addresses)) {
-                    if ($null -ne $ip -and $ip.Address -and $ip.Address -ne '0.0.0.0') { $active = $ip; $activeFrom = $e.Id; break }
-                }
-                if ($active) { break }
-            }
+        }
+        if ($null -eq $targetIface -and $null -ne $selectedMgmt) { $targetIface = $selectedMgmt }
+        if ($null -eq $targetIface) {
+            Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
+                -Actual '读取失败' -Pending '' -Verdict '查询失败' -Note "清单指定接口 $ifaceName 不可读或不存在"
+            continue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($targetIface.Address) -and $targetIface.Address -ne '0.0.0.0') {
+            $active = $targetIface
+            $activeFrom = [string]$targetIface.Id
         }
         if ($null -eq $active) {
             Add-CheckRow -Category 'BMC' -Item $bm.key -Field 'IPv4Addresses[].AddressOrigin' -Expected $target `
@@ -494,9 +497,12 @@ try {
     }
 
     # ---- 9b. 非 H3C：未支持 / 待确认（品牌映射缺失）单列；Apply 永不写入 ----
+    # 已由 manifest.bmc_network 实际核对的管理口项不再重复列为“未支持”。
+    $bmcNetworkKeys = @(@($manifest.bmc_network) | ForEach-Object { [string]$_.key })
     $unsupportedRows = @($manifest.unsupported)
     if (-not $isH3C -and $unsupportedRows.Count -gt 0) {
         foreach ($u in $unsupportedRows) {
+            if ($bmcNetworkKeys -contains [string]$u.key) { continue }
             $status = [string]$u.status
             $isNeedsConfirm = ($status -ieq 'needs-confirm')
             $rowLabel = if ($isNeedsConfirm) { '待确认（品牌映射缺失）' } else { '未支持' }

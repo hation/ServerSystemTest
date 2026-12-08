@@ -69,10 +69,10 @@ $expectedContracts = @{
         Defaults     = '<none>,<none>,<none>,<none>,<none>,<none>,<none>'
     }
     'H3C-SetBmcDhcp.ps1' = @{
-        Params       = 'Base,User,Pass,PasswordFile,ManifestPath'
-        Types        = 'System.String,System.String,System.String,System.String,System.String'
-        ValidateSets = '<none>,<none>,<none>,<none>,<none>'
-        Defaults     = (@('<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'") -join ',')
+        Params       = 'Base,User,Pass,PasswordFile,ManifestPath,InterfaceId'
+        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String'
+        ValidateSets = '<none>,<none>,<none>,<none>,<none>,<none>'
+        Defaults     = (@('<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'", '<none>') -join ',')
     }
 }
 foreach ($s in $scripts) {

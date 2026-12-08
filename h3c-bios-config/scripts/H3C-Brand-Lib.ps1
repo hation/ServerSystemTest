@@ -2,7 +2,7 @@
 # 品牌适配层：品牌 profile 加载（brands/<brand>.brand.json）、品牌识别（Resolve-RfBrand）、
 # 品牌钩子加载与调度（brands/<brand>.brand.ps1 → hashtable of scriptblock）。
 # 本文件由 H3C-Redfish-Lib.ps1 末尾 dot-source，所有既有入口脚本与测试自动获得以下函数。
-# 约束：仅依赖 Get-JsonPropertyValue（H3C-Redfish-Lib.ps1）与纯 JSON/内存对象，不做网络请求。
+# 约束：仅依赖 Get-JsonPropertyValue / Get-Rf（H3C-Redfish-Lib.ps1）；读取管理网口时发 GET。
 
 # 记录本库所在目录：函数内不能用 $PSScriptRoot（它指向调用方脚本），dot-source 时固化一次。
 $script:RfBrandLibDir = $PSScriptRoot
@@ -745,6 +745,125 @@ function Resolve-RfResources {
     }
     $script:RfRes = $rf
     return $rf
+}
+
+# 枚举 $script:RfRes.EthernetInterfaces 下的管理网口，逐个 GET 取 MAC / 链路状态 / IPv4[0]。
+# 返回 @({Path,Id,Mac,AddressOrigin,Address,Enabled,IsManagement})；单口读取失败跳过（不抛）。
+function Get-ManagementInterfaces {
+    $out = New-Object System.Collections.ArrayList
+    $paths = @()
+    if ($null -ne $script:RfRes) { $paths = @($script:RfRes.EthernetInterfaces) }
+    foreach ($p in $paths) {
+        $path = [string]$p
+        if ([string]::IsNullOrWhiteSpace($path)) { continue }
+        $doc = $null
+        try { $doc = Get-Rf -Path $path } catch { $doc = $null }
+        if ($null -eq $doc) { continue }
+
+        $id = [string](Get-JsonPropertyValue -Object $doc -Name 'Id')
+        if ([string]::IsNullOrWhiteSpace($id)) { $id = Get-RfPathId $path }
+
+        $ip0 = $null
+        foreach ($a in @(Get-JsonPropertyValue -Object $doc -Name 'IPv4Addresses')) {
+            if ($null -ne $a) { $ip0 = $a; break }
+        }
+        $address = ''
+        $origin = ''
+        if ($null -ne $ip0) {
+            $address = [string](Get-JsonPropertyValue -Object $ip0 -Name 'Address')
+            $origin = [string](Get-JsonPropertyValue -Object $ip0 -Name 'AddressOrigin')
+        }
+
+        $enabled = $true
+        $enRaw = Get-JsonPropertyValue -Object $doc -Name 'InterfaceEnabled'
+        if ($null -ne $enRaw) { $enabled = [bool]$enRaw }
+
+        $isManagement = $false
+        if ($null -ne $script:RfRes) {
+            $mgmt = [string](Get-JsonPropertyValue -Object $script:RfRes -Name 'ManagementInterface')
+            if (-not [string]::IsNullOrWhiteSpace($mgmt)) {
+                if ($mgmt -ieq $path -or (Get-RfPathId $mgmt) -ieq $id) { $isManagement = $true }
+            }
+        }
+
+        [void]$out.Add([pscustomobject]@{
+            Path           = $path
+            Id             = $id
+            Mac            = [string](Get-JsonPropertyValue -Object $doc -Name 'MACAddress')
+            AddressOrigin  = $origin
+            Address        = $address
+            Enabled        = $enabled
+            IsManagement   = $isManagement
+        })
+    }
+    return @($out.ToArray())
+}
+
+# 选定管理网口：-PreferredId 覆盖 > profile 管理口规则（idPattern > RfRes 解析结果 > select 策略）
+# > 首个启用接口。无可用接口时返回 $null 并打印原因。
+function Select-ManagementInterface {
+    param([string]$PreferredId = '')
+
+    $ifaces = @(Get-ManagementInterfaces)
+    if ($ifaces.Count -eq 0) {
+        Write-Host '未找到可用的 BMC 管理网口（EthernetInterfaces 为空或不可读）。'
+        return $null
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($PreferredId)) {
+        foreach ($i in $ifaces) {
+            if ($i.Id -ieq $PreferredId -or $i.Path -ieq $PreferredId) { return $i }
+        }
+        $avail = (@($ifaces | ForEach-Object { $_.Id }) -join ', ')
+        Write-Host ("未找到接口 {0}；可用接口：{1}" -f $PreferredId, $avail)
+        return $null
+    }
+
+    # profile 管理口规则
+    $brand = ''
+    if ($null -ne $script:RfRes) { $brand = [string](Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand') }
+    $pattern = ''
+    $select = ''
+    try {
+        $profile = Get-RfBrandProfile -Brand $brand
+        $mgmt = Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $profile -Name 'resources') -Name 'managementInterface'
+        if ($null -ne $mgmt) {
+            $pattern = [string](Get-JsonPropertyValue -Object $mgmt -Name 'idPattern')
+            $select = [string](Get-JsonPropertyValue -Object $mgmt -Name 'select')
+        }
+    } catch { }
+
+    if (-not [string]::IsNullOrWhiteSpace($pattern)) {
+        foreach ($i in $ifaces) {
+            if ($i.Id -match $pattern) { return $i }
+        }
+    }
+
+    # 统一资源解析已选中的管理口（避免与 Resolve-RfResources 结论不一致）
+    if ($null -ne $script:RfRes) {
+        $mgmtPath = [string](Get-JsonPropertyValue -Object $script:RfRes -Name 'ManagementInterface')
+        if (-not [string]::IsNullOrWhiteSpace($mgmtPath)) {
+            foreach ($i in $ifaces) {
+                if ($i.Path -ieq $mgmtPath) { return $i }
+            }
+        }
+    }
+
+    if ($select -eq 'first-with-ipv4') {
+        foreach ($i in $ifaces) {
+            if (-not [string]::IsNullOrWhiteSpace($i.Address) -and $i.Address -ne '0.0.0.0') { return $i }
+        }
+    }
+    if ($select -eq 'first' -or $select -eq '') {
+        return $ifaces[0]
+    }
+
+    # first-enabled（及 first-with-ipv4 无地址时的兜底）
+    foreach ($i in $ifaces) {
+        if ($i.Enabled) { return $i }
+    }
+    Write-Host '未找到已启用的 BMC 管理网口。'
+    return $null
 }
 
 # 命中后统一写缓存与 $script:RfRes.BiosRegistry（URI 字符串）。

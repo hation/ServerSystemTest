@@ -25,7 +25,8 @@ param(
     [string]$User,
     [string]$Pass,
     [string]$PasswordFile,
-    [string]$ManifestPath = 'scripts/bios-targets.json'
+    [string]$ManifestPath = 'scripts/bios-targets.json',
+    [string]$InterfaceId
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,65 +73,136 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
-    # 2. 清单：目标接口/来源从 bmc_network 读取（PS5.1 单元素数组折叠，@() 包裹遍历）
-    if (-not (Test-Path -LiteralPath $ManifestPath)) {
-        $cand = Join-Path $PSScriptRoot $ManifestPath
-        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
-        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
-    }
-    $manifest = Get-Manifest -Path $ManifestPath
-    $net = @($manifest.bmc_network) | Select-Object -First 1
-    if ($null -eq $net -or -not $net.interface -or -not $net.addressOrigin) {
-        throw "清单 $ManifestPath 的 bmc_network 缺少 interface / addressOrigin 配置"
-    }
-    $iface = [string]$net.interface
-    $origin = [string]$net.addressOrigin
-    $ethPath = Get-RfEthPath $iface
+    # 2. 品牌与目标接口
+    #    H3C：目标接口/来源仍从清单 bmc_network 读取（默认 eth1，行为不变）；
+    #    非 H3C：目标接口由 profile 管理口规则解析（manifest.bmc_network 仅 H3C 使用）；
+    #    -InterfaceId 覆盖所有品牌的默认选择。
+    $brand = ''
+    if ($null -ne $script:RfRes) { $brand = [string]$script:RfRes.Brand }
+    $isH3C = ($brand -ieq 'H3C')
 
-    # 3. 读取 eth1 现状（当前地址/来源/速率 + MAC）——读失败直接中止（MAC 与现状是后续展示/PATCH 前提）
-    Write-Host ''
-    Write-Host ("=== BMC {0} 改为 DHCP（当前连接将断开！）===" -f $iface)
-    $eth1 = Get-Rf $ethPath
-    $ip0 = $eth1.IPv4Addresses[0]
-    Write-Host ("{0} MAC：{1}" -f $iface, $eth1.MACAddress)
-    Write-Host ("{0} 当前地址：{1}（来源：{2}）" -f $iface, $ip0.Address, $ip0.AddressOrigin)
-    Write-Host ("{0} 速率：{1} Mbps（链路启用：{2}）" -f $iface, $eth1.SpeedMbps, $eth1.InterfaceEnabled)
+    $iface = ''
+    $origin = 'DHCP'
+    $ethPath = ''
+    $mac = ''
 
-    # 4. eth0（共享口）状态：读取失败容错打印，不影响本次操作
-    try {
-        $eth0 = Get-Rf (Get-RfEthPath 'eth0')
-        $e0 = $eth0.IPv4Addresses[0]
-        Write-Host ("eth0（共享口）状态：地址 {0}（来源：{1}），链路启用：{2}" -f $e0.Address, $e0.AddressOrigin, $eth0.InterfaceEnabled)
-    } catch {
-        Write-Host ("eth0（共享口）状态：读取失败（{0}）——不影响本次操作" -f $_.Exception.Message)
+    if ($isH3C) {
+        if (-not (Test-Path -LiteralPath $ManifestPath)) {
+            $cand = Join-Path $PSScriptRoot $ManifestPath
+            if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+            else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+        }
+        $manifest = Get-Manifest -Path $ManifestPath
+        $net = @($manifest.bmc_network) | Select-Object -First 1
+        if ($null -eq $net -or -not $net.interface -or -not $net.addressOrigin) {
+            throw "清单 $ManifestPath 的 bmc_network 缺少 interface / addressOrigin 配置"
+        }
+        $iface = [string]$net.interface
+        $origin = [string]$net.addressOrigin
+        $ethPath = Get-RfEthPath $iface
     }
 
-    # 5. 安全建议（改 DHCP 前请先做好保底通道）
+    if ($isH3C -and [string]::IsNullOrWhiteSpace($InterfaceId)) {
+        # ---- H3C 默认路径：输出与既有行为完全一致 ----
+        Write-Host ''
+        Write-Host ("=== BMC {0} 改为 DHCP（当前连接将断开！）===" -f $iface)
+        $eth1 = Get-Rf $ethPath
+        $ip0 = $eth1.IPv4Addresses[0]
+        $mac = [string]$eth1.MACAddress
+        Write-Host ("{0} MAC：{1}" -f $iface, $eth1.MACAddress)
+        Write-Host ("{0} 当前地址：{1}（来源：{2}）" -f $iface, $ip0.Address, $ip0.AddressOrigin)
+        Write-Host ("{0} 速率：{1} Mbps（链路启用：{2}）" -f $iface, $eth1.SpeedMbps, $eth1.InterfaceEnabled)
+
+        # eth0（共享口）状态：读取失败容错打印，不影响本次操作
+        try {
+            $eth0 = Get-Rf (Get-RfEthPath 'eth0')
+            $e0 = $eth0.IPv4Addresses[0]
+            Write-Host ("eth0（共享口）状态：地址 {0}（来源：{1}），链路启用：{2}" -f $e0.Address, $e0.AddressOrigin, $eth0.InterfaceEnabled)
+        } catch {
+            Write-Host ("eth0（共享口）状态：读取失败（{0}）——不影响本次操作" -f $_.Exception.Message)
+        }
+    } else {
+        # ---- 非 H3C（或 H3C -InterfaceId 覆盖）：枚举并展示所有管理网口 ----
+        $ifaces = @(Get-ManagementInterfaces)
+        $selected = Select-ManagementInterface -PreferredId $InterfaceId
+        if ($null -eq $selected) {
+            if (-not [string]::IsNullOrWhiteSpace($InterfaceId)) { throw "未找到指定的管理网口：$InterfaceId" }
+            throw '未找到可用的 BMC 管理网口（EthernetInterfaces 为空或不可读）'
+        }
+        $iface = [string]$selected.Id
+        $ethPath = [string]$selected.Path
+        $mac = [string]$selected.Mac
+
+        Write-Host ''
+        Write-Host '=== 可用 BMC 管理网口 ==='
+        foreach ($i in $ifaces) {
+            $mark = ''
+            if ([string]$i.Id -ieq $iface) { $mark = '  <- 目标' }
+            Write-Host ("  {0}  MAC：{1}  地址：{2}（来源：{3}）  链路启用：{4}{5}" -f $i.Id, $i.Mac, $i.Address, $i.AddressOrigin, $i.Enabled, $mark)
+        }
+        Write-Host ''
+        Write-Host ("=== BMC {0} 改为 DHCP（当前连接将断开！）===" -f $iface)
+        Write-Host ("{0} MAC：{1}" -f $iface, $mac)
+        Write-Host ("{0} 当前地址：{1}（来源：{2}）" -f $iface, $selected.Address, $selected.AddressOrigin)
+        Write-Host ("{0} 链路启用：{1}" -f $iface, $selected.Enabled)
+    }
+
+    # 3. 安全建议（改 DHCP 前请先做好保底通道）
     Write-Host ''
     Write-Host '安全建议（改 DHCP 前请先做好以下保底）：'
-    Write-Host ("  方案 A（推荐）：先在 DHCP 服务器上为该端口 MAC（{0}）做地址保留，DHCP 每次下发同一固定 IP，永远可访问。" -f $eth1.MACAddress)
-    Write-Host '  方案 B（保底）：先给 eth0（共享口）配置一个静态 IP，再改 eth1 为 DHCP；断连后用 eth0 静态地址访问 BMC。'
-    Write-Host '  方案 C（兜底）：保持一个 HDM Web 远程控制台 / 物理控制台连接，以备失联时恢复。'
+    Write-Host ("  方案 A（推荐）：先在 DHCP 服务器上为该端口 MAC（{0}）做地址保留，DHCP 每次下发同一固定 IP，永远可访问。" -f $mac)
+    if ($isH3C) {
+        Write-Host '  方案 B（保底）：先给 eth0（共享口）配置一个静态 IP，再改 eth1 为 DHCP；断连后用 eth0 静态地址访问 BMC。'
+        Write-Host '  方案 C（兜底）：保持一个 HDM Web 远程控制台 / 物理控制台连接，以备失联时恢复。'
+    } else {
+        Write-Host ("  方案 B（保底）：先给另一个管理网口配置一个静态 IP，再改 {0} 为 DHCP；断连后用该静态地址访问 BMC。" -f $iface)
+        Write-Host '  方案 C（兜底）：保持一个 BMC Web 远程控制台 / 物理控制台连接，以备失联时恢复。'
+    }
     Write-Host ''
 
-    # 6. 确认（env H3C_AUTO_YES 优先，测试不挂起）
+    # 4. 确认（env H3C_AUTO_YES 优先，测试不挂起）
     if (-not (Read-YesNo -Prompt ("确认将 {0} 改为 DHCP？当前连接将立即断开！(Y/N)" -f $iface))) {
         Write-Host '已取消。'
         return
     }
 
-    # 7. PATCH eth1：IPv4Addresses[0].AddressOrigin=<origin>
+    # 5. 写入：品牌钩子 SetDhcp；默认 PATCH IPv4Addresses[0].AddressOrigin=<origin>
     #    注意：真机 HDM 的 IPMI 语义——切换 DHCP 的 PATCH 只能带 AddressOrigin，
     #    若同时带 Address/Gateway/SubnetMask 会被拒 400 IPMI.1.0.DHCPEnabled
     #    （"Disable DHCP to perform this operation"，现场实测 ip.txt）。
-    $body = @{ IPv4Addresses = @( @{ AddressOrigin = $origin } ) } | ConvertTo-Json -Compress -Depth 5
-    try {
-        $null = Patch-Rf -Path $ethPath -Json $body
+    $ctx = [pscustomobject]@{
+        Brand     = $brand
+        ManagerId = [string]$script:RfRes.ManagerId
+        RfRes     = $script:RfRes
+    }
+    $hookArgs = @{
+        Ctx    = $ctx
+        Brand  = $brand
+        Path   = $ethPath
+        Id     = $iface
+        Mac    = $mac
+        Origin = $origin
+    }
+    $result = Invoke-RfBrandHook -Name 'SetDhcp' -Arguments $hookArgs -Default {
+        param($Ctx, [string]$Path, [string]$Id, [string]$Mac, [string]$Origin)
+        $body = @{ IPv4Addresses = @( @{ AddressOrigin = $Origin } ) } | ConvertTo-Json -Compress -Depth 5
+        try {
+            $null = Patch-Rf -Path $Path -Json $body
+            return [pscustomobject]@{ Success = $true; Written = @('IPv4Addresses[0].AddressOrigin'); Skipped = @(); Warnings = @(); Error = '' }
+        } catch {
+            return [pscustomobject]@{ Success = $false; Written = @(); Skipped = @(); Warnings = @(); Error = $_.Exception.Message }
+        }
+    }
+
+    if ($null -ne $result -and $result.Success) {
         Write-Host ("已提交：{0} 已切换为 DHCP。" -f $iface)
         Write-Host ("注意：连接即将断开！请到 DHCP 服务器查询 {0} 新地址（或查看地址保留记录）恢复访问；" -f $iface)
-        Write-Host '如失联，请用 eth0 静态地址或 HDM 控制台兜底恢复。'
-    } catch {
-        Write-Host ("{0} 切换 DHCP 失败：{1}" -f $iface, $_.Exception.Message)
+        if ($isH3C) { Write-Host '如失联，请用 eth0 静态地址或 HDM 控制台兜底恢复。' }
+        else { Write-Host '如失联，请用其他管理网口静态地址或 BMC 控制台兜底恢复。' }
+    } else {
+        $err = '未知错误'
+        if ($null -ne $result -and $result.Error) { $err = [string]$result.Error }
+        Write-Host ("{0} 切换 DHCP 失败：{1}" -f $iface, $err)
     }
 } catch {
     Write-Host "错误：$($_.Exception.Message)"

@@ -895,11 +895,13 @@ function Resolve-MockRoute {
         }
 
         # 管理口 EthernetInterfaces / NetworkProtocol（统一资源解析与多品牌展示用）
+        # 各品牌管理口形态（设计 §9.2）：HPE/Inspur=1，Lenovo=NIC/ToHost，Dell=iDRAC 长 Id，Huawei=MAC 形态 Id。
         $eiBase = $mgrDocBase + '/EthernetInterfaces'
         if ($Method -eq 'GET' -and $lower -eq $eiBase.ToLowerInvariant()) {
             $ids = @('1')
             if ($isLenovo) { $ids = @('NIC', 'ToHost') }
             elseif ($cfg.Brand -eq 'Dell') { $ids = @('iDRAC.Embedded.1-1-1') }
+            elseif ($cfg.Brand -eq 'Huawei') { $ids = @('AC:4E:91:12:34:56') }
             $members = @($ids | ForEach-Object { [ordered]@{ '@odata.id' = $eiBase + '/' + $_ } })
             $membersJson = ConvertTo-MockJsonArray -Items $members
             $body = '{"@odata.id":"' + $eiBase + '","Name":"Ethernet Interfaces Collection","Members@odata.count":' + $ids.Count + ',"Members":' + $membersJson + '}'
@@ -907,16 +909,51 @@ function Resolve-MockRoute {
         }
         if ($Method -eq 'GET' -and $lower -match ('^' + [regex]::Escape($eiBase.ToLowerInvariant()) + '/[^/]+$')) {
             $id = ($Path -split '/')[-1]
+            $mac = 'AA:BB:CC:00:11:22'
+            if ($cfg.Brand -eq 'HPE') { $mac = 'A0:B1:C2:D3:E4:01' }
+            elseif ($cfg.Brand -eq 'Dell') { $mac = 'A0:B1:C2:D3:E4:02' }
+            elseif ($cfg.Brand -eq 'Lenovo') { $mac = 'A0:B1:C2:D3:E4:03' }
+            elseif ($cfg.Brand -eq 'Huawei') { $mac = 'A0:B1:C2:D3:E4:05' }
+            elseif ($cfg.Brand -eq 'Inspur') { $mac = 'A0:B1:C2:D3:E4:06' }
             $doc = [ordered]@{
                 '@odata.id'      = $eiBase + '/' + $id
                 Id               = $id
                 Name             = 'Ethernet Interface ' + $id
-                MACAddress       = 'AA:BB:CC:00:11:22'
+                MACAddress       = $mac
                 SpeedMbps        = 1000
                 InterfaceEnabled = $true
                 IPv4Addresses    = @([ordered]@{ Address = '10.0.0.10'; AddressOrigin = 'Static'; Gateway = '10.0.0.1'; SubnetMask = '255.255.255.0' })
             }
+            # HPE iLO：DHCPv4 OEM 配置（展示用）
+            if ($cfg.Brand -eq 'HPE') {
+                $doc['Oem'] = [ordered]@{ Hpe = [ordered]@{ DHCPv4 = [ordered]@{ Enabled = $false } } }
+            }
             return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'PATCH' -and $lower -match ('^' + [regex]::Escape($eiBase.ToLowerInvariant()) + '/[^/]+$')) {
+            $id = ($Path -split '/')[-1]
+            $patch = $null
+            try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+            if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体不是 JSON 对象"}}'; Headers = @{}; WriteOp = $false }
+            }
+            $names = @($patch.PSObject.Properties.Name)
+            if ($names.Count -ne 1 -or $names[0] -cne 'IPv4Addresses') {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"仅 IPv4Addresses 可写"}}'; Headers = @{}; WriteOp = $false }
+            }
+            $addrList = @($patch.IPv4Addresses)
+            if ($addrList.Count -lt 1 -or $null -eq $addrList[0] -or -not (@($addrList[0].PSObject.Properties.Name) -contains 'AddressOrigin')) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"IPv4Addresses[0].AddressOrigin 缺失"}}'; Headers = @{}; WriteOp = $false }
+            }
+            $Db | Add-Member -NotePropertyName 'eth_patch_body' -NotePropertyValue ([string]$BodyText) -Force
+            $Db | Add-Member -NotePropertyName 'eth_patch_id' -NotePropertyValue ([string]$id) -Force
+            $doc = [ordered]@{
+                '@odata.id'   = $eiBase + '/' + $id
+                Id            = $id
+                MACAddress    = 'A0:B1:C2:D3:E4:00'
+                IPv4Addresses = $addrList
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
         }
         if ($Method -eq 'GET' -and $lower -eq (($mgrDocBase + '/NetworkProtocol').ToLowerInvariant())) {
             $doc = [ordered]@{

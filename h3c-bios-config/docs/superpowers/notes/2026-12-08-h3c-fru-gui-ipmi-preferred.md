@@ -12,11 +12,11 @@
 
 ## 开关语义（优先，非强制）
 
-- **默认不勾**：行为与 v1.2.0 **完全一致**——IPMI 仅在兜底场景（RedfishBmc 或 FRU 会话不可用）启用。
-- **勾选**：GUI 子进程追加 `-IpmiPreferred`；即使 Web/Redfish 可用也先初始化 IPMI 写入通道，成功则读写 12 字段（`configuration_model` 只读）。
+- **默认不勾**：关闭开关时的写入通道与可写字段数量与 v1.2.0 一致（注：RedfishBmc 机器在 IPMI 兜底成功时，`mode` 字段显示 `Ipmi`，反映实际写入通道）——IPMI 仅在兜底场景（RedfishBmc 或 FRU 会话不可用）启用。
+- **勾选**：GUI 子进程追加 `-IpmiPreferred`；即使 Web/Redfish 可用也先初始化 IPMI 写入通道，成功则读写 12 字段（`configuration_model` 只读）。限制：`-IpmiPreferred` 下 FRU 按 IPMI EEPROM 单设备处理，仅支持设备 0；多 FRU 设备请用 `-DeviceId 0`，或关闭开关走 Web 通道分设备查看/修改。
 - **初始化失败自动回退**：回退 Web/Redfish 原路径，不报错、不中断。
 - **`-NoIpmi` 优先于 `-IpmiPreferred`**：两者同时出现时走 Web（mode='Web'、writable 13 键）。
-- 勾选状态持久化到 `%AppData%\H3CFruGui\`（`IpmiOptions.Preferred`，密码不入盘）；浏览/清除 ipmitool 路径也会带上该偏好，不会丢失。
+- 勾选状态持久化到 `%AppData%\H3CFruGui\`（`IpmiOptions.Preferred`，密码不入盘）；浏览/清除 ipmitool 路径也会带上该偏好，不会丢失。勾选状态在点击『连接并查看』或『浏览…/清除』ipmitool 路径时写入磁盘配置文件。
 
 ## 「修改工具」展示映射
 

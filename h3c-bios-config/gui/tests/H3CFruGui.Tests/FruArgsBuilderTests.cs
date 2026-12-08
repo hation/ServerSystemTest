@@ -223,6 +223,14 @@ public class FruArgsBuilderTests
     }
 
     [Fact]
+    public void IpmiArgs_PreferredDefaultsToFalseWhenOmitted()
+    {
+        var args = FruArgsBuilder.IpmiArgs(new IpmiOptions("t", null, null));
+        Assert.Contains("-IpmiTool", args);
+        Assert.DoesNotContain("-IpmiPreferred", args);
+    }
+
+    [Fact]
     public void IpmiArgs_PreferredIgnoredWhenDisabled()
     {
         var args = FruArgsBuilder.IpmiArgs(new IpmiOptions("t", null, null, 623, Enabled: false, Preferred: true));

@@ -34,7 +34,7 @@ v1.2.0 已把 IPMI 通道扩展为通用兜底（RedfishBmc 或 FRU 会话失败
 
 - 脚本侧：`H3C-FRU.ps1` 3 处——param 块加 `[switch]$IpmiPreferred`（L50 后）；`$needIpmi` 加 `-or $IpmiPreferred`（L249）；`New-FruResultBody` 的 mode 计算改 FruWriteMode 优先（约 L148-153）。
 - 不动 `Get-FruInfo` / `Set-FruInfo` / `Get-FruWritableKeys`（Ipmi 分支已天然命中）；不动 `H3C-IpmiFru.ps1`。
-- GUI 侧：`IpmiOptions` 加 `bool Preferred = false`（FruArgsBuilder.cs L6）；`IpmiArgs` 追加 `-IpmiPreferred`（L130-140）；`IpmiOptionsStore` Load/Save 加 `Preferred`（默认 false）；`MainWindow.xaml` IPMI 卡加 `PreferredIpmiCheck`；`MainWindow.xaml.cs` 回填/组装/展示；Core 加映射方法（如 `FruResult.ModifyToolLabel(Mode)` 或独立静态类）。
+- GUI 侧：`IpmiOptions` 加 `bool Preferred = false`（FruArgsBuilder.cs L6）；`IpmiArgs` 追加 `-IpmiPreferred`（L130-140）；`IpmiOptionsStore` Load/Save 加 `Preferred`（默认 false）；`MainWindow.xaml` IPMI 卡加 `PreferredIpmiCheck`；`MainWindow.xaml.cs` 回填/组装/展示；Core 加映射方法（`FruResult.ToolLabel(Mode)`）。
 - 版本：VERSION 1.2.0 → 1.3.0；双 zip；部署 C:\h3c-fru-gui。
 - 提交纪律：只 add 本任务文件，不卷入并发会话改动。
 
@@ -45,7 +45,7 @@ h3c-bios-config/
 ├── scripts/H3C-FRU.ps1              # -IpmiPreferred 参数 + $needIpmi + mode 优先级
 ├── gui/src/H3CFruGui.Core/FruArgsBuilder.cs   # IpmiOptions.Preferred + IpmiArgs
 ├── gui/src/H3CFruGui.Core/IpmiOptionsStore.cs # 持久化 Preferred
-├── gui/src/H3CFruGui.Core/ResultParser.cs     # 或新增 FruResult.ModifyToolLabel（映射）
+├── gui/src/H3CFruGui.Core/ResultParser.cs     # FruResult.ToolLabel（映射）
 ├── gui/src/H3CFruGui/MainWindow.xaml(.cs)     # PreferredIpmiCheck 勾选 + 展示「修改工具」
 ├── gui/tests/H3CFruGui.Tests/                 # FruArgsBuilderTests / IpmiOptionsStoreTests / 映射测试
 ├── gui/VERSION                                # 1.3.0
@@ -77,7 +77,7 @@ $needIpmi = (-not $NoIpmi) -and ($IpmiPreferred -or $script:FruAuthMode -eq 'Red
 
 - `FruArgsBuilder.cs`：`IpmiOptions` 加 `bool Preferred = false`（位置参数放最后，与现有模式一致）；`IpmiArgs`：`Enabled=true` 且 `Preferred` 时 `a.Add("-IpmiPreferred")`（仿 `-NoIpmi` 单 token 风格）。
 - `IpmiOptionsStore.cs`：Load 构造处 `Preferred: GetBool("Preferred") ?? false`；Save 写 `Preferred`；默认值断言保持 false。
-- `ResultParser.cs` 或独立静态类：`FruResult.ModifyToolLabel`（或 `ToolLabel(Mode)` 静态方法）：
+- `ResultParser.cs`：`FruResult.ToolLabel`（静态方法）：
   `'Ipmi'→"ipmitool"`、`'Web'→"HDM Web 接口"`、`'Redfish'→"Redfish"`、`'RedfishBmc'→"Redfish（仅资产标签）"`、其他/空→`"未知"`。
 - `MainWindow.xaml`：IPMI 配置卡 `EnableIpmiCheck` 旁加 `PreferredIpmiCheck`（Text="优先使用 ipmitool"）。
 - `MainWindow.xaml.cs`：

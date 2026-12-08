@@ -246,7 +246,13 @@ try {
 
     # 3.5 IPMI FRU 写入通道（通用兜底）：RedfishBmc（仅资产标签可写）或 FRU 会话失败时启用；
     #     H3C Legacy（Web/Redfish，13 字段可写）不启用；找不到 ipmitool 或初始化失败时，
-    #     会话失败场景抛回原错误，RedfishBmc 场景保持只读降级展示。
+    #     会话失败场景抛回原错误，RedfishBmc 场景保持只读降级展示；Web/Redfish 会话成功时提示已回退该通道。
+    # 3.5 IPMI 优先失败时的提示：Web/Redfish 已可用 → 说明已回退而非降级只读（避免误导现场）
+    $ipmiFallbackHint = if ($script:FruAuthMode -in @('Web', 'Redfish')) {
+        "已回退 $($script:FruAuthMode) 通道，FRU 仍可正常查看与修改"
+    } else {
+        'FRU 字段将以只读方式展示；如需修改非资产标签字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL'
+    }
     $needIpmi = (-not $NoIpmi) -and ($IpmiPreferred -or $script:FruAuthMode -eq 'RedfishBmc' -or $null -ne $sessionError)
     if ($needIpmi) {
         $ipmiAddress = Get-IpmiAddressFromBase -Base $Base
@@ -256,7 +262,7 @@ try {
         if (-not $ipmiToolPath) {
             if ($null -ne $sessionError) { throw $sessionError }
             if (-not $Json) {
-                Write-Host '未找到 ipmitool：FRU 字段将以只读方式展示；如需修改非资产标签字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL' -ForegroundColor Yellow
+                Write-Host "未找到 ipmitool：$ipmiFallbackHint" -ForegroundColor Yellow
             }
         } else {
             try {
@@ -265,7 +271,7 @@ try {
             } catch {
                 if ($null -ne $sessionError) { throw $sessionError }
                 if (-not $Json) {
-                    Write-Host ("IPMI FRU 通道初始化失败：{0}；将以只读方式展示" -f $_.Exception.Message) -ForegroundColor Yellow
+                    Write-Host ("IPMI FRU 通道初始化失败：{0}；{1}" -f $_.Exception.Message, $ipmiFallbackHint) -ForegroundColor Yellow
                 }
             }
         }

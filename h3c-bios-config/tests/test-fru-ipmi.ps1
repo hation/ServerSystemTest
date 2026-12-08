@@ -10,6 +10,7 @@
 #   5. 注入字段故障时自动恢复镜像
 #   6. Restore-IpmiFruImage 恢复备份镜像
 #   7. 入口脚本子进程：-IpmiTool 写入成功；-NoIpmi 拒绝非资产标签字段
+#   8. RedfishBmc 会话成功但未带 -IpmiPreferred → IPMI 兜底，result.mode 为 Ipmi
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -350,6 +351,26 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDir7e -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tempDir7e -ErrorAction SilentlyContinue
+}
+
+# ==== 7f. RedfishBmc（会话成功）+ 不带 -IpmiPreferred → IPMI 兜底，mode 为 Ipmi ====
+$tempDir7f = New-TempDir
+$statePath7f = Join-Path $tempDir7f 'ipmi-state.json'
+$outDir7f = Join-Path $env:TEMP ('fru-ipmi-bmc-fb-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -FruGen Bmc
+$env:MOCK_IPMI_STATE = $statePath7f
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7f)
+    Assert-Equal $r.ExitCode 0 -Msg "RedfishBmc 未带 -IpmiPreferred 应成功（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7f 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.mode 'Ipmi' -Msg "RedfishBmc 未带 -IpmiPreferred 时 result.mode 应为 Ipmi（实际：$($result.mode)）"
+    Assert-Equal (@($result.writable).Count) 12 -Msg "RedfishBmc 未带 -IpmiPreferred writable 应为 12 键（实际：$( @($result.writable).Count )）"
+} finally {
+    Stop-Mock
+    $env:MOCK_IPMI_STATE = $null
+    Remove-Item -Recurse -Force $outDir7f -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7f -ErrorAction SilentlyContinue
 }
 
 Write-Output 'ALL TESTS PASSED: test-fru-ipmi.ps1'

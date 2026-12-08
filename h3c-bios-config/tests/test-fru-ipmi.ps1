@@ -307,5 +307,50 @@ try {
     Remove-Item -Recurse -Force $tempDir7c -ErrorAction SilentlyContinue
 }
 
+# ==== 7d. Legacy（Web 可用）+ -IpmiPreferred → 优先走 IPMI ====
+$tempDir7d = New-TempDir
+$statePath7d = Join-Path $tempDir7d 'ipmi-state.json'
+$outDir7d = Join-Path $env:TEMP ('fru-ipmi-pref-show-' + [guid]::NewGuid().ToString('N'))
+$outDir7dSet = Join-Path $env:TEMP ('fru-ipmi-pref-set-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -AuthMode Basic   # Legacy /api/fru，Web 可用
+$env:MOCK_IPMI_STATE = $statePath7d
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-IpmiPreferred', '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7d)
+    Assert-Equal $r.ExitCode 0 -Msg "IpmiPreferred Show 应成功（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7d 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.mode 'Ipmi' -Msg "IpmiPreferred Show result.mode 应为 Ipmi（实际：$($result.mode)）"
+    Assert-Equal (@($result.writable).Count) 12 -Msg "IpmiPreferred Show writable 应为 12 键（实际：$( @($result.writable).Count )）"
+    Assert-Equal (@($result.fields).Count) 12 -Msg "IpmiPreferred Show fields 应为 12 项（实际：$( @($result.fields).Count )）"
+    $r2 = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                             '-Set', 'product_name=PREF-IPMI', '-Force', '-Yes', '-OutDir', $outDir7dSet,
+                             '-IpmiPreferred', '-IpmiTool', $script:mockCmd)
+    Assert-Equal $r2.ExitCode 0 -Msg "IpmiPreferred Set 应成功（输出：$($r2.Output)）"
+    $state7d = Read-MockIpmiState -Path $statePath7d
+    Assert-Equal $state7d.fields.product_name 'PREF-IPMI' -Msg 'IpmiPreferred Set 后 mock 状态 product_name 应已变化'
+} finally {
+    Stop-Mock
+    $env:MOCK_IPMI_STATE = $null
+    Remove-Item -Recurse -Force $outDir7d, $outDir7dSet -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7d -ErrorAction SilentlyContinue
+}
+
+# ==== 7e. Legacy + -IpmiPreferred -NoIpmi → NoIpmi 优先，走 Web ====
+$tempDir7e = New-TempDir
+$outDir7e = Join-Path $env:TEMP ('fru-ipmi-pref-nono-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -AuthMode Basic
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-IpmiPreferred', '-NoIpmi', '-Yes', '-OutDir', $outDir7e)
+    Assert-Equal $r.ExitCode 0 -Msg "IpmiPreferred + -NoIpmi Show 应成功（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7e 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.mode 'Web' -Msg "IpmiPreferred + -NoIpmi result.mode 应为 Web（实际：$($result.mode)）"
+    Assert-Equal (@($result.writable).Count) 13 -Msg "IpmiPreferred + -NoIpmi writable 应为 13 键（实际：$( @($result.writable).Count )）"
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDir7e -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7e -ErrorAction SilentlyContinue
+}
+
 Write-Output 'ALL TESTS PASSED: test-fru-ipmi.ps1'
 exit 0

@@ -48,6 +48,7 @@ param(
     [string]$IpmiPass,
     [int]$IpmiPort = 623,
     [switch]$NoIpmi,
+    [switch]$IpmiPreferred,
     [string]$BackupDir,
     [string]$RestoreImage
 )
@@ -125,8 +126,8 @@ function Get-FruFieldsForResult {
     $list = @()
     if ($null -eq $Fru) { return $list }
     foreach ($key in $script:FruFields.Keys) {
-        # 纯 IPMI 数据源（FRU 会话失败后的 IPMI 兜底，无 Redfish）只读 12 字段，configuration_model 不展示
-        if ($script:FruWriteMode -eq 'Ipmi' -and $null -eq $script:FruAuthMode -and $key -eq 'configuration_model') { continue }
+        # 纯 IPMI 数据源（IPMI 兜底或 -IpmiPreferred，无 Redfish FruInfo）只读 12 字段，configuration_model 不展示
+        if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc' -and $key -eq 'configuration_model') { continue }
         $meta = $script:FruFields[$key]
         $val = Get-FruFieldValue -Fru $Fru -Path $meta.Path
         if ($null -eq $val) { $val = '' }
@@ -149,8 +150,8 @@ function New-FruResultBody {
         [int]$DeviceId = -1
     )
     $mode = $null
-    if ($null -ne $script:FruAuthMode) { $mode = [string]$script:FruAuthMode }
-    if ($null -eq $script:FruAuthMode -and $script:FruWriteMode -eq 'Ipmi') { $mode = 'Ipmi' }
+    if ($script:FruWriteMode -eq 'Ipmi') { $mode = 'Ipmi' }
+    elseif ($null -ne $script:FruAuthMode) { $mode = [string]$script:FruAuthMode }
     $vendor = $null
     if ($null -ne $script:BmcVendor) { $vendor = [string]$script:BmcVendor }
     return [ordered]@{
@@ -181,8 +182,8 @@ function Get-FruReportLines {
         if ($null -eq $devId) { $devId = $idx }
         $lines.Add(("=== FRU 信息（设备 id={0}，{1}）===" -f $devId, $name))
         foreach ($key in $script:FruFields.Keys) {
-            # 纯 IPMI 数据源（FRU 会话失败后的 IPMI 兜底，无 Redfish）只读 12 字段，configuration_model 不展示
-            if ($script:FruWriteMode -eq 'Ipmi' -and $null -eq $script:FruAuthMode -and $key -eq 'configuration_model') { continue }
+            # 纯 IPMI 数据源（IPMI 兜底或 -IpmiPreferred，无 Redfish FruInfo）只读 12 字段，configuration_model 不展示
+            if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc' -and $key -eq 'configuration_model') { continue }
             $meta = $script:FruFields[$key]
             $val = Get-FruFieldValue -Fru $f -Path $meta.Path
             if ($null -eq $val) { $val = '' }
@@ -246,7 +247,7 @@ try {
     # 3.5 IPMI FRU 写入通道（通用兜底）：RedfishBmc（仅资产标签可写）或 FRU 会话失败时启用；
     #     H3C Legacy（Web/Redfish，13 字段可写）不启用；找不到 ipmitool 或初始化失败时，
     #     会话失败场景抛回原错误，RedfishBmc 场景保持只读降级展示。
-    $needIpmi = (-not $NoIpmi) -and ($script:FruAuthMode -eq 'RedfishBmc' -or $null -ne $sessionError)
+    $needIpmi = (-not $NoIpmi) -and ($IpmiPreferred -or $script:FruAuthMode -eq 'RedfishBmc' -or $null -ne $sessionError)
     if ($needIpmi) {
         $ipmiAddress = Get-IpmiAddressFromBase -Base $Base
         $ipmiUser = if ($optIpmiUser) { $optIpmiUser } else { $User }

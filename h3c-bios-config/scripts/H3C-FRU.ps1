@@ -194,7 +194,6 @@ try {
     # 1. 密码补全（-Yes 门控：无密码时不再交互，直接报错，避免 GUI 子进程挂起）
     if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
     if (-not $Pass -and -not $Yes) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
-    if (-not $Pass) { throw 'HDM 密码不能为空' }
 
     # 2. 先验证 Redfish 凭据（失败即报错）；-Base 为空时由 Connect-HDM 自动发现 BMC，
     #    -Yes / -OutDir（GUI 非交互）下发现多台直接报错，不会挂起等待输入；

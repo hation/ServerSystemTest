@@ -1,0 +1,45 @@
+{
+  "brand": "Dell",
+  "displayName": "Dell iDRAC",
+  "identity": {
+    "oemKeys": ["Dell"],
+    "manufacturerPatterns": ["(?i)Dell", "戴尔"],
+    "modelPatterns": ["(?i)PowerEdge"],
+    "managerIdPatterns": ["(?i)iDRAC"],
+    "systemIdPatterns": ["(?i)^System\\.Embedded\\.1$"]
+  },
+  "resources": {
+    "system": { "collection": "/redfish/v1/Systems", "idPattern": "System.Embedded.1" },
+    "manager": { "collection": "/redfish/v1/Managers", "idPattern": "(?i)^iDRAC" },
+    "chassis": { "collection": "/redfish/v1/Chassis", "idPattern": "System.Embedded.1" },
+    "bios": { "from": "system", "link": "Bios" },
+    "biosSettings": {
+      "from": "biosLink",
+      "link": "@Redfish.Settings/SettingsObject",
+      "fallback": ["{bios}/Settings"]
+    },
+    "biosRegistry": {
+      "candidates": ["{bios}/BiosRegistry", "{registries}/BiosAttributeRegistry*"]
+    },
+    "accountService": { "scope": "manager", "fallback": "{manager}/AccountService" },
+    "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": "(?i)iDRAC" },
+    "managementInterface": { "from": "ethernetInterfaces", "idPattern": "(?i)iDRAC|1-1-1", "select": "first" },
+    "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
+    "storage": { "from": "system", "links": ["Storage", "Storages"] }
+  },
+  "capabilities": {
+    "biosRead": true,
+    "biosWrite": "settings",
+    "biosWriteMode": "job",
+    "biosJob": true,
+    "assetTagWrite": true,
+    "passwordPolicyWrite": "standard",
+    "dhcpWrite": "patch",
+    "documented": true,
+    "fruFromOem": "DellAttributes/ServerInformation"
+  },
+  "fru": { "mapFile": "dell.fru.json", "writeMode": "asset-tag-or-ipmi" },
+  "biosMapFile": "dell.map.json",
+  "checkItems": [],
+  "menuExtras": []
+}

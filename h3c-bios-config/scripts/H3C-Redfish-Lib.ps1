@@ -679,12 +679,17 @@ function Test-HdmRedfishErrorBody {
     return $false
 }
 
-# （内部）品牌归一：H3C→'H3C'；Xorcore/Sugon/中科可控→'XorcoreBMC'；其余 'Unknown'。
+# （内部）品牌归一（8 个统一名称）：H3C/XorcoreBMC/Dell/HPE/Huawei/Lenovo/Inspur/Unknown。
 function ConvertTo-HdmVendorName {
     param([string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) { return 'Unknown' }
     if ($Text -match '(?i)Xorcore|Sugon|中科可控') { return 'XorcoreBMC' }
-    if ($Text -match '(?i)H3C') { return 'H3C' }
+    if ($Text -match '(?i)Dell|戴尔') { return 'Dell' }
+    if ($Text -match '(?i)HPE|Hewlett|(?i)\bHP\b|惠普') { return 'HPE' }
+    if ($Text -match '(?i)Huawei|华为') { return 'Huawei' }
+    if ($Text -match '(?i)Lenovo|联想') { return 'Lenovo' }
+    if ($Text -match '(?i)Inspur|浪潮') { return 'Inspur' }
+    if ($Text -match '(?i)H3C|新华三') { return 'H3C' }
     return 'Unknown'
 }
 
@@ -2629,3 +2634,7 @@ if (Test-Path -LiteralPath $ipmiModulePath -PathType Leaf) {
         throw $script:HdmIpmiMissingMessage
     }
 }
+
+# 品牌适配层（品牌 profile / 识别 / 钩子）：放在核心库末尾加载，
+# 使所有既有 dot-source 本库的入口脚本与测试自动获得品牌相关函数。
+. "$PSScriptRoot\H3C-Brand-Lib.ps1"

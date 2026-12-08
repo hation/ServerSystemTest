@@ -1,0 +1,44 @@
+{
+  "brand": "Lenovo",
+  "displayName": "Lenovo XCC",
+  "identity": {
+    "oemKeys": ["Lenovo"],
+    "manufacturerPatterns": ["(?i)Lenovo", "联想"],
+    "modelPatterns": ["(?i)ThinkSystem", "(?i)\\bSR\\d", "(?i)\\bST\\d"],
+    "managerIdPatterns": ["(?i)^1$"],
+    "systemIdPatterns": []
+  },
+  "resources": {
+    "system": { "collection": "/redfish/v1/Systems", "idPattern": "1" },
+    "manager": { "collection": "/redfish/v1/Managers", "idPattern": "1" },
+    "chassis": { "collection": "/redfish/v1/Chassis", "idPattern": "1" },
+    "bios": { "from": "system", "link": "Bios" },
+    "biosSettings": {
+      "from": "biosLink",
+      "link": null,
+      "fallback": ["{bios}/Pending"]
+    },
+    "biosRegistry": {
+      "candidates": ["{schemas}/registries/BiosAttributeRegistry.1.0.0.json", "{registries}/BiosAttributeRegistry*", "{bios}/BiosRegistry"]
+    },
+    "accountService": { "scope": "root", "fallback": "{manager}/AccountService" },
+    "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": "(?i)^(NIC|ToHost)$" },
+    "managementInterface": { "from": "ethernetInterfaces", "idPattern": "(?i)^NIC$", "fallbackId": "NIC" },
+    "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
+    "storage": { "from": "system", "links": ["Storage", "Storages"] }
+  },
+  "capabilities": {
+    "biosRead": true,
+    "biosWrite": "pending",
+    "biosWriteMode": "reboot-required",
+    "biosJob": false,
+    "assetTagWrite": true,
+    "passwordPolicyWrite": "standard",
+    "dhcpWrite": "patch",
+    "documented": true
+  },
+  "fru": { "mapFile": "lenovo.fru.json", "writeMode": "asset-tag-or-ipmi" },
+  "biosMapFile": "lenovo.map.json",
+  "checkItems": [],
+  "menuExtras": []
+}

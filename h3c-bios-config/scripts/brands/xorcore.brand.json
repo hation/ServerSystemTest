@@ -1,0 +1,47 @@
+{
+  "brand": "XorcoreBMC",
+  "displayName": "Xorcore BMC (中科可控)",
+  "identity": {
+    "oemKeys": ["BMC"],
+    "fruOemKey": "BMC.Fru",
+    "manufacturerPatterns": ["(?i)Xorcore", "(?i)Sugon", "中科可控"],
+    "modelPatterns": [],
+    "managerIdPatterns": ["(?i)^1$"],
+    "systemIdPatterns": []
+  },
+  "resources": {
+    "system": { "collection": "/redfish/v1/Systems", "idPattern": "1" },
+    "manager": { "collection": "/redfish/v1/Managers", "idPattern": "1" },
+    "chassis": { "collection": "/redfish/v1/Chassis", "idPattern": "1" },
+    "bios": { "from": "system", "link": "Bios" },
+    "biosSettings": {
+      "from": "biosLink",
+      "link": "@Redfish.Settings/SettingsObject",
+      "fallback": ["{bios}/Settings"]
+    },
+    "biosRegistry": {
+      "candidates": ["{bios}/BiosRegistry", "{registries}/BiosAttributeRegistry*", "{registries}"]
+    },
+    "accountService": { "scope": "root", "fallback": "{manager}/AccountService" },
+    "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": null },
+    "managementInterface": { "from": "ethernetInterfaces", "select": "first" },
+    "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
+    "storage": { "from": "system", "links": ["Storage", "Storages"] },
+    "fruInfo": "{system}/FruInfo"
+  },
+  "capabilities": {
+    "biosRead": true,
+    "biosWrite": "settings",
+    "biosWriteMode": "reboot-required",
+    "biosJob": false,
+    "assetTagWrite": true,
+    "passwordPolicyWrite": "unsupported",
+    "dhcpWrite": "patch",
+    "documented": false,
+    "fruSource": "fruinfo"
+  },
+  "fru": { "mapFile": "xorcore.fru.json", "writeMode": "asset-tag-or-ipmi" },
+  "biosMapFile": "xorcore.map.json",
+  "checkItems": [],
+  "menuExtras": []
+}

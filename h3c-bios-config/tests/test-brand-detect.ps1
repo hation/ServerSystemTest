@@ -1,0 +1,155 @@
+﻿# tests/test-brand-detect.ps1
+# Task 4 测试：品牌 profile 加载、品牌识别优先级、品牌钩子加载与异常包装（纯逻辑，无 Mock/网络）。
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-brand-detect.ps1
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'test-helpers.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
+
+$productRoot = Split-Path -Parent $PSScriptRoot
+$brandsDir = Join-Path $productRoot 'scripts\brands'
+
+# 用 hashtable 构造文档，再经 JSON 往返得到与真实响应一致的 PSCustomObject
+function New-Doc {
+    param([hashtable]$Data)
+    if ($null -eq $Data) { return $null }
+    return ($Data | ConvertTo-Json -Depth 10 | ConvertFrom-Json)
+}
+
+# ---- 1. 每个品牌的最小文档 → 预期品牌 ----
+$cases = @(
+    @{ Name = 'H3C via Oem.BMC';         Root = @{ RedfishVersion = '1.0.0'; Oem = @{ BMC = @{} } }; System = @{ Id = '1'; Manufacturer = 'H3C' }; Manager = $null; Expected = 'H3C' },
+    @{ Name = 'H3C via Manufacturer';    Root = $null; System = @{ Id = '1'; Manufacturer = 'New H3C Technologies Co., Ltd.' }; Manager = $null; Expected = 'H3C' },
+    @{ Name = 'Xorcore via Oem.BMC.Fru'; Root = $null; System = @{ Id = '1'; Oem = @{ BMC = @{ Fru = @{ Product = @{ SerialNumber = 'SN1' } } } } }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Dell via Oem.Dell';       Root = @{ Oem = @{ Dell = @{} } }; System = @{ Id = 'System.Embedded.1' }; Manager = $null; Expected = 'Dell' },
+    @{ Name = 'HPE via Oem.Hpe';         Root = @{ Oem = @{ Hpe = @{} } }; System = @{ Id = '1' }; Manager = $null; Expected = 'HPE' },
+    @{ Name = 'Huawei via Oem.Huawei';   Root = $null; System = @{ Id = '1'; Oem = @{ Huawei = @{} } }; Manager = $null; Expected = 'Huawei' },
+    @{ Name = 'Lenovo via Oem.Lenovo';   Root = $null; System = @{ Id = '1' }; Manager = @{ Id = '1'; Oem = @{ Lenovo = @{} } }; Expected = 'Lenovo' },
+    @{ Name = 'Inspur via Manufacturer'; Root = $null; System = @{ Id = '1'; Manufacturer = 'Inspur'; Product = 'NF5280M5' }; Manager = $null; Expected = 'Inspur' },
+    @{ Name = 'HPE via ProLiant';        Root = $null; System = @{ Id = '1'; Manufacturer = 'Hewlett Packard Enterprise'; Product = 'ProLiant DL380 Gen10' }; Manager = $null; Expected = 'HPE' },
+    @{ Name = 'Lenovo via ThinkSystem';  Root = $null; System = @{ Id = '1'; Manufacturer = 'Lenovo'; Product = 'ThinkSystem SR650' }; Manager = $null; Expected = 'Lenovo' },
+    @{ Name = 'Dell via System Id';      Root = $null; System = @{ Id = 'System.Embedded.1' }; Manager = $null; Expected = 'Dell' },
+    @{ Name = 'Inspur via System Id';    Root = $null; System = @{ Id = 'System1' }; Manager = $null; Expected = 'Inspur' },
+    @{ Name = 'Unknown';                 Root = @{ RedfishVersion = '1.0.0' }; System = @{ Id = 'XYZ'; Manufacturer = 'ACME'; Product = 'Box' }; Manager = $null; Expected = 'Unknown' }
+)
+foreach ($c in $cases) {
+    $actual = Resolve-RfBrand -RootDoc (New-Doc $c.Root) -SystemDoc (New-Doc $c.System) -ManagerDoc (New-Doc $c.Manager)
+    Assert-Equal $actual $c.Expected -Msg ("品牌识别失败：{0}" -f $c.Name)
+}
+
+# ---- 2. Override 优先级与空输入 ----
+$dellRoot = New-Doc @{ Oem = @{ Dell = @{} } }
+Assert-Equal (Resolve-RfBrand -RootDoc $dellRoot -SystemDoc $null -ManagerDoc $null -Override 'H3C') 'H3C' -Msg 'Override 应优先于 OEM 键'
+Assert-Equal (Resolve-RfBrand -RootDoc $null -SystemDoc $null -ManagerDoc $null -Override 'dell') 'Dell' -Msg 'Override 应大小写不敏感'
+Assert-Equal (Resolve-RfBrand -RootDoc $dellRoot -SystemDoc $null -ManagerDoc $null -Override 'NoSuch') 'Dell' -Msg '非法 Override 应忽略，继续按文档识别'
+Assert-Equal (Resolve-RfBrand -RootDoc $null -SystemDoc $null -ManagerDoc $null) 'Unknown' -Msg '全部为空应返回 Unknown'
+Assert-Equal (Resolve-RfBrand -RootDoc $null -SystemDoc $null -ManagerDoc $null -Override '') 'Unknown' -Msg '空 Override 应按文档识别'
+
+# ---- 3. profile 加载、缓存与回落 ----
+$dell = Get-RfBrandProfile 'Dell'
+Assert-Equal $dell.brand 'Dell'
+Assert-Equal $dell.resources.system.idPattern 'System.Embedded.1'
+Assert-Equal $dell.resources.accountService.scope 'manager'
+Assert-Equal $dell.capabilities.biosJob $true
+Assert-Equal (@($dell.resources.biosSettings.fallback) -contains '{bios}/Settings') $true -Msg 'Dell biosSettings 候选链应含 {bios}/Settings'
+Assert-Equal (Get-RfBrandProfile 'dell').brand 'Dell' -Msg 'profile 文件查找应大小写不敏感'
+Assert-Equal (Get-RfBrandProfile 'NoSuch').brand '_default' -Msg '未知品牌应回落 _default'
+Assert-Equal (Get-RfBrandProfile '').brand '_default' -Msg '空品牌应回落 _default'
+Assert-Equal ([object]::ReferenceEquals((Get-RfBrandProfile 'Dell'), $dell)) $true -Msg 'profile 应缓存为同一对象'
+
+# ---- 4. 各品牌已知事实 ----
+$hpe = Get-RfBrandProfile 'HPE'
+Assert-Equal $hpe.resources.biosSettings.link '@Redfish.Settings/SettingsObject'
+Assert-Equal (@($hpe.resources.biosSettings.fallback) -contains '{bios}/Settings') $true
+Assert-Equal $hpe.resources.accountService.scope 'root'
+Assert-Equal $hpe.capabilities.dhcpWrite 'patch+ilo-reset'
+
+$lenovo = Get-RfBrandProfile 'Lenovo'
+Assert-Equal (@($lenovo.resources.biosSettings.fallback) -contains '{bios}/Pending') $true -Msg 'Lenovo 待生效资源应为 Bios/Pending'
+Assert-Equal $lenovo.resources.accountService.scope 'root'
+Assert-Equal ('NIC' -match $lenovo.resources.ethernetInterfaces.idPattern) $true -Msg 'Lenovo EthernetInterfaces 应匹配 NIC'
+Assert-Equal ('ToHost' -match $lenovo.resources.ethernetInterfaces.idPattern) $true -Msg 'Lenovo EthernetInterfaces 应匹配 ToHost'
+
+$huawei = Get-RfBrandProfile 'Huawei'
+Assert-Equal $huawei.resources.accountService.scope 'root'
+Assert-Equal (@($huawei.resources.biosSettings.fallback) -contains '{bios}/Settings') $true
+Assert-Equal ((@($huawei.resources.biosRegistry.candidates) -join ' ') -match 'RegistryStore') $true -Msg 'Huawei 注册表候选应含 RegistryStore'
+
+$inspur = Get-RfBrandProfile 'Inspur'
+Assert-Equal $inspur.capabilities.documented $false -Msg 'Inspur 能力应标注 documented=false'
+Assert-Equal (@($inspur.resources.biosSettings.fallback) -contains '{bios}/Settings') $true -Msg 'Inspur 应走默认候选链'
+
+# XorcoreBMC 的 profile 文件名是 xorcore.brand.json（品牌名带 BMC 后缀），必须能命中而不是回落 _default
+$xorcore = Get-RfBrandProfile 'XorcoreBMC'
+Assert-Equal $xorcore.brand 'XorcoreBMC' -Msg 'XorcoreBMC 应加载 xorcore.brand.json'
+Assert-Equal $xorcore.identity.fruOemKey 'BMC.Fru' -Msg 'Xorcore 身份应基于 Oem.BMC.Fru'
+Assert-Equal $xorcore.resources.fruInfo '{system}/FruInfo'
+
+$h3c = Get-RfBrandProfile 'H3C'
+Assert-Equal $h3c.resources.system.idPattern '1'
+Assert-Equal $h3c.resources.accountService.scope 'root'
+Assert-Equal ('eth1' -match $h3c.resources.managementInterface.idPattern) $true -Msg 'H3C 管理口应为 eth1'
+
+# ---- 5. 所有 brands/*.brand.json 可解析且含 brand/identity/resources/capabilities ----
+$expectedBrandFiles = @('_default', '_template', 'h3c', 'xorcore', 'dell', 'hpe', 'huawei', 'lenovo', 'inspur')
+foreach ($name in $expectedBrandFiles) {
+    $p = Join-Path $brandsDir ($name + '.brand.json')
+    Assert-Equal (Test-Path -LiteralPath $p -PathType Leaf) $true -Msg ("缺少品牌 profile：{0}" -f $p)
+}
+$jsonFiles = @(Get-ChildItem -LiteralPath $brandsDir -Filter '*.brand.json' -File -ErrorAction SilentlyContinue)
+Assert-Equal ($jsonFiles.Count -ge $expectedBrandFiles.Count) $true -Msg ("brands 目录 JSON 数量不足（实际 {0}）" -f $jsonFiles.Count)
+foreach ($f in $jsonFiles) {
+    $obj = $null
+    try { $obj = (Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8) | ConvertFrom-Json } catch { $obj = $null }
+    Assert-Equal ($null -ne $obj) $true -Msg ("JSON 解析失败：{0}" -f $f.Name)
+    foreach ($prop in @('brand', 'identity', 'resources', 'capabilities')) {
+        Assert-Equal ($null -ne $obj.PSObject.Properties[$prop]) $true -Msg ("{0} 缺少字段 {1}" -f $f.Name, $prop)
+    }
+}
+
+# ---- 6. 钩子加载、缓存与回落 ----
+Assert-Equal (Get-RfBrandHook -Brand 'Dell' -Name 'InvokeBiosWrite') $null -Msg '无钩子文件应返回 null'
+Assert-Equal (Get-RfBrandHook -Brand '' -Name 'InvokeBiosWrite') $null -Msg '空品牌应返回 null'
+$tplHook = Get-RfBrandHook -Brand '_template' -Name 'InvokeBiosWrite'
+Assert-Equal ($tplHook -is [scriptblock]) $true -Msg '模板钩子应返回 scriptblock'
+Assert-Equal (Get-RfBrandHook -Brand '_template' -Name 'NoSuchHook') $null -Msg '不存在的钩子键应返回 null'
+Assert-Equal ([object]::ReferenceEquals($tplHook, (Get-RfBrandHook -Brand '_template' -Name 'InvokeBiosWrite'))) $true -Msg '钩子应缓存'
+
+# ---- 7. Invoke-RfBrandHook：选择钩子 / Default / 异常包装 ----
+$flags = @{ Default = $false }
+$defaultHook = { param($Ctx) $flags.Default = $true; [pscustomobject]@{ Success = $true; Via = 'default' } }
+
+$viaHook = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = '_template'; Ctx = @{ Brand = '_template' } } -Default $defaultHook
+Assert-Equal $viaHook.Success $false -Msg '存在钩子时应调用模板钩子（未实现 → Success=false）'
+Assert-Equal $flags.Default $false -Msg '存在钩子时不应调用 Default'
+
+$viaDefault = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Dell'; Ctx = @{ Brand = 'Dell' } } -Default $defaultHook
+Assert-Equal $viaDefault.Via 'default' -Msg '无钩子时应调用 Default'
+Assert-Equal $flags.Default $true
+
+$boom = { throw 'boom-default' }
+$wrapped = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Dell'; Ctx = @{ Brand = 'Dell' } } -Default $boom
+Assert-Equal $wrapped.Success $false
+Assert-Equal $wrapped.Error 'boom-default'
+Assert-Equal (@($wrapped.Written).Count) 0
+Assert-Equal (@($wrapped.Skipped).Count) 0
+Assert-Equal (@($wrapped.Warnings).Count) 0
+
+# 钩子参数绑定异常（Body 非 hashtable）也应被包装，不向外抛出
+$hookError = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = '_template'; Ctx = @{ Brand = '_template' }; Body = 'not-a-hashtable' } -Default $null
+Assert-Equal $hookError.Success $false -Msg '钩子参数绑定异常应被包装为 Success=false'
+Assert-Equal (-not [string]::IsNullOrWhiteSpace([string]$hookError.Error)) $true -Msg '包装结果应带 Error 信息'
+
+# ---- 8. ConvertTo-HdmVendorName 全 8 品牌映射 ----
+Assert-Equal (ConvertTo-HdmVendorName 'Dell Inc.') 'Dell'
+Assert-Equal (ConvertTo-HdmVendorName 'Hewlett Packard Enterprise') 'HPE'
+Assert-Equal (ConvertTo-HdmVendorName 'Huawei') 'Huawei'
+Assert-Equal (ConvertTo-HdmVendorName 'Lenovo') 'Lenovo'
+Assert-Equal (ConvertTo-HdmVendorName 'Inspur') 'Inspur'
+Assert-Equal (ConvertTo-HdmVendorName 'H3C') 'H3C'
+Assert-Equal (ConvertTo-HdmVendorName 'New H3C Technologies') 'H3C'
+Assert-Equal (ConvertTo-HdmVendorName 'Sugon') 'XorcoreBMC'
+Assert-Equal (ConvertTo-HdmVendorName 'ACME') 'Unknown'
+Assert-Equal (ConvertTo-HdmVendorName '') 'Unknown'
+
+Write-Output 'PASS: test-brand-detect.ps1 全部通过'

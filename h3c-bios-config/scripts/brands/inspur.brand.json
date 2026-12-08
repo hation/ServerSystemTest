@@ -1,0 +1,44 @@
+{
+  "brand": "Inspur",
+  "displayName": "Inspur BMC",
+  "identity": {
+    "oemKeys": ["Inspur"],
+    "manufacturerPatterns": ["(?i)Inspur", "浪潮"],
+    "modelPatterns": ["(?i)\\bNF\\d", "(?i)\\bSA\\d"],
+    "managerIdPatterns": ["(?i)^1$"],
+    "systemIdPatterns": ["(?i)^System1$"]
+  },
+  "resources": {
+    "system": { "collection": "/redfish/v1/Systems", "idPattern": "System1" },
+    "manager": { "collection": "/redfish/v1/Managers", "idPattern": "1" },
+    "chassis": { "collection": "/redfish/v1/Chassis", "idPattern": null },
+    "bios": { "from": "system", "link": "Bios" },
+    "biosSettings": {
+      "from": "biosLink",
+      "link": "@Redfish.Settings/SettingsObject",
+      "fallback": ["{bios}/Settings", "{bios}/Pending"]
+    },
+    "biosRegistry": {
+      "candidates": ["{bios}/BiosRegistry", "{registries}/BiosAttributeRegistry*", "{registries}"]
+    },
+    "accountService": { "scope": "root", "fallback": "{manager}/AccountService" },
+    "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": null },
+    "managementInterface": { "from": "ethernetInterfaces", "select": "first-enabled" },
+    "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
+    "storage": { "from": "system", "links": ["Storage", "Storages"] }
+  },
+  "capabilities": {
+    "biosRead": true,
+    "biosWrite": "settings",
+    "biosWriteMode": "reboot-required",
+    "biosJob": false,
+    "assetTagWrite": true,
+    "passwordPolicyWrite": "unsupported",
+    "dhcpWrite": "patch",
+    "documented": false
+  },
+  "fru": { "mapFile": "inspur.fru.json", "writeMode": "asset-tag-or-ipmi" },
+  "biosMapFile": "inspur.map.json",
+  "checkItems": [],
+  "menuExtras": []
+}

@@ -1,0 +1,46 @@
+{
+  "brand": "H3C",
+  "displayName": "H3C HDM",
+  "identity": {
+    "oemKeys": ["BMC"],
+    "manufacturerPatterns": ["(?i)H3C", "新华三", "(?i)New H3C"],
+    "modelPatterns": ["(?i)UniServer"],
+    "managerIdPatterns": ["(?i)^1$"],
+    "systemIdPatterns": []
+  },
+  "resources": {
+    "system": { "collection": "/redfish/v1/Systems", "idPattern": "1" },
+    "manager": { "collection": "/redfish/v1/Managers", "idPattern": "1" },
+    "chassis": { "collection": "/redfish/v1/Chassis", "idPattern": "1" },
+    "bios": { "from": "system", "link": "Bios" },
+    "biosSettings": {
+      "from": "biosLink",
+      "link": "@Redfish.Settings/SettingsObject",
+      "fallback": ["{bios}/Settings"]
+    },
+    "biosRegistry": {
+      "candidates": ["{bios}/BiosRegistry", "{registries}/BiosAttributeRegistry*", "{registries}"]
+    },
+    "accountService": { "scope": "root", "fallback": "{manager}/AccountService" },
+    "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": "(?i)^eth[01]$" },
+    "managementInterface": { "from": "ethernetInterfaces", "idPattern": "(?i)^eth1$", "fallbackId": "eth1" },
+    "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
+    "storage": { "from": "system", "links": ["Storages", "Storage"] }
+  },
+  "capabilities": {
+    "biosRead": true,
+    "biosWrite": "settings",
+    "biosWriteMode": "reboot-required",
+    "biosJob": false,
+    "assetTagWrite": true,
+    "passwordPolicyWrite": "unsupported",
+    "dhcpWrite": "patch",
+    "documented": true,
+    "fruFromWeb": true,
+    "memoryInterleave": true
+  },
+  "fru": { "mapFile": "h3c.fru.json", "writeMode": "web-or-ipmi" },
+  "biosMapFile": "h3c.targets.json",
+  "checkItems": ["network_protocol", "management_network_port", "backup_battery_units", "storages"],
+  "menuExtras": ["memory_interleave"]
+}

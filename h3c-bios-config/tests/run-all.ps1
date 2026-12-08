@@ -40,11 +40,12 @@ $script:testFiles = @(
     'test-fru.ps1',
     'test-fru-contract.ps1',
     'test-fru-ipmi.ps1',
-    'test-bios-snapshot.ps1'
+    'test-bios-snapshot.ps1',
+    'test-doc-coverage.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈
-$script:fastTests = @('test-session-cache.ps1', 'test-plan.ps1', 'test-verdict.ps1')
+$script:fastTests = @('test-session-cache.ps1', 'test-plan.ps1', 'test-verdict.ps1', 'test-doc-coverage.ps1')
 
 # 共享文件：任一变更即回退全量，避免漏测
 $script:sharedTests = @('Mock-Redfish-Server.ps1', 'mock-ipmitool.ps1', 'mock-ipmitool.cmd', 'test-helpers.ps1', 'run-all.ps1')

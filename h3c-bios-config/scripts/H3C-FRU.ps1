@@ -96,6 +96,14 @@ function Get-NormalizedHost {
     return $h.ToLowerInvariant()
 }
 
+# 当前连接设备的 SN（与 result.fields 的 product_serial_number 同源；取不到返回空串）
+function Get-FruSn {
+    param($Fru)
+    $v = Get-FruFieldValue -Fru $Fru -Path $script:FruFields['product_serial_number'].Path
+    if ($null -eq $v) { return '' }
+    return ([string]$v).Trim()
+}
+
 # 追加一行 progress.jsonl（JSON Lines：{"type":"stage","data":{"stage":"<stage>"}}；无 BOM 保证每行独立）
 function Write-FruProgress {
     param([string]$Stage)
@@ -314,6 +322,7 @@ try {
         $frus = @(Get-FruInfo)
         $fru = Select-FruDevice -Frus $frus -DeviceId $DeviceId
         $original = New-FruPayload -Fru $fru
+        $script:IpmiSn = Get-FruSn -Fru $fru
         $selDeviceId = Get-FruFieldValue -Fru $fru -Path @('device', 'id')
         if ($null -eq $selDeviceId) { $selDeviceId = $DeviceId }
 
@@ -328,6 +337,15 @@ try {
             try { $obj = $raw | ConvertFrom-Json } catch { throw "JSON 解析失败：$JsonFile（$($_.Exception.Message)）" }
             if ($null -eq $obj) { throw "JSON 文件内容为空：$JsonFile" }
             foreach ($p in $obj.PSObject.Properties) {
+                # 备份文件内的 sn 字段：跨主机恢复硬性禁止（IP 会复用，SN 唯一）
+                if ($p.Name -ieq 'sn') {
+                    $backupSn = ([string]$p.Value).Trim()
+                    $curSn = Get-FruSn -Fru $fru
+                    if (-not [string]::IsNullOrEmpty($backupSn) -and -not [string]::IsNullOrEmpty($curSn) -and ($backupSn -cne $curSn)) {
+                        throw '备份产品序列号与当前 HDM 不一致，禁止跨主机恢复'
+                    }
+                    continue
+                }
                 # 备份文件内的 host 字段：跨主机恢复硬性禁止（写入不可撤销，禁止把 A 机身份字段写到 B 机）
                 if ($p.Name -ieq 'host') {
                     $backupHost = Get-NormalizedHost -Address ([string]$p.Value)
@@ -426,13 +444,14 @@ try {
             }
         }
 
-        # 修改前自动备份：当前可写字段现值（扁平 API 键 JSON）+ host（规范化主机名）
+        # 修改前自动备份：当前可写字段现值（扁平 API 键 JSON）+ host（规范化主机名）+ sn（产品序列号）
         if ($BackupFile) {
             Write-FruProgress -Stage 'backup'
             $backup = [ordered]@{}
             foreach ($key in @(Get-FruWritableKeys)) {
                 $backup[$script:FruFields[$key].Api] = [string]$original[$script:FruFields[$key].Api]
             }
+            $backup['sn'] = Get-FruSn -Fru $fru
             $backup['host'] = Get-NormalizedHost -Address $Base
             [IO.File]::WriteAllText($BackupFile, ($backup | ConvertTo-Json -Compress -Depth 5), (New-Object System.Text.UTF8Encoding($true)))
             $backupFileAbs = [IO.Path]::GetFullPath($BackupFile)

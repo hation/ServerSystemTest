@@ -8,9 +8,10 @@
 #   3. 打码正则：(-Pass\s+)(?:'[^']*(?:''[^']*)*'|\S+) → ${1}***（引号/无引号两种样本）
 #   4. param 块含 -Yes / -OutDir / -BackupFile
 #   5. Show 带 -OutDir（mock）→ fru-<ts>.json / fru-<ts>.txt / progress.jsonl / result.json 且 success=true
-#   6. Set 带 -BackupFile（mock）→ 备份文件为扁平 API 键 JSON（含 host），result verify=passed，
-#      备份可被 -JsonFile 消费完成恢复（action=Restore）
+#   6. Set 带 -BackupFile（mock，改 asset_tag）→ 备份文件为扁平 API 键 JSON（含 host、sn 字段），
+#      result verify=passed，备份可被 -JsonFile 消费完成恢复（action=Restore）
 #   7. 跨主机恢复被拒绝（Bmc mock + JsonFile host 不一致 → exit 1 且含"禁止跨主机恢复"）
+#   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同，IP 复用场景 → exit 1 且含"禁止跨主机恢复"）
 # 另验证：失败路径（无密码）也写 result.json（success=false）——全退出路径必写 result.json 硬性要求。
 
 $ErrorActionPreference = 'Stop'
@@ -143,24 +144,25 @@ $outDirRestore = Join-Path $env:TEMP ('fru-restore-out-' + [guid]::NewGuid().ToS
 $backupFile = Join-Path $env:TEMP ('fru-backup-' + [guid]::NewGuid().ToString('N') + '.json')
 try {
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
-                            '-Set', 'product_serial_number=SUB-SN-C', '-Force', '-Yes', '-OutDir', $outDirSet, '-BackupFile', $backupFile)
+                            '-Set', 'asset_tag=MOCK-ASSET-2', '-Force', '-Yes', '-OutDir', $outDirSet, '-BackupFile', $backupFile)
     Assert-Equal $r.ExitCode 0 -Msg "Set -BackupFile 子进程退出码（输出：$($r.Output)）"
     Assert-Equal (Test-Path -LiteralPath $backupFile) $true -Msg 'Set 应生成备份文件'
 
-    # 备份 = 当前可写字段现值的扁平 API 键 JSON + host（规范化主机名）
+    # 备份 = 当前可写字段现值的扁平 API 键 JSON + host（规范化主机名）+ sn（产品序列号）
     $backup = Get-Content -LiteralPath $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal ([string]$backup.asset_tag_string) 'MOCK-ASSET' -Msg '备份应含 asset_tag_string 当前值'
     Assert-Equal ([string]$backup.serial_number_string) 'MOCK-SN-0' -Msg '备份应含 serial_number_string 当前值'
     Assert-Equal ([string]$backup.host) '127.0.0.1:19080' -Msg "备份应含规范化 host（实际：$($backup.host)）"
+    Assert-Equal ([string]$backup.sn) 'MOCK-SN-0' -Msg '备份应含 sn 字段（当前设备 SN）'
 
     $result = Get-Content -LiteralPath (Join-Path $outDirSet 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $result.success $true -Msg 'Set result.success'
     Assert-Equal $result.verify 'passed' -Msg 'Set result.verify'
     Assert-Equal $result.action 'Set' -Msg 'Set result.action'
     Assert-Equal (@($result.written).Count) 1 -Msg "Set result.written 应 1 项（实际：$( @($result.written).Count )）"
-    Assert-Equal $result.written[0].key 'product_serial_number' -Msg 'Set written[0].key'
-    Assert-Equal $result.written[0].old 'MOCK-SN-0' -Msg 'Set written[0].old'
-    Assert-Equal $result.written[0].new 'SUB-SN-C' -Msg 'Set written[0].new'
+    Assert-Equal $result.written[0].key 'asset_tag' -Msg 'Set written[0].key'
+    Assert-Equal $result.written[0].old 'MOCK-ASSET' -Msg 'Set written[0].old'
+    Assert-Equal $result.written[0].new 'MOCK-ASSET-2' -Msg 'Set written[0].new'
     Assert-Equal ([string]$result.backupFile) ([IO.Path]::GetFullPath($backupFile)) -Msg 'result.backupFile 应为绝对路径'
 
     $progress = @(Get-Content -LiteralPath (Join-Path $outDirSet 'progress.jsonl') -Encoding UTF8)
@@ -175,7 +177,7 @@ try {
     Assert-Equal $result2.action 'Restore' -Msg 'Restore result.action 应为 Restore'
     Assert-Equal $result2.verify 'passed' -Msg 'Restore result.verify'
     Assert-Equal $result2.success $true -Msg 'Restore result.success'
-    Assert-Equal $result2.written[0].new 'MOCK-SN-0' -Msg 'Restore 应写回 MOCK-SN-0'
+    Assert-Equal $result2.written[0].new 'MOCK-ASSET' -Msg 'Restore 应写回 MOCK-ASSET'
 } finally {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirSet, $outDirRestore -ErrorAction SilentlyContinue
@@ -199,6 +201,22 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirXHost -ErrorAction SilentlyContinue
     Remove-Item -Force -LiteralPath $xHostBackup -ErrorAction SilentlyContinue
+}
+
+# ==== 8. SN 不匹配恢复被拒绝（host 一致但 SN 不同，IP 复用场景） ====
+Start-Mock -AuthMode Basic
+$outDirSn = Join-Path $env:TEMP ('fru-sn-out-' + [guid]::NewGuid().ToString('N'))
+$snBackup = Join-Path $env:TEMP ('fru-sn-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    [IO.File]::WriteAllText($snBackup, '{"sn":"SN-OTHER","asset_tag_string":"ASSET-X"}', (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                            '-JsonFile', $snBackup, '-Force', '-Yes', '-OutDir', $outDirSn)
+    Assert-Equal $r.ExitCode 1 -Msg "SN 不匹配恢复应 exit 1（输出：$($r.Output)）"
+    Assert-Equal ($r.Output -match '禁止跨主机恢复') $true -Msg "SN 不匹配恢复输出应含'禁止跨主机恢复'（输出：$($r.Output)）"
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDirSn -ErrorAction SilentlyContinue
+    Remove-Item -Force -LiteralPath $snBackup -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-fru-contract.ps1 全部通过'

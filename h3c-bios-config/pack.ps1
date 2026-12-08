@@ -8,7 +8,7 @@ H3C UniServer R4930 G5 BIOS/BMC 配置工具 打包脚本（PowerShell 5.1）
 行为：
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
   - 打包内容：scripts/（全部脚本+清单）+ 运维文档（使用手册×2、参数说明、参数对照表）
-#    + Redfish 知识库（docs/redfish-manual/）+ 工具集（tools/，含 mock）+ VERSION；
+#    + Redfish 知识库（docs/redfish-manual/）+ 工具集（tools/，含 mock，不含 tools/vendor-docs）+ VERSION；
   - 产出两个 zip（内容一致）：dist/h3c-bios-config.zip（使用版，无版本号，日常复制用）
                                      dist/h3c-bios-config-v<版本>.zip（备份版，带版本号，留档）
   - 版本递增规则（改代码后手动更新 VERSION）：修复/小改动补丁号+1、新增功能次版本号+1、破坏性变更主版本号+1。
@@ -40,6 +40,11 @@ if (Test-Path (Join-Path $root 'docs\redfish-manual')) {
 if (Test-Path (Join-Path $root 'tools')) {
     Copy-Item -Path (Join-Path $root 'tools') -Destination (Join-Path $inner 'tools') -Recurse -Force
 }
+# 联网补抓的源文件（tools/vendor-docs）体积大且非交付物，从 staging 中删除
+$stagedVendorDocs = Join-Path $inner 'tools\vendor-docs'
+if (Test-Path $stagedVendorDocs) {
+    Remove-Item $stagedVendorDocs -Recurse -Force
+}
 # cmd.txt 位于工具根目录，打包到 zip 根目录（与源目录一致）
 if (Test-Path (Join-Path $root 'cmd.txt')) {
     Copy-Item (Join-Path $root 'cmd.txt') -Destination (Join-Path $inner 'cmd.txt') -Force
@@ -61,6 +66,22 @@ $useZip = Join-Path $dist 'h3c-bios-config.zip'
 $bakZip = Join-Path $dist ("h3c-bios-config-v" + $Version + ".zip")
 Compress-Archive -Path $inner -DestinationPath $useZip -Force
 Compress-Archive -Path $inner -DestinationPath $bakZip -Force
+
+# 4.1 断言：两个 zip 内均不含 tools/vendor-docs（联网源文件打包前已排除）
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+foreach ($zipPath in @($useZip, $bakZip)) {
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+    try {
+        $hits = @($archive.Entries | Where-Object { $_.FullName -match 'tools[\\/]vendor-docs' })
+        if ($hits.Count -gt 0) {
+            throw ("打包结果仍包含 tools/vendor-docs: {0}（{1} 项）" -f $zipPath, $hits.Count)
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
+}
+Write-Host '  校验：zip 内不含 tools/vendor-docs ✓'
 
 # 5. 清理
 Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue

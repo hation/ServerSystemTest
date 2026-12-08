@@ -62,9 +62,9 @@ $inner = Join-Path $stage 'h3c-fru-gui'
 $scriptsSrc = Join-Path $repoRoot 'scripts'
 New-Item -ItemType Directory -Force -Path (Join-Path $inner 'scripts') | Out-Null
 Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
-$versionSrc = Join-Path $root 'VERSION'
-if (-not (Test-Path $versionSrc)) { throw "缺少版本文件：$versionSrc" }
-Copy-Item $versionSrc -Destination (Join-Path $inner 'VERSION') -Force
+# 包内 VERSION 写本次实际版本（$Version），而不是原样复制 gui/VERSION：
+# 这样 -Version <x.y.z> 手动覆盖时包内版本与 zip 名一致，下方相等断言不会被误触发。
+Set-Content -LiteralPath (Join-Path $inner 'VERSION') -Value $Version -NoNewline -Encoding ASCII
 $scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name

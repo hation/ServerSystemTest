@@ -82,7 +82,12 @@ $ncRows = @($hpeRows | Where-Object { [string]$_.note -like '*品牌映射待确
 Assert-Equal ($ncRows.Count -gt 0) $true -Msg 'HPE 应至少有一个 needs-confirm 行'
 foreach ($row in $ncRows) {
     Assert-Equal ([string]$row.mode) 'confirm' -Msg ('needs-confirm 行必须 mode=confirm：' + $row.key)
+    Assert-Equal ([string]$row.status) 'needs-confirm' -Msg ('needs-confirm 行必须带 status 标记：' + $row.key)
 }
+# mapped + make-sure 项（如 HPE aes）编译为 change，保证“确保目标值”而非只核对
+$hpeAes = @($hpeRows | Where-Object { [string]$_.key -eq 'aes' })
+Assert-Equal $hpeAes.Count 1 -Msg 'HPE 应有 aes 行'
+Assert-Equal ([string]$hpeAes[0].mode) 'change' -Msg 'HPE aes（mapped/make-sure）应编译为 change'
 
 # unsupported / not-applicable 不进入 bios
 $hpeUnsupported = @($hpe.unsupported)
@@ -135,7 +140,7 @@ try {
     $aesRow = @($customRows | Where-Object { [string]$_.field -eq 'TempAes' })
     Assert-Equal $aesRow.Count 1 -Msg '-MapPath 覆盖应生效（TempAes 行）'
     Assert-Equal ([string]$aesRow[0].key) 'aes'
-    Assert-Equal ([string]$aesRow[0].mode) 'confirm' -Msg 'make-sure 需求应编译为 confirm'
+    Assert-Equal ([string]$aesRow[0].mode) 'change' -Msg 'make-sure 需求应编译为 change（确保目标值，已满足时计划自动跳过）'
     $iommuRow = @($customRows | Where-Object { [string]$_.field -eq 'TempIommu' })
     Assert-Equal $iommuRow.Count 1 -Msg '-MapPath 覆盖应生效（TempIommu 行）'
     Assert-Equal ([string]$iommuRow[0].mode) 'change' -Msg 'change 需求应编译为 change'

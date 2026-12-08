@@ -144,16 +144,17 @@ try {
                            '-Brand', 'HPE', '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
     Assert-Equal $r.ExitCode 0 -Msg ('HPE Apply 应正常退出(0)（输出：' + $r.Output + '）')
     $log = Get-LogLines
-    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 3 -Msg 'HPE 应只写 3 个 change 行（iommu/terminal_type/core_performance_boost）'
+    # make-sure 语义纠正后，mapped 的 make-sure 项（aes）也会在需要时写入；共 4 个 change 行
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 4 -Msg 'HPE 应写 4 个 change 行（aes/iommu/terminal_type/core_performance_boost）'
     Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/Managers/1/NetworkProtocol' }).Count 0 -Msg '非 H3C 不应 PATCH NetworkProtocol'
     Assert-Equal @($log | Where-Object { $_ -match '^POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset' }).Count 0 -Msg '-NoReboot 不应重启'
     $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $db.settings.Attributes.IntelProcVtd 'Enabled' -Msg 'HPE iommu 应写入待生效值'
     Assert-Equal $db.settings.Attributes.SerialConsoleEmulation 'Vt100' -Msg 'HPE 串口终端应写入 Vt100'
     Assert-Equal $db.settings.Attributes.ProcTurbo 'Enabled' -Msg 'HPE core_performance_boost 应写入'
-    Assert-Equal (([string]$db.settings.Attributes.ProcAes) -ne 'Enabled') $true -Msg 'HPE confirm 行（aes）不应写入待生效值'
+    Assert-Equal $db.settings.Attributes.ProcAes 'Enabled' -Msg 'HPE make-sure 项（aes）应写入（语义：确保目标值）'
     $csv = Import-Csv -LiteralPath $applyCsv
-    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcAes' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'HPE confirm 行应跳过'
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcAes' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'HPE make-sure 行（ProcAes）应成功'
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'IntelProcVtd' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'HPE iommu 应成功'
     # 能力门控：HPE 在 Task 10 已声明 accountsWrite=true → 账号写入应实际发生，不再出现跳过提示
     Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService/Accounts' }).Count -ge 2) $true -Msg 'HPE Apply 应写入账号集合'
@@ -165,6 +166,54 @@ try {
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 3b. needs-confirm 行即使 -IncludeConfirm 也不写；CheckAll 显示需确认 ====
+$tmpHpeNcMap = Join-Path $env:TEMP ('mb-hpe-nc-map-' + [guid]::NewGuid().ToString('N') + '.json')
+$hpeNcMap = @{
+    brand = 'HPE'
+    items = @{
+        iommu = @{ status = 'needs-confirm'; attributes = @(@{ name = 'IntelProcVtd'; target = 'Enabled' }); reason = '属性名待真机确认' }
+    }
+}
+[IO.File]::WriteAllText($tmpHpeNcMap, ($hpeNcMap | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+$state = Join-Path $env:TEMP ('mb-hpe-nc-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{ 'IntelProcVtd' = 'Disabled' }
+$applyCsv = Join-Path $env:TEMP ('mb-hpe-nc-' + [guid]::NewGuid().ToString('N') + '.csv')
+$checkCsv = Join-Path $env:TEMP ('mb-hpe-nc-check-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-Brand', 'HPE', '-MapPath', $tmpHpeNcMap, '-IncludeConfirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('HPE needs-confirm Apply 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 0 -Msg 'needs-confirm 行即使 -IncludeConfirm 也不得 PATCH'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal (([string]$db.settings.Attributes.IntelProcVtd) -ne 'Enabled') $true -Msg 'needs-confirm 行不得写入待生效值'
+    $csv = Import-Csv -LiteralPath $applyCsv
+    $ncRow = @($csv | Where-Object { $_.字段 -eq 'IntelProcVtd' })
+    Assert-Equal $ncRow.Count 1
+    Assert-Equal ([string]$ncRow[0].结果) '跳过' -Msg 'needs-confirm 行应跳过'
+    Assert-Equal ([string]$ncRow[0].说明 -match 'needs-confirm') $true -Msg '跳过说明应指明 needs-confirm'
+
+    # CheckAll：同一映射下应判 需确认，并在“待确认”分节列出
+    $rc = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'HPE', '-MapPath', $tmpHpeNcMap, '-OutCsv', $checkCsv)
+    Assert-Equal $rc.ExitCode 0 -Msg ('HPE needs-confirm CheckAll 应正常退出(0)（输出：' + $rc.Output + '）')
+    $ccsv = Import-Csv -LiteralPath $checkCsv
+    $checkRow = @($ccsv | Where-Object { $_.Item -eq 'iommu' })
+    Assert-Equal $checkRow.Count 1
+    Assert-Equal ([string]$checkRow[0].Verdict) '需确认' -Msg 'needs-confirm 行 CheckAll 应判需确认'
+    Assert-Equal ([string]$checkRow[0].Category) '待确认' -Msg 'needs-confirm 行 CheckAll 应归入待确认'
+    Assert-Contains $rc.Output '待确认（品牌映射）' 'CheckAll 屏幕输出应在待确认分节列出 needs-confirm 行'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $checkCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmpHpeNcMap -Force -ErrorAction SilentlyContinue
 }
 
 # ==== 4. Lenovo Apply：写入落 Bios/Pending；needs-confirm 不写 ====

@@ -69,4 +69,71 @@ try {
     Stop-Mock
 }
 
+# ---- 5. 显式 -Brand 重新解析资源/能力（与自动识别不同则覆盖） ----
+$state = Join-Path $env:TEMP ('resolver-hpe-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:RfRes.Brand 'HPE' -Msg 'HPE Mock 应识别为 HPE'
+    Assert-Equal ([string]$script:RfRes.Capabilities.biosJob) 'False' -Msg 'HPE capabilities.biosJob 应为 false'
+
+    $null = Resolve-RfResources -Brand 'Dell'
+    Assert-Equal $script:RfRes.Brand 'Dell' -Msg '显式 -Brand Dell 应重新解析为 Dell'
+    Assert-Equal ([System.IO.Path]::GetFileName([string]$script:RfRes.ProfilePath)) 'dell.brand.json' -Msg '显式 -Brand 应加载 Dell profile'
+    Assert-Equal ([string]$script:RfRes.Capabilities.biosJob) 'True' -Msg '显式 -Brand 应切换为 Dell capabilities（biosJob=true）'
+    Assert-Equal $script:RfRes.Bios '/redfish/v1/Systems/1/Bios' -Msg '资源路径应基于当前设备（HPE Mock SystemId=1）重新解析'
+
+    # 入口脚本使用的品牌上下文：显式品牌切换并返回 canonical 名称
+    $active = Resolve-RfActiveBrand -Brand 'HPE'
+    Assert-Equal $active 'HPE'
+    Assert-Equal $script:RfRes.Brand 'HPE' -Msg 'Resolve-RfActiveBrand 应把 RfRes 切回 HPE'
+
+    # 无效 -Brand：明确报错，不静默回落
+    $threw = $false
+    $errMsg = ''
+    try { $null = Resolve-RfResources -Brand 'NoSuchBrandXyz' } catch { $threw = $true; $errMsg = $_.Exception.Message }
+    Assert-Equal $threw $true -Msg '无效 -Brand 应抛错'
+    Assert-Equal ($errMsg -match '未找到品牌配置') $true -Msg ("无效 -Brand 错误消息应清晰（实际：{0}）" -f $errMsg)
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 6. 品牌仅能通过 Manager/Root OEM 识别时，Resolve-RfResources 仍能识别 ----
+$state = Join-Path $env:TEMP ('resolver-mgr-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+$brandsDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\brands'
+$tmpBrandPath = Join-Path $brandsDir 'zz-mgr.brand.json'
+$tmpProfile = @{
+    brand        = 'ZZMgrBrand'
+    identity     = @{ oemKeys = @('ZzRootOem', 'ZzMgrOem'); manufacturerPatterns = @(); modelPatterns = @(); systemIdPatterns = @() }
+    resources    = @{
+        system         = @{ collection = '/redfish/v1/Systems'; idPattern = $null }
+        manager        = @{ collection = '/redfish/v1/Managers' }
+        chassis        = @{ collection = '/redfish/v1/Chassis' }
+        bios           = @{ from = 'system'; link = 'Bios' }
+        biosSettings   = @{ from = 'biosLink'; link = '@Redfish.Settings/SettingsObject'; fallback = @('{bios}/Settings') }
+        accountService = @{ scope = 'root' }
+    }
+    capabilities = @{ accountsWrite = $false }
+}
+Start-Mock -AuthMode Basic -Brand 'Unknown' -ExtraRootOemKey 'ZzRootOem' -ExtraManagerOemKey 'ZzMgrOem' -StateFile $state
+try {
+    [IO.File]::WriteAllText($tmpBrandPath, ($tmpProfile | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    $detected = Resolve-RfResources
+    Assert-Equal $detected.Brand 'ZZMgrBrand' -Msg '仅 Root/Manager OEM 暴露的品牌应被 Resolve-RfResources 识别'
+    $log = @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
+    Assert-Equal (@($log | Where-Object { $_ -eq 'GET /redfish/v1/ 200' }).Count -ge 1) $true -Msg '识别失败后应补读 Root 文档'
+    Assert-Equal (@($log | Where-Object { $_ -match '^GET /redfish/v1/Managers/[^/]+ 200$' }).Count -ge 1) $true -Msg '识别失败后应补读 Manager 文档'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $tmpBrandPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+    if ($null -ne $script:RfBrandProfiles) {
+        [void]$script:RfBrandProfiles.Remove('zz-mgr')
+        [void]$script:RfBrandProfiles.Remove('zzmgmbrand')
+    }
+}
+
 Write-Output 'PASS: test-brand-resolver.ps1 全部通过'

@@ -401,10 +401,8 @@ try {
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
 
-    # 1b. 品牌：显式 -Brand 优先，否则用统一资源解析结果
-    $effectiveBrand = [string]$Brand
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    # 1b. 品牌：显式 -Brand 优先；与自动识别不同则按该品牌重新解析资源/能力（不静默回落）。
+    $effectiveBrand = Resolve-RfActiveBrand -Brand $Brand
     $isH3C = ($effectiveBrand -ieq 'H3C')
 
     # 2. 清单（菜单从 manifest 生成）：H3C 用 Legacy 清单，非 H3C 用语义映射编译行

@@ -54,7 +54,12 @@ param(
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
     [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
     [switch]$FailFirstFruPatch412,
-    [string]$FailDellJobFor = ''
+    [string]$FailDellJobFor = '',
+    # 品牌模式测试扩展：仅 Root/Manager 文档暴露的 OEM 键（验证 Resolve-RfResources 的 Manager/Root 识别）；
+    # 品牌账号暴露仅含 Enabled 的 PasswordPolicy（验证标准品牌不会误关整个密码策略）。
+    [string]$ExtraRootOemKey = '',
+    [string]$ExtraManagerOemKey = '',
+    [switch]$PolicyEnabledOnly
 )
 
 # ---- 通用内部工具 ----
@@ -471,6 +476,9 @@ function Start-Mock {
         [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
         [string]$FailDellJobFor = '',
+        [string]$ExtraRootOemKey = '',
+        [string]$ExtraManagerOemKey = '',
+        [switch]$PolicyEnabledOnly,
         [int]$Port = 0,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -499,7 +507,10 @@ function Start-Mock {
         "FruGen=$FruGen",
         "Brand=$Brand",
         "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)",
-        "FailDellJobFor=$FailDellJobFor"
+        "FailDellJobFor=$FailDellJobFor",
+        "ExtraRootOemKey=$ExtraRootOemKey",
+        "ExtraManagerOemKey=$ExtraManagerOemKey",
+        "PolicyEnabledOnly=$([bool]$PolicyEnabledOnly)"
     ) -join '|')
     # 显式传入 -StateFile/-LogFile（含显式空串）即禁用复用：按 $PSBoundParameters 判断，而非看值是否为空
     $explicitState = $PSBoundParameters.ContainsKey('StateFile') -or (-not [string]::IsNullOrWhiteSpace($StateFile))
@@ -555,6 +566,9 @@ function Start-Mock {
     if (-not [string]::IsNullOrWhiteSpace($Brand)) { $argList += @('-Brand', $Brand) }
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
     if (-not [string]::IsNullOrWhiteSpace($FailDellJobFor)) { $argList += @('-FailDellJobFor', $FailDellJobFor) }
+    if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $argList += @('-ExtraRootOemKey', $ExtraRootOemKey) }
+    if (-not [string]::IsNullOrWhiteSpace($ExtraManagerOemKey)) { $argList += @('-ExtraManagerOemKey', $ExtraManagerOemKey) }
+    if ($PolicyEnabledOnly) { $argList += '-PolicyEnabledOnly' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -614,6 +628,9 @@ function Resolve-MockRoute {
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
         [string]$FailDellJobFor = '',
+        [string]$ExtraRootOemKey = '',
+        [string]$ExtraManagerOemKey = '',
+        [bool]$PolicyEnabledOnly,
         [string]$IfMatchHeader = '',
         [string]$AuthHeader = '',
         [string]$TokenHeader = '',
@@ -639,6 +656,7 @@ function Resolve-MockRoute {
 
         if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
             $oem = [ordered]@{}; if (-not [string]::IsNullOrWhiteSpace([string]$cfg.OemKey)) { $oem[$cfg.OemKey] = [ordered]@{} }
+            if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $oem[$ExtraRootOemKey] = [ordered]@{} }
             $doc = [ordered]@{
                 '@odata.id' = '/redfish/v1/'; Id = 'RootService'; Name = 'Root Service'; RedfishVersion = '1.15.0'
                 Systems = [ordered]@{ '@odata.id' = '/redfish/v1/Systems' }
@@ -665,6 +683,7 @@ function Resolve-MockRoute {
         }
         if ($Method -eq 'GET' -and $lower -eq $managerPath) {
             $oem = [ordered]@{}; if (-not [string]::IsNullOrWhiteSpace([string]$cfg.OemKey)) { $oem[$cfg.OemKey] = [ordered]@{} }
+            if (-not [string]::IsNullOrWhiteSpace($ExtraManagerOemKey)) { $oem[$ExtraManagerOemKey] = [ordered]@{} }
             $doc = [ordered]@{
                 '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId; Id = $cfg.ManagerId; Name = 'Manager'
                 EthernetInterfaces = [ordered]@{ '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId + '/EthernetInterfaces' }
@@ -799,6 +818,34 @@ function Resolve-MockRoute {
             elseif ($polls -lt 2) { $jobState = 'Running'; $pct = 50 }
             $body = '{"@odata.id":"' + $mgrDocBase + '/Jobs/JID_1","Id":"JID_1","Name":"Job","JobState":"' + $jobState + '","PercentComplete":' + $pct + '}'
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+
+        # PasswordPolicy（仅 -PolicyEnabledOnly 暴露；只有 Enabled 字段，测标准品牌不得误关整个策略）
+        $ppRoutePath = '/redfish/v1/AccountService/PasswordPolicy'
+        if ($lower -eq $ppRoutePath.ToLowerInvariant()) {
+            if (-not $PolicyEnabledOnly) {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'GET') {
+                $enabled = $true
+                if (($Db.PSObject.Properties.Name -contains 'policy_enabled') -and $null -ne $Db.policy_enabled) { $enabled = [bool]$Db.policy_enabled }
+                $val = 'false'
+                if ($enabled) { $val = 'true' }
+                $body = '{"@odata.id":"' + $ppRoutePath + '","Id":"PasswordPolicy","Name":"Password Policy","Enabled":' + $val + '}'
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'PATCH') {
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch -or $patch -is [string] -or -not ($patch.PSObject.Properties.Name -contains 'Enabled')) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Enabled 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $newVal = 'false'
+                if ([bool]$patch.Enabled) { $newVal = 'true' }
+                $Db | Add-Member -NotePropertyName 'policy_enabled' -NotePropertyValue ([bool]$patch.Enabled) -Force
+                return [pscustomobject]@{ Status = 200; Body = '{"Enabled":' + $newVal + '}'; Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
         }
 
         # AccountService / Accounts：Dell 账号集合直接位于 Managers/<id>/Accounts（iDRAC ManagerAccountCollection），
@@ -1606,6 +1653,9 @@ function Start-MockServer {
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
         [string]$FailDellJobFor = '',
+        [string]$ExtraRootOemKey = '',
+        [string]$ExtraManagerOemKey = '',
+        [bool]$PolicyEnabledOnly,
         [string]$User = 'admin',
         [string]$Pass = 'admin'
     )
@@ -1689,7 +1739,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1728,7 +1778,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailDellJobFor -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1739,5 +1789,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
 }

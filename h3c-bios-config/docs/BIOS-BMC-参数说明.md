@@ -124,12 +124,14 @@ h3c-bios-config/
 
 > `unsupported` 当前为 RAID 相关项（`raid_mode` / `raid_cache`）；HPE 另有 `svm`。
 
+> `requirements.json` 的 `mode=make-sure` 语义为“确保目标值”（需要时写入），不是“只核对”；它仍受允许值校验与“已满足则跳过”约束。
+
 **安全规则（硬约束）：**
 
-1. `mapped` → 按语义项的 `mode` 生成修改/确认行，允许值校验通过后才 PATCH。
-2. `needs-confirm` → 只生成 `mode=confirm` 行，Note 标“品牌映射待确认”；`CheckAll` 末尾单列 **“未支持 / 待确认（品牌映射缺失）”**，`Apply` **只核对、不写**，绝不盲发 PATCH。
+1. `mapped` → 按语义项的 `mode` 生成行；`change` 与 `make-sure` 均表示“确保目标值”，编译为可写入行（计划逻辑在当前值已满足时自动跳过，不会无谓 PATCH）。
+2. `needs-confirm` → 生成 `mode=confirm` 行并带 `status=needs-confirm` 标记，Note 标“品牌映射待确认”；`Apply` **无条件跳过**（即使 `-IncludeConfirm` 也不写）；`CheckAll` 强制判 **需确认**，并在末尾“未支持 / 待确认（品牌映射缺失）”分节单列。
 3. `unsupported` / `not-applicable` → 不进入写入行；`CheckAll` 单列“未支持”，`Apply` 不写。
-4. 映射未确认时不要用 `-IncludeConfirm` 强行写入；确需修改时先按厂商手册/注册表补齐映射，或用 `-MapPath` 指定已核实的临时映射。
+4. 映射未确认时 `-IncludeConfirm` 也不会写入 `needs-confirm` 项；确需修改时先按厂商手册/注册表补齐映射，或用 `-MapPath` 指定已核实的临时映射。
 5. H3C 传 `-MapPath`、非 H3C 显式传非默认 `-ManifestPath` 只提示“已忽略”，不改变行为；H3C 行为与 1.6.0 一致。
 
 ## 3. 等价值与陷阱（决策依据）

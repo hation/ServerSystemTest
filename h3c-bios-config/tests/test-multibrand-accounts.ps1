@@ -12,7 +12,15 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:applyScript = Join-Path $script:rootDir 'scripts\H3C-Apply-All.ps1'
+$script:checkScript = Join-Path $script:rootDir 'scripts\H3C-CheckAll.ps1'
 $MockBase = Get-TestMockBase
+
+function Invoke-CheckAll {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:checkScript) + $ArgList
+    $out = (& powershell.exe @psArgs | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
 
 function Get-LogLines {
     if ($script:MockLogFile -and (Test-Path -LiteralPath $script:MockLogFile)) {
@@ -262,6 +270,48 @@ try {
     Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tmpMap -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 6. 标准品牌密码策略仅暴露 Enabled：不得 PATCH（避免关掉整个策略），返回手动步骤 ====
+$state = Join-Path $env:TEMP ('mb-hpe-policy-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state -PolicyEnabledOnly
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:RfRes.Brand 'HPE'
+    Assert-Equal $script:RfRes.PasswordPolicy '/redfish/v1/AccountService/PasswordPolicy' -Msg '应解析出 PasswordPolicy 端点'
+    $ok = Disable-PasswordComplexity
+    Assert-Equal $ok $false -Msg '仅有 Enabled 字段时不得视为关闭成功'
+    Assert-Equal (-not [string]::IsNullOrWhiteSpace($script:LastComplexityManualSteps)) $true -Msg '应返回手动步骤'
+    $log = Get-LogLines
+    Assert-Equal (@($log | Where-Object { $_ -eq 'GET /redfish/v1/AccountService/PasswordPolicy 200' }).Count -ge 1) $true -Msg '应读取 PasswordPolicy 探测字段'
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy' }).Count 0 -Msg '只有 Enabled 字段时不得 PATCH 整个密码策略'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal ($db.PSObject.Properties.Name -contains 'policy_enabled') $false -Msg '未 PATCH 时不应写入 policy_enabled（Enabled 保持 true）'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 7. 非 H3C CheckAll：账号核对按 accountsWrite 能力执行（HPE 列出账号行） ====
+$state = Join-Path $env:TEMP ('mb-hpe-check-acc-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+$checkCsv = Join-Path $env:TEMP ('mb-hpe-check-acc-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state
+try {
+    $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'HPE', '-OutCsv', $checkCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('HPE CheckAll 应正常退出(0)（输出：' + $r.Output + '）')
+    $csv = Import-Csv -LiteralPath $checkCsv
+    $accRows = @($csv | Where-Object { $_.Category -eq '账号' })
+    Assert-Equal $accRows.Count 2 -Msg 'HPE CheckAll 应列出 admin/taobao 两条账号行'
+    Assert-Equal (@($accRows | Where-Object { $_.Item -eq 'admin' }).Count) 1 -Msg 'HPE 账号行应含 admin'
+    Assert-Equal (@($accRows | Where-Object { $_.Item -eq 'taobao' }).Count) 1 -Msg 'HPE 账号行应含 taobao'
+    Assert-Equal ([string](@($accRows | Where-Object { $_.Item -eq 'admin' })[0].Verdict)) '需确认' -Msg 'admin 存在但密码不可验证 → 需确认'
+    Assert-Equal ([string](@($accRows | Where-Object { $_.Item -eq 'taobao' })[0].Verdict)) '不符合' -Msg 'taobao 不存在 → 不符合'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $checkCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-multibrand-accounts.ps1 全部通过'

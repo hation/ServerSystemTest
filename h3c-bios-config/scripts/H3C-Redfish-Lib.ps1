@@ -1544,6 +1544,7 @@ function New-BiosPlan {
     foreach ($item in @($Manifest.bios)) {
         $field = [string]$item.field
         $mode = if ($null -ne $item.mode) { [string]$item.mode } else { 'change' }
+        $itemStatus = [string]$item.status
         $origTarget = [string]$item.target
         $target = $origTarget
         $hasInCurrent = ($null -ne $Current -and $Current.PSObject.Properties.Name -contains $field)
@@ -1564,11 +1565,13 @@ function New-BiosPlan {
                 $rows += [pscustomobject]@{
                     Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
                     Action = 'skip-satisfied'; Note = "当前 Attributes 无该字段，待生效值已满足（$($Settings.$field) = $origTarget）"; Mode = $mode
+                    Status = $itemStatus
                 }
             } else {
                 $rows += [pscustomobject]@{
                     Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
                     Action = 'skip-unsupported'; Note = "字段 $field 不存在于当前 Attributes，无法判定"; Mode = $mode
+                    Status = $itemStatus
                 }
             }
             continue
@@ -1590,6 +1593,7 @@ function New-BiosPlan {
                 $rows += [pscustomobject]@{
                     Key = "prereq-$pf"; Field = $pf; Current = $pfCur; Target = $pt
                     Action = 'change'; Note = "前置项：$pf 需先置为 $pt"; Mode = $mode
+                    Status = $itemStatus
                 }
             }
         }
@@ -1606,6 +1610,7 @@ function New-BiosPlan {
                     Action = 'skip-invalid'
                     Note = "目标值 $origTarget 不合法（不在允许值内：$($allowedList -join ' | ')）；无 fallback，跳过，建议调整清单目标值或配置 fallback"
                     Mode = $mode
+                    Status = $itemStatus
                 }
                 continue
             }
@@ -1618,6 +1623,7 @@ function New-BiosPlan {
             $rows += [pscustomobject]@{
                 Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
                 Action = 'skip-satisfied'; Note = "当前值已满足（$curVal = $origTarget）"; Mode = $mode
+                Status = $itemStatus
             }
             continue
         }
@@ -1625,6 +1631,7 @@ function New-BiosPlan {
             $rows += [pscustomobject]@{
                 Key = $item.key; Field = $field; Current = $curVal; Target = $origTarget
                 Action = 'skip-satisfied'; Note = "待生效值已为目标值（$($Settings.$field) = $origTarget），等待重启生效"; Mode = $mode
+                Status = $itemStatus
             }
             continue
         }
@@ -1633,13 +1640,19 @@ function New-BiosPlan {
         $rows += [pscustomobject]@{
             Key = $item.key; Field = $field; Current = $curVal; Target = $target
             Action = 'change'; Note = ($noteParts -join '；'); Mode = $mode
+            Status = $itemStatus
         }
     }
     # confirm 标注：confirm 项默认不写入，仅 -IncludeConfirm 时写入（Task 4 据此决定）
     foreach ($r in $rows) {
         if ($r.Mode -eq 'confirm') {
-            $suffix = 'confirm 项默认不写入（-IncludeConfirm 时写入）'
-            if ($r.Action -eq 'change') { $suffix = 'mode=confirm：' + $suffix }
+            if ($r.Status -eq 'needs-confirm') {
+                # needs-confirm 行无条件不写（Apply 即便 -IncludeConfirm 也跳过）
+                $suffix = '品牌映射待确认，不写入'
+            } else {
+                $suffix = 'confirm 项默认不写入（-IncludeConfirm 时写入）'
+                if ($r.Action -eq 'change') { $suffix = 'mode=confirm：' + $suffix }
+            }
             if ($r.Note) { $r.Note = $r.Note + '；' + $suffix } else { $r.Note = $suffix }
         }
     }
@@ -1723,9 +1736,10 @@ function Invoke-RfStandardPasswordComplexityDisable {
     param([string]$Brand)
     $script:LastComplexityError = ''
     $script:LastComplexityManualSteps = ''
+    # 仅复杂度语义字段：通用 Enabled / PasswordPolicyEnabled 可能关闭整个密码策略，禁止作为标准品牌候选。
     $fieldCandidates = @('PasswordComplexityCheck', 'RequireComplexity', 'ComplexityEnabled',
                          'EnableComplexity', 'PasswordComplexityEnabled', 'PasswordStrengthCheck',
-                         'PasswordPolicyEnabled', 'Enabled')
+                         'PasswordComplexityCheckEnabled')
     $manual = '密码复杂度校验无法通过 API 关闭，请通过 BMC Web 界面手动关闭（账号/安全 → 密码策略 → 复杂度校验）；账号创建仍会继续'
 
     # 1) 统一资源解析出的 PasswordPolicy 端点优先
@@ -1742,7 +1756,13 @@ function Invoke-RfStandardPasswordComplexityDisable {
                 if (($pp.PSObject.Properties.Name -contains $f) -and ($pp.$f -is [bool])) {
                     try {
                         $null = Patch-Rf -Path $ppPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
-                        return $true
+                        # 写后读回：仅当确认已为 false 才算成功；否则记录原因并继续后续候选。
+                        $back = $null
+                        try { $back = Get-Rf $ppPath } catch { $back = $null }
+                        $present = ($null -ne $back -and ($back.PSObject.Properties.Name -contains $f))
+                        if ($present -and $back.$f -eq $false) { return $true }
+                        if (-not $present) { $script:LastComplexityError = "PATCH $ppPath 返回成功，但读回未返回 $f，无法确认已关闭" }
+                        else { $script:LastComplexityError = "PATCH $ppPath 返回成功但读回 $f 仍为 $($back.$f)" }
                     } catch {
                         $script:LastComplexityError = $_.Exception.Message
                     }
@@ -1768,7 +1788,12 @@ function Invoke-RfStandardPasswordComplexityDisable {
                     if (($as.PasswordPolicy.PSObject.Properties.Name -contains $f) -and ($as.PasswordPolicy.$f -is [bool])) {
                         try {
                             $null = Patch-Rf -Path $embeddedPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
-                            return $true
+                            $back = $null
+                            try { $back = Get-Rf $embeddedPath } catch { $back = $null }
+                            $present = ($null -ne $back -and ($back.PSObject.Properties.Name -contains $f))
+                            if ($present -and $back.$f -eq $false) { return $true }
+                            if (-not $present) { $script:LastComplexityError = "PATCH $embeddedPath 返回成功，但读回未返回 $f，无法确认已关闭" }
+                            else { $script:LastComplexityError = "PATCH $embeddedPath 返回成功但读回 $f 仍为 $($back.$f)" }
                         } catch {
                             $script:LastComplexityError = $_.Exception.Message
                         }
@@ -1777,7 +1802,7 @@ function Invoke-RfStandardPasswordComplexityDisable {
             }
             if ($null -ne $as.Oem) {
                 $oemFields = @('PasswordComplexityCheck', 'ComplexityEnabled', 'EnableComplexity',
-                               'PasswordComplexityEnabled', 'PasswordPolicyEnabled')
+                               'PasswordComplexityEnabled', 'PasswordComplexityCheckEnabled')
                 foreach ($pn in $as.Oem.PSObject.Properties) {
                     $node = $pn.Value
                     if ($null -eq $node) { continue }
@@ -1786,7 +1811,14 @@ function Invoke-RfStandardPasswordComplexityDisable {
                             try {
                                 $body = @{ Oem = @{ $pn.Name = @{ $f = $false } } } | ConvertTo-Json -Compress -Depth 6
                                 $null = Patch-Rf -Path $asPath -Json $body
-                                return $true
+                                $back = $null
+                                try { $back = Get-Rf $asPath } catch { $back = $null }
+                                $backNode = $null
+                                if ($null -ne $back -and $null -ne $back.Oem) { $backNode = $back.Oem.$($pn.Name) }
+                                $present = ($null -ne $backNode -and ($backNode.PSObject.Properties.Name -contains $f))
+                                if ($present -and $backNode.$f -eq $false) { return $true }
+                                if (-not $present) { $script:LastComplexityError = "PATCH $asPath 返回成功，但读回 Oem.$($pn.Name).$f 缺失，无法确认已关闭" }
+                                else { $script:LastComplexityError = "PATCH $asPath 返回成功但读回 Oem.$($pn.Name).$f 仍为 $($backNode.$f)" }
                             } catch {
                                 $script:LastComplexityError = $_.Exception.Message
                             }
@@ -2692,14 +2724,27 @@ function Get-FruFieldValue {
     return $cur
 }
 
-# 标准 Redfish FRU 品牌（HPE/Dell/Huawei/Lenovo/Inspur）：走标准字段映射，仅 asset_tag 可写。
+# 标准 Redfish FRU 品牌：由 profile 数据判定（不维护品牌名清单）：
+#   有 fru 映射（fru.mapFile 可加载）、非 Web FRU（fruFromWeb）、非 FruInfo 资源（resources.fruInfo）。
+# 新品牌只要提供 <brand>.fru.json 即自动走标准映射，无需改本函数。
 function Test-FruStandardBrand {
     param([string]$Brand)
     if ([string]::IsNullOrWhiteSpace($Brand)) { return $false }
-    foreach ($b in @('HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')) {
-        if ($Brand.Trim() -ieq $b) { return $true }
+    $profile = Get-RfBrandProfile -Brand $Brand
+    if ($null -eq $profile) { return $false }
+    $caps = Get-JsonPropertyValue -Object $profile -Name 'capabilities'
+    if ($null -ne $caps) {
+        $fruSource = [string](Get-JsonPropertyValue -Object $caps -Name 'fruSource')
+        if ($fruSource -ieq 'fruinfo' -or $fruSource -ieq 'web') { return $false }
+        $fruFromWeb = Get-JsonPropertyValue -Object $caps -Name 'fruFromWeb'
+        if ($null -ne $fruFromWeb -and [bool]$fruFromWeb) { return $false }
     }
-    return $false
+    $resCfg = Get-JsonPropertyValue -Object $profile -Name 'resources'
+    if ($null -ne $resCfg) {
+        $fruInfo = Get-JsonPropertyValue -Object $resCfg -Name 'fruInfo'
+        if ($null -ne $fruInfo -and -not [string]::IsNullOrWhiteSpace([string]$fruInfo)) { return $false }
+    }
+    return ($null -ne (Get-FruMapDoc -Profile $profile))
 }
 
 # 读取品牌 fru 映射文件（scripts/bios-profiles/<brand>.fru.json）；缺失/解析失败返回 $null。

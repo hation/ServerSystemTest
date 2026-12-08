@@ -138,6 +138,64 @@ Assert-Equal $dynamicByManufacturer 'ZZTestBrand' -Msg '只加 profile（Manufac
 Assert-Equal $dynamicBySystemId 'ZZTestBrand' -Msg '只加 profile（System Id 正则）应识别新品牌'
 Assert-Equal (Resolve-RfBrand -RootDoc (New-Doc @{ Oem = @{ ZzTestOem = @{} } }) -SystemDoc $null -ManagerDoc $null) 'Unknown' -Msg '删除临时 profile 后应不再识别（profile 列表不缓存）'
 
+# ---- 5c. 只加 profile + <brand>.fru.json 即走标准 FRU（合成品牌，不改核心代码） ----
+$synthBrandName = 'ZZSynth'
+$synthBrandPath = Join-Path $brandsDir 'zz-synth.brand.json'
+$synthProfilesDir = Join-Path $productRoot 'scripts\bios-profiles'
+$synthMapPath = Join-Path $synthProfilesDir 'zz-synth.fru.json'
+$synthProfile = @{
+    brand        = $synthBrandName
+    displayName  = 'Synthetic Brand'
+    identity     = @{ oemKeys = @('ZzSynthOem'); manufacturerPatterns = @('(?i)ZZSynthVendor'); modelPatterns = @(); systemIdPatterns = @() }
+    resources    = @{
+        system       = @{ collection = '/redfish/v1/Systems'; idPattern = $null }
+        manager      = @{ collection = '/redfish/v1/Managers' }
+        chassis      = @{ collection = '/redfish/v1/Chassis' }
+        bios         = @{ from = 'system'; link = 'Bios' }
+        biosSettings = @{ from = 'biosLink'; link = '@Redfish.Settings/SettingsObject'; fallback = @('{bios}/Settings') }
+        accountService = @{ scope = 'root' }
+        resetAction  = @{ from = 'system'; link = 'Actions/ComputerSystem.Reset' }
+    }
+    capabilities = @{ accountsWrite = $false; biosWrite = 'settings' }
+    fru          = @{ mapFile = 'zz-synth.fru.json'; writeMode = 'asset-tag-or-ipmi' }
+}
+$synthFru = @{
+    brand = $synthBrandName
+    mode  = 'standard'
+    read  = @{
+        product_manufacturer = @('{system}.Manufacturer'); product_name = @('{system}.Model')
+        product_part_number = @('{system}.PartNumber'); product_serial_number = @('{system}.SerialNumber')
+        product_version = @('{system}.BiosVersion'); asset_tag = @('{system}.AssetTag')
+        chassis_part_number = @('{chassis}.PartNumber'); chassis_serial_number = @('{chassis}.SerialNumber')
+        board_manufacturer = @('{chassis}.Manufacturer'); board_product_name = @('{chassis}.Model')
+        board_serial_number = @('{chassis}.SerialNumber'); board_part_number = @('{chassis}.PartNumber')
+        configuration_model = @('{system}.SKU')
+    }
+    write = @{ asset_tag = @{ path = '{system}'; body = @{ AssetTag = '{value}' } } }
+}
+try {
+    [IO.File]::WriteAllText($synthBrandPath, ($synthProfile | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    [IO.File]::WriteAllText($synthMapPath, ($synthFru | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (ConvertTo-RfBrandName -Name 'zz-synth') $synthBrandName -Msg 'ConvertTo-RfBrandName 应接受可解析到 profile 的任意品牌名'
+    Assert-Equal (ConvertTo-RfBrandName -Name 'NoSuchBrandXyz') 'Unknown' -Msg '无法识别的品牌名应归一为 Unknown'
+    Assert-Equal (Test-FruStandardBrand -Brand $synthBrandName) $true -Msg '合成品牌（profile + fru.json）应走标准 FRU，无需改核心'
+    Assert-Equal (Get-FruStandardAuthMode -Brand $synthBrandName) 'RedfishStandard' -Msg '合成品牌 FRU 模式应为 RedfishStandard'
+} finally {
+    Remove-Item -LiteralPath $synthBrandPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $synthMapPath -Force -ErrorAction SilentlyContinue
+    if ($null -ne $script:RfBrandProfiles) {
+        [void]$script:RfBrandProfiles.Remove('zz-synth')
+        [void]$script:RfBrandProfiles.Remove($synthBrandName.ToLowerInvariant())
+    }
+    if ($null -ne $script:RfBrandHooks) {
+        [void]$script:RfBrandHooks.Remove('zz-synth')
+        [void]$script:RfBrandHooks.Remove($synthBrandName.ToLowerInvariant())
+    }
+}
+# H3C（Web FRU）与 XorcoreBMC（FruInfo）不得被判为标准 FRU
+Assert-Equal (Test-FruStandardBrand -Brand 'H3C') $false -Msg 'H3C 不应走标准 FRU'
+Assert-Equal (Test-FruStandardBrand -Brand 'XorcoreBMC') $false -Msg 'XorcoreBMC 不应走标准 FRU'
+
 # ---- 6. 钩子加载、缓存与回落 ----
 # 注：Dell 自 Task 9 起提供 brands/dell.brand.ps1（Job 轮询），无钩子断言改用 Huawei（无 .brand.ps1）
 Assert-Equal (Get-RfBrandHook -Brand 'Huawei' -Name 'InvokeBiosWrite') $null -Msg '无钩子文件应返回 null'

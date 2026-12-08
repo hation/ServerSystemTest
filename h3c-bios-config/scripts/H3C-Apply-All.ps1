@@ -74,10 +74,9 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
-    # 1b. 品牌：显式 -Brand 优先，否则用统一资源解析的识别结果（H3C 走既有清单，其他品牌走语义映射）
-    $effectiveBrand = [string]$Brand
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    # 1b. 品牌：显式 -Brand 优先；与自动识别不同则按该品牌重新解析资源/能力（不静默回落）。
+    #     H3C 走既有清单，其他品牌走语义映射。
+    $effectiveBrand = Resolve-RfActiveBrand -Brand $Brand
     $isH3C = ($effectiveBrand -ieq 'H3C')
 
     # 2. 读当前值 / 待生效值
@@ -171,10 +170,12 @@ try {
     $plan = New-BiosPlan -Manifest $manifest -Current $current -Settings $settings -Allowed $allowed
 
     # 5. -Confirm：先列清单（字段 当前→目标）再确认
-    #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）
+    #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）；
+    #    needs-confirm（品牌映射待确认）无条件不写入，即便 -IncludeConfirm。
     $writeRows = @($plan | Where-Object {
         $_.Action -eq 'change' `
             -and -not ($null -ne $_.Current -and $_.Current -ieq $_.Target) `
+            -and ([string]$_.Status -ne 'needs-confirm') `
             -and ($_.Mode -ne 'confirm' -or $IncludeConfirm)
     })
     if ($Confirm -and $writeRows.Count -gt 0) {
@@ -185,9 +186,13 @@ try {
             if ($row.Note) { $noteSuffix = "（$($row.Note)）" }
             Write-Host ("  {0}：{1} → {2}{3}" -f $row.Field, $row.Current, $row.Target, $noteSuffix)
         }
-        $skipConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and $_.Mode -eq 'confirm' -and -not $IncludeConfirm }).Count
+        $skipConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and $_.Mode -eq 'confirm' -and [string]$_.Status -ne 'needs-confirm' -and -not $IncludeConfirm }).Count
         if ($skipConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项 mode=confirm 未启用 -IncludeConfirm，不写入）" -f $skipConfirmCount)
+        }
+        $needsConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' }).Count
+        if ($needsConfirmCount -gt 0) {
+            Write-Host ("（另有 {0} 项品牌映射待确认（needs-confirm），无论 -IncludeConfirm 均不写入）" -f $needsConfirmCount)
         }
         if (-not (Read-YesNo -Prompt '确认执行上述修改？(Y/N)')) {
             Write-Host '已取消'
@@ -236,6 +241,15 @@ try {
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
                 结果 = '跳过'; 说明 = $row.Note
             }
+            continue
+        }
+        if ([string]$row.Status -eq 'needs-confirm') {
+            # 品牌映射待确认：无条件跳过（即便 -IncludeConfirm），不盲发 PATCH
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '跳过'; 说明 = '品牌映射待确认（needs-confirm），即使 -IncludeConfirm 也不写入'
+            }
+            Write-Host ("[BIOS] {0}：品牌映射待确认，跳过不写入" -f $row.Field)
             continue
         }
         if ($row.Mode -eq 'confirm' -and -not $IncludeConfirm) {

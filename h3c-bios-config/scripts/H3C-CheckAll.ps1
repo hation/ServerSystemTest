@@ -113,10 +113,9 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
-    # 1a. 品牌：显式 -Brand 优先，否则用统一资源解析结果；非 H3C 只渲染 manifest 行 + 未支持/待确认分节
-    $effectiveBrand = [string]$Brand
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
-    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    # 1a. 品牌：显式 -Brand 优先；与自动识别不同则按该品牌重新解析资源/能力（不静默回落）。
+    #     非 H3C 只渲染 manifest 行 + 未支持/待确认分节
+    $effectiveBrand = Resolve-RfActiveBrand -Brand $Brand
     $isH3C = ($effectiveBrand -ieq 'H3C')
     # H3C 专属核对项由品牌 profile 的 checkItems 声明（设计 §7.2），其他品牌未声明则不执行
     $script:checkItems = @()
@@ -259,7 +258,15 @@ try {
         if ($item.note) { $noteParts += [string]$item.note }
         if ($mode -eq 'confirm') { $noteParts += 'mode=confirm（确认项，与修改项同等核对）' }
 
-        Add-CheckRow -Category 'BIOS' -Item $item.key -Field $field -Expected $target `
+        # needs-confirm（品牌映射待确认）：强制“需确认”，并在末尾“待确认”分节单列；Apply 永不写入。
+        $isNeedsConfirm = ([string]$item.status -eq 'needs-confirm')
+        if ($isNeedsConfirm) {
+            $verdict = '需确认'
+            $noteParts += '品牌映射待确认，未写入'
+        }
+        $rowCategory = if ($isNeedsConfirm) { '待确认' } else { 'BIOS' }
+
+        Add-CheckRow -Category $rowCategory -Item $item.key -Field $field -Expected $target `
             -Actual $actualShow -Pending $pendingShow -Verdict $verdict -Note ($noteParts -join '；')
     }
 
@@ -416,7 +423,15 @@ try {
     }
 
     # ---- 8. 账号（只读列表；密码无法验证 → 需确认）----
-    if (Test-CheckItem 'accounts') {
+    # H3C 由 checkItems 声明；非 H3C 只要清单声明账号且 profile 声明可写，就核对账号存在性，
+    # 与 Apply 的账号写入范围保持一致（避免“Apply 写了、CheckAll 不报”）。
+    $accountsWriteCapable = $false
+    if ($null -ne $script:RfRes -and $null -ne $script:RfRes.Capabilities) {
+        $acctCap = Get-JsonPropertyValue -Object $script:RfRes.Capabilities -Name 'accountsWrite'
+        if ($null -ne $acctCap) { $accountsWriteCapable = [bool]$acctCap }
+    }
+    $checkAccounts = (Test-CheckItem 'accounts') -or ((-not $isH3C) -and (@($manifest.accounts).Count -gt 0) -and $accountsWriteCapable)
+    if ($checkAccounts) {
     $accErr = ''
     $accList = @()
     try { $accList = @(Get-AccountList) } catch { $accErr = $_.Exception.Message }
@@ -502,6 +517,7 @@ try {
     # 已由 manifest.bmc_network 实际核对的管理口项不再重复列为“未支持”。
     $bmcNetworkKeys = @(@($manifest.bmc_network) | ForEach-Object { [string]$_.key })
     $unsupportedRows = @($manifest.unsupported)
+    $needsConfirmBiosRows = @($manifest.bios | Where-Object { [string]$_.status -eq 'needs-confirm' })
     if (-not $isH3C -and $unsupportedRows.Count -gt 0) {
         foreach ($u in $unsupportedRows) {
             if ($bmcNetworkKeys -contains [string]$u.key) { continue }
@@ -527,13 +543,16 @@ try {
         Write-Host ("  {0}：{1} 项" -f $_.Name, $_.Count)
     }
     # 非 H3C：末尾单列“未支持 / 待确认（品牌映射缺失）”
-    if (-not $isH3C -and $unsupportedRows.Count -gt 0) {
+    if (-not $isH3C -and ($unsupportedRows.Count -gt 0 -or $needsConfirmBiosRows.Count -gt 0)) {
         Write-Host ''
         Write-Host '=== 未支持 / 待确认（品牌映射缺失）==='
         foreach ($u in $unsupportedRows) {
             $status = [string]$u.status
             $label = if ($status -ieq 'needs-confirm') { '待确认（品牌映射缺失）' } else { '未支持' }
             Write-Host ("  [{0}] {1}（{2}）：{3}" -f $label, [string]$u.key, [string]$u.label, [string]$u.reason)
+        }
+        foreach ($nr in $needsConfirmBiosRows) {
+            Write-Host ("  [待确认（品牌映射）] {0}（{1}）：{2}" -f [string]$nr.key, [string]$nr.field, '品牌映射待确认，未写入')
         }
     }
 

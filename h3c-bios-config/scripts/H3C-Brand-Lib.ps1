@@ -11,7 +11,32 @@ $script:RfBrandLibDir = $PSScriptRoot
 if ($null -eq $script:RfBrandProfiles) { $script:RfBrandProfiles = @{} }
 if ($null -eq $script:RfBrandHooks) { $script:RfBrandHooks = @{} }
 
-# 品牌归一：仅接受 8 个统一品牌名（大小写不敏感），另兼容少量别名；无法识别返回 $null。
+# 按 brands/<name>.brand.json（文件名或 profile 的 brand 字段，大小写不敏感）取 canonical 品牌名。
+# 命中返回 profile 的 brand 字段；未命中返回 $null（不回落 _default，便于调用方区分“未知”）。
+function Get-RfBrandCanonicalName {
+    param([string]$Name)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
+    $t = $Name.Trim()
+    $dir = Join-Path $script:RfBrandLibDir 'brands'
+    $path = Resolve-RfBrandFilePath -Directory $dir -Name $t -Extension '.brand.json'
+    if ($null -ne $path) {
+        $profile = Read-RfBrandProfileFile -Path $path
+        if ($null -ne $profile) {
+            $b = [string](Get-JsonPropertyValue -Object $profile -Name 'brand')
+            if (-not [string]::IsNullOrWhiteSpace($b)) { return $b }
+        }
+    }
+    foreach ($f in @(Get-ChildItem -LiteralPath $dir -Filter '*.brand.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)) {
+        $candidate = Read-RfBrandProfileFile -Path $f.FullName
+        if ($null -eq $candidate) { continue }
+        $candidateBrand = [string](Get-JsonPropertyValue -Object $candidate -Name 'brand')
+        if (-not [string]::IsNullOrWhiteSpace($candidateBrand) -and $candidateBrand -ieq $t) { return $candidateBrand }
+    }
+    return $null
+}
+
+# 品牌归一：8 个统一品牌名（大小写不敏感）+ 少量别名；任意可解析到 profile 的品牌名同样接受
+# （加新品牌只加 profile，不必改本函数）；完全无法识别返回 'Unknown'。
 function ConvertTo-RfBrandName {
     param([string]$Name)
     if ([string]::IsNullOrWhiteSpace($Name)) { return $null }
@@ -25,7 +50,9 @@ function ConvertTo-RfBrandName {
         '(?i)^hewlett|(?i)^hp$' { return 'HPE' }
         '(?i)^xcc$' { return 'Lenovo' }
     }
-    return $null
+    $canonical = Get-RfBrandCanonicalName -Name $t
+    if (-not [string]::IsNullOrWhiteSpace($canonical)) { return $canonical }
+    return 'Unknown'
 }
 
 # 在品牌目录中按文件名大小写不敏感地定位文件；未找到返回 $null。
@@ -155,7 +182,8 @@ function Resolve-RfBrand {
 
     if (-not [string]::IsNullOrWhiteSpace($Override)) {
         $forced = ConvertTo-RfBrandName -Name $Override
-        if ($null -ne $forced) { return $forced }
+        # 非法 Override（无 profile）按“忽略、继续按文档识别”处理；唯一例外是显式 Unknown。
+        if ($null -ne $forced -and ($forced -ne 'Unknown' -or $Override.Trim() -ieq 'Unknown')) { return $forced }
     }
 
     $entries = @(Get-RfBrandProfileEntries)
@@ -432,7 +460,11 @@ function Resolve-RfResources {
     $brandName = ''
     $profile = $null
     $forced = ConvertTo-RfBrandName -Name $Brand
-    if ($null -ne $forced) {
+    if (-not [string]::IsNullOrWhiteSpace($Brand)) {
+        # 显式 -Brand 必须能解析到 profile（或显式 Unknown）；否则明确报错，不静默回落。
+        if ($null -eq $forced -or ($forced -eq 'Unknown' -and $Brand.Trim() -ine 'Unknown')) {
+            throw ("未找到品牌配置：{0}（scripts/brands/<brand>.brand.json 不存在或 profile.brand 不匹配）" -f $Brand.Trim())
+        }
         $brandName = $forced
         $profile = Get-RfBrandProfile -Brand $forced
     } else {
@@ -455,7 +487,21 @@ function Resolve-RfResources {
 
     # 3) 未显式指定品牌时按文档识别
     if ([string]::IsNullOrWhiteSpace($brandName)) {
-        $detected = Resolve-RfBrand -RootDoc $null -SystemDoc $systemDoc -ManagerDoc $null
+        # 检测提示：自动发现（$script:BmcVendor）已识别出的已知品牌作为 Override 提示。
+        $hint = ''
+        if (-not [string]::IsNullOrWhiteSpace($script:BmcVendor)) {
+            $hintBrand = ConvertTo-RfBrandName -Name $script:BmcVendor
+            if ($null -ne $hintBrand -and $hintBrand -ne 'Unknown') { $hint = $hintBrand }
+        }
+        $detected = Resolve-RfBrand -RootDoc $null -SystemDoc $systemDoc -ManagerDoc $null -Override $hint
+        if ([string]::IsNullOrWhiteSpace($detected) -or $detected -eq 'Unknown') {
+            # System 文档无法识别时，补读 Root 与 Manager 文档再识别一次（OEM 键常仅在 Root/Manager 暴露）。
+            # 已能被 System 识别的品牌不触发额外请求，H3C 请求顺序保持不变。
+            $rootDoc = Get-RfDocSafe -Path '/redfish/v1/'
+            $mgrProbe = Select-RfCollectionMember -CollectionPath '/redfish/v1/Managers'
+            $managerDoc = $mgrProbe.Doc
+            $detected = Resolve-RfBrand -RootDoc $rootDoc -SystemDoc $systemDoc -ManagerDoc $managerDoc -Override $hint
+        }
         $brandName = [string]$detected
         if ([string]::IsNullOrWhiteSpace($brandName)) { $brandName = 'Unknown' }
         $profile = Get-RfBrandProfile -Brand $brandName
@@ -745,6 +791,27 @@ function Resolve-RfResources {
     }
     $script:RfRes = $rf
     return $rf
+}
+
+# 入口脚本品牌上下文：显式 -Brand 且与当前解析品牌不同 → 用该品牌重新解析资源/能力；
+# 无 -Brand → 沿用 Connect-HDM 后的识别结果；显式品牌无 profile 时抛错（不静默回落）。
+function Resolve-RfActiveBrand {
+    param([string]$Brand)
+    if (-not [string]::IsNullOrWhiteSpace($Brand)) {
+        $canonical = ConvertTo-RfBrandName -Name $Brand
+        if ($null -eq $canonical -or ($canonical -eq 'Unknown' -and $Brand.Trim() -ine 'Unknown')) {
+            throw ("未找到品牌配置：{0}（scripts/brands/<brand>.brand.json 不存在或 profile.brand 不匹配）" -f $Brand.Trim())
+        }
+        $current = ''
+        if ($null -ne $script:RfRes) { $current = [string](Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand') }
+        if ($canonical -ne $current) { $null = Resolve-RfResources -Brand $canonical }
+        return $canonical
+    }
+    if ($null -ne $script:RfRes) {
+        $current = [string](Get-JsonPropertyValue -Object $script:RfRes -Name 'Brand')
+        if (-not [string]::IsNullOrWhiteSpace($current)) { return $current }
+    }
+    return 'Unknown'
 }
 
 # 枚举 $script:RfRes.EthernetInterfaces 下的管理网口，逐个 GET 取 MAC / 链路状态 / IPv4[0]。
@@ -1297,10 +1364,10 @@ function Get-ActiveManifest {
             continue
         }
 
-        # 编译模式：mapped 跟随需求（change→change，make-sure→confirm）；
-        # needs-confirm/未知状态一律 confirm（只核对、默认不写）。
+        # 编译模式：mapped 跟随需求（change / make-sure 均表示“确保目标值”，编译为 change；
+        # 计划逻辑会在已满足时跳过，因此不会无谓写入）；needs-confirm/未知状态一律 confirm（只核对、不写）。
         $rowMode = 'confirm'
-        if ($statusLower -eq 'mapped' -and $reqMode -eq 'change') { $rowMode = 'change' }
+        if ($statusLower -eq 'mapped' -and ($reqMode -eq 'change' -or $reqMode -eq 'make-sure')) { $rowMode = 'change' }
 
         $statusNote = ''
         if ($statusLower -eq 'needs-confirm') {
@@ -1340,6 +1407,8 @@ function Get-ActiveManifest {
                 target = $target
                 mode   = $rowMode
             }
+            # needs-confirm 标记：应用层据此无条件跳过（即便 -IncludeConfirm），CheckAll 强制“需确认”。
+            if ($statusLower -eq 'needs-confirm') { $rowData['status'] = 'needs-confirm' }
 
             $prereq = Get-JsonPropertyValue -Object $attr -Name 'prereq'
             if ($null -ne $prereq) {

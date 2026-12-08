@@ -2764,7 +2764,7 @@ function Set-FruInfoStandard {
     if ($null -eq $patch) { throw '未能读取资源版本或写入资产标签（重试后仍未发出 PATCH 请求）' }
     if ($patch.Status -eq -1) { throw "写入资产标签失败：$(Get-TextPreview $patch.Body 300)" }
     if ($patch.Status -ge 400) {
-        throw ("写入资产标签失败：PATCH {0} -> HTTP {1}：{2}" -f $sysPath, $patch.Status, (Get-TextPreview $patch.Body 300))
+        throw ("写入资产标签失败：PATCH {0} -> HTTP {1}：{2}；该字段不可写或写入被拒绝时，请改用 IPMI（-IpmiTool / H3C_IPMITOOL）" -f $sysPath, $patch.Status, (Get-TextPreview $patch.Body 300))
     }
     return [ordered]@{ asset_tag_string = $val }
 }

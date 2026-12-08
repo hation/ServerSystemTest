@@ -648,6 +648,10 @@ function Resolve-MockRoute {
                 return [pscustomobject]@{ Status = 200; Body = (Get-MockBrandSystemDoc -Cfg $cfg -Db $Db); Headers = $sysHeaders; WriteOp = $false }
             }
             if ($Method -eq 'PATCH') {
+                # 有 ETag 的品牌：客户端带了 If-Match 时必须与当前 ETag 一致，否则 412
+                if ($cfg.Etag -and -not [string]::IsNullOrWhiteSpace($IfMatchHeader) -and $IfMatchHeader -cne $etag) {
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
+                }
                 $patch = $null
                 try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
                 if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {

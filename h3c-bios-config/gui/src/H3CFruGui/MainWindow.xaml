@@ -81,6 +81,8 @@
         <StackPanel Orientation="Horizontal">
           <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <TextBlock Text="ipmitool（留空自动选择本工具目录 tools\ipmitool.exe）" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <hc:TextBox x:Name="IpmiToolBox" Width="200" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>

@@ -206,6 +206,37 @@ public class FruArgsBuilderTests
         Assert.EndsWith("-NoIpmi", s);
     }
 
+    // ---- 手动 IPMI 优先（-IpmiPreferred） ----
+    [Fact]
+    public void IpmiArgs_PreferredAppendsFlagWhenEnabled()
+    {
+        var args = FruArgsBuilder.IpmiArgs(new IpmiOptions("t", null, null, 623, Enabled: true, Preferred: true));
+        Assert.Contains("-IpmiPreferred", args);
+        Assert.Contains("-IpmiTool", args);
+    }
+
+    [Fact]
+    public void IpmiArgs_PreferredAbsentByDefault()
+    {
+        var args = FruArgsBuilder.IpmiArgs(new IpmiOptions("t", null, null, 623, Enabled: true, Preferred: false));
+        Assert.DoesNotContain("-IpmiPreferred", args);
+    }
+
+    [Fact]
+    public void IpmiArgs_PreferredIgnoredWhenDisabled()
+    {
+        var args = FruArgsBuilder.IpmiArgs(new IpmiOptions("t", null, null, 623, Enabled: false, Preferred: true));
+        Assert.Equal(new[] { "-NoIpmi" }, args);
+    }
+
+    [Fact]
+    public void Show_WithPreferredIpmi_AppendsFlag()
+    {
+        var cmd = FruArgsBuilder.Show("https://10.0.0.10", "admin", "p", 0, @"Z:\out",
+            new IpmiOptions("t", null, null, 623, Enabled: true, Preferred: true));
+        Assert.Contains("-IpmiPreferred", cmd.Split(' '));
+    }
+
     private static int CountOccurrences(string s, string needle)
     {
         var count = 0;

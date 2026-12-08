@@ -2,8 +2,9 @@
 
 namespace H3CFruGui.Core;
 
-/// <summary>IPMI 写入通道选项：GUI 传参用；<see cref="Enabled"/> = false 时等价于脚本 -NoIpmi。</summary>
-public record IpmiOptions(string? Tool, string? User, string? Pass, int Port = 623, bool Enabled = true);
+/// <summary>IPMI 写入通道选项：GUI 传参用；<see cref="Enabled"/> = false 时等价于脚本 -NoIpmi；
+/// <see cref="Preferred"/> = true 时追加 -IpmiPreferred（手动优先走 ipmitool，脚本侧仍是失败回退）。</summary>
+public record IpmiOptions(string? Tool, string? User, string? Pass, int Port = 623, bool Enabled = true, bool Preferred = false);
 
 /// <summary>
 /// H3C-FRU.ps1 参数装配：把 GUI 页面参数拼成 ps1 -Command 内联字符串（复用 <see cref="ArgsBuilder.JoinArgs"/> 单引号转义）。
@@ -124,8 +125,9 @@ public static class FruArgsBuilder
     }
 
     /// <summary>
-    /// IPMI 参数：ipmi 为 null → 空；Enabled = false → <c>-NoIpmi</c>；Enabled = true → <c>-IpmiTool/-IpmiUser/-IpmiPass/-IpmiPort</c>。
+    /// IPMI 参数：ipmi 为 null → 空；Enabled = false → <c>-NoIpmi</c>；Enabled = true → <c>-IpmiTool/-IpmiUser/-IpmiPass/-IpmiPort [-IpmiPreferred]</c>。
     /// Tool/User/Pass 空值省略（脚本侧 <c>if ($optIpmiUser) {…} else { $User }</c> 回退，行为等价）。
+    /// Preferred 仅在 Enabled 时追加（NoIpmi 优先，脚本侧门控）。
     /// </summary>
     public static IReadOnlyList<string> IpmiArgs(IpmiOptions? ipmi)
     {
@@ -136,6 +138,7 @@ public static class FruArgsBuilder
         if (!string.IsNullOrEmpty(ipmi.User)) { a.Add("-IpmiUser"); a.Add(ipmi.User); }
         if (!string.IsNullOrEmpty(ipmi.Pass)) { a.Add("-IpmiPass"); a.Add(ipmi.Pass); }
         a.Add("-IpmiPort"); a.Add(ipmi.Port.ToString());
+        if (ipmi.Preferred) { a.Add("-IpmiPreferred"); }
         return a;
     }
 

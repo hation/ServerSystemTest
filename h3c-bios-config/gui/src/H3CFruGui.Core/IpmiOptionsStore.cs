@@ -30,7 +30,7 @@ public class IpmiOptionsStore
             var user = GetString(doc.RootElement, "User");
             var port = GetInt(doc.RootElement, "Port") ?? 623;
             var enabled = GetBool(doc.RootElement, "Enabled") ?? true;
-            return new IpmiOptions(tool, user, null, port, enabled);
+            return new IpmiOptions(tool, user, null, port, enabled, Preferred: GetBool(doc.RootElement, "Preferred") ?? false);
         }
         catch (JsonException) { return Default(); }
     }
@@ -40,7 +40,7 @@ public class IpmiOptionsStore
     {
         var dir = Path.GetDirectoryName(_filePath);
         if (!string.IsNullOrEmpty(dir)) { Directory.CreateDirectory(dir); }
-        var persisted = new IpmiOptions(options.Tool, options.User, null, options.Port, options.Enabled);
+        var persisted = new IpmiOptions(options.Tool, options.User, null, options.Port, options.Enabled, options.Preferred);
         File.WriteAllText(_filePath, JsonSerializer.Serialize(persisted));
     }
 

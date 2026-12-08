@@ -118,6 +118,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         EnableIpmiCheck.IsChecked = ipmi.Enabled;
         IpmiToolBox.Text = ipmi.Tool ?? "";
         IpmiPortBox.Value = ipmi.Port;
+        PreferredIpmiCheck.IsChecked = ipmi.Preferred;
     }
 
     /// <summary>地址记忆为空时提示输入（空状态引导）。</summary>
@@ -259,7 +260,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             User: null,
             Pass: null,
             Port: (int)IpmiPortBox.Value,
-            Enabled: EnableIpmiCheck.IsChecked == true);
+            Enabled: EnableIpmiCheck.IsChecked == true,
+            Preferred: PreferredIpmiCheck.IsChecked == true);
         _ipmiStore.Save(ipmi);
         return (host, user, pass, ipmi);
     }
@@ -297,7 +299,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             FieldGrid.ItemsSource = result.Fields;
             EmptyFieldHint.Visibility = result.Fields.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
             var meta = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
-                       $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}";
+                       $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
+                       $"    修改工具：{FruResult.ToolLabel(result.Mode)}";
             if (result.DeviceId >= 0) { meta += $"    设备号：{result.DeviceId}"; }
             MetaText.Text = meta;
             Growl.Success($"连接成功，已加载 {result.Fields.Count} 项 FRU 字段。报告已导出到 out\\{Batch}。");
@@ -699,6 +702,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         EmptyEditHint.Visibility = _editRows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         EditMetaText.Text = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
                             $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
+                            $"    修改工具：{FruResult.ToolLabel(result.Mode)}" +
                             $"    可编辑字段：{_editRows.Count(r => r.IsEditable)} 项";
         RefreshEditState();
     }

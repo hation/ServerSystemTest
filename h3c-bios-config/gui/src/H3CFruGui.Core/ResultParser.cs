@@ -22,6 +22,16 @@ public sealed record FruResult
     public string BackupFile { get; init; } = "";
     public int DeviceId { get; init; }
     public IReadOnlyList<FruResultField> Fields { get; init; } = Array.Empty<FruResultField>();
+
+    /// <summary>mode → 修改工具友好标签（GUI 查看页/修改页展示用）。</summary>
+    public static string ToolLabel(string? mode) => mode switch
+    {
+        "Ipmi" => "ipmitool",
+        "Web" => "HDM Web 接口",
+        "Redfish" => "Redfish",
+        "RedfishBmc" => "Redfish（仅资产标签）",
+        _ => "未知",
+    };
 }
 
 /// <summary>

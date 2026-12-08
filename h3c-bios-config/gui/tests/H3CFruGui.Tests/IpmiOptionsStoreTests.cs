@@ -14,13 +14,31 @@ public class IpmiOptionsStoreTests
         try
         {
             var store = new IpmiOptionsStore(file);
-            store.Save(new IpmiOptions("ipmitool", "admin", "secret", 623, Enabled: true));
+            store.Save(new IpmiOptions("ipmitool", "admin", "secret", 623, Enabled: true, Preferred: true));
             var loaded = store.Load();
             Assert.Equal("ipmitool", loaded.Tool);
             Assert.Equal("admin", loaded.User);
             Assert.Equal(623, loaded.Port);
             Assert.True(loaded.Enabled);
+            Assert.True(loaded.Preferred);
         }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public void Load_InvalidJson_PreferredDefaultsFalse()
+    {
+        var file = NewTempFile();
+        File.WriteAllText(file, "{not-json");
+        try { Assert.False(new IpmiOptionsStore(file).Load().Preferred); }
+        finally { File.Delete(file); }
+    }
+
+    [Fact]
+    public void Load_MissingFile_PreferredDefaultsFalse()
+    {
+        var file = NewTempFile();
+        try { Assert.False(new IpmiOptionsStore(file).Load().Preferred); }
         finally { File.Delete(file); }
     }
 

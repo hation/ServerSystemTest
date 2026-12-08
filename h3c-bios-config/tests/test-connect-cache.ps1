@@ -125,5 +125,18 @@ try {
     Assert-Equal ((Get-HdmSessionCache -Path $cache6).Entries.ContainsKey($key)) $true -Msg '应写入本端口 key'
 } finally { Stop-Mock }
 
+# 9) Base 协议头归一：裸地址补 https://，显式 http:// 保持不变（现场 -Base 10.0.0.12 报 301 的根因）
+Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12') 'https://10.0.0.12' -Msg '裸 IP 应补 https://'
+Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12/') 'https://10.0.0.12' -Msg '裸 IP 的末尾斜杠应去除'
+Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12:8443') 'https://10.0.0.12:8443' -Msg '裸 IP:端口应补 https://'
+Assert-Equal (ConvertTo-HdmBaseUrl 'http://127.0.0.1:19080') 'http://127.0.0.1:19080' -Msg '显式 http:// 不应被改写'
+Assert-Equal (ConvertTo-HdmBaseUrl 'https://10.0.0.12/') 'https://10.0.0.12' -Msg '显式 https:// 只去末尾斜杠'
+
+# 9b) Connect-HDM 对裸地址归一后再连接：不可达地址抛错前 $script:Base 必须已是 https://
+$connErr = $null
+try { Connect-HDM -Base '127.0.0.1:1' -User admin -Pass admin -NoSessionCache } catch { $connErr = $_.Exception.Message }
+Assert-Equal ($null -ne $connErr) $true -Msg "裸地址不可达应抛错（实际：$connErr）"
+Assert-Equal ([string]$script:Base) 'https://127.0.0.1:1' -Msg "Connect-HDM 应把裸地址归一为 https://（实际：$script:Base）"
+
 Remove-Item -Force $cache, $cache2, $cache3, $cache4, $cache5, $cache6 -ErrorAction SilentlyContinue
 Write-Output 'PASS: test-connect-cache.ps1 全部通过'

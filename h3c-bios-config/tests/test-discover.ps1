@@ -39,22 +39,41 @@ try {
 } finally { Remove-Item Env:H3C_DISCOVER_NO_DEFAULTS -ErrorAction SilentlyContinue }
 
 # 2) 注入 ProbeScript：只返回指定地址，候选字段完整，且凭据错误不影响候选
+#    priority 组（cache/neighbor/common）一旦命中即提前返回，ProbeScript 只应被 priority 组调用
 $seen = New-Object System.Collections.ArrayList
 $probe = {
     param($t)
-    [void]$seen.Add("$($t.Ip):$($t.Port)")
+    [void]$seen.Add([pscustomobject]@{ Ip = $t.Ip; Port = $t.Port; Source = [string]$t.Source })
     if ($t.Ip -eq '10.9.9.12' -and $t.Port -eq 443) {
         return [pscustomobject]@{ Base = $t.Base; Ip = $t.Ip; Port = $t.Port; Scheme = $t.Scheme; Vendor = 'XorcoreBMC'; Product = '2U Rack Server'; Serial = '9800200308400719'; AuthRequired = $true; Source = $t.Source }
     }
     return $null
 }
 $targets2 = @(Get-HdmScanTargets -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @())
+$priorityCount = @($targets2 | Where-Object { $_.Source -ne 'subnet' }).Count
 $cands = @(Find-HdmCandidates -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @() -ProbeScript $probe -TimeoutSec 10)
 Assert-Equal $cands.Count 1
 Assert-Equal $cands[0].Base 'https://10.9.9.12'
 Assert-Equal $cands[0].Vendor 'XorcoreBMC'
 Assert-Equal $cands[0].AuthRequired $true -Msg '鉴权失败仍应作为候选返回'
-Assert-Equal $seen.Count $targets2.Count -Msg 'ProbeScript 应覆盖全部扫描目标'
+Assert-Equal $seen.Count $priorityCount -Msg "priority 组命中后应提前返回，ProbeScript 只应被 priority 组调用（实际调用 $($seen.Count) 次，priority 目标 $priorityCount 个）"
+Assert-Equal (@($seen | Where-Object { $_.Source -eq 'subnet' }).Count) 0 -Msg 'priority 组命中后不应再扫 subnet 组'
+
+# 2b) priority 组 0 台时才继续扫 subnet 组（探针只命中网段内 10.9.9.100:443）
+$seenSub = New-Object System.Collections.ArrayList
+$probeSubnet = {
+    param($t)
+    [void]$seenSub.Add([pscustomobject]@{ Ip = $t.Ip; Port = $t.Port; Source = [string]$t.Source })
+    if ($t.Ip -eq '10.9.9.100' -and $t.Port -eq 443) {
+        return [pscustomobject]@{ Base = $t.Base; Ip = $t.Ip; Port = $t.Port; Scheme = $t.Scheme; Vendor = 'H3C'; Product = ''; Serial = ''; AuthRequired = $false; Source = $t.Source }
+    }
+    return $null
+}
+$candsSub = @(Find-HdmCandidates -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @() -ProbeScript $probeSubnet -TimeoutSec 10)
+Assert-Equal $candsSub.Count 1
+Assert-Equal $candsSub[0].Ip '10.9.9.100'
+Assert-Equal $candsSub[0].Source 'subnet'
+Assert-Equal (@($seenSub | Where-Object { $_.Source -eq 'subnet' }).Count -gt 0) $true -Msg 'priority 组 0 台时应继续扫 subnet 组'
 
 # 3) Resolve：单台返回；0 台抛错；多台非交互抛错并列出候选
 $one = Resolve-HdmEndpoint -User admin -Pass admin -Subnets @('10.9.9.0/24') -SessionCachePath $cache -CommonTargets @() -ProbeScript $probe

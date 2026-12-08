@@ -482,12 +482,14 @@ function Get-HdmHistoryTargets {
 
 # 生成待扫描目标列表：cache（lastOkUtc 倒序）→ neighbor（最近历史 IP ±8，端口 443/80）
 # → common（常用默认地址）→ subnet（每个 CIDR 的可用地址），按 Ip:Port 去重保留首次出现。
+# -PriorityOnly：只生成前三组（不枚举本机网段），供优先探测快速路径使用。
 function Get-HdmScanTargets {
     param(
         [string[]]$Subnets,
         [string]$SessionCachePath,
         [string[]]$CommonTargets,
-        [int[]]$Ports = @(443, 80)
+        [int[]]$Ports = @(443, 80),
+        [switch]$PriorityOnly
     )
     $portList = @()
     foreach ($p in @($Ports)) {
@@ -550,23 +552,26 @@ function Get-HdmScanTargets {
     }
 
     # 4) 本机网段：每个 CIDR 的可用地址（/24 排除网络号与广播地址；/31、/32 保留单地址）
-    foreach ($cidrText in @(Get-HdmDiscoverySubnets -Subnets $Subnets)) {
-        $cidr = ConvertFrom-HdmCidr $cidrText
-        if ($null -eq $cidr) { continue }
-        $parts = $cidr.Address.Split('.')
-        $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
-        $start = 1
-        $end = 254
-        if ($cidr.Prefix -ge 31) {
-            $single = 0
-            [void][int]::TryParse($parts[3], [ref]$single)
-            $start = $single
-            $end = $single
-        }
-        for ($last = $start; $last -le $end; $last++) {
-            $ip = "$prefix3.$last"
-            foreach ($port in $portList) {
-                Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'subnet')
+    #    -PriorityOnly 时跳过本步（不调用 Get-NetIPAddress 等，省掉首次约 5 秒的网卡枚举）。
+    if (-not $PriorityOnly) {
+        foreach ($cidrText in @(Get-HdmDiscoverySubnets -Subnets $Subnets)) {
+            $cidr = ConvertFrom-HdmCidr $cidrText
+            if ($null -eq $cidr) { continue }
+            $parts = $cidr.Address.Split('.')
+            $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
+            $start = 1
+            $end = 254
+            if ($cidr.Prefix -ge 31) {
+                $single = 0
+                [void][int]::TryParse($parts[3], [ref]$single)
+                $start = $single
+                $end = $single
+            }
+            for ($last = $start; $last -le $end; $last++) {
+                $ip = "$prefix3.$last"
+                foreach ($port in $portList) {
+                    Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'subnet')
+                }
             }
         }
     }
@@ -815,6 +820,56 @@ function New-HdmCandidateFromIdentity {
     }
 }
 
+# （内部）对一组目标执行探测并返回候选：ProbeScript 注入时逐个调用，否则 IPv4 字面量先并发 TCP 预扫再 Redfish 校验。
+# 到 Deadline 立即停止（不抛错，0 台由调用方处理）。
+function Find-HdmCandidatesInGroup {
+    param(
+        [object[]]$Targets,
+        [datetime]$Deadline,
+        [string]$User,
+        [string]$Pass,
+        [scriptblock]$ProbeScript
+    )
+    $candidates = New-Object System.Collections.ArrayList
+    $list = @($Targets)
+    if ($list.Count -eq 0) { return $candidates.ToArray() }
+
+    # 注入探针（测试/外部复用）：逐个目标调用，返回非空即候选
+    if ($null -ne $ProbeScript) {
+        foreach ($t in $list) {
+            if ((Get-Date) -gt $Deadline) { break }
+            $probeResult = $null
+            try { $probeResult = & $ProbeScript $t } catch { $probeResult = $null }
+            if ($null -eq $probeResult) { continue }
+            [void]$candidates.Add((ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $t))
+        }
+        return $candidates.ToArray()
+    }
+
+    # 真实探测：IPv4 字面量目标先并发 TCP 预扫；历史里的主机名不做预扫
+    # （BeginConnect 会对主机名做无超时的同步 DNS 解析，可能长时间卡住），直接交给 curl 探测
+    # （curl 自带 --connect-timeout 2 --max-time 3）。随后按目标原顺序做 Redfish 校验。
+    $ipv4Targets = @($list | Where-Object { Test-HdmIPv4 ([string]$_.Ip) })
+    $openKeys = @{}
+    if ($ipv4Targets.Count -gt 0) {
+        foreach ($t in @(Get-HdmOpenTarget -Targets $ipv4Targets -Deadline $Deadline)) {
+            $openKeys[("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()] = $true
+        }
+    }
+    foreach ($t in $list) {
+        if ((Get-Date) -gt $Deadline) { break }
+        $isIPv4 = Test-HdmIPv4 ([string]$t.Ip)
+        if ($isIPv4) {
+            $key = ("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()
+            if (-not $openKeys.ContainsKey($key)) { continue }
+        }
+        $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass -Deadline $Deadline
+        if ($null -eq $identity) { continue }
+        [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
+    }
+    return $candidates.ToArray()
+}
+
 # 扫描候选 BMC：生成目标 → 端口探测/Redfish 校验（或注入 ProbeScript）→ 返回候选对象列表。
 # 总耗时超过 TimeoutSec 立即返回当前结果（不抛错，0 台由调用方处理）。
 function Find-HdmCandidates {
@@ -836,45 +891,19 @@ function Find-HdmCandidates {
     $targetArgs = @{ Subnets = $Subnets; Ports = $Ports }
     if ($PSBoundParameters.ContainsKey('SessionCachePath')) { $targetArgs['SessionCachePath'] = $SessionCachePath }
     if ($PSBoundParameters.ContainsKey('CommonTargets')) { $targetArgs['CommonTargets'] = $CommonTargets }
-    $targets = @(Get-HdmScanTargets @targetArgs)
-    if ($targets.Count -eq 0) { return @() }
 
-    $candidates = New-Object System.Collections.ArrayList
+    $groupArgs = @{ Deadline = $deadline; User = $User; Pass = $Pass }
+    if ($null -ne $ProbeScript) { $groupArgs['ProbeScript'] = $ProbeScript }
 
-    # 注入探针（测试/外部复用）：逐个目标调用，返回非空即候选
-    if ($null -ne $ProbeScript) {
-        foreach ($t in $targets) {
-            if ((Get-Date) -gt $deadline) { break }
-            $probeResult = $null
-            try { $probeResult = & $ProbeScript $t } catch { $probeResult = $null }
-            if ($null -eq $probeResult) { continue }
-            [void]$candidates.Add((ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $t))
-        }
-        return $candidates.ToArray()
-    }
+    # 1) priority 组（cache / neighbor / common，数量小、命中率高）先扫：一旦命中即直接返回。
+    #    这里用 -PriorityOnly 跳过本机网段枚举（首次调用 Get-NetIPAddress 等约 5 秒），
+    #    否则光是生成网段目标就会吃掉默认 15 秒预算，导致 0 台。
+    $priorityCandidates = @(Find-HdmCandidatesInGroup -Targets @(Get-HdmScanTargets @targetArgs -PriorityOnly) @groupArgs)
+    if ($priorityCandidates.Count -gt 0) { return $priorityCandidates }
 
-    # 真实探测：IPv4 字面量目标先并发 TCP 预扫；历史里的主机名不做预扫
-    # （BeginConnect 会对主机名做无超时的同步 DNS 解析，可能长时间卡住），直接交给 curl 探测
-    # （curl 自带 --connect-timeout 2 --max-time 3）。随后按目标原顺序做 Redfish 校验。
-    $ipv4Targets = @($targets | Where-Object { Test-HdmIPv4 ([string]$_.Ip) })
-    $openKeys = @{}
-    if ($ipv4Targets.Count -gt 0) {
-        foreach ($t in @(Get-HdmOpenTarget -Targets $ipv4Targets -Deadline $deadline)) {
-            $openKeys[("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()] = $true
-        }
-    }
-    foreach ($t in $targets) {
-        if ((Get-Date) -gt $deadline) { break }
-        $isIPv4 = Test-HdmIPv4 ([string]$t.Ip)
-        if ($isIPv4) {
-            $key = ("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()
-            if (-not $openKeys.ContainsKey($key)) { continue }
-        }
-        $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass -Deadline $deadline
-        if ($null -eq $identity) { continue }
-        [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
-    }
-    return $candidates.ToArray()
+    # 2) priority 0 台才枚举并扫描 subnet 组（复用同一个绝对 Deadline，仍受 TimeoutSec 总预算约束）
+    $subnetTargets = @(Get-HdmScanTargets @targetArgs | Where-Object { [string]$_.Source -eq 'subnet' })
+    return @(Find-HdmCandidatesInGroup -Targets $subnetTargets @groupArgs)
 }
 
 # （内部）把本次命中的地址写入会话缓存历史（保留已有 Token，仅供下次发现优先命中）。
@@ -989,6 +1018,17 @@ function Resolve-HdmEndpoint {
     return $cands[0]
 }
 
+# Base 协议头归一：裸地址（10.0.0.12、10.0.0.12:8443、bmc.local）补 https://；
+# 显式带协议头（http://、https:// 等）原样保留（测试/明文场景）；最后统一去掉末尾 '/'。
+# H3C HDM 与中科可控默认都是 https，裸地址交给 curl 会走 http 被 301 跳到 https 而失败。
+function ConvertTo-HdmBaseUrl {
+    param([string]$Base)
+    if ([string]::IsNullOrWhiteSpace($Base)) { return '' }
+    $value = $Base.Trim()
+    if ($value -notmatch '^[A-Za-z][A-Za-z0-9+.\-]*://') { $value = 'https://' + $value }
+    return $value.TrimEnd('/')
+}
+
 # 连接 HDM：优先复用缓存的 Session Token；未命中/失效则 Basic 探测 /redfish/v1/ → 200 即 Basic；
 # 401 / Basic 被拒 → Session 登录。
 # 设置 $script:Base / $script:Token / $script:AuthMode；失败 throw。
@@ -1013,7 +1053,8 @@ function Connect-HDM {
         $Base = $endpoint.Base
         if (-not $Quiet) { Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor) }
     }
-    $script:Base = $Base.TrimEnd('/')
+    # 裸地址补 https://（$script:Base 与缓存 key 都用归一后的值）
+    $script:Base = ConvertTo-HdmBaseUrl $Base
     $script:BaseUser = $User
     $script:BasePass = $Pass
     $script:Token = $null
@@ -1915,7 +1956,8 @@ function Connect-HdmWeb {
         [string]$User,
         [string]$Pass
     )
-    if ($Base) { $script:Base = $Base.TrimEnd('/') }
+    # 裸地址同样补 https://（否则 Connect-HDM 归一后的 $script:Base 会被这里覆盖回裸地址）
+    if ($Base) { $script:Base = ConvertTo-HdmBaseUrl $Base }
     if ($User) { $script:BaseUser = $User } else { $User = $script:BaseUser }
     if ($Pass) { $script:BasePass = $Pass } else { $Pass = $script:BasePass }
     if (-not $script:Base) { throw 'HDM 网页登录失败：未设置 HDM 地址（Base）' }

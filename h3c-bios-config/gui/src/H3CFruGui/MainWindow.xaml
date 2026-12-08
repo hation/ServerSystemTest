@@ -37,12 +37,18 @@
             <hc:ComboBox x:Name="HostBox" IsEditable="True" Width="230" MinWidth="120"
                          VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
                          KeyDown="HostBox_KeyDown" SelectionChanged="HostBox_SelectionChanged"/>
+            <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
+                    Foreground="{StaticResource ButtonTextBrush}"
+                    Width="96" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.S}"/>
             <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <CheckBox x:Name="SaveCredCheck" Content="保存凭据" VerticalAlignment="Center"
                       Margin="{StaticResource Spacing.S}"/>
+            <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
+                    Foreground="{StaticResource ButtonTextBrush}"
+                    Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.S}"/>
           </StackPanel>
           <StackPanel Grid.Row="1" Orientation="Horizontal">
             <TextBlock Text="设备号" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
@@ -57,6 +63,10 @@
             <Button x:Name="StopBtn" Content="停止" Style="{StaticResource ButtonDanger}"
                     Foreground="{StaticResource ButtonTextBrush}"
                     Width="80" Height="34" IsEnabled="False" Click="Stop_Click" Margin="{StaticResource Spacing.S}"/>
+            <TextBlock Text="留空则复用上次登录状态（若无缓存将提示认证失败）"
+                       FontSize="{StaticResource FontSize.Caption}"
+                       Foreground="{DynamicResource ThirdlyTextBrush}"
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <TextBlock x:Name="HostHint" Text="输入 HDM 地址后回车加入记忆列表"
                        FontSize="{StaticResource FontSize.Caption}"
                        Foreground="{DynamicResource ThirdlyTextBrush}"

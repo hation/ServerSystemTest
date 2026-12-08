@@ -12,6 +12,12 @@ public static class ScriptPaths
     /// <summary>H3C-FRU.ps1：exe 同级 scripts\H3C-FRU.ps1。</summary>
     public static string FruScript => Path.Combine(AppContext.BaseDirectory, "scripts", "H3C-FRU.ps1");
 
+    /// <summary>H3C-Discover.ps1（BMC 自动嗅探）：exe 同级 scripts\H3C-Discover.ps1。</summary>
+    public static string DiscoverScript => Path.Combine(AppContext.BaseDirectory, "scripts", "H3C-Discover.ps1");
+
+    /// <summary>H3C-SessionCache.ps1（HDM 登录状态管理）：exe 同级 scripts\H3C-SessionCache.ps1。</summary>
+    public static string SessionCacheScript => Path.Combine(AppContext.BaseDirectory, "scripts", "H3C-SessionCache.ps1");
+
     /// <summary>结果输出根目录：exe 同级 out\。</summary>
     public static string OutRoot => Path.Combine(AppContext.BaseDirectory, "out");
 

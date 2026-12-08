@@ -242,7 +242,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var pass = PassBox.Password;
         if (string.IsNullOrEmpty(pass))
         {
-            // 密码空时回退读保存的凭据（免重复输入）
+            // 密码空时回退读保存的凭据（免重复输入；v1.0 行为）
             var cred = _credentials.Read(CredTarget(host));
             if (cred != null)
             {
@@ -251,7 +251,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 UserBox.Text = user;
                 PassBox.Password = pass;
             }
-            else { Growl.Warning("请输入密码。"); return null; }
+            // 凭据也没有 → 放行空 Pass（v1.1 门禁放宽）：脚本走缓存登录，无缓存时脚本报认证错误不挂起
         }
         if (string.IsNullOrEmpty(user)) { Growl.Warning("请输入用户名。"); return null; }
 
@@ -322,6 +322,62 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopTask();
+
+    // ---------------- 扫描 BMC / 清除登录状态（v1.1） ----------------
+
+    /// <summary>扫描 BMC：调 H3C-Discover.ps1（-User 取当前账号框，空则脚本默认 admin）→ onExit 读 result.json 弹候选。</summary>
+    private void ScanBmc_Click(object sender, RoutedEventArgs e)
+    {
+        var user = UserBox.Text?.Trim() ?? "";
+        var batch = "D" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = FruArgsBuilder.Discover(user, outDir);
+        RunTask(ScriptPaths.DiscoverScript, args, outDir, ParseDiscoverResult);
+    }
+
+    /// <summary>扫描结束：解析 result.json → 候选弹窗；未发现/失败 → Growl 引导；选中回填地址+账号，密码读凭据。</summary>
+    private void ParseDiscoverResult(string outDir)
+    {
+        var result = DiscoverParser.Parse(Path.Combine(outDir, "result.json"));
+        if (!result.Success || result.Count == 0)
+        {
+            Growl.Warning(string.IsNullOrEmpty(result.Error)
+                ? "未发现 BMC，检查网络与本机网段。"
+                : $"BMC 扫描未成功：{result.Error}");
+            return;
+        }
+
+        var selected = DiscoverDialog.Show(result.Candidates);
+        if (selected is null) { return; }
+
+        RememberHost(selected.Base);                       // 入记忆列表；已有凭据时内部一并回填用户名/密码
+        HostBox.Text = selected.Base;                      // ItemsSource 重置后重写显示值，防清空
+        UserBox.Text = selected.User;                      // 账号以扫描返回为准（候选 user = 扫描账号）
+        if (_credentials.Read(CredTarget(selected.Base)) == null)
+        {
+            PassBox.Password = "";
+            Growl.Warning("已填充地址与账号；该主机未保存密码，请手动输入。");
+        }
+    }
+
+    /// <summary>清除登录状态：强确认（输入「确认清除」）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
+    private void ClearSession_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ConfirmDialog.Show("将删除本机保存的 HDM 登录状态", "确认清除")) { return; }
+
+        var batch = "C" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = FruArgsBuilder.SessionCacheClear(outDir);
+        RunTask(ScriptPaths.SessionCacheScript, args, outDir, ParseClearSessionResult);
+    }
+
+    /// <summary>清除结束：读 result.json 的 success（ResultParser 通用 success 字段）→ Growl 成功/失败。</summary>
+    private void ParseClearSessionResult(string outDir)
+    {
+        var ok = ResultParser.Parse(Path.Combine(outDir, "result.json")).Success;
+        if (ok) { Growl.Success("已清除本机保存的 HDM 登录状态。"); }
+        else { Growl.Error("清除登录状态失败，详见运行日志。"); }
+    }
 
     // ---------------- 修改流程 ----------------
 
@@ -732,6 +788,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         ConnectBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
+        ScanBmcBtn.IsEnabled = !running;
+        ClearSessionBtn.IsEnabled = !running;
         HostBox.IsEnabled = !running;
         UserBox.IsEnabled = !running;
         PassBox.IsEnabled = !running;

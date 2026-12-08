@@ -30,6 +30,8 @@ $script:Token = $null
 $script:AuthMode = $null
 $script:BiosRegistryCache = $null
 $script:BiosRegistryAttempted = $null
+# 统一资源解析结果（Task 5）：Connect-HDM 认证成功后由 Resolve-RfResources 写入。
+$script:RfRes = $null
 
 # 内部：执行一次 curl，返回 { Status; Body; Headers }，不 throw。
 # Status = -1 表示连接失败（Body 为 curl 错误信息）。
@@ -754,25 +756,47 @@ function Get-HdmRedfishIdentity {
     $product = ''
     $serial = ''
 
-    # 根资源 200 且无需鉴权：再读 /redfish/v1/Systems/1 补全 Product/Serial。
+    # 根资源 200 且无需鉴权：先读 /redfish/v1/Systems 集合取首成员，再读该成员补全 Product/Serial。
+    # 不再假设 /Systems/1（Dell 为 System.Embedded.1、浪潮为 System1）；集合 404 时回退 /Systems/1。
     # 受保护资源返回 401/403 → 说明该设备仍需鉴权（如 HDM 根服务开放但资源受保护），标记 AuthRequired。
     if (-not $authRequired -and $null -ne $doc) {
         if ((Get-Date) -gt $Deadline) {
             return [pscustomobject]@{ Vendor = $vendor; Product = $product; Serial = $serial; AuthRequired = $authRequired }
         }
-        $sysResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Systems/1') -BasicCred $cred
-        if ($sysResp.Status -eq 401 -or $sysResp.Status -eq 403) {
+        $memberPath = '/redfish/v1/Systems/1'
+        $collResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Systems') -BasicCred $cred
+        if ($collResp.Status -eq 401 -or $collResp.Status -eq 403) {
             $authRequired = $true
-        } elseif ($sysResp.Status -eq 200) {
-            $sysDoc = ConvertFrom-HdmJsonText $sysResp.Body
-            if ($null -ne $sysDoc) {
-                $p = $sysDoc.PSObject.Properties['Product']
-                if ($null -ne $p -and $null -ne $p.Value) { $product = [string]$p.Value }
-                $p = $sysDoc.PSObject.Properties['SerialNumber']
-                if ($null -ne $p -and $null -ne $p.Value) { $serial = [string]$p.Value }
-                if ($vendor -eq 'Unknown') {
-                    $p = $sysDoc.PSObject.Properties['Manufacturer']
-                    if ($null -ne $p -and $null -ne $p.Value) { $vendor = ConvertTo-HdmVendorName ([string]$p.Value) }
+        } elseif ($collResp.Status -eq 200) {
+            $collDoc = ConvertFrom-HdmJsonText $collResp.Body
+            if ($null -ne $collDoc) {
+                $membersProp = $collDoc.PSObject.Properties['Members']
+                if ($null -ne $membersProp -and $null -ne $membersProp.Value) {
+                    $memberArr = @($membersProp.Value)
+                    if ($memberArr.Count -gt 0 -and $null -ne $memberArr[0]) {
+                        $oidProp = $memberArr[0].PSObject.Properties['@odata.id']
+                        if ($null -ne $oidProp -and -not [string]::IsNullOrWhiteSpace([string]$oidProp.Value)) {
+                            $memberPath = [string]$oidProp.Value
+                        }
+                    }
+                }
+            }
+        }
+        if (-not $authRequired) {
+            $sysResp = Invoke-HdmDiscoverRequest -Url ($base + $memberPath) -BasicCred $cred
+            if ($sysResp.Status -eq 401 -or $sysResp.Status -eq 403) {
+                $authRequired = $true
+            } elseif ($sysResp.Status -eq 200) {
+                $sysDoc = ConvertFrom-HdmJsonText $sysResp.Body
+                if ($null -ne $sysDoc) {
+                    $p = $sysDoc.PSObject.Properties['Product']
+                    if ($null -ne $p -and $null -ne $p.Value) { $product = [string]$p.Value }
+                    $p = $sysDoc.PSObject.Properties['SerialNumber']
+                    if ($null -ne $p -and $null -ne $p.Value) { $serial = [string]$p.Value }
+                    if ($vendor -eq 'Unknown') {
+                        $p = $sysDoc.PSObject.Properties['Manufacturer']
+                        if ($null -ne $p -and $null -ne $p.Value) { $vendor = ConvertTo-HdmVendorName ([string]$p.Value) }
+                    }
                 }
             }
         }
@@ -1034,6 +1058,11 @@ function ConvertTo-HdmBaseUrl {
     return $value.TrimEnd('/')
 }
 
+# （内部）认证成功后解析统一资源路径写入 $script:RfRes；解析失败不阻断登录/使用。
+function Complete-HdmConnection {
+    try { $null = Resolve-RfResources } catch { }
+}
+
 # 连接 HDM：优先复用缓存的 Session Token；未命中/失效则 Basic 探测 /redfish/v1/ → 200 即 Basic；
 # 401 / Basic 被拒 → Session 登录。
 # 设置 $script:Base / $script:Token / $script:AuthMode；失败 throw。
@@ -1066,6 +1095,7 @@ function Connect-HDM {
     $script:AuthMode = $null
     $script:BiosRegistryCache = $null
     $script:BiosRegistryAttempted = $null
+    $script:RfRes = $null
     # 同进程切换设备时清理上一台设备的品牌/FRU 会话残留
     $script:BmcVendor = $null
     $script:BmcVendorDetail = $null
@@ -1100,7 +1130,11 @@ function Connect-HDM {
                 if (-not [string]::IsNullOrEmpty($plainToken)) {
                     $script:Token = $plainToken
                     $script:AuthMode = 'Session'
-                    $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+                    # 会话有效性校验用品牌无关集合端点；集合被禁（404）时回退传统成员端点。
+                    $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems'
+                    if ($check.Status -eq 404) {
+                        $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+                    }
                     if ($check.Status -eq 200) {
                         try {
                             $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
@@ -1108,6 +1142,7 @@ function Connect-HDM {
                             $entry.updatedUtc = $nowUtc
                             Set-HdmSessionCacheEntry $cacheKey $entry -Path $cachePath
                         } catch { }
+                        Complete-HdmConnection
                         return
                     }
                     if ($check.Status -eq 401 -or $check.Status -eq 403) {
@@ -1133,7 +1168,12 @@ function Connect-HDM {
     #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
     #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
     if ($probe.Status -eq 200) {
-        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
+        # 品牌无关探测：GET /redfish/v1/Systems（标准集合，所有品牌 200/401/403）；
+        # 集合被禁（404）的设备回退 /redfish/v1/Systems/1，保持对旧固件的兼容。
+        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems' -BasicCred $cred
+        if ($verify.Status -eq 404) {
+            $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
+        }
         if ($verify.Status -eq 200) {
             $script:AuthMode = 'Basic'
             if ($useCache) {
@@ -1149,6 +1189,7 @@ function Connect-HDM {
                     } -Path $cachePath
                 } catch { }
             }
+            Complete-HdmConnection
             return
         }
     } elseif ($probe.Status -ne 401) {
@@ -1201,6 +1242,7 @@ function Connect-HDM {
                     } -Path $cachePath
                 } catch { }
             }
+            Complete-HdmConnection
             return
         }
         throw "HDM 登录失败：Session 响应缺少 X-Auth-Token（HTTP 201）"
@@ -1256,43 +1298,50 @@ function Post-Rf {
     Invoke-Rf -Method 'POST' -Path $Path -Json $Json
 }
 
-# BIOS 属性注册表动态发现。
-# 策略（现场反馈"网络请求慢"+ 盲发 400：HDM 对未知路径响应慢；且真机注册表本体在
-# /redfish/v1/Registries/{id}.json（{id} 只是 MessageRegistryFile 壳），Attributes 为数组格式
-# （AttributeName+Value）；此前只探测 {id} 且按对象格式解析 → 永远找不到 → 回退参考表 → 盲发 400）：
-#   1) 候选 id：已知可用 id BiosAttributeRegistryH65.5.97 优先（R4930 G5 实测可达），再试
-#      /Systems/1/Bios.AttributeRegistry（权威，换型号/BIOS 版本兜底）；
+# BIOS 属性注册表动态发现（Task 5 起委托 Resolve-BiosRegistry，见 H3C-Brand-Lib.ps1）。
+# H3C 保留既有请求顺序与降级策略（现场反馈"网络请求慢"+ 盲发 400）：
+#   1) 已知可用 id BiosAttributeRegistryH65.5.97 优先（R4930 G5 实测可达），再试
+#      Bios.AttributeRegistry（权威，换型号/BIOS 版本兜底）；
 #   2) 每个候选：GET /Registries/{id}（直接返回注册表或 MessageRegistryFile 壳）→ 壳则跟随
-#      Location[].Uri 取本体；再 GET /Registries/{id}.json（真机注册表本体 URI）；
-#   3) 兜底：枚举 /Registries 集合成员（同样规则，最多 3 个）；RegistryStore/…/en/… 变体不探测。
+#      Location 取本体；再 GET /Registries/{id}.json（真机注册表本体 URI）；
+#   3) 以上都未命中才枚举 /Registries 集合成员（最多 3 个）。其他品牌按 profile 候选链
+#      （含 RegistryStore / schemas 变体，仅在 profile 声明时探测）。
 # 判定注册表支持数组与对象两种 Attributes 结构。全部失败 → 返回 $null（绝不 throw），由调用方回退
 # 内置参考表。成功后缓存本次会话；失败也标记本会话不再重试。支持传 -BiosDoc 复用已读到的 Bios 文档。
 
-# 判定响应对象是否为有效 BIOS 注册表并返回本体（支持直接本体 / MessageRegistryFile 壳跟随 Location；
-# Attributes 支持数组格式（AttributeName）与对象格式（属性名））；无效返回 $null。
+# 判定响应对象是否为有效 BIOS 注册表并返回本体（支持直接本体 / MessageRegistryFile 壳跟随
+# Location[].Uri|ArchiveUri|PublicationUri；Attributes 支持数组格式（AttributeName）与对象格式（属性名））。
+# 品牌无关：只要求 RegistryEntries.Attributes 非空。无效返回 $null。
 function Resolve-RegistryDoc {
-    param($Doc)
-    if ($null -eq $Doc) { return $null }
-    # 壳：MessageRegistryFile 含 Location[].Uri → 跟随取注册表本体
-    if ($null -eq $Doc.RegistryEntries -and $Doc.Location) {
-        $loc = @($Doc.Location | Where-Object { $_.Uri } | Select-Object -First 1)
-        if ($loc.Count -gt 0) {
-            try { $Doc = Get-Rf -Path ([string]$loc[0].Uri) } catch { return $null }
+    param($Doc, [int]$Depth = 0)
+    if ($null -eq $Doc -or $Depth -gt 3) { return $null }
+    if ($Doc -is [string]) { return $null }
+    $entries = Get-JsonPropertyValue -Object $Doc -Name 'RegistryEntries'
+    if ($null -eq $entries) {
+        $locations = @(Get-JsonPropertyValue -Object $Doc -Name 'Location')
+        foreach ($loc in $locations) {
+            if ($null -eq $loc) { continue }
+            foreach ($name in @('Uri', 'ArchiveUri', 'PublicationUri')) {
+                $uri = Get-JsonPropertyValue -Object $loc -Name $name
+                if ($null -eq $uri -or [string]::IsNullOrWhiteSpace([string]$uri)) { continue }
+                $target = $null
+                try { $target = Get-Rf -Path ([string]$uri) } catch { $target = $null }
+                if ($null -eq $target) { continue }
+                $checked = Resolve-RegistryDoc -Doc $target -Depth ($Depth + 1)
+                if ($null -ne $checked) { return $checked }
+            }
         }
-    }
-    if ($null -eq $Doc -or $null -eq $Doc.RegistryEntries -or $null -eq $Doc.RegistryEntries.Attributes) {
         return $null
     }
-    $attrs = $Doc.RegistryEntries.Attributes
-    $names = @()
+    $attrs = Get-JsonPropertyValue -Object $entries -Name 'Attributes'
+    if ($null -eq $attrs) { return $null }
+    $nonEmpty = $false
     if ($attrs -is [System.Array]) {
-        $names = @($attrs | ForEach-Object { if ($_.AttributeName) { $_.AttributeName } })
-    } else {
-        $names = @($attrs.PSObject.Properties.Name)
+        if (@($attrs).Count -gt 0) { $nonEmpty = $true }
+    } elseif ($null -ne $attrs.PSObject -and @($attrs.PSObject.Properties).Count -gt 0) {
+        $nonEmpty = $true
     }
-    if ($names -contains 'IOMMU' -or $names -contains 'BootMode' -or $names -contains 'BootOrder1') {
-        return $Doc
-    }
+    if ($nonEmpty) { return $Doc }
     return $null
 }
 
@@ -1314,50 +1363,9 @@ function Get-BiosRegistry {
     if ($script:BiosRegistryAttempted) { return $null }
     $script:BiosRegistryAttempted = $true
     try {
-        # 候选 id（按探测顺序）：已知可用 id 优先，再试 AttributeRegistry 字段值
-        $candidates = [System.Collections.Generic.List[string]]::new()
-        foreach ($known in @('BiosAttributeRegistryH65.5.97')) {
-            if (-not $candidates.Contains($known)) { $candidates.Add($known) }
-        }
-        $attrId = $null
-        if ($null -ne $BiosDoc -and $BiosDoc.AttributeRegistry) { $attrId = [string]$BiosDoc.AttributeRegistry }
-        if (-not $attrId) {
-            try {
-                $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
-                if ($null -ne $bios -and $bios.AttributeRegistry) { $attrId = [string]$bios.AttributeRegistry }
-            } catch { }
-        }
-        if ($attrId -and -not $candidates.Contains($attrId)) { $candidates.Add($attrId) }
-
-        foreach ($id in $candidates) {
-            $reg = Get-RegistryForId -Id $id
-            if ($null -ne $reg) {
-                $script:BiosRegistryCache = $reg
-                return $reg
-            }
-        }
-
-        # 兜底：候选都未命中时才枚举集合，最多探测 3 个成员（控制真机慢 404 请求量）
-        try {
-            $coll = Get-Rf '/redfish/v1/Registries'
-            if ($null -ne $coll) {
-                $probed = 0
-                foreach ($m in @($coll.Members)) {
-                    if ($probed -ge 3) { break }
-                    $oid = $m.'@odata.id'
-                    if (-not $oid) { continue }
-                    $id = ([string]$oid -split '/')[-1]
-                    if (-not $id -or $candidates.Contains($id)) { continue }
-                    $probed++
-                    $reg = Get-RegistryForId -Id $id
-                    if ($null -ne $reg) {
-                        $script:BiosRegistryCache = $reg
-                        return $reg
-                    }
-                }
-            }
-        } catch { }
-        return $null
+        # 委托统一解析器：H3C 保留“已知 id → AttributeRegistry → 枚举最多 3 个成员”的请求顺序；
+        # 其他品牌按 profile 候选链（§5.2）。命中后由 Resolve-BiosRegistry 写入缓存。
+        return (Resolve-BiosRegistry -Resources $script:RfRes -BiosDoc $BiosDoc)
     } catch {
         # 任何意外失败都不 throw
         return $null

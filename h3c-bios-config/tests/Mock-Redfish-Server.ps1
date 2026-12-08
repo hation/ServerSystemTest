@@ -658,6 +658,25 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
+    # 标准集合端点：品牌无关引导探测（GET /redfish/v1/Systems）与统一资源解析用。
+    # 真机上所有品牌都提供这些集合；此前 Mock 只实现了成员端点。
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems') {
+        $body = '{"@odata.id":"/redfish/v1/Systems","Name":"Systems Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/Systems/1"}]}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers') {
+        $body = '{"@odata.id":"/redfish/v1/Managers","Name":"Managers Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/Managers/1"}]}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers/1') {
+        $body = '{"@odata.id":"/redfish/v1/Managers/1","Id":"1","Name":"Manager","EthernetInterfaces":{"@odata.id":"/redfish/v1/Managers/1/EthernetInterfaces"},"NetworkProtocol":{"@odata.id":"/redfish/v1/Managers/1/NetworkProtocol"}}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/managers/1/ethernetinterfaces') {
+        $body = '{"@odata.id":"/redfish/v1/Managers/1/EthernetInterfaces","Name":"Ethernet Interfaces Collection","Members@odata.count":2,"Members":[{"@odata.id":"/redfish/v1/Managers/1/EthernetInterfaces/eth0"},{"@odata.id":"/redfish/v1/Managers/1/EthernetInterfaces/eth1"}]}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+
     # GET /redfish/v1/Systems/1/Bios
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/bios') {
         return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
@@ -732,8 +751,9 @@ function Resolve-MockRoute {
     }
 
     # GET /redfish/v1/Systems/1（ComputerSystem，含 SerialNumber，供 CSV 服务器标识）
+    # Oem.BMC 让品牌识别把 Legacy Mock 判为 H3C（不含 Fru → 非 XorcoreBMC）。
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1') {
-        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Name":"Computer System","SerialNumber":"210235A566526BN0006V","UUID":"00000000-0000-0000-0000-000000000001"}'; Headers = @{}; WriteOp = $false }
+        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/Systems/1","Id":"1","Name":"Computer System","SerialNumber":"210235A566526BN0006V","UUID":"00000000-0000-0000-0000-000000000001","Oem":{"BMC":{}}}'; Headers = @{}; WriteOp = $false }
     }
 
     # GET/PATCH /redfish/v1/Systems/1/Bios/Settings

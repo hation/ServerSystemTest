@@ -65,7 +65,7 @@ try {
     $newToken = ConvertFrom-HdmProtectedToken (Get-HdmSessionCache -Path $cache).Entries[$key].token
     Assert-Equal $newToken 'testtoken' -Msg '401 后应写入新 Token'
     $log = Get-Content -LiteralPath $script:MockLogFile -Raw -Encoding UTF8
-    Assert-Equal ($log -match 'GET /redfish/v1/Systems/1 401') $true -Msg '应先发生 Token 校验 401'
+    Assert-Equal ($log -match 'GET /redfish/v1/Systems 401') $true -Msg '应先发生 Token 校验 401'
 } finally { Stop-Mock }
 
 # 3) 过期 → 直接登录，不做 Token 校验

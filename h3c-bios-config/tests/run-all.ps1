@@ -42,7 +42,8 @@ $script:testFiles = @(
     'test-fru-ipmi.ps1',
     'test-bios-snapshot.ps1',
     'test-doc-coverage.ps1',
-    'test-brand-detect.ps1'
+    'test-brand-detect.ps1',
+    'test-brand-resolver.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈

@@ -257,6 +257,634 @@ function Resolve-RfBrand {
     return 'Unknown'
 }
 
+# ===== 统一资源解析（设计 §5 / §5.2）=====
+# Resolve-RfResources：一次连接后枚举标准集合、按 profile 选择成员/跟随链接/展开模板变量，
+# 结果写入 $script:RfRes。单字段失败不抛（字段为 $null，并记入 Errors）；调用方自查必需字段。
+# Resolve-BiosRegistry：按 §5.2 候选链找含 RegistryEntries.Attributes 的注册表文档。
+
+# 一次性展开 {system}/{manager}/{chassis}/{bios}/{registries}/{registryStore}/{schemas} 模板。
+function Expand-RfResourceTemplate {
+    param([string]$Template, [hashtable]$Variables)
+    if ([string]::IsNullOrWhiteSpace($Template)) { return $null }
+    $out = $Template
+    foreach ($k in $Variables.Keys) {
+        $val = ''
+        if ($null -ne $Variables[$k]) { $val = [string]$Variables[$k] }
+        $pattern = '\{' + [regex]::Escape([string]$k) + '\}'
+        $out = [System.Text.RegularExpressions.Regex]::Replace($out, $pattern, $val, [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    return $out
+}
+
+# 取资源路径最后一段（成员 Id）。
+function Get-RfPathId {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $p = $Path.Trim().TrimEnd('/')
+    if ($p -eq '') { return '' }
+    $segs = $p.Split('/')
+    return [string]$segs[$segs.Count - 1]
+}
+
+# 规范化 profile 里的模式数组：过滤 $null/空串（避免 @($null) 带来的伪元素）。
+function Get-RfPatternArray {
+    param($Value)
+    $out = New-Object System.Collections.ArrayList
+    foreach ($v in @($Value)) {
+        if ($null -eq $v) { continue }
+        $s = [string]$v
+        if ([string]::IsNullOrWhiteSpace($s)) { continue }
+        [void]$out.Add($s)
+    }
+    return $out.ToArray()
+}
+
+# 按 '/' 分段跟随链接（如 Actions/ComputerSystem.Reset、@Redfish.Settings/SettingsObject），
+# 返回目标 @odata.id / target / 字符串；兼容动作键带 '#' 前缀（#ComputerSystem.Reset）。
+function Resolve-RfLinkPath {
+    param($Doc, [string]$LinkPath)
+    if ($null -eq $Doc -or [string]::IsNullOrWhiteSpace($LinkPath)) { return $null }
+    $cur = $Doc
+    foreach ($seg in $LinkPath.Split('/')) {
+        if ([string]::IsNullOrWhiteSpace($seg)) { continue }
+        $next = Get-JsonPropertyValue -Object $cur -Name $seg
+        if ($null -eq $next -and $seg[0] -ne '#') { $next = Get-JsonPropertyValue -Object $cur -Name ('#' + $seg) }
+        if ($null -eq $next) { return $null }
+        $cur = $next
+    }
+    if ($cur -is [string]) {
+        if ([string]::IsNullOrWhiteSpace($cur)) { return $null }
+        return $cur
+    }
+    $oid = Get-JsonPropertyValue -Object $cur -Name '@odata.id'
+    if ($null -ne $oid -and -not [string]::IsNullOrWhiteSpace([string]$oid)) { return [string]$oid }
+    $target = Get-JsonPropertyValue -Object $cur -Name 'target'
+    if ($null -ne $target -and -not [string]::IsNullOrWhiteSpace([string]$target)) { return [string]$target }
+    return $null
+}
+
+# 容错 GET：失败返回 $null；传 Errors 时追加中文错误消息（不抛）。
+function Get-RfDocSafe {
+    param([string]$Path, $Errors, [string]$Label = '')
+    if ([string]::IsNullOrWhiteSpace($Path)) { return $null }
+    try {
+        return (Get-Rf -Path $Path)
+    } catch {
+        if ($null -ne $Errors) {
+            $name = $Label
+            if ([string]::IsNullOrWhiteSpace($name)) { $name = $Path }
+            [void]$Errors.Add(("资源解析失败：{0}（{1}）" -f $name, $_.Exception.Message))
+        }
+        return $null
+    }
+}
+
+# 从集合选成员：显式 Id > profile 模式 > 首成员；集合不可用时按 idPattern 字面量或 '1' 回退构造路径。
+function Select-RfCollectionMember {
+    param(
+        [string]$CollectionPath,
+        [string]$ExplicitId = '',
+        [string[]]$IdPatterns = @(),
+        $Errors = $null,
+        [string]$Label = '',
+        [switch]$WarnNoPattern
+    )
+    $result = [pscustomobject]@{ Path = $null; Id = ''; Doc = $null }
+
+    $coll = $null
+    if (-not [string]::IsNullOrWhiteSpace($CollectionPath)) {
+        try { $coll = Get-Rf -Path $CollectionPath } catch { $coll = $null }
+    }
+
+    $members = @()
+    if ($null -ne $coll) {
+        $m = Get-JsonPropertyValue -Object $coll -Name 'Members'
+        if ($null -ne $m) { $members = @($m) }
+    }
+
+    $chosen = $null
+    if ($members.Count -gt 0) {
+        if (-not [string]::IsNullOrWhiteSpace($ExplicitId)) {
+            foreach ($m in $members) {
+                $oid = Get-JsonPropertyValue -Object $m -Name '@odata.id'
+                if ($null -ne $oid -and (Get-RfPathId ([string]$oid)) -ieq $ExplicitId) { $chosen = $m; break }
+            }
+        }
+        if ($null -eq $chosen -and [string]::IsNullOrWhiteSpace($ExplicitId) -and @($IdPatterns).Count -gt 0) {
+            foreach ($pat in @($IdPatterns)) {
+                if ([string]::IsNullOrWhiteSpace($pat)) { continue }
+                foreach ($m in $members) {
+                    $oid = Get-JsonPropertyValue -Object $m -Name '@odata.id'
+                    $id = Get-RfPathId ([string]$oid)
+                    if ($id -and $id -match [string]$pat) { $chosen = $m; break }
+                }
+                if ($null -ne $chosen) { break }
+            }
+        }
+        # 显式 Id 未在集合中出现时保留显式 Id（走下方构造路径），不擅自改选首成员。
+        if ($null -eq $chosen -and [string]::IsNullOrWhiteSpace($ExplicitId)) {
+            $chosen = $members[0]
+            if ($WarnNoPattern -and @($IdPatterns).Count -gt 0 -and $null -ne $Errors) {
+                [void]$Errors.Add(("资源选择：{0} 成员未匹配 idPattern，已回退首成员" -f $Label))
+            }
+        }
+        $oid = Get-JsonPropertyValue -Object $chosen -Name '@odata.id'
+        if ($null -ne $oid -and -not [string]::IsNullOrWhiteSpace([string]$oid)) {
+            $result.Path = [string]$oid
+            $result.Id = Get-RfPathId $result.Path
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($result.Path) -and -not [string]::IsNullOrWhiteSpace($CollectionPath)) {
+        $id = $ExplicitId
+        if ([string]::IsNullOrWhiteSpace($id)) {
+            foreach ($pat in @($IdPatterns)) {
+                if ([string]::IsNullOrWhiteSpace($pat)) { continue }
+                # 仅当模式可作为字面 Id 时回退（含正则元字符则跳过）
+                if ($pat -match '[\\\^\$\*\+\?\[\]\(\)\{\}\|]') { continue }
+                $id = [string]$pat
+                break
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($id)) { $id = '1' }
+        $result.Id = $id
+        $result.Path = $CollectionPath.TrimEnd('/') + '/' + $id
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($result.Path) -and -not [string]::IsNullOrWhiteSpace($CollectionPath)) {
+        $result.Doc = Get-RfDocSafe -Path $result.Path
+    }
+    return $result
+}
+
+# 解析统一资源并写入 $script:RfRes。参数均为显式覆盖（空则按 profile/文档推断）。
+function Resolve-RfResources {
+    param(
+        [string]$Brand = '',
+        [string]$SystemId = '',
+        [string]$ManagerId = '',
+        [string]$ChassisId = ''
+    )
+
+    $errors = New-Object System.Collections.ArrayList
+
+    # 1) 品牌与 profile（显式覆盖优先；否则先取默认 profile 解析集合，再按文档识别品牌）
+    $brandName = ''
+    $profile = $null
+    $forced = ConvertTo-RfBrandName -Name $Brand
+    if ($null -ne $forced) {
+        $brandName = $forced
+        $profile = Get-RfBrandProfile -Brand $forced
+    } else {
+        $profile = Get-RfBrandProfile -Brand ''
+    }
+
+    $resourcesCfg = Get-JsonPropertyValue -Object $profile -Name 'resources'
+
+    # 2) Systems 集合 → 成员
+    $systemCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'system'
+    $systemCollection = '/redfish/v1/Systems'
+    $collPath = [string](Get-JsonPropertyValue -Object $systemCfg -Name 'collection')
+    if (-not [string]::IsNullOrWhiteSpace($collPath)) { $systemCollection = $collPath }
+    $systemPatterns = Get-RfPatternArray (Get-JsonPropertyValue -Object $systemCfg -Name 'idPattern')
+    $sysSel = Select-RfCollectionMember -CollectionPath $systemCollection -ExplicitId $SystemId -IdPatterns $systemPatterns
+    $systemDoc = $sysSel.Doc
+    if ($null -eq $systemDoc -and $null -ne $sysSel.Path) {
+        [void]$errors.Add(("资源解析失败：ComputerSystem {0}" -f $sysSel.Path))
+    }
+
+    # 3) 未显式指定品牌时按文档识别
+    if ([string]::IsNullOrWhiteSpace($brandName)) {
+        $detected = Resolve-RfBrand -RootDoc $null -SystemDoc $systemDoc -ManagerDoc $null
+        $brandName = [string]$detected
+        if ([string]::IsNullOrWhiteSpace($brandName)) { $brandName = 'Unknown' }
+        $profile = Get-RfBrandProfile -Brand $brandName
+        $resourcesCfg = Get-JsonPropertyValue -Object $profile -Name 'resources'
+        $systemCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'system'
+    }
+
+    # 4) Bios 文档（路径取 System 链接，失败回退 {system}/Bios）
+    $systemPath = $null
+    if ($null -ne $systemDoc) { $systemPath = $sysSel.Path }
+    $biosCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'bios'
+    $biosLink = [string](Get-JsonPropertyValue -Object $biosCfg -Name 'link')
+    $biosPath = $null
+    $biosDoc = $null
+    if (-not [string]::IsNullOrWhiteSpace($systemPath)) {
+        $biosPath = Resolve-RfLinkPath -Doc $systemDoc -LinkPath $biosLink
+        if ([string]::IsNullOrWhiteSpace($biosPath)) {
+            if ([string]::IsNullOrWhiteSpace($biosLink)) { $biosLink = 'Bios' }
+            $biosPath = $systemPath.TrimEnd('/') + '/' + $biosLink
+        }
+        $biosDoc = Get-RfDocSafe -Path $biosPath -Errors $errors -Label 'Bios'
+        if ($null -eq $biosDoc) { $biosPath = $null }
+    }
+
+    # 5) BiosSettings（标准 SettingsObject 链接；否则按 profile fallback 候选链探测）
+    $settingsPath = $null
+    $settingsCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'biosSettings'
+    if ($null -ne $biosDoc) {
+        $settingsLink = [string](Get-JsonPropertyValue -Object $settingsCfg -Name 'link')
+        if (-not [string]::IsNullOrWhiteSpace($settingsLink)) {
+            $settingsPath = Resolve-RfLinkPath -Doc $biosDoc -LinkPath $settingsLink
+        }
+        if ([string]::IsNullOrWhiteSpace($settingsPath)) {
+            $varsBios = @{ bios = $biosPath; system = $systemPath }
+            foreach ($fb in (Get-RfPatternArray (Get-JsonPropertyValue -Object $settingsCfg -Name 'fallback'))) {
+                $candidate = Expand-RfResourceTemplate -Template $fb -Variables $varsBios
+                if ([string]::IsNullOrWhiteSpace($candidate) -or $candidate -match '\{') { continue }
+                $doc = Get-RfDocSafe -Path $candidate
+                if ($null -ne $doc) { $settingsPath = $candidate; break }
+            }
+        }
+    }
+
+    # 6) Managers 集合 → 成员（消费 identity.managerIdPatterns；无匹配回退首成员并告警）
+    $managerCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'manager'
+    $managerCollection = '/redfish/v1/Managers'
+    $mColl = [string](Get-JsonPropertyValue -Object $managerCfg -Name 'collection')
+    if (-not [string]::IsNullOrWhiteSpace($mColl)) { $managerCollection = $mColl }
+    $identity = Get-JsonPropertyValue -Object $profile -Name 'identity'
+    $managerPatterns = Get-RfPatternArray (Get-JsonPropertyValue -Object $identity -Name 'managerIdPatterns')
+    if (@($managerPatterns).Count -eq 0) {
+        $managerPatterns = Get-RfPatternArray (Get-JsonPropertyValue -Object $managerCfg -Name 'idPattern')
+    }
+    $mgrSel = Select-RfCollectionMember -CollectionPath $managerCollection -ExplicitId $ManagerId -IdPatterns $managerPatterns -Errors $errors -Label 'Manager' -WarnNoPattern
+    $managerPath = $mgrSel.Path
+
+    # 7) EthernetInterfaces（优先集合；集合不可用时按管理口 fallbackId 构造）
+    $eiCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'ethernetInterfaces'
+    $eiLink = [string](Get-JsonPropertyValue -Object $eiCfg -Name 'link')
+    if ([string]::IsNullOrWhiteSpace($eiLink)) { $eiLink = 'EthernetInterfaces' }
+    $eiPatterns = Get-RfPatternArray (Get-JsonPropertyValue -Object $eiCfg -Name 'idPattern')
+    $interfaces = New-Object System.Collections.ArrayList
+    if (-not [string]::IsNullOrWhiteSpace($managerPath)) {
+        $eiCollPath = $managerPath.TrimEnd('/') + '/' + $eiLink
+        $eiColl = $null
+        try { $eiColl = Get-Rf -Path $eiCollPath } catch { $eiColl = $null }
+        if ($null -ne $eiColl) {
+            foreach ($m in @(Get-JsonPropertyValue -Object $eiColl -Name 'Members')) {
+                if ($null -eq $m) { continue }
+                $oid = [string](Get-JsonPropertyValue -Object $m -Name '@odata.id')
+                if ([string]::IsNullOrWhiteSpace($oid)) { continue }
+                $id = Get-RfPathId $oid
+                $keep = $true
+                if (@($eiPatterns).Count -gt 0) {
+                    $keep = $false
+                    foreach ($pat in @($eiPatterns)) {
+                        if ($id -match [string]$pat) { $keep = $true; break }
+                    }
+                }
+                if ($keep) { [void]$interfaces.Add($oid) }
+            }
+        }
+        if ($interfaces.Count -eq 0) {
+            $mgmtCfgTmp = Get-JsonPropertyValue -Object $resourcesCfg -Name 'managementInterface'
+            $fbId = [string](Get-JsonPropertyValue -Object $mgmtCfgTmp -Name 'fallbackId')
+            if (-not [string]::IsNullOrWhiteSpace($fbId)) {
+                $fbPath = $managerPath.TrimEnd('/') + '/' + $eiLink + '/' + $fbId
+                if ($null -ne (Get-RfDocSafe -Path $fbPath)) { [void]$interfaces.Add($fbPath) }
+            }
+        }
+    }
+
+    # 8) 管理口（idPattern 命中 > select 策略 > fallbackId）
+    $mgmtCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'managementInterface'
+    $mgmtPath = $null
+    $mgmtPattern = [string](Get-JsonPropertyValue -Object $mgmtCfg -Name 'idPattern')
+    if (-not [string]::IsNullOrWhiteSpace($mgmtPattern)) {
+        foreach ($p in $interfaces) {
+            if ((Get-RfPathId ([string]$p)) -match $mgmtPattern) { $mgmtPath = [string]$p; break }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mgmtPath) -and $interfaces.Count -gt 0) {
+        $select = [string](Get-JsonPropertyValue -Object $mgmtCfg -Name 'select')
+        if ($select -eq 'first' -or [string]::IsNullOrWhiteSpace($select)) {
+            $mgmtPath = [string]$interfaces[0]
+        } elseif ($select -eq 'first-with-ipv4' -or $select -eq 'first-enabled') {
+            foreach ($p in $interfaces) {
+                $doc = Get-RfDocSafe -Path ([string]$p)
+                if ($null -eq $doc) { continue }
+                if ($select -eq 'first-enabled') {
+                    $enabled = Get-JsonPropertyValue -Object $doc -Name 'InterfaceEnabled'
+                    if ($null -eq $enabled -or [bool]$enabled) { $mgmtPath = [string]$p; break }
+                } else {
+                    $addrs = @(Get-JsonPropertyValue -Object $doc -Name 'IPv4Addresses')
+                    $hasIp = $false
+                    foreach ($a in $addrs) {
+                        if ($null -eq $a) { continue }
+                        $addr = [string](Get-JsonPropertyValue -Object $a -Name 'Address')
+                        if (-not [string]::IsNullOrWhiteSpace($addr) -and $addr -ne '0.0.0.0') { $hasIp = $true; break }
+                    }
+                    if ($hasIp) { $mgmtPath = [string]$p; break }
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($mgmtPath)) { $mgmtPath = [string]$interfaces[0] }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($mgmtPath)) {
+        $fbId = [string](Get-JsonPropertyValue -Object $mgmtCfg -Name 'fallbackId')
+        if (-not [string]::IsNullOrWhiteSpace($fbId) -and -not [string]::IsNullOrWhiteSpace($managerPath)) {
+            $mgmtPath = $managerPath.TrimEnd('/') + '/' + $eiLink + '/' + $fbId
+        }
+    }
+
+    # 9) Chassis（仅用于 Id；集合不可用时按 idPattern 回退）
+    $chassisCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'chassis'
+    $chassisCollection = '/redfish/v1/Chassis'
+    $cColl = [string](Get-JsonPropertyValue -Object $chassisCfg -Name 'collection')
+    if (-not [string]::IsNullOrWhiteSpace($cColl)) { $chassisCollection = $cColl }
+    $chassisPatterns = Get-RfPatternArray (Get-JsonPropertyValue -Object $chassisCfg -Name 'idPattern')
+    $chSel = Select-RfCollectionMember -CollectionPath $chassisCollection -ExplicitId $ChassisId -IdPatterns $chassisPatterns
+
+    # 10) AccountService / Accounts / PasswordPolicy
+    $accountPath = $null
+    $accountsPath = $null
+    $passwordPolicyPath = $null
+    $acctCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'accountService'
+    $acctScope = [string](Get-JsonPropertyValue -Object $acctCfg -Name 'scope')
+    $acctFallback = [string](Get-JsonPropertyValue -Object $acctCfg -Name 'fallback')
+    $acctVars = @{ manager = $managerPath; system = $systemPath; chassis = $chSel.Path }
+    if ($acctScope -eq 'manager') {
+        if (-not [string]::IsNullOrWhiteSpace($acctFallback)) {
+            $accountPath = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
+        } elseif (-not [string]::IsNullOrWhiteSpace($managerPath)) {
+            $accountPath = $managerPath.TrimEnd('/') + '/AccountService'
+        }
+    } else {
+        $accountPath = '/redfish/v1/AccountService'
+    }
+    $accountDoc = Get-RfDocSafe -Path $accountPath -Errors $errors -Label 'AccountService'
+    if ($null -eq $accountDoc -and -not [string]::IsNullOrWhiteSpace($acctFallback)) {
+        $fbAccount = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
+        if ($fbAccount -ne $accountPath) {
+            $accountDoc = Get-RfDocSafe -Path $fbAccount
+            if ($null -ne $accountDoc) { $accountPath = $fbAccount }
+        }
+    }
+    if ($null -eq $accountDoc) { $accountPath = $null }
+    if ($null -ne $accountDoc) {
+        $accountsPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'Accounts'
+        if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = $accountPath.TrimEnd('/') + '/Accounts' }
+        $passwordPolicyPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'PasswordPolicy'
+        if ([string]::IsNullOrWhiteSpace($passwordPolicyPath)) { $passwordPolicyPath = $accountPath.TrimEnd('/') + '/PasswordPolicy' }
+    }
+
+    # 11) ResetAction / StorageCollection（优先资源链接，失败按 profile link 构造）
+    $resetPath = $null
+    if ($null -ne $systemDoc) {
+        $resetLink = [string](Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $resourcesCfg -Name 'resetAction') -Name 'link')
+        if (-not [string]::IsNullOrWhiteSpace($resetLink)) {
+            $resetPath = Resolve-RfLinkPath -Doc $systemDoc -LinkPath $resetLink
+            if ([string]::IsNullOrWhiteSpace($resetPath)) { $resetPath = $systemPath.TrimEnd('/') + '/' + $resetLink }
+        }
+    }
+    $storagePath = $null
+    if ($null -ne $systemDoc) {
+        $storageCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'storage'
+        $storageLinks = Get-RfPatternArray (Get-JsonPropertyValue -Object $storageCfg -Name 'links')
+        foreach ($l in @($storageLinks)) {
+            $p = Resolve-RfLinkPath -Doc $systemDoc -LinkPath ([string]$l)
+            if (-not [string]::IsNullOrWhiteSpace($p)) { $storagePath = $p; break }
+        }
+        if ([string]::IsNullOrWhiteSpace($storagePath) -and @($storageLinks).Count -gt 0) {
+            $storagePath = $systemPath.TrimEnd('/') + '/' + [string]$storageLinks[0]
+        }
+    }
+
+    # 12) BiosRegistry 占位（优先 Bios.AttributeRegistry，否则首个非通配候选；实际解析见 Resolve-BiosRegistry）
+    $registryPath = $null
+    if ($null -ne $biosDoc) {
+        $attrId = [string](Get-JsonPropertyValue -Object $biosDoc -Name 'AttributeRegistry')
+        if (-not [string]::IsNullOrWhiteSpace($attrId)) { $registryPath = '/redfish/v1/Registries/' + $attrId }
+    }
+    if ([string]::IsNullOrWhiteSpace($registryPath)) {
+        $regCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'biosRegistry'
+        $regVars = @{
+            system        = $systemPath
+            manager       = $managerPath
+            chassis       = $chSel.Path
+            bios          = $biosPath
+            registries    = '/redfish/v1/Registries'
+            registryStore = [string](Get-JsonPropertyValue -Object $resourcesCfg -Name 'registryStore')
+            schemas       = '/redfish/v1/schemas'
+        }
+        foreach ($c in @(Get-JsonPropertyValue -Object $regCfg -Name 'candidates')) {
+            if ($null -eq $c) { continue }
+            $t = [string]$c
+            if ($t -match '\*') { continue }
+            $expanded = Expand-RfResourceTemplate -Template $t -Variables $regVars
+            if (-not [string]::IsNullOrWhiteSpace($expanded) -and $expanded -notmatch '\{') { $registryPath = $expanded; break }
+        }
+    }
+
+    # 13) Capabilities / ProfilePath
+    $capabilities = Get-JsonPropertyValue -Object $profile -Name 'capabilities'
+    if ($null -eq $capabilities) { $capabilities = [pscustomobject]@{} }
+    $profileBase = Get-RfBrandFileBase -Brand $brandName
+    if ($brandName -eq 'Unknown') { $profileBase = '_default' }
+    $profilePath = Resolve-RfBrandFilePath -Directory (Join-Path $script:RfBrandLibDir 'brands') -Name $profileBase -Extension '.brand.json'
+
+    $rf = [pscustomobject]@{
+        Brand              = $brandName
+        SystemId           = $sysSel.Id
+        ManagerId          = $mgrSel.Id
+        ChassisId          = $chSel.Id
+        System             = $systemPath
+        Bios               = $biosPath
+        BiosSettings       = $settingsPath
+        BiosRegistry       = $registryPath
+        AccountService     = $accountPath
+        Accounts           = $accountsPath
+        PasswordPolicy     = $passwordPolicyPath
+        EthernetInterfaces = @($interfaces)
+        ManagementInterface = $mgmtPath
+        ResetAction        = $resetPath
+        StorageCollection  = $storagePath
+        Capabilities       = $capabilities
+        ProfilePath        = $profilePath
+        Errors             = @($errors)
+    }
+    $script:RfRes = $rf
+    return $rf
+}
+
+# 命中后统一写缓存与 $script:RfRes.BiosRegistry（URI 字符串）。
+function Complete-RfRegistryResolution {
+    param($Resources, $Registry)
+    $uri = Get-JsonPropertyValue -Object $Registry -Name '@odata.id'
+    if ($null -ne $Resources -and $null -ne $uri -and -not [string]::IsNullOrWhiteSpace([string]$uri)) {
+        try { $Resources.BiosRegistry = [string]$uri } catch { }
+    }
+    $script:BiosRegistryCache = $Registry
+    return $Registry
+}
+
+# 在注册表集合里按名称通配找成员（最多 Max 个），返回命中的注册表本体。
+function Find-RfRegistryInCollection {
+    param(
+        [string]$CollectionPath,
+        [string]$NamePattern,
+        [hashtable]$TriedIds,
+        [int]$Max = 3
+    )
+    $coll = $null
+    try { $coll = Get-Rf -Path $CollectionPath } catch { return $null }
+    if ($null -eq $coll) { return $null }
+    $probed = 0
+    foreach ($m in @(Get-JsonPropertyValue -Object $coll -Name 'Members')) {
+        if ($null -eq $m) { continue }
+        $oid = [string](Get-JsonPropertyValue -Object $m -Name '@odata.id')
+        if ([string]::IsNullOrWhiteSpace($oid)) { continue }
+        $id = Get-RfPathId $oid
+        if ([string]::IsNullOrWhiteSpace($id)) { continue }
+        if ($NamePattern -and ($id -notlike $NamePattern)) { continue }
+        $key = $id.ToLowerInvariant()
+        if ($null -ne $TriedIds -and $TriedIds.ContainsKey($key)) { continue }
+        $probed++
+        if ($probed -gt $Max) { break }
+        if ($null -ne $TriedIds) { $TriedIds[$key] = $true }
+        $reg = Get-RegistryForId -Id $id
+        if ($null -ne $reg) { return $reg }
+    }
+    return $null
+}
+
+# 设计 §5.2：按品牌 profile 候选链 + 集合枚举找 BIOS 注册表；返回含 RegistryEntries.Attributes 的文档或 $null。
+function Resolve-BiosRegistry {
+    param($Resources, $BiosDoc = $null)
+
+    if ($null -eq $Resources -and $null -ne $script:RfRes) { $Resources = $script:RfRes }
+
+    $brand = ''
+    $biosPath = ''
+    if ($null -ne $Resources) {
+        $b = Get-JsonPropertyValue -Object $Resources -Name 'Brand'
+        if ($null -ne $b) { $brand = [string]$b }
+        $bp = Get-JsonPropertyValue -Object $Resources -Name 'Bios'
+        if ($null -ne $bp) { $biosPath = [string]$bp }
+    }
+    if ($null -eq $BiosDoc -and -not [string]::IsNullOrWhiteSpace($biosPath)) {
+        try { $BiosDoc = Get-Rf -Path $biosPath } catch { $BiosDoc = $null }
+    }
+
+    $triedIds = @{}
+    $triedPaths = @{}
+
+    # 1) Bios 文档引用的注册表 Id（H3C 保留历史已知 id 优先，保持现有请求顺序）
+    $ids = New-Object System.Collections.ArrayList
+    if ($brand -eq 'H3C') {
+        if (-not $ids.Contains('BiosAttributeRegistryH65.5.97')) { [void]$ids.Add('BiosAttributeRegistryH65.5.97') }
+    }
+    if ($null -ne $BiosDoc) {
+        $attrId = Get-JsonPropertyValue -Object $BiosDoc -Name 'AttributeRegistry'
+        if ($null -ne $attrId -and -not [string]::IsNullOrWhiteSpace([string]$attrId)) {
+            if (-not $ids.Contains([string]$attrId)) { [void]$ids.Add([string]$attrId) }
+        }
+    }
+    foreach ($id in $ids) {
+        $key = ([string]$id).ToLowerInvariant()
+        if ($triedIds.ContainsKey($key)) { continue }
+        $triedIds[$key] = $true
+        $reg = Get-RegistryForId -Id ([string]$id)
+        if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+    }
+
+    # 2) profile 候选链（{system}/{manager}/{chassis}/{bios}/{registries}/{registryStore}/{schemas}）
+    $profile = Get-RfBrandProfile -Brand $brand
+    $resourcesCfg = Get-JsonPropertyValue -Object $profile -Name 'resources'
+    $regCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'biosRegistry'
+    $systemPath = ''
+    $managerPath = ''
+    $chassisPath = ''
+    if ($null -ne $Resources) {
+        $v = Get-JsonPropertyValue -Object $Resources -Name 'System'
+        if ($null -ne $v) { $systemPath = [string]$v }
+        $v = Get-JsonPropertyValue -Object $Resources -Name 'ManagementInterface'
+        if ($null -ne $v) {
+            $managerPath = [string]$v
+            if ($managerPath -match '^(.*?)/EthernetInterfaces/') { $managerPath = $Matches[1] }
+        }
+        $cid = Get-JsonPropertyValue -Object $Resources -Name 'ChassisId'
+        if ($null -ne $cid -and -not [string]::IsNullOrWhiteSpace([string]$cid)) { $chassisPath = '/redfish/v1/Chassis/' + [string]$cid }
+    }
+    $vars = @{
+        system        = $systemPath
+        manager       = $managerPath
+        chassis       = $chassisPath
+        bios          = $biosPath
+        registries    = '/redfish/v1/Registries'
+        registryStore = [string](Get-JsonPropertyValue -Object $resourcesCfg -Name 'registryStore')
+        schemas       = '/redfish/v1/schemas'
+    }
+
+    $schemaCandidate = $false
+    foreach ($c in @(Get-JsonPropertyValue -Object $regCfg -Name 'candidates')) {
+        if ($null -eq $c) { continue }
+        $template = [string]$c
+        if ($template -match '\{schemas\}') { $schemaCandidate = $true }
+        $expanded = Expand-RfResourceTemplate -Template $template -Variables $vars
+        if ([string]::IsNullOrWhiteSpace($expanded) -or $expanded -match '\{') { continue }
+        if ($expanded -match '\*') {
+            $idx = $expanded.LastIndexOf('/')
+            if ($idx -gt 0) {
+                $collPath = $expanded.Substring(0, $idx)
+                $namePattern = $expanded.Substring($idx + 1)
+                $reg = Find-RfRegistryInCollection -CollectionPath $collPath -NamePattern $namePattern -TriedIds $triedIds
+                if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+            }
+            continue
+        }
+        $key = $expanded.ToLowerInvariant()
+        if ($triedPaths.ContainsKey($key)) { continue }
+        $triedPaths[$key] = $true
+        $doc = $null
+        try { $doc = Get-Rf -Path $expanded } catch { $doc = $null }
+        $reg = Resolve-RegistryDoc -Doc $doc
+        if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+    }
+
+    # 3) 华为风格 RegistryStore（仅当 profile 声明 resources.registryStore）
+    $registryStore = [string]$vars['registryStore']
+    if (-not [string]::IsNullOrWhiteSpace($registryStore)) {
+        $rid = ''
+        if ($null -ne $BiosDoc) {
+            $attrId = Get-JsonPropertyValue -Object $BiosDoc -Name 'AttributeRegistry'
+            if ($null -ne $attrId) { $rid = [string]$attrId }
+        }
+        if ([string]::IsNullOrWhiteSpace($rid)) { $rid = 'BiosAttributeRegistry' }
+        $storePath = $registryStore.TrimEnd('/') + '/en/' + $rid + '.json'
+        $key = $storePath.ToLowerInvariant()
+        if (-not $triedPaths.ContainsKey($key)) {
+            $triedPaths[$key] = $true
+            $doc = $null
+            try { $doc = Get-Rf -Path $storePath } catch { $doc = $null }
+            $reg = Resolve-RegistryDoc -Doc $doc
+            if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+        }
+    }
+
+    # 4) 联想风格 schemas/registries（仅当 profile 用到 {schemas}）
+    if ($schemaCandidate) {
+        foreach ($name in @('BiosAttributeRegistry.1.0.0.json', 'BiosAttributeRegistry.json')) {
+            $p = '/redfish/v1/schemas/registries/' + $name
+            $key = $p.ToLowerInvariant()
+            if ($triedPaths.ContainsKey($key)) { continue }
+            $triedPaths[$key] = $true
+            $doc = $null
+            try { $doc = Get-Rf -Path $p } catch { $doc = $null }
+            $reg = Resolve-RegistryDoc -Doc $doc
+            if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+        }
+    }
+
+    # 5) 兜底：枚举 /redfish/v1/Registries，最多探测 3 个成员（命中即返回，不再继续）
+    $reg = Find-RfRegistryInCollection -CollectionPath '/redfish/v1/Registries' -NamePattern '' -TriedIds $triedIds -Max 3
+    if ($null -ne $reg) { return (Complete-RfRegistryResolution -Resources $Resources -Registry $reg) }
+
+    return $null
+}
+
 # 取品牌对应的 profile 文件基名（用于定位同名 .brand.ps1）；找不到 profile 时返回品牌名本身。
 function Get-RfBrandFileBase {
     param([string]$Brand)

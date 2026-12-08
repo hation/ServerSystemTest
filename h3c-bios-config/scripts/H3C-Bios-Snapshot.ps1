@@ -1,0 +1,658 @@
+﻿# scripts/H3C-Bios-Snapshot.ps1
+# BIOS 配置快照 / 差异恢复 / 复核（独立脚本，不参与一键配置流程）
+#
+# 用法：
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
+#       -Action Snapshot [-Base <url>] -User admin [-Pass <pwd>] [-PasswordFile <json>] `
+#       [-SnapshotPath <json>] [-OutDir <dir>] [-Json]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
+#       -Action Restore -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
+#       [-Reboot] [-RebootTimeoutSec 900] [-IncludeNetwork] [-AllowIrreversible] `
+#       [-Force] [-Yes] [-OutDir <dir>] [-Json]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
+#       -Action Verify -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
+#       [-Force] [-OutDir <dir>] [-Json]
+#
+# 三个动作：
+#   Snapshot：读取当前 Bios / Bios-Settings / 网络 / 账号 / 密码策略，落盘 JSON 基线（只读）。
+#   Restore ：按快照差异回写 Bios/Settings（只写差异字段），可选重启并等待生效。
+#   Verify  ：对比当前 Bios.Attributes 与快照基线，判定是否已恢复（只读）。
+#
+# 退出码：0 成功/一致；1 参数/连接/读写错误；2 Verify 发现差异；3 被安全护栏拦截。
+#
+# 安全边界：
+#   - 不使用整机恢复出厂设置的 BIOS 动作（会覆盖自定义配置，无法还原测试前状态）。
+#   - 不使用 BIOS 改密动作；账号与密码经 Redfish 读不回来，只记录、不写回。
+#   - 网络仅可选恢复 eth1 的 AddressOrigin（需 -IncludeNetwork -AllowIrreversible 双开关）。
+#
+# 注：lib 顶层会重置同名 $Base 变量（dot-source 后），先保存 $paramBase 再恢复。
+
+[CmdletBinding()]
+param(
+    [ValidateSet('Snapshot', 'Restore', 'Verify')][string]$Action = 'Snapshot',
+    [string]$Base,
+    [string]$User,
+    [string]$Pass,
+    [string]$PasswordFile,
+    [string]$SnapshotPath,
+    [string]$OutDir,
+    [switch]$Json,
+    [switch]$IncludeNetwork,
+    [switch]$AllowIrreversible,
+    [switch]$Reboot,
+    [int]$RebootTimeoutSec = 900,
+    [switch]$Force,
+    [switch]$Yes
+)
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+# lib 顶层 $script:Base 与脚本 param $Base 同名同作用域，dot-source 前先保存后恢复
+$paramBase = $Base
+. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+$Base = $paramBase
+
+# ---- 结果与状态（所有退出路径都通过 Write-BiosResult 落盘/输出）----
+$script:actionCode = 1
+$script:errorText = $null
+$script:snapshotPathOut = $null
+$script:serverOut = $null
+$script:ChangeList = New-Object System.Collections.ArrayList
+$script:PatchList = New-Object System.Collections.ArrayList
+$script:SkipList = New-Object System.Collections.ArrayList
+$script:WarnList = New-Object System.Collections.ArrayList
+
+# ---- 通用工具 ----
+
+# SecureString → 明文（内存中即时使用，不落盘）
+function Get-PlainText {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try { return [System.Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr) }
+    finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
+}
+
+# 普通提示：-Json 时抑制，保证 stdout 只有一个 JSON 对象
+function Write-Info {
+    param([string]$Text)
+    if (-not $script:Json) { Write-Host $Text }
+}
+
+# 字段是否存在（Attributes 可能是 $null / 缺字段，不能用属性访问直接判断）
+function Test-AttrPresent {
+    param($Attributes, [string]$Name)
+    if ($null -eq $Attributes) { return $false }
+    return ($null -ne $Attributes.PSObject.Properties[$Name])
+}
+
+function Get-AttrSafe {
+    param($Attributes, [string]$Name)
+    if ($null -eq $Attributes) { return $null }
+    $prop = $Attributes.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
+# 值比较：标量按字符串比较；数组（如 BootOrder）按元素拼接比较，避免 [string] 数组都变成 System.Object[]
+function ConvertTo-ValueText {
+    param($Value)
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [string]) { return $Value }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $parts = @()
+        foreach ($item in $Value) { $parts += [string]$item }
+        return ($parts -join '|')
+    }
+    return [string]$Value
+}
+
+function Test-ValueEqual {
+    param($A, $B)
+    if ($null -eq $A -and $null -eq $B) { return $true }
+    if ($null -eq $A -or $null -eq $B) { return $false }
+    return ((ConvertTo-ValueText $A) -eq (ConvertTo-ValueText $B))
+}
+
+# 带 ETag 的 GET：ETag 仅作排查信息，不用于 If-Match（真机 ETag 会抖动）
+function Get-RfWithEtag {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $resp = Invoke-CurlRaw -Method 'GET' -Path $Path
+    if ($resp.Status -eq -1) {
+        throw "无法连接 $($script:Base)$Path：$($resp.Body)"
+    }
+    if ($resp.Status -ge 400) {
+        throw "Redfish 请求失败：GET $Path -> HTTP $($resp.Status)。响应：$($resp.Body)"
+    }
+    $etag = ''
+    $matches = [regex]::Matches([string]$resp.Headers, '(?im)^\s*ETag:\s*(.+?)\s*$')
+    if ($matches.Count -gt 0) { $etag = $matches[$matches.Count - 1].Groups[1].Value }
+    $doc = $null
+    if (-not [string]::IsNullOrWhiteSpace([string]$resp.Body)) {
+        $doc = $resp.Body | ConvertFrom-Json
+    }
+    return [pscustomobject]@{ Doc = $doc; Etag = $etag }
+}
+
+# 服务器标识：Systems/1 优先，SN 缺失回退 Chassis/1；读取失败不中止（快照 SN 可为空）
+function Get-SysInfo {
+    $sn = ''
+    $model = ''
+    $biosVer = ''
+    $sys = $null
+    try { $sys = Get-Rf '/redfish/v1/Systems/1' } catch { $sys = $null }
+    if ($null -ne $sys) {
+        if ($null -ne $sys.SerialNumber) { $sn = [string]$sys.SerialNumber }
+        if ($null -ne $sys.Model) { $model = [string]$sys.Model }
+        if ($null -ne $sys.BiosVersion) { $biosVer = [string]$sys.BiosVersion }
+    }
+    if ([string]::IsNullOrWhiteSpace($sn)) {
+        try {
+            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            if ($null -ne $ch -and $null -ne $ch.SerialNumber) { $sn = [string]$ch.SerialNumber }
+        } catch { }
+    }
+    return [pscustomobject]@{ SerialNumber = $sn; Model = $model; BiosVersion = $biosVer }
+}
+
+function New-ServerOut {
+    param($SysInfo)
+    return [ordered]@{
+        serialNumber = [string]$SysInfo.SerialNumber
+        model        = [string]$SysInfo.Model
+        biosVersion  = [string]$SysInfo.BiosVersion
+    }
+}
+
+# 网络接口快照：只保留展示/恢复所需字段，避免整份文档过大
+function Read-NetworkSnapshot {
+    param([string]$Path, [System.Collections.ArrayList]$WarnList)
+    try {
+        $doc = Get-Rf $Path
+        $addrs = @()
+        foreach ($a in @($doc.IPv4Addresses)) {
+            if ($null -eq $a) { continue }
+            $address = $null
+            $origin = $null
+            $mask = $null
+            $gw = $null
+            if ($null -ne $a.Address) { $address = [string]$a.Address }
+            if ($null -ne $a.AddressOrigin) { $origin = [string]$a.AddressOrigin }
+            if ($null -ne $a.SubnetMask) { $mask = [string]$a.SubnetMask }
+            if ($null -ne $a.Gateway) { $gw = [string]$a.Gateway }
+            $addrs += [ordered]@{
+                address       = $address
+                addressOrigin = $origin
+                subnetMask    = $mask
+                gateway       = $gw
+            }
+        }
+        $enabled = $null
+        if ($null -ne $doc.InterfaceEnabled) { $enabled = [bool]$doc.InterfaceEnabled }
+        $mac = $null
+        if ($null -ne $doc.MACAddress) { $mac = [string]$doc.MACAddress }
+        return [ordered]@{
+            macAddress       = $mac
+            interfaceEnabled = $enabled
+            ipv4Addresses    = $addrs
+        }
+    } catch {
+        $null = $WarnList.Add(("网络接口 {0} 读取失败：{1}" -f $Path, $_.Exception.Message))
+        return $null
+    }
+}
+
+# 账号快照：只保留 Id/UserName/RoleId/Enabled/Locked，绝不读取或写入任何密码字段
+function Read-AccountsSnapshot {
+    param([System.Collections.ArrayList]$WarnList)
+    $result = @()
+    $coll = $null
+    try { $coll = Get-Rf '/redfish/v1/AccountService/Accounts' } catch {
+        $null = $WarnList.Add("账号列表读取失败：$($_.Exception.Message)")
+        return $result
+    }
+    foreach ($m in @($coll.Members)) {
+        if ($null -eq $m) { continue }
+        $doc = $m
+        $oid = [string]$m.'@odata.id'
+        # 真机集合成员通常只有 @odata.id，需要再取详情；取不到时退化为成员内联字段
+        if ([string]::IsNullOrWhiteSpace([string]$doc.UserName) -and -not [string]::IsNullOrWhiteSpace($oid)) {
+            try { $doc = Get-Rf $oid } catch { $doc = $m }
+        }
+        $id = ''
+        if ($null -ne $doc.Id) { $id = [string]$doc.Id }
+        if ([string]::IsNullOrWhiteSpace($id) -and -not [string]::IsNullOrWhiteSpace($oid)) {
+            $id = ($oid -split '/')[-1]
+        }
+        $result += [ordered]@{
+            id       = $id
+            userName = [string]$doc.UserName
+            roleId   = [string]$doc.RoleId
+            enabled  = [bool]$doc.Enabled
+            locked   = [bool]$doc.Locked
+        }
+    }
+    return $result
+}
+
+# 读快照：Restore/Verify 必须显式 -SnapshotPath（不自动挑最新文件，避免恢复错机器）
+function Read-SnapshotFile {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw 'Restore/Verify 必须显式传入 -SnapshotPath（不自动挑选最新快照，避免恢复到错误机器）'
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "快照文件不存在：$Path"
+    }
+    $raw = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    $doc = $null
+    try { $doc = $raw | ConvertFrom-Json } catch {
+        throw "快照 JSON 解析失败：$Path（$($_.Exception.Message)）"
+    }
+    $version = 0
+    if ($null -ne $doc.version) { $version = [int]$doc.version }
+    if ($version -ne 1) {
+        throw "快照版本不支持：$version（仅支持 version=1）"
+    }
+    if ($null -eq $doc.server -or $null -eq $doc.bios -or $null -eq $doc.bios.attributes) {
+        throw "快照缺少 server/bios.attributes，文件可能不完整：$Path"
+    }
+    return $doc
+}
+
+# 安全护栏：快照 SN 与当前 SN 均非空且不一致 → exit 3（-Force 可跳过）
+function Assert-SerialMatch {
+    param([string]$Expected, [string]$Current)
+    if ([string]::IsNullOrWhiteSpace($Expected) -or [string]::IsNullOrWhiteSpace($Current)) { return }
+    if ($Expected -eq $Current) { return }
+    if (-not $script:Force) {
+        Stop-WithResult -Code 3 -Message ("序列号不一致：快照 {0}，当前 {1}。如确认是同一台机器，请加 -Force 后重试。" -f $Expected, $Current)
+    }
+    $null = $script:WarnList.Add(("序列号不一致（快照 {0}，当前 {1}），已按 -Force 继续执行" -f $Expected, $Current))
+}
+
+# ---- 结果输出 ----
+
+function Write-Summary {
+    param($Result)
+    $statusText = '成功'
+    if ($Result.code -eq 2) { $statusText = '发现差异（未修改设备）' }
+    elseif ($Result.code -eq 3) { $statusText = '被安全护栏拦截（未修改设备）' }
+    elseif ($Result.code -ne 0) { $statusText = '失败' }
+
+    Write-Host ''
+    Write-Host ("=== BIOS 配置快照 / 恢复（{0}）===" -f $Result.action)
+    Write-Host ("结果：{0}（退出码 {1}）" -f $statusText, $Result.code)
+    if (-not [string]::IsNullOrWhiteSpace([string]$Result.snapshotPath)) {
+        Write-Host ("快照文件：{0}" -f $Result.snapshotPath)
+    }
+    if ($null -ne $Result.server) {
+        Write-Host ("服务器：SN {0} / {1} / BIOS {2}" -f $Result.server.serialNumber, $Result.server.model, $Result.server.biosVersion)
+    }
+    if (@($Result.changes).Count -gt 0) {
+        Write-Host ("差异/变更：{0} 项" -f @($Result.changes).Count)
+        foreach ($c in @($Result.changes)) {
+            Write-Host ("  {0}：期望 {1}，实际 {2}" -f $c.field, $c.expected, $c.actual)
+        }
+    }
+    if (@($Result.patched).Count -gt 0) {
+        Write-Host ("已回写：{0}" -f (@($Result.patched) -join ', '))
+    }
+    if (@($Result.skipped).Count -gt 0) {
+        Write-Host ("跳过：{0} 项" -f @($Result.skipped).Count)
+        foreach ($s in @($Result.skipped)) {
+            Write-Host ("  {0}：{1}" -f $s.field, $s.reason)
+        }
+    }
+    if (@($Result.warnings).Count -gt 0) {
+        Write-Host ("警告：{0} 项" -f @($Result.warnings).Count)
+        foreach ($w in @($Result.warnings)) { Write-Host ("  {0}" -f $w) }
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$Result.error)) {
+        Write-Host ("错误：{0}" -f $Result.error)
+    }
+}
+
+function Write-BiosResult {
+    param([int]$Code)
+    $errorValue = $null
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:errorText)) {
+        $errorValue = [string]$script:errorText
+    }
+    $result = [ordered]@{
+        success      = [bool]($Code -eq 0)
+        action       = [string]$script:Action
+        code         = [int]$Code
+        snapshotPath = $script:snapshotPathOut
+        server       = $script:serverOut
+        changes      = @($script:ChangeList.ToArray())
+        patched      = @($script:PatchList.ToArray())
+        skipped      = @($script:SkipList.ToArray())
+        warnings     = @($script:WarnList.ToArray())
+        error        = $errorValue
+    }
+    $payload = $result | ConvertTo-Json -Depth 8 -Compress
+    if ($script:Json) { Write-Output $payload }
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:OutDir)) {
+        $dir = [string]$script:OutDir
+        if (-not (Test-Path -LiteralPath $dir)) {
+            [void](New-Item -ItemType Directory -Path $dir -Force)
+        }
+        [IO.File]::WriteAllText((Join-Path $dir 'result.json'), $payload, (New-Object System.Text.UTF8Encoding($true)))
+    }
+    if (-not $script:Json) { Write-Summary -Result $result }
+}
+
+# 护栏/致命错误：立即输出结果并退出（不进入 catch，保留已收集的差异信息）
+function Stop-WithResult {
+    param([int]$Code, [string]$Message)
+    $script:errorText = $Message
+    Write-BiosResult -Code $Code
+    exit $Code
+}
+
+# ---- 主流程 ----
+
+try {
+    if ($RebootTimeoutSec -le 0) { throw '参数 -RebootTimeoutSec 必须大于 0' }
+
+    # 1) 参数补全（-Json 模式不交互，避免挂起）
+    if (-not $User) {
+        if ($Json) { throw '缺少 -User（-Json 模式不做交互输入）' }
+        $User = Read-Host -Prompt 'HDM 用户名'
+    }
+    if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
+    if (-not $Pass) {
+        if ($Json) { throw '缺少 -Pass（-Json 模式不做交互输入）' }
+        $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码')
+    }
+
+    # 2) Snapshot 先读快照路径参数校验之外的准备（路径在读取完服务器信息后确定）
+    $snap = $null
+    if ($Action -ne 'Snapshot') {
+        $snap = Read-SnapshotFile -Path $SnapshotPath
+        $script:snapshotPathOut = [IO.Path]::GetFullPath($SnapshotPath)
+    }
+
+    # 3) 连接 HDM（补一层中文上下文，lib 的 curl 错误体可能为空）
+    try {
+        Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false -Quiet:$Json
+    } catch {
+        $target = $Base
+        if ([string]::IsNullOrWhiteSpace($target)) { $target = '自动发现地址' }
+        $detail = (' ' + [string]$_.Exception.Message).Trim()
+        if ([string]::IsNullOrWhiteSpace($detail) -or $detail -match '[:：]\s*$') { $detail = '无法建立连接或认证失败' }
+        throw ("连接 HDM 失败（{0}）：{1}。请检查地址是否可达、用户名与密码是否正确。" -f $target, $detail)
+    }
+    Write-Info ("已连接 {0}（认证方式：{1}）" -f $script:Base, $script:AuthMode)
+
+    $sysInfo = Get-SysInfo
+    $script:serverOut = New-ServerOut -SysInfo $sysInfo
+    Write-Info ("服务器：SN {0} / {1} / BIOS {2}" -f $sysInfo.SerialNumber, $sysInfo.Model, $sysInfo.BiosVersion)
+
+    if ($Action -eq 'Snapshot') {
+        # ---- Snapshot：只读，落盘基线 ----
+        $biosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
+        $settingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
+        if ($null -eq $biosRead.Doc -or $null -eq $biosRead.Doc.Attributes) {
+            throw '读取 Bios.Attributes 失败，快照不完整'
+        }
+        $biosAttrs = $biosRead.Doc.Attributes
+        # Settings 可能合法地缺少 Attributes（真机无待生效变更时）——保留 null，不伪造空对象
+        $settingsAttrs = $null
+        if ($null -ne $settingsRead.Doc) { $settingsAttrs = $settingsRead.Doc.Attributes }
+
+        $eth0 = Read-NetworkSnapshot -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth0' -WarnList $script:WarnList
+        $eth1 = Read-NetworkSnapshot -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -WarnList $script:WarnList
+        $accounts = Read-AccountsSnapshot -WarnList $script:WarnList
+        $passwordPolicy = $null
+        try { $passwordPolicy = Get-Rf '/redfish/v1/AccountService/PasswordPolicy' } catch {
+            $null = $script:WarnList.Add("密码策略读取失败：$($_.Exception.Message)")
+        }
+
+        if ([string]::IsNullOrWhiteSpace($SnapshotPath)) {
+            $tag = 'unknown'
+            if (-not [string]::IsNullOrWhiteSpace([string]$sysInfo.SerialNumber)) {
+                $tag = [regex]::Replace([string]$sysInfo.SerialNumber, '[^\w\.\-]', '_')
+            }
+            $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
+            $SnapshotPath = Join-Path 'outputs' ("bios-snapshot-{0}-{1}.json" -f $tag, $ts)
+        }
+        $fullPath = [IO.Path]::GetFullPath($SnapshotPath)
+        $parent = Split-Path -Parent $fullPath
+        if (-not [string]::IsNullOrWhiteSpace($parent) -and -not (Test-Path -LiteralPath $parent)) {
+            [void](New-Item -ItemType Directory -Path $parent -Force)
+        }
+
+        $doc = [ordered]@{
+            version        = 1
+            createdAt      = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            base           = [string]$script:Base
+            server         = $script:serverOut
+            bios           = [ordered]@{ etag = [string]$biosRead.Etag; attributes = $biosAttrs }
+            settings       = [ordered]@{ etag = [string]$settingsRead.Etag; attributes = $settingsAttrs }
+            network        = [ordered]@{ eth0 = $eth0; eth1 = $eth1 }
+            accounts       = @($accounts)
+            passwordPolicy = $passwordPolicy
+        }
+        [IO.File]::WriteAllText($fullPath, ($doc | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
+        $script:snapshotPathOut = $fullPath
+
+        $attrCount = @($biosAttrs.PSObject.Properties).Count
+        $settingsCount = 0
+        if ($null -ne $settingsAttrs) { $settingsCount = @($settingsAttrs.PSObject.Properties).Count }
+        Write-Info ("快照已保存：{0}" -f $fullPath)
+        Write-Info ("字段数：Bios {0} 项，Settings {1} 项；账号 {2} 个" -f $attrCount, $settingsCount, @($accounts).Count)
+        $script:actionCode = 0
+    } elseif ($Action -eq 'Restore') {
+        # ---- Restore：差异回写 Bios/Settings（只写差异） ----
+        Assert-SerialMatch -Expected ([string]$snap.server.serialNumber) -Current ([string]$sysInfo.SerialNumber)
+        if ($IncludeNetwork -and -not $AllowIrreversible) {
+            Stop-WithResult -Code 3 -Message '-IncludeNetwork 需要同时提供 -AllowIrreversible（网络来源恢复可能导致 BMC 连接中断）'
+        }
+
+        $curBiosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
+        $curSettingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
+        $curBiosAttrs = $null
+        $curSettingsAttrs = $null
+        if ($null -ne $curBiosRead.Doc) { $curBiosAttrs = $curBiosRead.Doc.Attributes }
+        if ($null -ne $curSettingsRead.Doc) { $curSettingsAttrs = $curSettingsRead.Doc.Attributes }
+
+        # 差异计算（设计 7.2）：
+        #   target = 快照 settings.attributes[field]
+        #   base   = 当前 Settings.Attributes[field]，缺失时用当前 Bios.Attributes[field] 兜底
+        # 真机在无待生效变更时 Settings 不返回 Attributes，若只依赖 Settings 会把所有字段误判为差异；
+        # 因此必须用 Bios 当前生效值兜底，才能得出“无差异”的正确结论。
+        $snapSettingsAttrs = $null
+        if ($null -ne $snap.settings) { $snapSettingsAttrs = $snap.settings.attributes }
+
+        $patch = [ordered]@{}
+        if ($null -ne $snapSettingsAttrs) {
+            foreach ($p in @($snapSettingsAttrs.PSObject.Properties)) {
+                $field = [string]$p.Name
+                $target = $p.Value
+                $hasSettingsField = Test-AttrPresent -Attributes $curSettingsAttrs -Name $field
+                $hasBiosField = Test-AttrPresent -Attributes $curBiosAttrs -Name $field
+                $baseValue = $null
+                if ($hasSettingsField) { $baseValue = Get-AttrSafe -Attributes $curSettingsAttrs -Name $field }
+                elseif ($hasBiosField) { $baseValue = Get-AttrSafe -Attributes $curBiosAttrs -Name $field }
+                if (Test-ValueEqual $baseValue $target) { continue }
+
+                $null = $script:ChangeList.Add([ordered]@{ field = $field; expected = $target; actual = $baseValue })
+
+                # 两道校验：允许值 + 当前资源中存在该字段；任一失败只记录 skipped，不写入
+                if (-not (Test-ValueAllowed -Name $field -Value ([string]$target))) {
+                    $null = $script:SkipList.Add([ordered]@{ field = $field; reason = '不在允许值列表' })
+                    continue
+                }
+                if (-not ($hasSettingsField -or $hasBiosField)) {
+                    $null = $script:SkipList.Add([ordered]@{ field = $field; reason = '当前资源无此字段' })
+                    continue
+                }
+                $patch[$field] = $target
+            }
+        }
+
+        if ($patch.Count -gt 0) {
+            $body = @{ Attributes = $patch } | ConvertTo-Json -Depth 8 -Compress
+            Write-Info ("发现 {0} 项差异，回写 Bios/Settings ..." -f $patch.Count)
+            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            foreach ($f in @($patch.Keys)) { $null = $script:PatchList.Add([string]$f) }
+
+            # 回读核对：读取 Settings 待生效值（一次重试），不一致只记 warnings，不影响退出码
+            $readbackAttrs = $null
+            for ($i = 0; $i -lt 2; $i++) {
+                if ($i -gt 0) { Start-Sleep -Seconds 2 }
+                try {
+                    $rb = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+                    if ($null -ne $rb) { $readbackAttrs = $rb.Attributes }
+                } catch { $readbackAttrs = $null }
+                if ($null -ne $readbackAttrs) { break }
+            }
+            foreach ($f in @($patch.Keys)) {
+                $got = Get-AttrSafe -Attributes $readbackAttrs -Name $f
+                if (-not (Test-AttrPresent -Attributes $readbackAttrs -Name $f) -or -not (Test-ValueEqual $got $patch[$f])) {
+                    $null = $script:WarnList.Add(("回读核对：{0} 期望 {1}，实际 {2}" -f $f, $patch[$f], $got))
+                }
+            }
+
+            if ($Reboot) {
+                Write-Info '已提交重启请求（ForceRestart），等待 BIOS 字段生效 ...'
+                try {
+                    $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+                } catch {
+                    throw "重启请求失败：$($_.Exception.Message)"
+                }
+                $wait = New-Object System.Diagnostics.Stopwatch
+                $wait.Start()
+                $allOk = $false
+                $remaining = @($patch.Keys)
+                while ($wait.Elapsed.TotalSeconds -lt $RebootTimeoutSec) {
+                    Start-Sleep -Seconds 10
+                    $biosAttrsNow = $null
+                    try {
+                        $biosNow = Get-Rf '/redfish/v1/Systems/1/Bios'
+                        if ($null -ne $biosNow) { $biosAttrsNow = $biosNow.Attributes }
+                    } catch { $biosAttrsNow = $null }
+                    $remaining = @()
+                    foreach ($f in @($patch.Keys)) {
+                        $nowValue = Get-AttrSafe -Attributes $biosAttrsNow -Name $f
+                        if (-not (Test-AttrPresent -Attributes $biosAttrsNow -Name $f) -or -not (Test-ValueEqual $nowValue $patch[$f])) {
+                            $remaining += $f
+                        }
+                    }
+                    if ($remaining.Count -eq 0) { $allOk = $true; break }
+                }
+                if (-not $allOk) {
+                    throw ("重启后等待超时（{0} 秒），以下字段仍未生效：{1}" -f $RebootTimeoutSec, ($remaining -join ', '))
+                }
+                Write-Info '重启后核对通过：回写字段已全部生效。'
+            } else {
+                Write-Info '设置已提交到 Bios/Settings，需重启后生效。'
+                Write-Info ("复核命令：-Action Verify -SnapshotPath `"{0}`"（重启完成后执行）" -f $script:snapshotPathOut)
+            }
+        }
+
+        # 网络恢复：仅在 -IncludeNetwork -AllowIrreversible 同时给时执行
+        $networkPatched = $false
+        if ($IncludeNetwork -and $AllowIrreversible) {
+            Write-Info '注意：即将恢复 eth1 的地址来源，BMC 当前连接可能中断！'
+            $eth1Now = $null
+            try { $eth1Now = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1' } catch { $eth1Now = $null }
+
+            $snapOrigin = $null
+            if ($null -ne $snap.network -and $null -ne $snap.network.eth1) {
+                $snapAddrs = @($snap.network.eth1.ipv4Addresses)
+                if ($snapAddrs.Count -gt 0 -and $null -ne $snapAddrs[0].addressOrigin) {
+                    $snapOrigin = [string]$snapAddrs[0].addressOrigin
+                }
+            }
+            $curOrigin = $null
+            if ($null -ne $eth1Now) {
+                $curAddrs = @($eth1Now.IPv4Addresses)
+                if ($curAddrs.Count -gt 0 -and $null -ne $curAddrs[0].AddressOrigin) {
+                    $curOrigin = [string]$curAddrs[0].AddressOrigin
+                }
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($snapOrigin) -and $null -ne $curOrigin -and $snapOrigin -ne $curOrigin) {
+                # PATCH 只带 AddressOrigin：真机带地址字段会被 400 IPMI.1.0.DHCPEnabled 拒绝
+                $netBody = @{ IPv4Addresses = @(@{ AddressOrigin = $snapOrigin }) } | ConvertTo-Json -Depth 5 -Compress
+                $null = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json $netBody
+                $netField = 'eth1.IPv4Addresses[0].AddressOrigin'
+                $null = $script:ChangeList.Add([ordered]@{ field = $netField; expected = $snapOrigin; actual = $curOrigin })
+                $null = $script:PatchList.Add($netField)
+                $networkPatched = $true
+            }
+
+            $null = $script:SkipList.Add([ordered]@{ field = 'eth0'; reason = '网络恢复仅处理 eth1 的 AddressOrigin，eth0 不恢复' })
+            $null = $script:SkipList.Add([ordered]@{ field = 'eth1.IPv4Addresses[0].Address'; reason = '地址字段不恢复（真机只读或存在断连风险）' })
+            $null = $script:SkipList.Add([ordered]@{ field = 'eth1.IPv4Addresses[0].SubnetMask'; reason = '地址字段不恢复（真机只读或存在断连风险）' })
+            $null = $script:SkipList.Add([ordered]@{ field = 'eth1.IPv4Addresses[0].Gateway'; reason = '地址字段不恢复（真机只读或存在断连风险）' })
+        }
+
+        # 账号/密码策略固定跳过（不可经 Redfish 安全还原）
+        $null = $script:SkipList.Add([ordered]@{ field = 'accounts'; reason = '账号/密码不可经 Redfish 安全还原' })
+        $null = $script:SkipList.Add([ordered]@{ field = 'passwordPolicy'; reason = '账号/密码不可经 Redfish 安全还原' })
+
+        if ($patch.Count -eq 0 -and -not $networkPatched) {
+            if ($script:ChangeList.Count -eq 0) { Write-Info '当前配置与快照一致，无需恢复。' }
+            else { Write-Info '所有差异项均被跳过，未写入设备（详见跳过列表）。' }
+        }
+        $script:actionCode = 0
+    } else {
+        # ---- Verify：只读对比当前 Bios.Attributes 与快照基线 ----
+        Assert-SerialMatch -Expected ([string]$snap.server.serialNumber) -Current ([string]$sysInfo.SerialNumber)
+
+        $biosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
+        $curAttrs = $null
+        if ($null -ne $biosRead.Doc) { $curAttrs = $biosRead.Doc.Attributes }
+
+        foreach ($p in @($snap.bios.attributes.PSObject.Properties)) {
+            $field = [string]$p.Name
+            $expected = $p.Value
+            $actual = $null
+            if (Test-AttrPresent -Attributes $curAttrs -Name $field) {
+                $actual = Get-AttrSafe -Attributes $curAttrs -Name $field
+            }
+            if (-not (Test-ValueEqual $actual $expected)) {
+                $null = $script:ChangeList.Add([ordered]@{ field = $field; expected = $expected; actual = $actual })
+            }
+        }
+
+        # 附加信息：当前 Settings 与快照 settings 的待生效差异（不影响退出码）
+        if ($null -ne $snap.settings -and $null -ne $snap.settings.attributes) {
+            try {
+                $st = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+                $stAttrs = $null
+                if ($null -ne $st) { $stAttrs = $st.Attributes }
+                if ($null -ne $stAttrs) {
+                    $pending = @()
+                    foreach ($p in @($snap.settings.attributes.PSObject.Properties)) {
+                        $pendingActual = Get-AttrSafe -Attributes $stAttrs -Name ([string]$p.Name)
+                        if (-not (Test-ValueEqual $pendingActual $p.Value)) { $pending += [string]$p.Name }
+                    }
+                    if ($pending.Count -gt 0) {
+                        $null = $script:WarnList.Add(("仍有 {0} 项待生效差异（重启后生效）：{1}" -f $pending.Count, ($pending -join ', ')))
+                    }
+                }
+            } catch {
+                $null = $script:WarnList.Add("待生效设置读取失败：$($_.Exception.Message)")
+            }
+        }
+
+        if ($script:ChangeList.Count -gt 0) {
+            Write-Info ("发现 {0} 项差异（当前生效值与快照不一致）。" -f $script:ChangeList.Count)
+            $script:actionCode = 2
+        } else {
+            Write-Info '配置与快照一致。'
+            $script:actionCode = 0
+        }
+    }
+} catch {
+    $script:errorText = $_.Exception.Message
+    $script:actionCode = 1
+}
+
+Write-BiosResult -Code $script:actionCode
+exit $script:actionCode

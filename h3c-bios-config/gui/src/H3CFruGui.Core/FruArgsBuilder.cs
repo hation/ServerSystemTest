@@ -73,6 +73,43 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
+    /// <summary>BMC 自动嗅探：<c>-User &lt;u&gt; -Json -OutDir &lt;dir&gt;</c>（脚本侧 User 默认 'admin'，空 user 省略即用默认值）。</summary>
+    public static string Discover(string user, string outDir)
+    {
+        var a = new List<string>();
+        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
+        a.Add("-Json");
+        a.Add("-OutDir"); a.Add(outDir);
+        return ArgsBuilder.JoinArgs(a);
+    }
+
+    /// <summary>清除登录状态（全部清空）：<c>-Action Clear -Json -OutDir &lt;dir&gt;</c>。</summary>
+    public static string SessionCacheClear(string outDir)
+    {
+        var a = new List<string>();
+        a.Add("-Action"); a.Add("Clear");
+        a.Add("-Json");
+        a.Add("-OutDir"); a.Add(outDir);
+        return ArgsBuilder.JoinArgs(a);
+    }
+
+    /// <summary>按主机+用户删除登录状态：<c>-Action Remove -Base &lt;host&gt; -User &lt;u&gt; -Json -OutDir &lt;dir&gt;</c>；
+    /// host 无 scheme（不含 <c>://</c>）时补 <c>https://</c>（复用 <see cref="NormalizeHost"/> 去前缀/尾斜杠/小写后拼接）。</summary>
+    public static string SessionCacheRemove(string host, string user, string outDir)
+    {
+        var a = new List<string>();
+        a.Add("-Action"); a.Add("Remove");
+        if (!string.IsNullOrEmpty(host))
+        {
+            a.Add("-Base");
+            a.Add(host.Contains("://", StringComparison.Ordinal) ? host : "https://" + NormalizeHost(host));
+        }
+        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
+        a.Add("-Json");
+        a.Add("-OutDir"); a.Add(outDir);
+        return ArgsBuilder.JoinArgs(a);
+    }
+
     /// <summary>打码日志行中的 <c>-Pass</c> / <c>-IpmiPass</c> 及其值（单引号包裹或裸 token）→ <c>***</c>。</summary>
     public static string Redact(string line)
         => IpmiPassRegex.Replace(PassRegex.Replace(line, "${1}***"), "${1}***");

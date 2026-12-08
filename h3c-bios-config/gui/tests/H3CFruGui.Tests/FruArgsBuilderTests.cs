@@ -113,6 +113,46 @@ public class FruArgsBuilderTests
         Assert.Equal("hello world", FruArgsBuilder.Redact("hello world"));
     }
 
+    // ---- Discover / SessionCache ----
+    [Fact]
+    public void Discover_EmitsUserJsonOutDir()
+    {
+        var s = FruArgsBuilder.Discover("admin", @"C:\out");
+        Assert.Equal(@"-User admin -Json -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void SessionCacheClear_EmitsActionJsonOutDir()
+    {
+        var s = FruArgsBuilder.SessionCacheClear(@"C:\out");
+        Assert.Equal(@"-Action Clear -Json -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void SessionCacheRemove_EmitsActionBaseUserJsonOutDir()
+    {
+        var s = FruArgsBuilder.SessionCacheRemove("https://10.0.0.10", "admin", @"C:\out");
+        Assert.Equal(@"-Action Remove -Base https://10.0.0.10 -User admin -Json -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void SessionCacheRemove_NoSchemeHost_NormalizedToHttps()
+    {
+        var s = FruArgsBuilder.SessionCacheRemove("10.0.0.10", "admin", @"C:\out");
+        Assert.Contains("-Base https://10.0.0.10", s);
+        Assert.DoesNotContain("-Base 10.0.0.10 ", s);
+    }
+
+    [Fact]
+    public void Redact_DoesNotTouchDiscoverOrSessionCacheLines()
+    {
+        // 打码不误伤：Discover/SessionCache 行不含 -Pass/-IpmiPass，Redact 应原样保留
+        var discover = FruArgsBuilder.Discover("admin", @"C:\out");
+        Assert.Equal(discover, FruArgsBuilder.Redact(discover));
+        var remove = FruArgsBuilder.SessionCacheRemove("10.0.0.10", "admin", @"C:\out");
+        Assert.Equal(remove, FruArgsBuilder.Redact(remove));
+    }
+
     // ---- NormalizeHost ----
     [Theory]
     [InlineData("https://10.0.0.10/", "10.0.0.10")]

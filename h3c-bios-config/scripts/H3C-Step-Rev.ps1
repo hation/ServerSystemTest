@@ -73,22 +73,22 @@ try {
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
     # 2. 读当前值 / 待生效值 + 预热注册表（复用 Bios 文档避免重复读大文档）
-    $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
+    $biosDoc = Get-Rf $script:RfRes.Bios
     $current = $biosDoc.Attributes
     if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
     $settings = $null
-    try { $settings = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes } catch { $settings = $null }
+    try { $settings = (Get-Rf $script:RfRes.BiosSettings).Attributes } catch { $settings = $null }
     $null = Get-BiosRegistry -BiosDoc $biosDoc
 
     # 2b. 服务器标识（写 CSV"服务器SN"列）：优先 ComputerSystem.SerialNumber，回退 Chassis/1
     $serverSn = ''
     try {
-        $sys = Get-Rf '/redfish/v1/Systems/1'
+        $sys = Get-Rf $script:RfRes.System
         if ($sys -and $sys.SerialNumber) { $serverSn = [string]$sys.SerialNumber }
     } catch { }
     if (-not $serverSn) {
         try {
-            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            $ch = Get-Rf ('/redfish/v1/Chassis/' + [string]$script:RfRes.ChassisId)
             if ($ch -and $ch.SerialNumber) { $serverSn = [string]$ch.SerialNumber }
         } catch { }
     }
@@ -168,7 +168,7 @@ try {
         $attrs[$row.Field] = $row.Target
         $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
         try {
-            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
             Write-Host ("[还原] {0}：{1} → {2} 已提交（重启后生效）" -f $row.Field, $row.Current, $row.Target)
             ($results | Where-Object { $_.字段 -eq $row.Field }) | ForEach-Object {
                 $_.结果 = '成功'; $_.说明 = '已提交，重启后生效'
@@ -186,7 +186,7 @@ try {
         Write-Host '[还原] 已跳过重启（-NoReboot）。请重启后核对：Memoryinterleaving=Socket、Channelinterleavinghash=Auto、Memoryinterleavingsize=Auto'
     } else {
         try {
-            $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+            $null = Post-Rf -Path $script:RfRes.ResetAction -Json '{"ResetType":"ForceRestart"}'
             Write-Host '[还原] ForceRestart 指令已发出。重启完成后请核对三项是否还原。'
         } catch {
             Write-Host ("[还原] 重启失败：{0}" -f $_.Exception.Message)

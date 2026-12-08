@@ -85,6 +85,22 @@ function Get-PlainText {
     finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 
+# Manager 资源基路径：优先统一资源解析的 ManagerId，缺失时回退 1。
+function Get-RfManagerPath {
+    $mgrId = [string]$script:RfRes.ManagerId
+    if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
+    return ('/redfish/v1/Managers/' + $mgrId)
+}
+
+# 按接口 Id 取路径：优先统一资源解析结果（大小写不敏感），缺失时按 ManagerId 回退构造。
+function Get-RfEthPath {
+    param([string]$Id)
+    foreach ($p in @($script:RfRes.EthernetInterfaces)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$p) -and (([string]$p -split '/')[-1] -ieq $Id)) { return [string]$p }
+    }
+    return ((Get-RfManagerPath) + '/EthernetInterfaces/' + $Id)
+}
+
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
@@ -99,12 +115,12 @@ try {
     #     回退 Chassis/1.SerialNumber，仍无则"未知"；读取失败不中止
     $serverSn = ''
     try {
-        $sys = Get-Rf '/redfish/v1/Systems/1'
+        $sys = Get-Rf $script:RfRes.System
         if ($sys -and $sys.SerialNumber) { $serverSn = [string]$sys.SerialNumber }
     } catch { }
     if (-not $serverSn) {
         try {
-            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            $ch = Get-Rf ('/redfish/v1/Chassis/' + [string]$script:RfRes.ChassisId)
             if ($ch -and $ch.SerialNumber) { $serverSn = [string]$ch.SerialNumber }
         } catch { }
     }
@@ -138,13 +154,13 @@ try {
     # 3. 读当前值 / 待生效值（Settings 读取失败不中止：整节按字段缺失判定）
     $biosDoc = $null
     $biosErr = ''
-    try { $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios' } catch { $biosErr = $_.Exception.Message }
+    try { $biosDoc = Get-Rf $script:RfRes.Bios } catch { $biosErr = $_.Exception.Message }
     if ($null -eq $biosDoc) { throw "读取 BIOS 当前值失败：$biosErr" }
     $current = $biosDoc.Attributes
     # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档
     $null = Get-BiosRegistry -BiosDoc $biosDoc
     $settings = $null
-    try { $settings = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes } catch { $settings = $null }
+    try { $settings = (Get-Rf $script:RfRes.BiosSettings).Attributes } catch { $settings = $null }
 
     # 4. 允许值合并（注册表优先 + 参考表补齐），供 Note 与 rdrand 特殊判定
     $allowed = @{}
@@ -254,9 +270,9 @@ try {
     $eth0 = $null
     $eth1 = $null
     $np = $null
-    try { $eth0 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth0' } catch { $eth0 = $null }
-    try { $eth1 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1' } catch { $eth1 = $null }
-    try { $np = Get-Rf '/redfish/v1/Managers/1/NetworkProtocol' } catch { $np = $null }
+    try { $eth0 = Get-Rf (Get-RfEthPath 'eth0') } catch { $eth0 = $null }
+    try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch { $eth1 = $null }
+    try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch { $np = $null }
 
     # bmc_ip_source：按清单 interface 字段选定目标接口（默认 eth1），取该接口当前活动地址来源判定
     foreach ($bm in @($manifest.bmc_network)) {
@@ -379,7 +395,7 @@ try {
     $volCount = $null
     $storageErr = ''
     try {
-        $coll = Get-Rf '/redfish/v1/Systems/1/Storages'
+        $coll = Get-Rf $script:RfRes.StorageCollection
         $member = @($coll.Members)[0]
         if ($member) {
             $storage = Get-Rf ([string]$member.'@odata.id')

@@ -62,11 +62,27 @@ function Read-PasswordTwice {
     return $p1
 }
 
+# Manager 资源基路径：优先统一资源解析的 ManagerId，缺失时回退 1。
+function Get-RfManagerPath {
+    $mgrId = [string]$script:RfRes.ManagerId
+    if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
+    return ('/redfish/v1/Managers/' + $mgrId)
+}
+
+# 按接口 Id 取路径：优先统一资源解析结果（大小写不敏感），缺失时按 ManagerId 回退构造。
+function Get-RfEthPath {
+    param([string]$Id)
+    foreach ($p in @($script:RfRes.EthernetInterfaces)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$p) -and (([string]$p -split '/')[-1] -ieq $Id)) { return [string]$p }
+    }
+    return ((Get-RfManagerPath) + '/EthernetInterfaces/' + $Id)
+}
+
 # 读取当前值/待生效值，装配允许值（注册表优先、参考表兜底；不做并集——并集会掩盖注册表更严的取值，如 RDSEEDandRDRANDControl），生成计划并按清单条目分组。
 # 分组规则：New-BiosPlan 对每个清单条目恰产出一条主行，prereq 前置行紧随其前；
 # 故"收集 pending 前置行 + 遇到主行即封组"即可把扁平计划切回逐条目。
 function Get-StepContext {
-    $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
+    $biosDoc = Get-Rf $script:RfRes.Bios
     $current = $biosDoc.Attributes
     if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
     # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档；
@@ -76,7 +92,7 @@ function Get-StepContext {
     # 由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断菜单
     $settings = $null
     try {
-        $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        $settingsDoc = Get-Rf $script:RfRes.BiosSettings
         if ($null -ne $settingsDoc) { $settings = $settingsDoc.Attributes }
     } catch {
         $settings = $null
@@ -120,13 +136,13 @@ function Invoke-ConnTest {
 }
 
 function Invoke-ShowCurrent {
-    $bios = Get-Rf '/redfish/v1/Systems/1/Bios'
+    $bios = Get-Rf $script:RfRes.Bios
     $bios.Attributes | ConvertTo-Json -Depth 5
 }
 
 function Invoke-ShowPending {
     try {
-        $settings = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        $settings = Get-Rf $script:RfRes.BiosSettings
         if ($null -ne $settings -and $null -ne $settings.Attributes) {
             $settings.Attributes | ConvertTo-Json -Depth 5
         } else {
@@ -212,7 +228,7 @@ function Invoke-BiosItem {
         $attrs[$row.Field] = $row.Target
         $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
         try {
-            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
             Write-Host ("  [{0}] {1} → {2} 已提交（重启后生效）" -f $row.Field, $cur, $row.Target)
         } catch {
             Write-Host ("  [{0}] 提交失败：{1}（继续后续项）" -f $row.Field, $_.Exception.Message)
@@ -271,13 +287,14 @@ function Invoke-Accounts {
 function Invoke-BmcDhcp {
     Write-Host ''
     Write-Host '=== BMC eth1 改为 DHCP（当前连接将断开！）==='
-    $eth1 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
+    $eth1Path = Get-RfEthPath 'eth1'
+    $eth1 = Get-Rf $eth1Path
     $ip0 = $eth1.IPv4Addresses[0]
     Write-Host ("eth1 MAC：{0}" -f $eth1.MACAddress)
     Write-Host ("eth1 当前地址：{0}（来源：{1}）" -f $ip0.Address, $ip0.AddressOrigin)
     Write-Host ("eth1 速率：{0} Mbps（链路启用：{1}）" -f $eth1.SpeedMbps, $eth1.InterfaceEnabled)
     try {
-        $eth0 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth0'
+        $eth0 = Get-Rf (Get-RfEthPath 'eth0')
         $e0 = $eth0.IPv4Addresses[0]
         Write-Host ("eth0（共享口）状态：地址 {0}（来源：{1}），链路启用：{2}" -f $e0.Address, $e0.AddressOrigin, $eth0.InterfaceEnabled)
     } catch {
@@ -296,7 +313,7 @@ function Invoke-BmcDhcp {
     # 真机 IPMI 语义：切换 DHCP 只带 AddressOrigin，携带地址字段会被拒 400（IPMI.1.0.DHCPEnabled）
     $body = @{ IPv4Addresses = @( @{ AddressOrigin = 'DHCP' } ) } | ConvertTo-Json -Compress -Depth 5
     try {
-        $null = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json $body
+        $null = Patch-Rf -Path $eth1Path -Json $body
         Write-Host '已提交：eth1 已切换为 DHCP。'
         Write-Host '注意：连接即将断开！请到 DHCP 服务器查询 eth1 新地址（或查看地址保留记录）恢复访问；'
         Write-Host '如失联，请用 eth0 静态地址或 HDM 控制台兜底恢复。'
@@ -314,7 +331,7 @@ function Invoke-Reboot {
         return
     }
     try {
-        $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+        $null = Post-Rf -Path $script:RfRes.ResetAction -Json '{"ResetType":"ForceRestart"}'
         Write-Host '已发送重启指令。重启完成后请用原静态地址核对；确认 BIOS 生效后再单独执行 H3C-SetBmcDhcp.ps1。'
     } catch {
         Write-Host ("重启指令发送失败：{0}" -f $_.Exception.Message)

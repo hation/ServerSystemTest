@@ -73,6 +73,17 @@ function Get-PlainText {
     finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 
+# 按接口 Id 取路径：优先统一资源解析结果（大小写不敏感），缺失时按 ManagerId 回退构造。
+function Get-RfEthPath {
+    param([string]$Id)
+    foreach ($p in @($script:RfRes.EthernetInterfaces)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$p) -and (([string]$p -split '/')[-1] -ieq $Id)) { return [string]$p }
+    }
+    $mgrId = [string]$script:RfRes.ManagerId
+    if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
+    return ('/redfish/v1/Managers/' + $mgrId + '/EthernetInterfaces/' + $Id)
+}
+
 # 普通提示：-Json 时抑制，保证 stdout 只有一个 JSON 对象
 function Write-Info {
     param([string]$Text)
@@ -140,7 +151,7 @@ function Get-SysInfo {
     $model = ''
     $biosVer = ''
     $sys = $null
-    try { $sys = Get-Rf '/redfish/v1/Systems/1' } catch { $sys = $null }
+    try { $sys = Get-Rf $script:RfRes.System } catch { $sys = $null }
     if ($null -ne $sys) {
         if ($null -ne $sys.SerialNumber) { $sn = [string]$sys.SerialNumber }
         if ($null -ne $sys.Model) { $model = [string]$sys.Model }
@@ -148,7 +159,7 @@ function Get-SysInfo {
     }
     if ([string]::IsNullOrWhiteSpace($sn)) {
         try {
-            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            $ch = Get-Rf ('/redfish/v1/Chassis/' + [string]$script:RfRes.ChassisId)
             if ($null -ne $ch -and $null -ne $ch.SerialNumber) { $sn = [string]$ch.SerialNumber }
         } catch { }
     }
@@ -207,7 +218,7 @@ function Read-AccountsSnapshot {
     param([System.Collections.ArrayList]$WarnList)
     $result = @()
     $coll = $null
-    try { $coll = Get-Rf '/redfish/v1/AccountService/Accounts' } catch {
+    try { $coll = Get-Rf $script:RfRes.Accounts } catch {
         $null = $WarnList.Add("账号列表读取失败：$($_.Exception.Message)")
         return $result
     }
@@ -397,8 +408,8 @@ try {
 
     if ($Action -eq 'Snapshot') {
         # ---- Snapshot：只读，落盘基线 ----
-        $biosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
-        $settingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
+        $biosRead = Get-RfWithEtag $script:RfRes.Bios
+        $settingsRead = Get-RfWithEtag $script:RfRes.BiosSettings
         if ($null -eq $biosRead.Doc -or $null -eq $biosRead.Doc.Attributes) {
             throw '读取 Bios.Attributes 失败，快照不完整'
         }
@@ -407,11 +418,11 @@ try {
         $settingsAttrs = $null
         if ($null -ne $settingsRead.Doc) { $settingsAttrs = $settingsRead.Doc.Attributes }
 
-        $eth0 = Read-NetworkSnapshot -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth0' -WarnList $script:WarnList
-        $eth1 = Read-NetworkSnapshot -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -WarnList $script:WarnList
+        $eth0 = Read-NetworkSnapshot -Path (Get-RfEthPath 'eth0') -WarnList $script:WarnList
+        $eth1 = Read-NetworkSnapshot -Path (Get-RfEthPath 'eth1') -WarnList $script:WarnList
         $accounts = Read-AccountsSnapshot -WarnList $script:WarnList
         $passwordPolicy = $null
-        try { $passwordPolicy = Get-Rf '/redfish/v1/AccountService/PasswordPolicy' } catch {
+        try { $passwordPolicy = Get-Rf $script:RfRes.PasswordPolicy } catch {
             $null = $script:WarnList.Add("密码策略读取失败：$($_.Exception.Message)")
         }
 
@@ -456,13 +467,13 @@ try {
             Stop-WithResult -Code 3 -Message '-IncludeNetwork 需要同时提供 -AllowIrreversible（网络来源恢复可能导致 BMC 连接中断）'
         }
 
-        $curBiosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
+        $curBiosRead = Get-RfWithEtag $script:RfRes.Bios
         $curBiosAttrs = $null
         if ($null -ne $curBiosRead.Doc) { $curBiosAttrs = $curBiosRead.Doc.Attributes }
         $curSettingsAttrs = $null
         $curSettingsRead = $null
         try {
-            $curSettingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
+            $curSettingsRead = Get-RfWithEtag $script:RfRes.BiosSettings
             if ($null -ne $curSettingsRead.Doc) { $curSettingsAttrs = $curSettingsRead.Doc.Attributes }
         } catch {
             # 真机读取 Settings 可能失败/无 Attributes：降级为空 Settings，用 Bios 生效值作为基线继续
@@ -515,7 +526,7 @@ try {
         if ($patch.Count -gt 0) {
             $body = @{ Attributes = $patch } | ConvertTo-Json -Depth 8 -Compress
             Write-Info ("发现 {0} 项差异，回写 Bios/Settings ..." -f $patch.Count)
-            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
             foreach ($f in @($patch.Keys)) { $null = $script:PatchList.Add([string]$f) }
 
             # 回读核对：读取 Settings 待生效值（一次重试），不一致只记 warnings，不影响退出码
@@ -523,7 +534,7 @@ try {
             for ($i = 0; $i -lt 2; $i++) {
                 if ($i -gt 0) { Start-Sleep -Seconds 2 }
                 try {
-                    $rb = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+                    $rb = Get-Rf $script:RfRes.BiosSettings
                     if ($null -ne $rb) { $readbackAttrs = $rb.Attributes }
                 } catch { $readbackAttrs = $null }
                 if ($null -ne $readbackAttrs) { break }
@@ -538,7 +549,7 @@ try {
             if ($Reboot) {
                 Write-Info '已提交重启请求（ForceRestart），等待 BIOS 字段生效 ...'
                 try {
-                    $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+                    $null = Post-Rf -Path $script:RfRes.ResetAction -Json '{"ResetType":"ForceRestart"}'
                 } catch {
                     throw "重启请求失败：$($_.Exception.Message)"
                 }
@@ -550,7 +561,7 @@ try {
                     Start-Sleep -Seconds 10
                     $biosAttrsNow = $null
                     try {
-                        $biosNow = Get-Rf '/redfish/v1/Systems/1/Bios'
+                        $biosNow = Get-Rf $script:RfRes.Bios
                         if ($null -ne $biosNow) { $biosAttrsNow = $biosNow.Attributes }
                     } catch { $biosAttrsNow = $null }
                     $remaining = @()
@@ -576,10 +587,11 @@ try {
         $networkPatched = $false
         if ($IncludeNetwork -and $AllowIrreversible) {
             Write-Info '注意：即将恢复 eth1 的地址来源，BMC 当前连接可能中断！'
+            $eth1Path = Get-RfEthPath 'eth1'
             $eth1Now = $null
             $eth1ReadFailed = $false
             try {
-                $eth1Now = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
+                $eth1Now = Get-Rf $eth1Path
             } catch {
                 $eth1Now = $null
                 $eth1ReadFailed = $true
@@ -605,7 +617,7 @@ try {
             if (-not [string]::IsNullOrWhiteSpace($snapOrigin) -and $null -ne $curOrigin -and $snapOrigin -ne $curOrigin) {
                 # PATCH 只带 AddressOrigin：真机带地址字段会被 400 IPMI.1.0.DHCPEnabled 拒绝
                 $netBody = @{ IPv4Addresses = @(@{ AddressOrigin = $snapOrigin }) } | ConvertTo-Json -Depth 5 -Compress
-                $null = Patch-Rf -Path '/redfish/v1/Managers/1/EthernetInterfaces/eth1' -Json $netBody
+                $null = Patch-Rf -Path $eth1Path -Json $netBody
                 $netField = 'eth1.IPv4Addresses[0].AddressOrigin'
                 $null = $script:ChangeList.Add([ordered]@{ field = $netField; expected = $snapOrigin; actual = $curOrigin })
                 $null = $script:PatchList.Add($netField)
@@ -631,7 +643,7 @@ try {
         # ---- Verify：只读对比当前 Bios.Attributes 与快照基线 ----
         Assert-SerialMatch -Expected ([string]$snap.server.serialNumber) -Current ([string]$sysInfo.SerialNumber)
 
-        $biosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
+        $biosRead = Get-RfWithEtag $script:RfRes.Bios
         $curAttrs = $null
         if ($null -ne $biosRead.Doc) { $curAttrs = $biosRead.Doc.Attributes }
 
@@ -650,7 +662,7 @@ try {
         # 附加信息：当前 Settings 与快照 settings 的待生效差异（不影响退出码）
         if ($null -ne $snap.settings -and $null -ne $snap.settings.attributes) {
             try {
-                $st = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+                $st = Get-Rf $script:RfRes.BiosSettings
                 $stAttrs = $null
                 if ($null -ne $st) { $stAttrs = $st.Attributes }
                 if ($null -ne $stAttrs) {

@@ -46,6 +46,22 @@ function Get-PlainText {
     finally { [System.Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr) }
 }
 
+# Manager 资源基路径：优先统一资源解析的 ManagerId，缺失时回退 1。
+function Get-RfManagerPath {
+    $mgrId = [string]$script:RfRes.ManagerId
+    if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
+    return ('/redfish/v1/Managers/' + $mgrId)
+}
+
+# 按接口 Id 取路径：优先统一资源解析结果（大小写不敏感），缺失时按 ManagerId 回退构造。
+function Get-RfEthPath {
+    param([string]$Id)
+    foreach ($p in @($script:RfRes.EthernetInterfaces)) {
+        if (-not [string]::IsNullOrWhiteSpace([string]$p) -and (([string]$p -split '/')[-1] -ieq $Id)) { return [string]$p }
+    }
+    return ((Get-RfManagerPath) + '/EthernetInterfaces/' + $Id)
+}
+
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
@@ -69,7 +85,7 @@ try {
     }
     $iface = [string]$net.interface
     $origin = [string]$net.addressOrigin
-    $ethPath = "/redfish/v1/Managers/1/EthernetInterfaces/$iface"
+    $ethPath = Get-RfEthPath $iface
 
     # 3. 读取 eth1 现状（当前地址/来源/速率 + MAC）——读失败直接中止（MAC 与现状是后续展示/PATCH 前提）
     Write-Host ''
@@ -82,7 +98,7 @@ try {
 
     # 4. eth0（共享口）状态：读取失败容错打印，不影响本次操作
     try {
-        $eth0 = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth0'
+        $eth0 = Get-Rf (Get-RfEthPath 'eth0')
         $e0 = $eth0.IPv4Addresses[0]
         Write-Host ("eth0（共享口）状态：地址 {0}（来源：{1}），链路启用：{2}" -f $e0.Address, $e0.AddressOrigin, $eth0.InterfaceEnabled)
     } catch {

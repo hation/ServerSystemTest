@@ -75,14 +75,14 @@ try {
     # 2. 读当前值 / 待生效值
     #    待生效值资源：真机无待生效变更时可能返回无 Attributes 的文档或 404 → 一律容错为 $null，
     #    由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断一键流程
-    $biosDoc = Get-Rf '/redfish/v1/Systems/1/Bios'
+    $biosDoc = Get-Rf $script:RfRes.Bios
     $current = $biosDoc.Attributes
     if ($null -eq $current) { throw '读取 BIOS 当前值失败（Attributes 缺失）' }
     # 预热注册表发现：复用刚读到的 Bios 文档（含 AttributeRegistry），避免重复读大文档
     $null = Get-BiosRegistry -BiosDoc $biosDoc
     $settings = $null
     try {
-        $settingsDoc = Get-Rf '/redfish/v1/Systems/1/Bios/Settings'
+        $settingsDoc = Get-Rf $script:RfRes.BiosSettings
         if ($null -ne $settingsDoc) { $settings = $settingsDoc.Attributes }
     } catch {
         $settings = $null
@@ -92,12 +92,12 @@ try {
     #     回退 Chassis/1.SerialNumber，再回退 FQDN/HostName，仍无则"未知"；读取失败不中止
     $serverSn = ''
     try {
-        $sys = Get-Rf '/redfish/v1/Systems/1'
+        $sys = Get-Rf $script:RfRes.System
         if ($sys -and $sys.SerialNumber) { $serverSn = [string]$sys.SerialNumber }
     } catch { }
     if (-not $serverSn) {
         try {
-            $ch = Get-Rf '/redfish/v1/Chassis/1'
+            $ch = Get-Rf ('/redfish/v1/Chassis/' + [string]$script:RfRes.ChassisId)
             if ($ch -and $ch.SerialNumber) { $serverSn = [string]$ch.SerialNumber }
         } catch { }
     }
@@ -208,7 +208,7 @@ try {
         $attrs[$row.Field] = $row.Target
         $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
         try {
-            $null = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json $body
+            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
                 结果 = '成功'; 说明 = $row.Note
@@ -288,17 +288,21 @@ try {
     }
 
     # 7c. NetworkProtocol 协议开关（ikvm / ipmi_lan_access）：确保 IPMI / KVMIP ProtocolEnabled=true
+    #     NetworkProtocol 路径由统一资源解析的 ManagerId 拼出（H3C 解析为 Managers/1）
+    $mgrId = [string]$script:RfRes.ManagerId
+    if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
+    $npPath = '/redfish/v1/Managers/' + $mgrId + '/NetworkProtocol'
     foreach ($np in @($manifest.network_protocol)) {
         $proto = [string]$np.protocol
         try {
-            $npDoc = Get-Rf '/redfish/v1/Managers/1/NetworkProtocol'
+            $npDoc = Get-Rf $npPath
             $cur = $null
             if ($npDoc -and $npDoc.$proto -and $null -ne $npDoc.$proto.ProtocolEnabled) { $cur = [bool]$npDoc.$proto.ProtocolEnabled }
             if ($cur -eq $true) {
                 $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = 'Enabled'; 目标值 = 'Enabled'; 结果 = '已满足'; 说明 = '无需改动' }
             } else {
                 $patch = @{}; $patch[$proto] = @{ ProtocolEnabled = $true }
-                $null = Patch-Rf -Path '/redfish/v1/Managers/1/NetworkProtocol' -Json ($patch | ConvertTo-Json -Compress)
+                $null = Patch-Rf -Path $npPath -Json ($patch | ConvertTo-Json -Compress)
                 $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = "$cur"; 目标值 = 'Enabled'; 结果 = '成功'; 说明 = '已启用' }
                 Write-Host ("[协议] {0}：已启用" -f $proto)
             }
@@ -312,7 +316,7 @@ try {
     #    避免"已改未重启、无审计 CSV"的半应用状态）
     $settingsAfter = $null
     try {
-        $settingsAfter = (Get-Rf '/redfish/v1/Systems/1/Bios/Settings').Attributes
+        $settingsAfter = (Get-Rf $script:RfRes.BiosSettings).Attributes
     } catch {
         Write-Host ("[警告] 读取待生效值失败：{0}（继续执行重启与写 CSV）" -f $_.Exception.Message)
     }
@@ -344,7 +348,7 @@ try {
         Write-Host '[重启] 已跳过（-NoReboot）。请重启后用 H3C-CheckAll.ps1 核对"待生效值→生效值"；确认生效后再单独执行 H3C-SetBmcDhcp.ps1'
     } else {
         try {
-            $null = Post-Rf -Path '/redfish/v1/Systems/1/Actions/ComputerSystem.Reset' -Json '{"ResetType":"ForceRestart"}'
+            $null = Post-Rf -Path $script:RfRes.ResetAction -Json '{"ResetType":"ForceRestart"}'
             $results += [pscustomobject]@{
                 类型 = '重启'; 字段 = 'ComputerSystem.Reset'; 当前值 = ''; 目标值 = 'ForceRestart'
                 结果 = '成功'; 说明 = 'ForceRestart 指令已发出'

@@ -481,6 +481,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 EditStatusBadge.Text = "校验失败";
                 EditResultMeta.Text = $"回读校验失败：写入与回读不一致，可尝试「从备份恢复」。{backupNote}";
                 Growl.Error("FRU 回读校验失败，可尝试「从备份恢复」。");
+                _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";   // 部分写入可能已改 SN，按回读结果刷新（回读缺 SN 则置空，恢复校验回退 host）
                 break;
             case "noop" when result.Success:
                 EditStatus = "Noop";

@@ -212,7 +212,7 @@ try {
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
                             '-JsonFile', $snBackup, '-Force', '-Yes', '-OutDir', $outDirSn)
     Assert-Equal $r.ExitCode 1 -Msg "SN 不匹配恢复应 exit 1（输出：$($r.Output)）"
-    Assert-Equal ($r.Output -match '禁止跨主机恢复') $true -Msg "SN 不匹配恢复输出应含'禁止跨主机恢复'（输出：$($r.Output)）"
+    Assert-Equal ($r.Output -match '产品序列号') $true -Msg "SN 不匹配恢复输出应含'产品序列号'（输出：$($r.Output)）"
 } finally {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirSn -ErrorAction SilentlyContinue

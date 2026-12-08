@@ -358,7 +358,7 @@
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>
                         <DataGridTextColumn Header="文件名" Binding="{Binding FileName}" Width="*"/>
-                        <DataGridTextColumn Header="主机" Binding="{Binding Host}" Width="1.6*"/>
+                        <DataGridTextColumn Header="归属（SN/主机）" Binding="{Binding Host}" Width="1.6*"/>
                         <DataGridTextColumn Header="备份时间" Binding="{Binding Time, StringFormat='yyyy-MM-dd HH:mm:ss'}" Width="1.4*"/>
                       </DataGrid.Columns>
                     </DataGrid>

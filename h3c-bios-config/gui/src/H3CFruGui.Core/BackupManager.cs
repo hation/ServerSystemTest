@@ -188,7 +188,7 @@ public class BackupManager
                 doc.RootElement.TryGetProperty("sn", out var sn) &&
                 sn.ValueKind == JsonValueKind.String)
             {
-                return sn.GetString();
+                return sn.GetString()?.Trim();
             }
         }
         catch (JsonException) { /* 损坏 JSON → null */ }

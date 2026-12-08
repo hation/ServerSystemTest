@@ -1,1 +1,13 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -MemoryInterleave Socket -Confirm -AdminPassword <该台admin新密码> -TaobaoPassword <该台taobao新密码>
+
+
+# ===== v1.5.0：会话缓存与 BMC 自动发现 =====
+
+# 不传 -Base：自动发现 BMC（历史 → 邻近 → 常用 → 本机网段）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show
+
+# 机器可读发现（GUI/脚本集成）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Discover.ps1 -User admin -Json -OutDir .\discover
+
+# 关闭会话缓存（排查认证问题时）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show -NoSessionCache

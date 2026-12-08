@@ -2,7 +2,52 @@ cd C:\h3c-bios-config
 
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -MemoryInterleave Socket -Confirm -AdminPassword <该台admin新密码> -TaobaoPassword <该台taobao新密码>
 
+
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-SetBmcDhcp.ps1 -Base http://192.168.1.2 -User admin
+
+
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base http://192.168.1.2 -User admin -MemoryInterleave Socket -Confirm -AdminPassword <该台admin新密码> -TaobaoPassword <该台taobao新密码>
 
-rem 备份（防电脑损坏资料丢失；目标目录换你实际的位置）：
-powershell -NoProfile -ExecutionPolicy Bypass -File backup.ps1 -Target D:\h3c-backup
+
+# 中科可控（XorcoreBMC / Redfish）FRU：查看（自动识别品牌；未启用 IPMI 时仅资产标签可写）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Show
+
+
+# 中科可控 FRU：修改资产标签（未启用 IPMI 时走 Redfish，32 字节 UTF-8 以内）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -DeviceId 0 -Set asset_tag=ASSET-001
+
+
+# ===== v1.4.0：中科可控 IPMI FRU 写入通道（除 configuration_model 外 12 字段可写） =====
+
+# 中科可控 FRU：查看（自动探测 ipmitool；找不到时只读展示并给黄色警告）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Show
+
+# 中科可控 FRU：指定 ipmitool 修改多字段（写前整块备份、写后回读校验，失败自动恢复）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -DeviceId 0 -Set product_serial_number=ABC123 -Set asset_tag=ASSET-001 -IpmiTool C:\tools\ipmitool.exe
+
+# 中科可控 FRU：包内 tools\ipmitool.exe 存在时可省略 -IpmiTool（也可用环境变量 H3C_IPMITOOL 指定）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -DeviceId 0 -Set product_name=MyServer
+
+# 注意：值中含空格必须整体加引号，否则会被 PowerShell 拆成多个参数
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -DeviceId 0 -Set 'product_name=2U Rack Server'
+
+# 中科可控 FRU：禁用 IPMI 通道，退回 Redfish 只读（仅资产标签可改）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Show -NoIpmi
+
+# 中科可控 FRU：指定整块备份目录（默认 <当前工作目录>\fru-backups）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -DeviceId 0 -Set product_name=MyServer -BackupDir D:\fru-bak
+
+# 中科可控 FRU：用备份镜像整块恢复 EEPROM（需 IPMI 可用，会二次确认）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -Base https://10.0.0.12 -User admin -Action Set -RestoreImage D:\fru-bak\FRU-10.0.0.12-20261207120000.bin
+
+
+# ===== v1.5.0：会话缓存与 BMC 自动发现 =====
+
+# 不传 -Base：自动发现 BMC（历史 → 邻近 → 常用 → 本机网段）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show
+
+# 机器可读发现（GUI/脚本集成）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Discover.ps1 -User admin -Json -OutDir .\discover
+
+# 关闭会话缓存（排查认证问题时）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-FRU.ps1 -User admin -Action Show -NoSessionCache

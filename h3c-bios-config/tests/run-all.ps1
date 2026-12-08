@@ -29,6 +29,7 @@ $script:testFiles = @(
     'test-dhcp.ps1',
     'test-rev.ps1',
     'test-fru.ps1',
+    'test-fru-contract.ps1',
     'test-fru-ipmi.ps1'
 )
 

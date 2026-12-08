@@ -8,8 +8,8 @@ H3C FRU GUI 发布打包脚本（PowerShell 5.1）
 行为：
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
   - dotnet publish 自包含单文件 exe（win-x64，离线零依赖）；
-  - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1，
-    其中后两者被 H3C-FRU.ps1 dot-source，缺一不可）；
+  - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1、
+    H3C-Discover.ps1、H3C-SessionCache.ps1，其中前两者被 H3C-FRU.ps1 dot-source，缺一不可）；
   - 产出两个 zip（内容一致）：dist/h3c-fru-gui.zip（使用版，无版本号，日常复制用）
                                 dist/h3c-fru-gui-v<版本>.zip（备份版，带版本号，留档）
   - 打包纪律：先删旧 zip 再生成；exe 被占用时中止并提示关闭；
@@ -54,13 +54,13 @@ $inner = Join-Path $stage 'h3c-fru-gui'
 $scriptsSrc = Join-Path $repoRoot 'scripts'
 New-Item -ItemType Directory -Force -Path (Join-Path $inner 'scripts') | Out-Null
 Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
-$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1')
+$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name
     if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
     Copy-Item $src -Destination (Join-Path $inner ("scripts\" + $name)) -Force
 }
-Write-Host '==> 组包完成（exe + scripts/ 3 个 ps1）'
+Write-Host '==> 组包完成（exe + scripts/ 5 个 ps1）'
 
 # 5. 两个 zip：先删旧再建，内容一致
 $dist = Join-Path $repoRoot 'dist'
@@ -100,12 +100,14 @@ $required = @(
     'h3c-fru-gui\H3C-FRU-Gui.exe',
     'h3c-fru-gui\scripts\H3C-FRU.ps1',
     'h3c-fru-gui\scripts\H3C-Redfish-Lib.ps1',
-    'h3c-fru-gui\scripts\H3C-IpmiFru.ps1'
+    'h3c-fru-gui\scripts\H3C-IpmiFru.ps1',
+    'h3c-fru-gui\scripts\H3C-Discover.ps1',
+    'h3c-fru-gui\scripts\H3C-SessionCache.ps1'
 )
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
-Write-Host '==> 校验通过：exe 与 scripts/ 3 个 ps1 齐全'
+Write-Host '==> 校验通过：exe 与 scripts/ 5 个 ps1 齐全'
 Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
 
 # 7. 清理

@@ -317,7 +317,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         {
             Status = "Failed";
             StatusBadge.Text = "连接失败";
-            Growl.Error("连接失败：请检查 HDM 地址 / 用户名 / 密码，详见运行日志。");
+            Growl.Error("连接失败，请检查 HDM 地址/用户名/密码（密码留空时确认本机已保存登录状态），详见运行日志。");
         }
     }
 
@@ -407,7 +407,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         {
             EditStatus = "Failed";
             EditStatusBadge.Text = "加载失败";
-            EditResultMeta.Text = "连接失败，请检查 HDM 地址 / 用户名 / 密码，详见运行日志。";
+            EditResultMeta.Text = "连接失败，请检查 HDM 地址/用户名/密码（密码留空时确认本机已保存登录状态），详见运行日志。";
             Growl.Error("加载当前值失败：请检查连接参数，详见运行日志。");
             return;
         }

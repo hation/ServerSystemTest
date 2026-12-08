@@ -39,19 +39,23 @@
 
 ## 3. 测试与验证
 
-- 全量回归：`tests/run-all.ps1` → **31/31 通过**。
+- 全量回归：`tests/run-all.ps1` → **31/31 通过**（最终修复后独立复跑）。
+- 最终整支复查：6 个跨模块 Important 已修复并复查通过——`-Brand` 强制重解析资源与能力、`needs-confirm` 即便 `-IncludeConfirm` 也不写、核心库去除硬编码品牌清单、识别补读 Root/Manager 并接受发现提示、标准密码策略仅用复杂度语义字段且写后回读、非 H3C 账号核对按 `accountsWrite` 执行。
+- 语义修正：`make-sure` 编译为 `mode=change`（确保写入，已满足则跳过）；`needs-confirm` 编译为 `confirm` + `Status` 标记，永不写。
 - 新增测试：`test-brand-detect`、`test-brand-resolver`、`test-bios-profiles`、`test-multibrand-bios`、`test-multibrand-accounts`、`test-multibrand-network`、`test-multibrand-snapshot`、`test-multibrand-fru`、`test-discover-vendors`、`test-h3c-resolver-parity`、`test-doc-coverage`。
 - H3C 既有 20 项测试保持通过；H3C 参数、CSV、菜单编号、提示文案不变。
 - 真机联调清单：见 `docs/测试指南.md` “多品牌真机联调”一节（连接 → 解析 → CheckAll → Apply -NoReboot → 真改 → 重启 → CheckAll）。
+- 最终代码已重新打包：主包 89 项、GUI 包 39 项，均含 `H3C-Brand-Lib.ps1`、`brands/`、`bios-profiles/`；主包不含 `tools/vendor-docs`；两个 zip 文件列表一致。
 
 ## 4. 已知限制
 
-1. Dell/Huawei/Inspur/Xorcore 的 BIOS 映射首版为 0 mapped（needs-confirm），CheckAll 显示“待确认”，Apply 不写；需真机 AttributeRegistry 或后续补映射。
+1. Dell/Huawei/Inspur/Xorcore 的 BIOS 映射首版为 0 mapped（needs-confirm），CheckAll 显示“待确认”，Apply 不写（即使 `-IncludeConfirm`）；需真机 AttributeRegistry 或后续补映射。HPE mapped 的 `make-sure` 项默认会写入，首次上机建议先用 `-Confirm -NoReboot` 演练。
 2. Dell/Huawei/Inspur 的 `asset_tag` Redfish 写未获文档确认，脚本会尝试写入并以回读为准；失败时用 IPMI 兜底。
 3. HPE Gen9 的 `Oem.Hp.LoginName` 建号体仅 Mock 验证；Dell 空槽数量/Id 规则、HPE iLO DHCP 生效方式需真机确认。
 4. 非 H3C 快照的网络段仍按 eth0/eth1 回退，可能产生 warning；不影响 BIOS 快照主体。
 5. v1 快照在 XorcoreBMC 上会按 H3C 处理并被品牌护栏拦截，需 `-Force`。
 6. 没有真机；所有新品牌结论基于文档 + Mock。首次上线前必须按真机清单逐台验证。
+7. `-SystemId/-ManagerId/-ChassisId` 在解析器内部支持，但未暴露为入口参数（首版按自动解析；多成员设备需后续补 CLI）。
 
 ## 5. 决策记录（Rulings）
 
@@ -64,15 +68,17 @@
 | 5 | Task 5 同时实现 `Resolve-BiosRegistry` 并消费 `managerIdPatterns` 与 `{registryStore}/{schemas}` | Task 8/9 需回头补解析 |
 | 6 | `Resolve-RfResources` 容错不抛，字段置 `$null` 并记 `Errors`，由入口自行报错 | 个别入口需显式检查字段 |
 | 7 | Task 5 允许把旧探测路径测试从 `/Systems/1` 更新为 `/Systems`，但不弱化断言 | 若误判为弱化，需回滚测试改动 |
+| 8 | 最终复查的 6 个 Important 采用“单一批次修复 + 一次范围复查” | 若有遗漏，需再开一轮修复 |
+| 9 | `make-sure` 编译为 `change`（确保写入，已满足跳过）；`needs-confirm` 编译为 `confirm` + `Status` 标记且永不写 | 若不希望 mapped 确保项默认写入，需改回并重测 |
 
 ## 6. 遗留 Minor（最终评审可择机处理）
 
 - Task 1/2：页标记只校验总数；`extract_md` 无内容校验；HPE 源未固定 commit SHA；仓库体积/源产物重复。
-- Task 4/5：profile 解析失败未真正回落 `_default`；部分 profile 字段未消费；Errors 覆盖不完整；空模板变量生成畸形路径；每次 Connect 多 7-9 次资源 GET。
-- Task 6/7：`Get-RfManagerPath/Get-RfEthPath` 四份复制；FRU 写入未读 `fru.json.write` 契约；`h3c.brand.json` 引用不存在的 `h3c.fru.json`。
-- Task 8/9：无属性名的 needs-confirm 落入 unsupported；带属性名的 needs-confirm 在 Check 中仍按普通判定；`-IncludeConfirm` 仍可写 needs-confirm；Dell Job Location 缺失回退 `JID_1`。
+- Task 4/5：profile 解析失败未真正回落 `_default`；Errors 覆盖不完整；空模板变量生成畸形路径；每次 Connect 多 7-9 次资源 GET。
+- Task 6/7：`Get-RfManagerPath/Get-RfEthPath` 四份复制；标准 FRU 写入未读 `fru.json.write` 契约。
+- Task 9：Dell Job Location 缺失回退 `JID_1`；默认 BIOS 写实现重复；非 H3C 文案仍含 H3C 脚本名/CSV 前缀；CSV 新增 `Verdict=未支持` 枚举。
 - Task 10/11：钩子 `$Ctx` 未统一；管理口枚举重复 GET；非 H3C `-ManifestPath` 静默；DHCP 失败仍 exit 0；`H3C-Step.ps1` 交互式 DHCP 仍硬编码 eth1。
-- Task 12/13：`RfRes.Brand` 识别只用 SystemDoc，与 Discover 的 Root+System+Manager 口径不一致；pack-gui 断言失败时 staging 未清理；`@Redfish.Settings` 仅 HPE 行标注。
+- Task 12/13：`-SystemId/-ManagerId/-ChassisId` 未暴露 CLI；pack-gui 断言失败时 staging 未清理；`@Redfish.Settings` 仅 HPE 行标注；测试指南耗时口径未校准。
 
 ## 7. 产物位置
 

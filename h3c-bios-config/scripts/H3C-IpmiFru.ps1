@@ -225,11 +225,10 @@ function Get-IpmiHostPart {
     return $h.ToLowerInvariant()
 }
 
-# 备份文件名用的 SN 部分：非法字符清洗同 Get-IpmiHostPart（保留大小写）；SN 取不到回退主机部分
+# 备份文件名用的 SN 部分：非法字符清洗同 Get-IpmiHostPart（保留大小写）；SN 取不到或全空白回退主机部分
 function Get-IpmiSnPart {
-    $sn = [string]$script:IpmiSn
-    $sn = $sn -replace '[^A-Za-z0-9\.\-_]', '-'
-    if ([string]::IsNullOrWhiteSpace($sn)) { return (Get-IpmiHostPart) }
+    if ([string]::IsNullOrWhiteSpace([string]$script:IpmiSn)) { return (Get-IpmiHostPart) }
+    $sn = ([string]$script:IpmiSn) -replace '[^A-Za-z0-9\.\-_]', '-'
     return $sn
 }
 

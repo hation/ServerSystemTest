@@ -128,6 +128,10 @@ try {
     $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SN-FALLBACK' }
     $imgName3 = [IO.Path]::GetFileName([string]$script:IpmiLastBackup)
     Assert-Equal ($imgName3 -match '^FRU-127\.0\.0\.1-\d{14}\.bin$') $true -Msg "SN 为空应回退 host 命名（实际：$imgName3）"
+    $script:IpmiSn = '   '
+    $null = Set-FruInfo -Fru (Get-FruInfo -DeviceId 0) -Changes @{ product_name = 'SN-BLANK' }
+    $imgName4 = [IO.Path]::GetFileName([string]$script:IpmiLastBackup)
+    Assert-Equal ($imgName4 -match '^FRU-127\.0\.0\.1-\d{14}\.bin$') $true -Msg "SN 全空白应回退 host 命名（实际：$imgName4）"
     $script:IpmiSn = $null
 
     Write-Output '=== 3. IPMI 可写键 ==='

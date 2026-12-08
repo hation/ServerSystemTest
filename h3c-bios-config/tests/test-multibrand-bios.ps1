@@ -155,6 +155,10 @@ try {
     $csv = Import-Csv -LiteralPath $applyCsv
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcAes' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'HPE confirm 行应跳过'
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'IntelProcVtd' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'HPE iommu 应成功'
+    # 能力门控：非 H3C 未声明 accountsWrite → 不得写任何账号/密码策略，且给出跳过提示
+    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST|DELETE) /redfish/v1/AccountService' }).Count) 0 -Msg '非 H3C Apply 不应写 AccountService'
+    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.结果 -eq '跳过' -and $_.说明 -match '已跳过账号' }).Count) 1 -Msg '非 H3C CSV 应含账号跳过行'
+    Assert-Contains $r.Output '已跳过账号' '非 H3C Apply 屏幕输出应含账号跳过提示'
 } finally {
     Stop-Mock
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
@@ -261,7 +265,32 @@ try {
     Remove-Item -LiteralPath $tmpDellMap -Force -ErrorAction SilentlyContinue
 }
 
-# ==== 7. H3C 回归：既有测试断言必须保持一致（子进程运行既有测试） ====
+# ==== 7. H3C Apply：能力门控不误伤，账号写入仍发生 ====
+$state = Join-Path $env:TEMP ('mb-h3c-apply-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+$applyCsv = Join-Path $env:TEMP ('mb-h3c-apply-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -StateFile $state
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-MemoryInterleave', 'Socket',
+                           '-ManifestPath', (Join-Path $script:rootDir 'scripts\bios-targets.json'),
+                           '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('H3C Apply 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/PasswordPolicy 200') $true -Msg 'H3C 仍应关闭密码复杂度（能力门控未误伤）'
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true -Msg 'H3C 仍应重置 admin 密码'
+    Assert-Equal ($log -contains 'POST /redfish/v1/AccountService/Accounts 201') $true -Msg 'H3C 仍应创建 taobao'
+    Assert-Equal ($r.Output -match '已跳过账号') $false -Msg 'H3C 不应出现账号跳过提示'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 8. H3C 回归：既有测试断言必须保持一致（子进程运行既有测试） ====
 foreach ($t in @('test-plan.ps1', 'test-verdict.ps1', 'test-apply.ps1', 'test-check.ps1', 'test-step.ps1')) {
     $p = Join-Path $script:testRoot $t
     $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p | Out-String)

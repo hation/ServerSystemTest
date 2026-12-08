@@ -36,6 +36,7 @@
     "biosJob": false,
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
+    "accountsWrite": true,
     "dhcpWrite": "patch",
     "documented": true,
     "fruFromWeb": true,

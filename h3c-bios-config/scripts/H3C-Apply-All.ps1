@@ -281,7 +281,23 @@ try {
         }
     }
 
-    # 7. 账号管理：先关密码复杂度校验，再逐账号建号/重置密码（密码运行期输入；
+    # 7. 账号管理：能力门控（profile capabilities.accountsWrite）。
+    #    非 H3C 账号适配属 Task 10；未声明能力时整段跳过：不询问密码、不写账号/密码策略，
+    #    避免“Check 隐藏账号段、Apply 却照写”的安全缺口。
+    $accountsWriteCapable = $false
+    if ($null -ne $script:RfRes -and $null -ne $script:RfRes.Capabilities) {
+        $acctCap = Get-JsonPropertyValue -Object $script:RfRes.Capabilities -Name 'accountsWrite'
+        if ($null -ne $acctCap) { $accountsWriteCapable = [bool]$acctCap }
+    }
+    if (-not $accountsWriteCapable) {
+        $acctSkipNote = '当前品牌账号适配尚未完成（Task 10），已跳过账号设置'
+        $results += [pscustomobject]@{
+            类型 = '账号'; 字段 = '账号设置'; 当前值 = ''; 目标值 = ''
+            结果 = '跳过'; 说明 = $acctSkipNote
+        }
+        Write-Host ("[账号] {0}" -f $acctSkipNote)
+    } else {
+    #    先关密码复杂度校验，再逐账号建号/重置密码（密码运行期输入；
     #    优先从本地 passwords.json 读取，缺省才交互输入）
     if (-not $AdminPassword) { $AdminPassword = Get-LocalPassword -Username 'admin' -PasswordFile $PasswordFile }
     if (-not $AdminPassword) { $AdminPassword = Read-PasswordTwice -Prompt 'admin 密码' }
@@ -343,6 +359,7 @@ try {
             }
             Write-Host ("[账号] {0} 失败：{1}" -f $uname, $_.Exception.Message)
         }
+    }
     }
 
     # 7c. NetworkProtocol 协议开关（ikvm / ipmi_lan_access）：确保 IPMI / KVMIP ProtocolEnabled=true

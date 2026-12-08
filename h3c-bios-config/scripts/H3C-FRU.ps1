@@ -125,6 +125,8 @@ function Get-FruFieldsForResult {
     $list = @()
     if ($null -eq $Fru) { return $list }
     foreach ($key in $script:FruFields.Keys) {
+        # 纯 IPMI 数据源（FRU 会话失败后的 IPMI 兜底，无 Redfish）只读 12 字段，configuration_model 不展示
+        if ($script:FruWriteMode -eq 'Ipmi' -and $null -eq $script:FruAuthMode -and $key -eq 'configuration_model') { continue }
         $meta = $script:FruFields[$key]
         $val = Get-FruFieldValue -Fru $Fru -Path $meta.Path
         if ($null -eq $val) { $val = '' }
@@ -148,6 +150,7 @@ function New-FruResultBody {
     )
     $mode = $null
     if ($null -ne $script:FruAuthMode) { $mode = [string]$script:FruAuthMode }
+    if ($null -eq $script:FruAuthMode -and $script:FruWriteMode -eq 'Ipmi') { $mode = 'Ipmi' }
     $vendor = $null
     if ($null -ne $script:BmcVendor) { $vendor = [string]$script:BmcVendor }
     return [ordered]@{
@@ -178,6 +181,8 @@ function Get-FruReportLines {
         if ($null -eq $devId) { $devId = $idx }
         $lines.Add(("=== FRU 信息（设备 id={0}，{1}）===" -f $devId, $name))
         foreach ($key in $script:FruFields.Keys) {
+            # 纯 IPMI 数据源（FRU 会话失败后的 IPMI 兜底，无 Redfish）只读 12 字段，configuration_model 不展示
+            if ($script:FruWriteMode -eq 'Ipmi' -and $null -eq $script:FruAuthMode -and $key -eq 'configuration_model') { continue }
             $meta = $script:FruFields[$key]
             $val = Get-FruFieldValue -Fru $f -Path $meta.Path
             if ($null -eq $val) { $val = '' }
@@ -208,8 +213,15 @@ try {
     #    -Json 时传 -Quiet，避免自动发现提示混入标准输出（保持纯 JSON 可解析）
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir) -Quiet:([bool]$Json)
 
-    # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据
-    $mode = Connect-FruSession -Base $Base -User $User -Pass $Pass
+    # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据；
+    #    仍失败（网页登录 + /api/fru 404 + FruInfo 不可用）记录 $sessionError，由 IPMI 兜底处理
+    $sessionError = $null
+    try {
+        $mode = Connect-FruSession -Base $Base -User $User -Pass $Pass
+    } catch {
+        $sessionError = $_.Exception.Message
+        $mode = $null
+    }
     # -Json 时保持标准输出只有 JSON（便于重定向/管道解析）；非 -Json 先输出品牌识别结果
     if (-not $Json) {
         switch ($script:BmcVendor) {
@@ -225,14 +237,17 @@ try {
         }
     }
 
-    # 3.5 中科可控设备：尝试启用 IPMI FRU 写入通道（ipmitool 按字段编辑，避免整块模板写乱码）。
-    # 找不到 ipmitool 或初始化失败时不中断 Show，继续以 Redfish 只读方式展示。
-    if ($script:BmcVendor -eq 'Xorcore' -and -not $NoIpmi) {
+    # 3.5 IPMI FRU 写入通道（通用兜底）：RedfishBmc（仅资产标签可写）或 FRU 会话失败时启用；
+    #     H3C Legacy（Web/Redfish，13 字段可写）不启用；找不到 ipmitool 或初始化失败时，
+    #     会话失败场景抛回原错误，RedfishBmc 场景保持只读降级展示。
+    $needIpmi = (-not $NoIpmi) -and ($script:FruAuthMode -eq 'RedfishBmc' -or $null -ne $sessionError)
+    if ($needIpmi) {
         $ipmiAddress = Get-IpmiAddressFromBase -Base $Base
         $ipmiUser = if ($optIpmiUser) { $optIpmiUser } else { $User }
         $ipmiPass = if ($optIpmiPass) { $optIpmiPass } else { $Pass }
         $ipmiToolPath = Resolve-IpmiToolPath -Explicit $optIpmiTool
         if (-not $ipmiToolPath) {
+            if ($null -ne $sessionError) { throw $sessionError }
             if (-not $Json) {
                 Write-Host '未找到 ipmitool：FRU 字段将以只读方式展示；如需修改非资产标签字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL' -ForegroundColor Yellow
             }
@@ -241,18 +256,22 @@ try {
                 Initialize-IpmiFruSession -Tool $ipmiToolPath -Address $ipmiAddress -Port $optIpmiPort -User $ipmiUser -Pass $ipmiPass -BackupDir $BackupDir
                 if (-not $Json) { Write-Host '已启用 IPMI FRU 写入通道（ipmitool）' }
             } catch {
+                if ($null -ne $sessionError) { throw $sessionError }
                 if (-not $Json) {
                     Write-Host ("IPMI FRU 通道初始化失败：{0}；将以只读方式展示" -f $_.Exception.Message) -ForegroundColor Yellow
                 }
             }
         }
     }
+    if ($null -ne $sessionError -and $script:FruWriteMode -ne 'Ipmi') {
+        throw $sessionError   # 会话失败且 IPMI 兜底未成功 → 还原原错误
+    }
 
     try {
         # 4. 镜像恢复（要求已启用 IPMI）：在 Show/Set 分支前处理
         if ($RestoreImage) {
             if ($script:FruWriteMode -ne 'Ipmi') {
-                throw '未启用 IPMI 写入通道，无法执行 -RestoreImage（仅中科可控设备且找到 ipmitool 时可用）'
+                throw '未启用 IPMI 写入通道，无法执行 -RestoreImage（需要找到 ipmitool 且设备支持 IPMI）'
             }
             if (-not $Yes -and -not $Force) {
                 if (-not (Read-YesNo -Prompt ("即将用镜像恢复 FRU EEPROM：{0}，继续？输入 Y 确认，直接回车取消" -f $RestoreImage))) {
@@ -382,9 +401,7 @@ try {
             $bad = @($changes.Keys | Where-Object { $_ -ine 'asset_tag' })
             if ($bad.Count -gt 0) {
                 $msg = "该设备仅支持修改资产标签（asset_tag）；以下字段只读：{0}" -f ($bad -join ', ')
-                if ($script:BmcVendor -eq 'Xorcore') {
-                    $msg += '。如需修改其它字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL（仅改 asset_tag 仍可走 Redfish）'
-                }
+                $msg += '。如需修改其它字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL（设备需支持 IPMI）'
                 throw $msg
             }
         }

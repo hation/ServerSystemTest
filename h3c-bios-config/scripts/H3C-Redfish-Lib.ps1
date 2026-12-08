@@ -2369,6 +2369,12 @@ function Get-RedfishFru {
 # 查询 FRU：返回 /api/fru 的完整数组；-DeviceId >=0 时返回匹配 device.id 的单个对象。
 function Get-FruInfo {
     param([int]$DeviceId = -1)
+    # 纯 IPMI 会话（FRU 会话失败后的 IPMI 兜底）：无 Redfish 数据源，从 EEPROM 读 12 字段
+    if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc') {
+        $one = Merge-IpmiFruValues -Fru $null
+        if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
+        return $one
+    }
     if ($script:FruAuthMode -eq 'RedfishBmc') {
         if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
         $one = Get-RedfishFru

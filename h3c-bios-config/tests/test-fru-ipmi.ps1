@@ -260,5 +260,52 @@ try {
     Remove-Item -LiteralPath $tempDir2 -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# ==== 7b. 无可用 FRU 会话（BmcMalformed）+ IPMI 兜底 ====
+$tempDir7b = New-TempDir
+$backupDir7b = Join-Path $tempDir7b 'backups'
+$statePath7b = Join-Path $tempDir7b 'ipmi-state.json'
+Start-Mock -FruGen BmcMalformed
+$env:MOCK_IPMI_STATE = $statePath7b
+$outDir7b = Join-Path $env:TEMP ('fru-ipmi-fb-show-' + [guid]::NewGuid().ToString('N'))
+$outDir7bSet = Join-Path $env:TEMP ('fru-ipmi-fb-set-' + [guid]::NewGuid().ToString('N'))
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7b)
+    Assert-Equal $r.ExitCode 0 -Msg "BmcMalformed Show 应兜底成功（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7b 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.success $true -Msg '兜底 Show result.success'
+    Assert-Equal (@($result.writable).Count) 12 -Msg "兜底 Show writable 应为 12 键（实际：$( @($result.writable).Count )）"
+    Assert-Equal (@($result.fields).Count) 12 -Msg "兜底 Show fields 应为 12 项（实际：$( @($result.fields).Count )）"
+    Assert-Equal $result.mode 'Ipmi' -Msg "兜底 Show result.mode 应为 Ipmi（实际：$($result.mode)）"
+    $r2 = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                             '-Set', 'product_name=IPMI-ONLY', '-Force', '-Yes', '-OutDir', $outDir7bSet,
+                             '-IpmiTool', $script:mockCmd)
+    Assert-Equal $r2.ExitCode 0 -Msg "BmcMalformed Set 应兜底写成功（输出：$($r2.Output)）"
+    $state7b = Read-MockIpmiState -Path $statePath7b
+    Assert-Equal $state7b.fields.product_name 'IPMI-ONLY' -Msg '兜底 Set 后 mock 状态 product_name 应已变化'
+} finally {
+    Stop-Mock
+    $env:MOCK_IPMI_STATE = $null
+    Remove-Item -Recurse -Force $outDir7b, $outDir7bSet -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7b -ErrorAction SilentlyContinue
+}
+
+# ==== 7c. 无可用 FRU 会话 + 无 IPMI（-NoIpmi）→ 保持原报错 exit 1 ====
+$tempDir7c = New-TempDir
+$outDir7c = Join-Path $env:TEMP ('fru-ipmi-fb-nono-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -FruGen BmcMalformed
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-NoIpmi', '-Yes', '-OutDir', $outDir7c)
+    Assert-Equal $r.ExitCode 1 -Msg "BmcMalformed + -NoIpmi 应保持报错 exit 1（输出：$($r.Output)）"
+    Assert-Equal ($r.Output -match '网页登录失败|FRU') $true -Msg "BmcMalformed + -NoIpmi 输出应含原 FRU 会话错误（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7c 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.success $false -Msg '-NoIpmi 兜底失败 result.success 应为 false'
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDir7c -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7c -ErrorAction SilentlyContinue
+}
+
 Write-Output 'ALL TESTS PASSED: test-fru-ipmi.ps1'
 exit 0

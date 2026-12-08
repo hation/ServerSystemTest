@@ -295,6 +295,8 @@ function Invoke-Accounts {
     if ($complexityDetail.Length -gt 400) { $complexityDetail = $complexityDetail.Substring(0, 400) + '…' }
     if ($complexityOk) {
         Write-Host '[账号] 密码复杂度校验已通过 API 关闭'
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:LastComplexityManualSteps)) {
+        Write-Host ('[账号] 警告：' + $script:LastComplexityManualSteps)
     } else {
         Write-Host ('[账号] 警告：无法通过 API 关闭密码复杂度校验。' + $complexityDetail)
         Write-Host '        请先在 HDM Web 手动关闭：HDM Web → 设置/安全 → 密码策略 → 复杂度校验；'
@@ -312,6 +314,12 @@ function Invoke-Accounts {
         }
         try {
             $action = Ensure-Account -Username $uname -Password $pw
+            if ($action -eq 'manual') {
+                $manualNote = $script:LastAccountManualSteps
+                if ([string]::IsNullOrWhiteSpace($manualNote)) { $manualNote = ("请通过 BMC Web 手动创建用户 {0}" -f $uname) }
+                Write-Host ("[账号] {0}：已跳过创建；{1}" -f $uname, $manualNote)
+                continue
+            }
             Write-Host ("[账号] {0}：{1} 成功" -f $uname, $action)
             # Basic 模式下 admin 改密成功 → 立即用新密码重连，避免后续账号/步骤仍带旧凭据 401
             if ($uname -eq 'admin' -and $script:AuthMode -eq 'Basic') {

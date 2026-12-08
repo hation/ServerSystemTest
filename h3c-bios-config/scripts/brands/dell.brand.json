@@ -21,7 +21,7 @@
     "biosRegistry": {
       "candidates": ["{bios}/BiosRegistry", "{registries}/BiosAttributeRegistry*"]
     },
-    "accountService": { "scope": "manager", "fallback": "{manager}/AccountService" },
+    "accountService": { "scope": "manager", "candidates": ["{manager}/Accounts", "{manager}/AccountService/Accounts", "{manager}/AccountService"], "fallback": "{manager}/AccountService" },
     "ethernetInterfaces": { "from": "manager", "link": "EthernetInterfaces", "idPattern": "(?i)iDRAC" },
     "managementInterface": { "from": "ethernetInterfaces", "idPattern": "(?i)iDRAC|1-1-1", "select": "first" },
     "resetAction": { "from": "system", "link": "Actions/ComputerSystem.Reset" },
@@ -35,6 +35,7 @@
     "assetTagWrite": true,
     "passwordPolicyWrite": "standard",
     "accountsWrite": true,
+    "accountsCreate": "patch-empty-slot",
     "accountRole": "Administrator",
     "dhcpWrite": "patch",
     "documented": true,

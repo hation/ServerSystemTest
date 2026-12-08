@@ -52,7 +52,7 @@ param(
     [switch]$OemPasswordRule,
     [switch]$EnforceComplexity,
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
-    [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
+    [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
     [switch]$FailFirstFruPatch412,
     [string]$FailDellJobFor = ''
 )
@@ -221,6 +221,16 @@ function Get-MockBrandConfig {
                 ChassisPartNumber = 'INSPUR-CHASSIS-PN'; ChassisSerialNumber = 'INSPUR-CHASSIS-SN'
             }
         }
+        'Unknown' {
+            return [pscustomobject]@{
+                Brand = 'Unknown'; OemKey = ''; Etag = $false
+                SystemId = '1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'Generic'; Model = 'Generic Server'
+                PartNumber = 'GEN-SYS-PN'; SerialNumber = 'GEN-SYS-SN'; SKU = 'GEN-SKU-001'
+                ChassisManufacturer = 'Generic'; ChassisModel = 'Generic Chassis'
+                ChassisPartNumber = 'GEN-CHASSIS-PN'; ChassisSerialNumber = 'GEN-CHASSIS-SN'
+            }
+        }
         default { return $null }
     }
 }
@@ -233,7 +243,7 @@ function Get-MockBrandSystemDoc {
         $asset = [string]$Db.sys_asset_tag
     }
     $oem = [ordered]@{}
-    $oem[$Cfg.OemKey] = [ordered]@{}
+    if (-not [string]::IsNullOrWhiteSpace([string]$Cfg.OemKey)) { $oem[$Cfg.OemKey] = [ordered]@{} }
     $sysBase = '/redfish/v1/Systems/' + $Cfg.SystemId
     $doc = [ordered]@{
         '@odata.id'    = $sysBase
@@ -252,6 +262,24 @@ function Get-MockBrandSystemDoc {
         Oem            = $oem
     }
     return ($doc | ConvertTo-Json -Depth 10 -Compress)
+}
+
+# Dell iDRAC 的账号是预置空槽：集合中至少暴露 1 个 UserName 为空、Enabled=false 的空槽，
+# 供 accountsCreate=patch-empty-slot 的创建路径测试（其他品牌不动）。
+function Initialize-MockBrandAccountSlots {
+    param($Db, [string]$Brand)
+    if ($Brand -ne 'Dell') { return }
+    $accounts = @($Db.accounts)
+    foreach ($a in $accounts) {
+        if ([string]::IsNullOrEmpty([string]$a.UserName)) { return }
+    }
+    $maxId = 0
+    foreach ($a in $accounts) {
+        $n = 0
+        if ([int]::TryParse([string]$a.Id, [ref]$n) -and $n -gt $maxId) { $maxId = $n }
+    }
+    $empty = [pscustomobject]@{ Id = ($maxId + 1).ToString(); UserName = ''; RoleId = 'Administrator'; Enabled = $false }
+    $Db.accounts = $accounts + @($empty)
 }
 
 # 由 sample-data 组装 StateFile：bios / settings / allowed(从注册表派生) / registry / accounts / password_policy / eth1
@@ -440,7 +468,7 @@ function Start-Mock {
         [switch]$OemPasswordRule,
         [switch]$EnforceComplexity,
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
-        [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
+        [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
         [string]$FailDellJobFor = '',
         [int]$Port = 0,
@@ -610,7 +638,7 @@ function Resolve-MockRoute {
         if ($cfg.Etag) { $sysHeaders = @{ 'ETag' = $etag } }
 
         if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/') {
-            $oem = [ordered]@{}; $oem[$cfg.OemKey] = [ordered]@{}
+            $oem = [ordered]@{}; if (-not [string]::IsNullOrWhiteSpace([string]$cfg.OemKey)) { $oem[$cfg.OemKey] = [ordered]@{} }
             $doc = [ordered]@{
                 '@odata.id' = '/redfish/v1/'; Id = 'RootService'; Name = 'Root Service'; RedfishVersion = '1.15.0'
                 Systems = [ordered]@{ '@odata.id' = '/redfish/v1/Systems' }
@@ -636,7 +664,7 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
         if ($Method -eq 'GET' -and $lower -eq $managerPath) {
-            $oem = [ordered]@{}; $oem[$cfg.OemKey] = [ordered]@{}
+            $oem = [ordered]@{}; if (-not [string]::IsNullOrWhiteSpace([string]$cfg.OemKey)) { $oem[$cfg.OemKey] = [ordered]@{} }
             $doc = [ordered]@{
                 '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId; Id = $cfg.ManagerId; Name = 'Manager'
                 EthernetInterfaces = [ordered]@{ '@odata.id' = '/redfish/v1/Managers/' + $cfg.ManagerId + '/EthernetInterfaces' }
@@ -773,12 +801,12 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
 
-        # AccountService / Accounts：Dell 在 Managers/<id>/AccountService，其他品牌在根。
-        # （设计 §9.1：账号资源路径由 Resolve-RfResources 解析，不在核心脚本写死。）
+        # AccountService / Accounts：Dell 账号集合直接位于 Managers/<id>/Accounts（iDRAC ManagerAccountCollection），
+        # 其他品牌在根 AccountService/Accounts。
         $rootAsPath = '/redfish/v1/accountservice'
         $mgrAsPath = ($mgrDocBase + '/AccountService').ToLowerInvariant()
         $rootAccountsPath = '/redfish/v1/AccountService/Accounts'
-        $mgrAccountsPath = $mgrDocBase + '/AccountService/Accounts'
+        $mgrAccountsPath = $mgrDocBase + '/Accounts'
         $accountsDisplayPath = $rootAccountsPath
         if ($cfg.Brand -eq 'Dell') { $accountsDisplayPath = $mgrAccountsPath }
         $accountsBase = $accountsDisplayPath.ToLowerInvariant()
@@ -791,6 +819,9 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
         if ($Method -eq 'GET' -and $lower -eq $mgrAsPath) {
+            if ($cfg.Brand -eq 'Dell') {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
             $body = '{"@odata.id":"' + $mgrDocBase + '/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"' + $accountsDisplayPath + '"}}'
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
@@ -803,18 +834,33 @@ function Resolve-MockRoute {
                 return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
             }
             if ($Method -eq 'POST') {
+                # 文档确认：Dell ManagerAccountCollection 只有 GET（创建走预置空槽 PATCH）；
+                # Lenovo 5 版账号章节仅 GET/PATCH；Unknown 未确认。均拒绝 POST。
+                if (@('Dell', 'Lenovo', 'Unknown') -contains $cfg.Brand) {
+                    return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+                }
                 $patch = $null
                 try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
                 if ($null -eq $patch) {
                     return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false }
                 }
+                $oemLogin = ''
+                if ($null -ne $patch.Oem -and $null -ne $patch.Oem.Hp -and $null -ne $patch.Oem.Hp.LoginName) {
+                    $oemLogin = [string]$patch.Oem.Hp.LoginName
+                }
+                # HPE Gen9：标准 POST 缺 Oem.Hp.LoginName → 400；带 OEM LoginName → 201
+                if ($cfg.Brand -eq 'HPE' -and [string]::IsNullOrWhiteSpace($oemLogin)) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Base.1.0.PropertyMissing","message":"Oem.Hp.LoginName 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $userName = $patch.UserName
+                if ([string]::IsNullOrWhiteSpace([string]$userName) -and -not [string]::IsNullOrWhiteSpace($oemLogin)) { $userName = $oemLogin }
                 $accounts = @($Db.accounts)
                 $maxId = 0
                 foreach ($a in $accounts) {
                     $n = 0
                     if ([int]::TryParse([string]$a.Id, [ref]$n) -and $n -gt $maxId) { $maxId = $n }
                 }
-                $newAccount = [ordered]@{ Id = ($maxId + 1).ToString(); UserName = $patch.UserName; RoleId = $patch.RoleId; Enabled = $true }
+                $newAccount = [ordered]@{ Id = ($maxId + 1).ToString(); UserName = $userName; RoleId = $patch.RoleId; Enabled = $true }
                 if ($patch.PSObject.Properties.Name -contains 'Password') { $newAccount['Password'] = $patch.Password }
                 $Db.accounts = $accounts + @($newAccount)
                 return [pscustomobject]@{ Status = 201; Body = ($newAccount | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
@@ -835,8 +881,13 @@ function Resolve-MockRoute {
                     return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false }
                 }
                 foreach ($prop in $patch.PSObject.Properties) {
-                    if ($target.PSObject.Properties.Name -contains $prop.Name) { $target.$($prop.Name) = $prop.Value }
-                    else { $target | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
+                    if ($target -is [System.Collections.IDictionary]) {
+                        $target[$prop.Name] = $prop.Value
+                    } elseif ($target.PSObject.Properties.Name -contains $prop.Name) {
+                        $target.$($prop.Name) = $prop.Value
+                    } else {
+                        $target | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                    }
                 }
                 return [pscustomobject]@{ Status = 200; Body = ($target | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
             }
@@ -1517,6 +1568,7 @@ function Start-MockServer {
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     if (-not ('H3CBlowfish' -as [type])) { Initialize-H3CBlowfish }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Initialize-MockBrandAccountSlots -Db $db -Brand $Brand
     # 内存会话表：QSESSIONID → CSRFToken；已下发 authcode 密文列表
     $script:MockSessions = @{}
     $script:MockAuthcodes = New-Object System.Collections.ArrayList
@@ -1553,6 +1605,7 @@ function Start-MockServer {
                 try {
                     Set-MockDb -Path $StateFile
                     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                    Initialize-MockBrandAccountSlots -Db $db -Brand $Brand
                     $script:MockSessions = @{}
                     $script:MockAuthcodes = New-Object System.Collections.ArrayList
                     $script:MockFru412Fired = $false

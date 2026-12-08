@@ -37,6 +37,7 @@
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
     "accountsWrite": true,
+    "accountsCreate": "post",
     "dhcpWrite": "patch",
     "documented": true,
     "fruFromWeb": true,

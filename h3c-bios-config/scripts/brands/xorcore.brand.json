@@ -38,6 +38,8 @@
     "biosJob": false,
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
+    "accountsWrite": false,
+    "accountsCreate": "unsupported",
     "dhcpWrite": "patch",
     "documented": false,
     "fruSource": "fruinfo"

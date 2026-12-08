@@ -198,6 +198,14 @@ try {
     $csv = Import-Csv -LiteralPath $applyCsv
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'Processors_CStates' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Lenovo change 行应成功'
     Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'BootModes_SystemBootMode' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'Lenovo needs-confirm 行应跳过'
+    # Task 10：Lenovo accountsWrite=true / accountsCreate=manual → admin 可改密，taobao 跳过并给手动步骤，
+    # 且账号跳过不阻断前面的 BIOS 写入
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true -Msg 'Lenovo 应重置 admin 密码'
+    Assert-Equal (@($log | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts' }).Count) 0 -Msg 'Lenovo 不应 POST 创建账号'
+    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.字段 -eq 'admin' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Lenovo admin 改密应成功'
+    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.字段 -eq 'taobao' -and $_.结果 -eq '跳过' -and $_.说明 -match '手动' }).Count) 1 -Msg 'Lenovo taobao 应跳过并给手动步骤'
+    Assert-Contains $r.Output '手动' 'Lenovo Apply 屏幕输出应含手动建号步骤'
+    Assert-Equal (@($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Pending 200' }).Count) 1 -Msg 'Lenovo 账号跳过不应影响 BIOS 写入'
 } finally {
     Stop-Mock
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue

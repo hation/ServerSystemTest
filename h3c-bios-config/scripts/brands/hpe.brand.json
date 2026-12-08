@@ -35,6 +35,7 @@
     "assetTagWrite": true,
     "passwordPolicyWrite": "standard",
     "accountsWrite": true,
+    "accountsCreate": "post",
     "accountRole": "Administrator",
     "dhcpWrite": "patch+ilo-reset",
     "documented": true

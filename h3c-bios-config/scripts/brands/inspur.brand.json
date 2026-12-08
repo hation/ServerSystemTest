@@ -34,8 +34,8 @@
     "biosJob": false,
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
-    "accountsWrite": false,
-    "accountsWriteReason": "本地 BMC 规格书未确认 Redfish 账号创建/修改接口，首版仅探测不写入",
+    "accountsWrite": true,
+    "accountsCreate": "post",
     "dhcpWrite": "patch",
     "documented": false
   },

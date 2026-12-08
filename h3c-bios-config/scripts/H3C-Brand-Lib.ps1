@@ -601,33 +601,71 @@ function Resolve-RfResources {
     $accountPath = $null
     $accountsPath = $null
     $passwordPolicyPath = $null
+    $accountDoc = $null
     $acctCfg = Get-JsonPropertyValue -Object $resourcesCfg -Name 'accountService'
     $acctScope = [string](Get-JsonPropertyValue -Object $acctCfg -Name 'scope')
     $acctFallback = [string](Get-JsonPropertyValue -Object $acctCfg -Name 'fallback')
     $acctVars = @{ manager = $managerPath; system = $systemPath; chassis = $chSel.Path }
-    if ($acctScope -eq 'manager') {
-        if (-not [string]::IsNullOrWhiteSpace($acctFallback)) {
-            $accountPath = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
-        } elseif (-not [string]::IsNullOrWhiteSpace($managerPath)) {
-            $accountPath = $managerPath.TrimEnd('/') + '/AccountService'
+
+    # profile 候选链：支持“AccountService 文档”与“直接是账号集合”两种形态（如 Dell {manager}/Accounts）。
+    $acctResolved = $false
+    foreach ($acctCandidate in @(Get-RfPatternArray (Get-JsonPropertyValue -Object $acctCfg -Name 'candidates'))) {
+        $candidatePath = Expand-RfResourceTemplate -Template ([string]$acctCandidate) -Variables $acctVars
+        if ([string]::IsNullOrWhiteSpace($candidatePath) -or $candidatePath -match '\{') { continue }
+        $candidateDoc = Get-RfDocSafe -Path $candidatePath
+        if ($null -eq $candidateDoc) { continue }
+        $candidateNames = @($candidateDoc.PSObject.Properties.Name)
+
+        # 形态 A：AccountService 文档（含 Accounts 链接）
+        $candidateAccounts = Resolve-RfLinkPath -Doc $candidateDoc -LinkPath 'Accounts'
+        if (-not [string]::IsNullOrWhiteSpace($candidateAccounts)) {
+            $accountPath = $candidatePath
+            $accountDoc = $candidateDoc
+            $accountsPath = $candidateAccounts
+            $passwordPolicyPath = Resolve-RfLinkPath -Doc $candidateDoc -LinkPath 'PasswordPolicy'
+            if ([string]::IsNullOrWhiteSpace($passwordPolicyPath)) {
+                $passwordPolicyPath = $candidatePath.TrimEnd('/') + '/PasswordPolicy'
+            }
+            $acctResolved = $true
+            break
         }
-    } else {
-        $accountPath = '/redfish/v1/AccountService'
-    }
-    $accountDoc = Get-RfDocSafe -Path $accountPath -Errors $errors -Label 'AccountService'
-    if ($null -eq $accountDoc -and -not [string]::IsNullOrWhiteSpace($acctFallback)) {
-        $fbAccount = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
-        if ($fbAccount -ne $accountPath) {
-            $accountDoc = Get-RfDocSafe -Path $fbAccount
-            if ($null -ne $accountDoc) { $accountPath = $fbAccount }
+
+        # 形态 B：候选本身就是账号集合（Dell ManagerAccountCollection）
+        if ($candidateNames -contains 'Members' -or $candidateNames -contains 'Members@odata.count') {
+            $accountPath = $candidatePath
+            $accountDoc = $candidateDoc
+            $accountsPath = $candidatePath
+            $passwordPolicyPath = $candidatePath.TrimEnd('/') + '/PasswordPolicy'
+            $acctResolved = $true
+            break
         }
     }
-    if ($null -eq $accountDoc) { $accountPath = $null }
-    if ($null -ne $accountDoc) {
-        $accountsPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'Accounts'
-        if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = $accountPath.TrimEnd('/') + '/Accounts' }
-        $passwordPolicyPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'PasswordPolicy'
-        if ([string]::IsNullOrWhiteSpace($passwordPolicyPath)) { $passwordPolicyPath = $accountPath.TrimEnd('/') + '/PasswordPolicy' }
+
+    if (-not $acctResolved) {
+        if ($acctScope -eq 'manager') {
+            if (-not [string]::IsNullOrWhiteSpace($acctFallback)) {
+                $accountPath = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
+            } elseif (-not [string]::IsNullOrWhiteSpace($managerPath)) {
+                $accountPath = $managerPath.TrimEnd('/') + '/AccountService'
+            }
+        } else {
+            $accountPath = '/redfish/v1/AccountService'
+        }
+        $accountDoc = Get-RfDocSafe -Path $accountPath -Errors $errors -Label 'AccountService'
+        if ($null -eq $accountDoc -and -not [string]::IsNullOrWhiteSpace($acctFallback)) {
+            $fbAccount = Expand-RfResourceTemplate -Template $acctFallback -Variables $acctVars
+            if ($fbAccount -ne $accountPath) {
+                $accountDoc = Get-RfDocSafe -Path $fbAccount
+                if ($null -ne $accountDoc) { $accountPath = $fbAccount }
+            }
+        }
+        if ($null -eq $accountDoc) { $accountPath = $null }
+        if ($null -ne $accountDoc) {
+            $accountsPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'Accounts'
+            if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = $accountPath.TrimEnd('/') + '/Accounts' }
+            $passwordPolicyPath = Resolve-RfLinkPath -Doc $accountDoc -LinkPath 'PasswordPolicy'
+            if ([string]::IsNullOrWhiteSpace($passwordPolicyPath)) { $passwordPolicyPath = $accountPath.TrimEnd('/') + '/PasswordPolicy' }
+        }
     }
 
     # 11) ResetAction / StorageCollection（优先资源链接，失败按 profile link 构造）

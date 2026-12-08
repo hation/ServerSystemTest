@@ -35,6 +35,7 @@
     "assetTagWrite": true,
     "passwordPolicyWrite": "unsupported",
     "accountsWrite": false,
+    "accountsCreate": "unsupported",
     "accountsWriteReason": "未知品牌，未确认账号写能力",
     "dhcpWrite": "patch",
     "documented": false

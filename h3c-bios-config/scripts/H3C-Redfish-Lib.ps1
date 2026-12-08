@@ -1781,7 +1781,7 @@ function Invoke-RfStandardPasswordComplexityDisable {
         if (-not [string]::IsNullOrWhiteSpace($hookMsg)) { $manual = $hookMsg }
     }
 
-    $script:LastComplexityError = $manual
+    # 手动步骤单独存放；$script:LastComplexityError 只保留真实 API 错误，避免拼成“API 返回：<手动步骤>”
     $script:LastComplexityManualSteps = $manual
     return $false
 }
@@ -2000,8 +2000,12 @@ function Get-PasswordMinLength {
     return $min
 }
 
-# 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → POST 创建（默认 RoleId=Administrator，'created'）。
-# 账号集合取 $script:RfRes.Accounts（Dell 在 Manager 下，其他品牌在根）；角色默认经 GetRoleId 品牌钩子解析。
+# 确保账号存在且密码正确：已存在 → PATCH 重置密码（'reset'）；不存在 → 按品牌 accountsCreate 策略创建（'created'）。
+# accountsCreate 语义：
+#   post             → 标准 POST 创建（HPE 标准 POST 400 时经 NewAccountBody 钩子带 Oem.Hp.LoginName 重试一次）
+#   patch-empty-slot → 找集合中的空槽（UserName 为空 / Enabled=false）PATCH 占用（Dell）
+#   manual/unsupported → 不创建，写 $script:LastAccountManualSteps 并返回 'manual'，由调用方打印手动步骤且不中断
+# 账号集合取 $script:RfRes.Accounts；角色先取 profile capabilities.accountRole，再交 GetRoleId 钩子覆盖。
 # 注意：真机 HDM 的账号 PATCH 重置密码也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），
 # POST 创建必须带 Locked（布尔）字段（否则 400 PropertyValueTypeError）；Enabled 一并带上。
 function Ensure-Account {
@@ -2009,6 +2013,8 @@ function Ensure-Account {
         [Parameter(Mandatory = $true)][string]$Username,
         [Parameter(Mandatory = $true)][string]$Password
     )
+    $script:LastAccountManualSteps = ''
+
     $accountsPath = ''
     if ($null -ne $script:RfRes) {
         $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'Accounts'
@@ -2017,13 +2023,33 @@ function Ensure-Account {
     if ([string]::IsNullOrWhiteSpace($accountsPath)) { $accountsPath = '/redfish/v1/AccountService/Accounts' }
 
     $brandName = Get-RfCurrentBrandName
+    $caps = $null
+    if ($null -ne $script:RfRes) { $caps = Get-JsonPropertyValue -Object $script:RfRes -Name 'Capabilities' }
+
+    # 创建策略：未连接/未解析时保持旧 POST 行为；已解析按 profile 声明，未声明按 unsupported。
+    $createMode = 'post'
+    if ($null -ne $script:RfRes) {
+        $createMode = 'unsupported'
+        if ($null -ne $caps) {
+            $v = Get-JsonPropertyValue -Object $caps -Name 'accountsCreate'
+            if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $createMode = ([string]$v).Trim().ToLowerInvariant() }
+        }
+    }
+
+    # 初始角色：profile capabilities.accountRole → 默认 Administrator；再交 GetRoleId 钩子覆盖。
+    $roleBase = 'Administrator'
+    if (-not [string]::IsNullOrWhiteSpace($brandName)) {
+        $profileCaps = Get-JsonPropertyValue -Object (Get-RfBrandProfile -Brand $brandName) -Name 'capabilities'
+        $profileRole = Get-JsonPropertyValue -Object $profileCaps -Name 'accountRole'
+        if ($null -ne $profileRole -and -not [string]::IsNullOrWhiteSpace([string]$profileRole)) { $roleBase = [string]$profileRole }
+    }
     $defaultRole = { param($Ctx, [string]$Role) if ([string]::IsNullOrWhiteSpace($Role)) { return 'Administrator' } return $Role }
     $roleId = (Invoke-RfBrandHook -Name 'GetRoleId' -Arguments @{
         Brand = $brandName
         Ctx   = (New-RfAccountHookContext -Brand $brandName)
-        Role  = 'Administrator'
+        Role  = $roleBase
     } -Default $defaultRole)
-    if (-not ($roleId -is [string]) -or [string]::IsNullOrWhiteSpace($roleId)) { $roleId = 'Administrator' }
+    if (-not ($roleId -is [string]) -or [string]::IsNullOrWhiteSpace($roleId)) { $roleId = $roleBase }
 
     $existing = @(Get-AccountList | Where-Object { $_.UserName -eq $Username })
     if ($existing.Count -gt 0) {
@@ -2032,8 +2058,59 @@ function Ensure-Account {
         $null = Patch-Rf -Path ($accountsPath.TrimEnd('/') + '/' + $acc.Id) -Json (@{ Password = $Password; RoleId = $resetRole } | ConvertTo-Json -Compress)
         return 'reset'
     }
+
+    if ($createMode -eq 'manual' -or $createMode -eq 'unsupported') {
+        if ($createMode -eq 'manual') {
+            $script:LastAccountManualSteps = ("当前品牌（{0}）仅支持修改已存在账号；请通过 BMC Web 手动创建用户 {1}（角色 {2}），密码按策略设置" -f $brandName, $Username, $roleId)
+        } else {
+            $script:LastAccountManualSteps = ("当前品牌（{0}）未声明账号创建能力；请通过 BMC Web 手动创建用户 {1}（角色 {2}），密码按策略设置" -f $brandName, $Username, $roleId)
+        }
+        return 'manual'
+    }
+
+    if ($createMode -eq 'patch-empty-slot') {
+        $all = @(Get-AccountList)
+        $slot = @($all | Where-Object { [string]::IsNullOrEmpty([string]$_.UserName) }) | Select-Object -First 1
+        if ($null -eq $slot) {
+            $slot = @($all | Where-Object { $_.Enabled -eq $false }) | Select-Object -First 1
+        }
+        if ($null -eq $slot) {
+            $script:LastAccountManualSteps = ("未找到空账号槽；请通过 BMC Web 手动创建用户 {0}（角色 {1}），密码按策略设置" -f $Username, $roleId)
+            return 'manual'
+        }
+        $slotBody = @{
+            UserName = $Username
+            Password = $Password
+            RoleId   = [string]$roleId
+            Enabled  = $true
+        } | ConvertTo-Json -Compress
+        $null = Patch-Rf -Path ($accountsPath.TrimEnd('/') + '/' + $slot.Id) -Json $slotBody
+        return 'created'
+    }
+
+    # post：标准创建；HPE Gen9 等标准 POST 400 时由品牌钩子提供 OEM 创建体重试一次。
     $body = @{ UserName = $Username; Password = $Password; RoleId = [string]$roleId; Locked = $false; Enabled = $true } | ConvertTo-Json -Compress
-    $null = Post-Rf -Path $accountsPath -Json $body
+    try {
+        $null = Post-Rf -Path $accountsPath -Json $body
+    } catch {
+        $firstError = $_.Exception.Message
+        if ($firstError -match '\b400\b') {
+            $ctx = New-RfAccountHookContext -Brand $brandName
+            $oemBody = Invoke-RfBrandHook -Name 'NewAccountBody' -Arguments @{
+                Brand    = $brandName
+                Ctx      = $ctx
+                Username = $Username
+                Password = $Password
+                RoleId   = [string]$roleId
+                Error    = $firstError
+            } -Default $null
+            if ($oemBody -is [System.Collections.IDictionary]) {
+                $null = Post-Rf -Path $accountsPath -Json ($oemBody | ConvertTo-Json -Compress -Depth 6)
+                return 'created'
+            }
+        }
+        throw
+    }
     return 'created'
 }
 

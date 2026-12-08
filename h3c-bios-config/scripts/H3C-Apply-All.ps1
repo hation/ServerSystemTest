@@ -290,7 +290,7 @@ try {
         if ($null -ne $acctCap) { $accountsWriteCapable = [bool]$acctCap }
     }
     if (-not $accountsWriteCapable) {
-        $acctSkipNote = '当前品牌账号适配尚未完成（Task 10），已跳过账号设置'
+        $acctSkipNote = '当前品牌未声明账号写能力（accountsWrite=false），已跳过账号设置'
         $results += [pscustomobject]@{
             类型 = '账号'; 字段 = '账号设置'; 当前值 = ''; 目标值 = ''
             结果 = '跳过'; 说明 = $acctSkipNote
@@ -314,6 +314,14 @@ try {
             结果 = '成功'; 说明 = '已通过 API 关闭'
         }
         Write-Host '[账号] 密码复杂度校验已关闭'
+    } elseif (-not [string]::IsNullOrWhiteSpace($script:LastComplexityManualSteps)) {
+        # 品牌化手动步骤（iDRAC/iLO 等）优先；不把它拼成“API 返回”
+        $manualNote = $script:LastComplexityManualSteps
+        $results += [pscustomobject]@{
+            类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
+            结果 = '跳过'; 说明 = $manualNote
+        }
+        Write-Host ('[账号] 警告：' + $manualNote)
     } else {
         $results += [pscustomobject]@{
             类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
@@ -339,6 +347,16 @@ try {
         }
         try {
             $action = Ensure-Account -Username $uname -Password $pw
+            if ($action -eq 'manual') {
+                $manualNote = $script:LastAccountManualSteps
+                if ([string]::IsNullOrWhiteSpace($manualNote)) { $manualNote = ("请通过 BMC Web 手动创建用户 {0}" -f $uname) }
+                $results += [pscustomobject]@{
+                    类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
+                    结果 = '跳过'; 说明 = $manualNote
+                }
+                Write-Host ("[账号] {0}：已跳过创建；{1}" -f $uname, $manualNote)
+                continue
+            }
             $results += [pscustomobject]@{
                 类型 = '账号'; 字段 = $uname; 当前值 = ''; 目标值 = $pw
                 结果 = '成功'; 说明 = $action

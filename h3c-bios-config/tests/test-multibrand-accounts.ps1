@@ -1,6 +1,6 @@
 ﻿# tests/test-multibrand-accounts.ps1
-# Task 10 测试：账号管理多品牌适配（Dell Manager 下账号集合、HPE/华为/联想根账号、
-# 密码策略不支持分支、H3C 行为回归、未开放品牌 Apply 门控）。
+# Task 10 测试：账号管理多品牌适配（Dell Manager 下账号集合 + 空槽 PATCH、HPE 标准/Gen9 OEM 创建、
+# 华为/浪潮根账号 POST、联想仅改密/手动建号、密码策略不支持分支、H3C 行为回归、Unknown 门控）。
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-multibrand-accounts.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -36,53 +36,101 @@ function Invoke-ApplyAll {
     return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
 }
 
-# ==== 1. Dell：AccountService 在 Managers/<id>/AccountService，账号读写落在 Manager 集合 ====
+# 断言某请求被 Mock 按文档拒绝（如 Lenovo/Dell 不支持 POST 创建账号）
+function Assert-HttpRejected {
+    param([scriptblock]$Action, [string]$Pattern, [string]$Msg)
+    $threw = $false
+    try { $null = & $Action } catch {
+        $threw = $true
+        if ($_.Exception.Message -notmatch $Pattern) {
+            Write-Output ("Assert-HttpRejected 失败：{0}`n  异常不符合 {1}: {2}" -f $Msg, $Pattern, $_.Exception.Message)
+            exit 1
+        }
+    }
+    if (-not $threw) {
+        Write-Output ("Assert-HttpRejected 失败：{0}`n  请求未被拒绝" -f $Msg)
+        exit 1
+    }
+}
+
+function Get-ProfileCapability {
+    param([string]$Brand, [string]$Name)
+    $p = Get-RfBrandProfile -Brand $Brand
+    return (Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $p -Name 'capabilities') -Name $Name)
+}
+
+# ==== 1. Dell：账号集合在 Managers/<id>/Accounts，空槽 PATCH 创建，不 POST ====
 $state = Join-Path $env:TEMP ('mb-dell-acc-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $state
 Start-Mock -AuthMode Basic -Brand 'Dell' -StateFile $state
 try {
     Connect-HDM -Base $MockBase -User admin -Pass admin
     Assert-Equal $script:RfRes.Brand 'Dell' -Msg 'Dell Mock 应识别为 Dell'
-    Assert-Equal $script:RfRes.AccountService '/redfish/v1/Managers/iDRAC.Embedded.1/AccountService' -Msg 'Dell AccountService 应在 Manager 下'
-    Assert-Equal $script:RfRes.Accounts '/redfish/v1/Managers/iDRAC.Embedded.1/AccountService/Accounts' -Msg 'Dell Accounts 应指向 Manager 集合'
+    Assert-Equal $script:RfRes.Accounts '/redfish/v1/Managers/iDRAC.Embedded.1/Accounts' -Msg 'Dell Accounts 应为 Manager 下的 Accounts 集合'
+
+    # profile 候选链：{manager}/Accounts 优先，{manager}/AccountService/Accounts 回退
+    $dellProfile = Get-RfBrandProfile -Brand 'Dell'
+    $dellCandidates = @($dellProfile.resources.accountService.candidates)
+    Assert-Equal ($dellCandidates -contains '{manager}/Accounts') $true -Msg 'Dell 账号候选链应包含 {manager}/Accounts'
+    Assert-Equal ($dellCandidates -contains '{manager}/AccountService/Accounts') $true -Msg 'Dell 账号候选链应包含回退 {manager}/AccountService/Accounts'
+    Assert-Equal (Get-ProfileCapability -Brand 'Dell' -Name 'accountsWrite') $true
+    Assert-Equal (Get-ProfileCapability -Brand 'Dell' -Name 'accountsCreate') 'patch-empty-slot'
 
     $list = Get-AccountList
-    Assert-Equal @($list).Count 1 -Msg 'Dell 初始账号应为 1 个（admin）'
-    Assert-Equal $list[0].UserName 'admin'
-    Assert-Equal $list[0].RoleId 'Administrator'
+    Assert-Equal @($list).Count 2 -Msg 'Dell 初始账号应为 admin + 1 个空槽'
+    $admin = @($list | Where-Object { $_.UserName -eq 'admin' })[0]
+    Assert-Equal $admin.RoleId 'Administrator'
+    $slots = @($list | Where-Object { [string]::IsNullOrEmpty([string]$_.UserName) })
+    Assert-Equal $slots.Count 1 -Msg 'Dell 集合应暴露 1 个空槽'
+    Assert-Equal $slots[0].Enabled $false -Msg 'Dell 空槽应 Enabled=false'
 
-    # 密码策略不支持：返回 $false 且给出手动步骤，不阻断账号操作
-    $pwMin = Get-PasswordMinLength
-    Assert-Equal $pwMin 8 -Msg 'Dell 密码最小长度缺省回退 8'
     Assert-Equal (Disable-PasswordComplexity) $false -Msg 'Dell Mock 未提供 PasswordPolicy，应返回 $false'
     Assert-Equal ($script:LastComplexityManualSteps -match '手动') $true -Msg 'Dell 密码策略不支持时应给出手动步骤'
 
     Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123') 'reset' -Msg 'Dell 已存在账号应 reset'
-    Assert-Equal (Ensure-Account -Username 'taobao' -Password 'Taobao123') 'created' -Msg 'Dell 不存在账号应 created'
+    Assert-Equal (Ensure-Account -Username 'taobao' -Password 'Taobao123') 'created' -Msg 'Dell 空槽应被 PATCH 创建'
+
     $list2 = Get-AccountList
-    Assert-Equal @($list2).Count 2 -Msg 'Dell 创建后账号列表应为 2 个'
+    Assert-Equal @($list2).Count 2 -Msg 'Dell 创建后账号总数不变（空槽被占用）'
     $taobao = @($list2 | Where-Object { $_.UserName -eq 'taobao' })[0]
-    Assert-Equal $taobao.RoleId 'Administrator' -Msg 'Dell 创建账号角色应为 Administrator'
+    Assert-Equal $taobao.RoleId 'Administrator'
+    Assert-Equal $taobao.Enabled $true -Msg 'Dell 空槽 PATCH 后应启用'
+    Assert-Equal @($list2 | Where-Object { [string]::IsNullOrEmpty([string]$_.UserName) }).Count 0 -Msg 'Dell 不应再剩空槽'
 
     $log = Get-LogLines
-    Assert-Equal ($log -contains 'PATCH /redfish/v1/Managers/iDRAC.Embedded.1/AccountService/Accounts/1 200') $true -Msg 'Dell admin 重置应落 Manager 集合'
-    Assert-Equal ($log -contains 'POST /redfish/v1/Managers/iDRAC.Embedded.1/AccountService/Accounts 201') $true -Msg 'Dell taobao 创建应落 Manager 集合'
-    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService/Accounts' }).Count) 0 -Msg 'Dell 不应写根账号集合'
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/Managers/iDRAC.Embedded.1/Accounts/1 200') $true -Msg 'Dell admin 重置应落 Manager 账号集合'
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/Managers/iDRAC.Embedded.1/Accounts/2 200') $true -Msg 'Dell taobao 应 PATCH 空槽'
+    Assert-Equal (@($log | Where-Object { $_ -match '^POST /redfish/v1/Managers/iDRAC\.Embedded\.1/Accounts' }).Count) 0 -Msg 'Dell 不应 POST 创建账号'
+
+    # 空槽用尽：再建第 3 个账号应返回 manual 并给手动步骤，而非 POST/失败
+    Assert-Equal (Ensure-Account -Username 'user3' -Password 'User3Pass1') 'manual' -Msg 'Dell 无空槽时应返回 manual'
+    Assert-Equal ($script:LastAccountManualSteps -match '空账号槽') $true -Msg 'Dell 无空槽时应提示空槽耗尽并给手动步骤'
+
+    # Mock 按文档拒绝 POST：ManagerAccountCollection 仅 GET/PATCH
+    $threwPost = $false
+    try {
+        $null = Post-Rf -Path '/redfish/v1/Managers/iDRAC.Embedded.1/Accounts' -Json '{"UserName":"x"}'
+    } catch {
+        $threwPost = $true
+        Assert-Equal ($_.Exception.Message -match '405') $true -Msg 'Dell POST 创建应返回 405'
+    }
+    Assert-Equal $threwPost $true -Msg 'Dell Mock 必须拒绝 POST 账号创建'
 } finally {
     Stop-Mock
     Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
 }
 
-# ==== 2. HPE / 华为 / 联想：根 AccountService，账号创建/重置成功 ====
-foreach ($brand in @('HPE', 'Huawei', 'Lenovo')) {
+# ==== 2. HPE / 华为 / 浪潮：根 AccountService，POST 创建（HPE Gen9 OEM 重试）====
+foreach ($brand in @('HPE', 'Huawei', 'Inspur')) {
     $state = Join-Path $env:TEMP ('mb-' + $brand + '-acc-' + [guid]::NewGuid().ToString('N') + '.json')
     Set-MockDb -Path $state
     Start-Mock -AuthMode Basic -Brand $brand -StateFile $state
     try {
         Connect-HDM -Base $MockBase -User admin -Pass admin
         Assert-Equal $script:RfRes.Brand $brand -Msg ("$brand 应识别正确")
-        Assert-Equal $script:RfRes.AccountService '/redfish/v1/AccountService' -Msg ("$brand AccountService 应在根")
         Assert-Equal $script:RfRes.Accounts '/redfish/v1/AccountService/Accounts' -Msg ("$brand Accounts 应在根")
+        Assert-Equal (Get-ProfileCapability -Brand $brand -Name 'accountsWrite') $true -Msg ("$brand accountsWrite 应为 true")
+        Assert-Equal (Get-ProfileCapability -Brand $brand -Name 'accountsCreate') 'post' -Msg ("$brand accountsCreate 应为 post")
 
         $list = Get-AccountList
         Assert-Equal @($list).Count 1 -Msg ("$brand 初始账号应为 1 个")
@@ -101,13 +149,58 @@ foreach ($brand in @('HPE', 'Huawei', 'Lenovo')) {
         $log = Get-LogLines
         Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true -Msg ("$brand admin 重置应落根集合")
         Assert-Equal ($log -contains 'POST /redfish/v1/AccountService/Accounts 201') $true -Msg ("$brand taobao 创建应落根集合")
+        if ($brand -eq 'HPE') {
+            # HPE Gen9：标准 POST 400 → 带 Oem.Hp.LoginName 重试 201
+            Assert-Equal ($log -contains 'POST /redfish/v1/AccountService/Accounts 400') $true -Msg 'HPE 标准 POST 应被 Gen9 Mock 拒绝（400）'
+            $idx400 = [Array]::IndexOf($log, 'POST /redfish/v1/AccountService/Accounts 400')
+            $idx201 = [Array]::IndexOf($log, 'POST /redfish/v1/AccountService/Accounts 201')
+            Assert-Equal ($idx400 -lt $idx201) $true -Msg 'HPE OEM 重试应发生在标准 POST 400 之后'
+        }
     } finally {
         Stop-Mock
         Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
     }
 }
 
-# ==== 3. H3C 行为回归：与现有 test-accounts.ps1 的账号结果一致 ====
+# ==== 3. 联想：仅支持改密（accountsCreate=manual），建号跳过并给手动步骤，不 POST ====
+$state = Join-Path $env:TEMP ('mb-lenovo-acc-' + [guid]::NewGuid().ToString('N') + '.json')
+Set-MockDb -Path $state
+Start-Mock -AuthMode Basic -Brand 'Lenovo' -StateFile $state
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:RfRes.Brand 'Lenovo'
+    Assert-Equal $script:RfRes.Accounts '/redfish/v1/AccountService/Accounts'
+    Assert-Equal (Get-ProfileCapability -Brand 'Lenovo' -Name 'accountsWrite') $true
+    Assert-Equal (Get-ProfileCapability -Brand 'Lenovo' -Name 'accountsCreate') 'manual'
+
+    $list = Get-AccountList
+    Assert-Equal @($list).Count 1 -Msg 'Lenovo 初始账号应为 1 个'
+    Assert-Equal (Disable-PasswordComplexity) $false
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123') 'reset' -Msg 'Lenovo 已存在账号应 reset'
+    Assert-Equal (Ensure-Account -Username 'taobao' -Password 'Taobao123') 'manual' -Msg 'Lenovo 不存在账号应返回 manual'
+    Assert-Equal ($script:LastAccountManualSteps -match '手动') $true -Msg 'Lenovo 手动建号应给出明确步骤'
+    $list2 = Get-AccountList
+    Assert-Equal @($list2).Count 1 -Msg 'Lenovo 不应创建新账号'
+
+    $log = Get-LogLines
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService/Accounts/1 200') $true
+    Assert-Equal (@($log | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts' }).Count) 0 -Msg 'Lenovo Ensure-Account 不应 POST'
+
+    # Mock 按文档拒绝 POST（Lenovo 5 版账号章节只有 GET/PATCH）
+    $threwPost = $false
+    try {
+        $null = Post-Rf -Path '/redfish/v1/AccountService/Accounts' -Json '{"UserName":"x"}'
+    } catch {
+        $threwPost = $true
+        Assert-Equal ($_.Exception.Message -match '405') $true -Msg 'Lenovo POST 创建应返回 405'
+    }
+    Assert-Equal $threwPost $true -Msg 'Lenovo Mock 必须拒绝 POST 账号创建'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 4. H3C 行为回归：与现有 test-accounts.ps1 的账号结果一致 ====
 $state = Join-Path $env:TEMP ('mb-h3c-acc-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $state
 Start-Mock -AuthMode Basic -StateFile $state
@@ -115,6 +208,7 @@ try {
     Connect-HDM -Base $MockBase -User admin -Pass admin
     Assert-Equal $script:RfRes.Brand 'H3C'
     Assert-Equal $script:RfRes.Accounts '/redfish/v1/AccountService/Accounts'
+    Assert-Equal (Get-ProfileCapability -Brand 'H3C' -Name 'accountsCreate') 'post'
 
     $list = Get-AccountList
     Assert-Equal @($list).Count 1 -Msg 'H3C 初始账号应为 1 个（admin）'
@@ -143,25 +237,25 @@ try {
     Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
 }
 
-# ==== 4. 未开放账号写能力的品牌（Inspur）：Apply 跳过账号并提示，不写 AccountService ====
-$tmpMap = Join-Path $env:TEMP ('mb-inspur-map-' + [guid]::NewGuid().ToString('N') + '.json')
-$inspurMap = @{ brand = 'Inspur'; items = @{} }
-[IO.File]::WriteAllText($tmpMap, ($inspurMap | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
-$state = Join-Path $env:TEMP ('mb-inspur-acc-' + [guid]::NewGuid().ToString('N') + '.json')
+# ==== 5. 未确认品牌（Unknown）：Apply 跳过账号并提示，不写 AccountService ====
+$tmpMap = Join-Path $env:TEMP ('mb-unknown-map-' + [guid]::NewGuid().ToString('N') + '.json')
+$unknownMap = @{ brand = 'Unknown'; items = @{} }
+[IO.File]::WriteAllText($tmpMap, ($unknownMap | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+$state = Join-Path $env:TEMP ('mb-unknown-acc-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-MockDb -Path $state
-$applyCsv = Join-Path $env:TEMP ('mb-inspur-acc-' + [guid]::NewGuid().ToString('N') + '.csv')
-Start-Mock -AuthMode Basic -Brand 'Inspur' -StateFile $state
+$applyCsv = Join-Path $env:TEMP ('mb-unknown-acc-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'Unknown' -StateFile $state
 try {
     $env:H3C_AUTO_YES = 'Y'
     $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
                            '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
-                           '-Brand', 'Inspur', '-MapPath', $tmpMap, '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
-    Assert-Equal $r.ExitCode 0 -Msg ('Inspur Apply 应正常退出(0)（输出：' + $r.Output + '）')
+                           '-Brand', 'Unknown', '-MapPath', $tmpMap, '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('Unknown Apply 应正常退出(0)（输出：' + $r.Output + '）')
     $log = Get-LogLines
-    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST|DELETE) .*AccountService' }).Count) 0 -Msg 'Inspur Apply 不应写 AccountService'
-    Assert-Contains $r.Output '已跳过账号' 'Inspur Apply 屏幕输出应含账号跳过提示'
+    Assert-Equal (@($log | Where-Object { $_ -match '^(PATCH|POST|DELETE) .*AccountService' }).Count) 0 -Msg 'Unknown Apply 不应写 AccountService'
+    Assert-Contains $r.Output '已跳过账号' 'Unknown Apply 屏幕输出应含账号跳过提示'
     $csv = Import-Csv -LiteralPath $applyCsv
-    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.结果 -eq '跳过' -and $_.说明 -match '已跳过账号' }).Count) 1 -Msg 'Inspur CSV 应含账号跳过行'
+    Assert-Equal (@($csv | Where-Object { $_.类型 -eq '账号' -and $_.结果 -eq '跳过' -and $_.说明 -match '已跳过账号' }).Count) 1 -Msg 'Unknown CSV 应含账号跳过行'
 } finally {
     Stop-Mock
     Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue

@@ -35,6 +35,7 @@
     "assetTagWrite": true,
     "passwordPolicyWrite": "standard",
     "accountsWrite": true,
+    "accountsCreate": "manual",
     "accountRole": "Administrator",
     "dhcpWrite": "patch",
     "documented": true

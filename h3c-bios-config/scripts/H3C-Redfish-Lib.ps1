@@ -739,30 +739,27 @@ function Get-HdmRedfishIdentity {
         $doc = $null
     }
 
+    $hasRedfishVersion = $false
     $vendorText = ''
     if ($null -ne $doc) {
-        $hasRedfishVersion = $false
         $versionProp = $doc.PSObject.Properties['RedfishVersion']
         if ($null -ne $versionProp -and -not [string]::IsNullOrWhiteSpace([string]$versionProp.Value)) { $hasRedfishVersion = $true }
         foreach ($name in @('Vendor', 'Manufacturer', 'Product', 'Model')) {
             $prop = $doc.PSObject.Properties[$name]
             if ($null -ne $prop -and $null -ne $prop.Value) { $vendorText += ' ' + [string]$prop.Value }
         }
-        $vendorHit = ($vendorText -match '(?i)H3C|Xorcore|Sugon|中科可控')
-        if (-not $hasRedfishVersion -and -not $vendorHit) { return $null }
     }
 
     $vendor = ConvertTo-HdmVendorName $vendorText
     $product = ''
     $serial = ''
+    $sysDoc = $null
+    $mgrDoc = $null
 
     # 根资源 200 且无需鉴权：先读 /redfish/v1/Systems 集合取首成员，再读该成员补全 Product/Serial。
     # 不再假设 /Systems/1（Dell 为 System.Embedded.1、浪潮为 System1）；集合 404 时回退 /Systems/1。
     # 受保护资源返回 401/403 → 说明该设备仍需鉴权（如 HDM 根服务开放但资源受保护），标记 AuthRequired。
-    if (-not $authRequired -and $null -ne $doc) {
-        if ((Get-Date) -gt $Deadline) {
-            return [pscustomobject]@{ Vendor = $vendor; Product = $product; Serial = $serial; AuthRequired = $authRequired }
-        }
+    if (-not $authRequired -and $null -ne $doc -and (Get-Date) -le $Deadline) {
         $memberPath = '/redfish/v1/Systems/1'
         $collResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Systems') -BasicCred $cred
         if ($collResp.Status -eq 401 -or $collResp.Status -eq 403) {
@@ -793,13 +790,49 @@ function Get-HdmRedfishIdentity {
                     if ($null -ne $p -and $null -ne $p.Value) { $product = [string]$p.Value }
                     $p = $sysDoc.PSObject.Properties['SerialNumber']
                     if ($null -ne $p -and $null -ne $p.Value) { $serial = [string]$p.Value }
-                    if ($vendor -eq 'Unknown') {
-                        $p = $sysDoc.PSObject.Properties['Manufacturer']
-                        if ($null -ne $p -and $null -ne $p.Value) { $vendor = ConvertTo-HdmVendorName ([string]$p.Value) }
+                }
+            }
+        }
+    }
+
+    # Managers 首成员：Oem 键常出现在 Manager 文档（如 iLO/iDRAC/XCC），与 Root/System 一起参与品牌识别。
+    if (-not $authRequired -and $null -ne $doc -and (Get-Date) -le $Deadline) {
+        $mgrPath = '/redfish/v1/Managers/1'
+        $mgrCollResp = Invoke-HdmDiscoverRequest -Url ($base + '/redfish/v1/Managers') -BasicCred $cred
+        if ($mgrCollResp.Status -eq 401 -or $mgrCollResp.Status -eq 403) {
+            $authRequired = $true
+        } elseif ($mgrCollResp.Status -eq 200) {
+            $mgrCollDoc = ConvertFrom-HdmJsonText $mgrCollResp.Body
+            if ($null -ne $mgrCollDoc) {
+                $membersProp = $mgrCollDoc.PSObject.Properties['Members']
+                if ($null -ne $membersProp -and $null -ne $membersProp.Value) {
+                    $memberArr = @($membersProp.Value)
+                    if ($memberArr.Count -gt 0 -and $null -ne $memberArr[0]) {
+                        $oidProp = $memberArr[0].PSObject.Properties['@odata.id']
+                        if ($null -ne $oidProp -and -not [string]::IsNullOrWhiteSpace([string]$oidProp.Value)) {
+                            $mgrPath = [string]$oidProp.Value
+                        }
                     }
                 }
             }
         }
+        if (-not $authRequired) {
+            $mgrResp = Invoke-HdmDiscoverRequest -Url ($base + $mgrPath) -BasicCred $cred
+            if ($mgrResp.Status -eq 401 -or $mgrResp.Status -eq 403) {
+                $authRequired = $true
+            } elseif ($mgrResp.Status -eq 200) {
+                $mgrDoc = ConvertFrom-HdmJsonText $mgrResp.Body
+            }
+        }
+    }
+
+    # 品牌识别：Root + System + Manager 三份文档一起交给 Resolve-RfBrand（OEM 键 → 厂商/型号正则 → System Id）。
+    if ($null -ne $doc) {
+        $resolvedBrand = Resolve-RfBrand -RootDoc $doc -SystemDoc $sysDoc -ManagerDoc $mgrDoc
+        if (-not [string]::IsNullOrWhiteSpace([string]$resolvedBrand)) { $vendor = [string]$resolvedBrand }
+        # 认定条件：根资源带 RedfishVersion（任意 Redfish 服务）或已识别出已知品牌；
+        # 两者都没有（如普通 JSON 服务）不列为 BMC 候选。
+        if (-not $hasRedfishVersion -and $vendor -eq 'Unknown') { return $null }
     }
 
     return [pscustomobject]@{ Vendor = $vendor; Product = $product; Serial = $serial; AuthRequired = $authRequired }

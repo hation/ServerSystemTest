@@ -262,13 +262,33 @@ function Read-SnapshotFile {
     }
     $version = 0
     if ($null -ne $doc.version) { $version = [int]$doc.version }
-    if ($version -ne 1) {
-        throw "快照版本不支持：$version（仅支持 version=1）"
+    if ($version -ne 1 -and $version -ne 2) {
+        throw "快照版本不支持：$version（仅支持 version=1/2）"
     }
     if ($null -eq $doc.server -or $null -eq $doc.bios -or $null -eq $doc.bios.attributes) {
         throw "快照缺少 server/bios.attributes，文件可能不完整：$Path"
     }
     return $doc
+}
+
+# 快照品牌：v2 取 brand；v1（无 brand 字段）按历史行为视为 H3C。
+function Get-SnapshotBrand {
+    param($Snap)
+    $brand = ''
+    if ($null -ne $Snap -and $null -ne $Snap.brand) { $brand = [string]$Snap.brand }
+    if ([string]::IsNullOrWhiteSpace($brand)) { $brand = 'H3C' }
+    return $brand
+}
+
+# 安全护栏：快照品牌与当前品牌不一致 → exit 3（-Force 可跳过）
+function Assert-BrandMatch {
+    param([string]$Expected, [string]$Current)
+    if ([string]::IsNullOrWhiteSpace($Expected) -or [string]::IsNullOrWhiteSpace($Current)) { return }
+    if ($Expected -ieq $Current) { return }
+    if (-not $script:Force) {
+        Stop-WithResult -Code 3 -Message ("品牌不一致：快照 {0}，当前 {1}。跨品牌恢复可能导致 BIOS 字段错配，如确认风险，请加 -Force 后重试。" -f $Expected, $Current)
+    }
+    $null = $script:WarnList.Add(("品牌不一致（快照 {0}，当前 {1}），已按 -Force 继续执行" -f $Expected, $Current))
 }
 
 # 安全护栏：快照 SN 与当前 SN 均非空且不一致 → exit 3（-Force 可跳过）
@@ -440,9 +460,30 @@ try {
             [void](New-Item -ItemType Directory -Path $parent -Force)
         }
 
+        # 统一资源解析结果（Task 5）：快照记录品牌与当前连接实际使用的资源路径，
+        # Restore/Verify 仍按当次连接的 RfRes 恢复，resources 仅用于诊断与路径一致性告警。
+        $rfBrand = ''
+        $rfResources = [ordered]@{
+            system              = ''
+            bios                = ''
+            biosSettings        = ''
+            accountService      = ''
+            managementInterface = ''
+        }
+        if ($null -ne $script:RfRes) {
+            $rfBrand = [string]$script:RfRes.Brand
+            $rfResources.system = [string]$script:RfRes.System
+            $rfResources.bios = [string]$script:RfRes.Bios
+            $rfResources.biosSettings = [string]$script:RfRes.BiosSettings
+            $rfResources.accountService = [string]$script:RfRes.AccountService
+            $rfResources.managementInterface = [string]$script:RfRes.ManagementInterface
+        }
+
         $doc = [ordered]@{
-            version        = 1
+            version        = 2
             createdAt      = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+            brand          = $rfBrand
+            resources      = $rfResources
             base           = [string]$script:Base
             server         = $script:serverOut
             bios           = [ordered]@{ etag = [string]$biosRead.Etag; attributes = $biosAttrs }
@@ -462,7 +503,18 @@ try {
         $script:actionCode = 0
     } elseif ($Action -eq 'Restore') {
         # ---- Restore：差异回写 Bios/Settings（只写差异） ----
+        $currentBrand = ''
+        if ($null -ne $script:RfRes) { $currentBrand = [string]$script:RfRes.Brand }
+        Assert-BrandMatch -Expected (Get-SnapshotBrand $snap) -Current $currentBrand
         Assert-SerialMatch -Expected ([string]$snap.server.serialNumber) -Current ([string]$sysInfo.SerialNumber)
+        if ($null -ne $snap.resources -and -not [string]::IsNullOrWhiteSpace([string]$snap.resources.biosSettings)) {
+            $snapSettingsPath = [string]$snap.resources.biosSettings
+            $currentSettingsPath = ''
+            if ($null -ne $script:RfRes) { $currentSettingsPath = [string]$script:RfRes.BiosSettings }
+            if (-not [string]::IsNullOrWhiteSpace($currentSettingsPath) -and $snapSettingsPath -ine $currentSettingsPath) {
+                $null = $script:WarnList.Add(("快照 BiosSettings 路径 {0} 与当前 {1} 不一致，已按当前路径恢复" -f $snapSettingsPath, $currentSettingsPath))
+            }
+        }
         if ($IncludeNetwork -and -not $AllowIrreversible) {
             Stop-WithResult -Code 3 -Message '-IncludeNetwork 需要同时提供 -AllowIrreversible（网络来源恢复可能导致 BMC 连接中断）'
         }

@@ -966,6 +966,13 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
         }
 
+        # Reset（快照 Restore -Reboot 用）：各品牌动作路径均为 System.Actions/ComputerSystem.Reset
+        $resetPath = ('/redfish/v1/systems/' + $cfg.SystemId + '/actions/computersystem.reset').ToLowerInvariant()
+        if ($Method -eq 'POST' -and $lower -eq $resetPath) {
+            $Db | Add-Member -NotePropertyName 'last_reset_body' -NotePropertyValue ([string]$BodyText) -Force
+            return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+
         return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
     }
 

@@ -3,7 +3,7 @@
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-bios-snapshot.ps1（cwd=h3c-bios-config）
 #
 # 覆盖设计文档第 10 节 9 个用例：
-#   1. Snapshot 生成合法 JSON（version=1、含 bios/settings attributes、账号无 Password 字段）
+#   1. Snapshot 生成合法 JSON（version=2、含 bios/settings attributes、账号无 Password 字段）
 #   2. 未改动时 Verify exit 0
 #   3. 篡改快照 bios.attributes.IOMMU 后 Verify exit 2 且输出含 IOMMU
 #   4. PATCH Settings 模拟测试改动后 Restore 回写，Settings 恢复快照值，日志无 ResetBios/ChangePassword
@@ -145,7 +145,7 @@ try {
     Assert-Equal $r1.ExitCode 0 ("Snapshot 应 exit 0（输出：{0}）" -f $r1.Output)
     Assert-True (Test-Path -LiteralPath $script:snapshotPath -PathType Leaf) 'Snapshot 应生成快照文件'
     $snap = Read-SnapshotJson $script:snapshotPath
-    Assert-Equal ([int]$snap.version) 1 '快照 version 应为 1'
+    Assert-Equal ([int]$snap.version) 2 '快照 version 应为 2（Task 12 起）'
     Assert-True ($null -ne $snap.bios -and $null -ne $snap.bios.attributes) '快照应含 bios.attributes'
     Assert-True ($null -ne $snap.bios.attributes.PSObject.Properties['IOMMU']) '快照应含 bios.attributes.IOMMU'
     Assert-True ($null -ne $snap.settings -and $null -ne $snap.settings.attributes) '快照应含 settings.attributes'

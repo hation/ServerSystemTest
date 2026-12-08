@@ -43,6 +43,6 @@
   },
   "fru": { "mapFile": "h3c.fru.json", "writeMode": "web-or-ipmi" },
   "biosMapFile": "h3c.targets.json",
-  "checkItems": ["network_protocol", "management_network_port", "backup_battery_units", "storages"],
-  "menuExtras": ["memory_interleave"]
+  "checkItems": ["bios_builtins", "bmc_ip_source", "management_network_port", "network_protocol", "accounts", "storages", "backup_battery_units"],
+  "menuExtras": ["accounts", "bmc_dhcp", "reboot"]
 }

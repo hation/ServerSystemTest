@@ -1,0 +1,271 @@
+﻿# tests/test-multibrand-bios.ps1
+# Task 9 测试：Apply / Check / Step 多品牌接入（Mock 各品牌 BIOS/Settings/Pending/Job）。
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-multibrand-bios.ps1
+#
+# 覆盖：
+#   1. CheckAll 在 HPE/Dell/Lenovo 上运行，输出五类判定 + 末尾“未支持/待确认”分节；
+#   2. Apply -Confirm -NoReboot 只写 Action=change 的变更行，needs-confirm 不写；
+#   3. Lenovo 写入落 Bios/Pending；
+#   4. Dell PATCH 返回 202 + Job 时轮询到完成；Job 失败仅该行失败、其余继续；
+#   5. H3C 输出与既有 test-apply/test-check/test-step/test-plan/test-verdict 断言一致（子进程回归）。
+
+$ErrorActionPreference = 'Stop'
+Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+$script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
+. (Join-Path $script:testRoot 'test-helpers.ps1')
+. (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
+. (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
+
+$script:rootDir = Split-Path -Parent $script:testRoot
+$script:applyScript = Join-Path $script:rootDir 'scripts\H3C-Apply-All.ps1'
+$script:checkScript = Join-Path $script:rootDir 'scripts\H3C-CheckAll.ps1'
+$MockBase = Get-TestMockBase
+
+function Invoke-ApplyAll {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:applyScript) + $ArgList
+    $out = (& powershell.exe @psArgs | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
+
+function Invoke-CheckAll {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:checkScript) + $ArgList
+    $out = (& powershell.exe @psArgs | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
+
+# 生成独立 StateFile，并按需把品牌属性写入 bios / settings（模拟真机属性集合）
+function New-BrandState {
+    param(
+        [string]$Path,
+        [hashtable]$Current = @{},
+        [hashtable]$Pending = @{}
+    )
+    Set-MockDb -Path $Path
+    $db = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($k in $Current.Keys) {
+        if ($db.bios.Attributes.PSObject.Properties.Name -contains $k) { $db.bios.Attributes.$k = $Current[$k] }
+        else { $db.bios.Attributes | Add-Member -NotePropertyName $k -NotePropertyValue $Current[$k] -Force }
+    }
+    foreach ($k in $Pending.Keys) {
+        if ($db.settings.Attributes.PSObject.Properties.Name -contains $k) { $db.settings.Attributes.$k = $Pending[$k] }
+        else { $db.settings.Attributes | Add-Member -NotePropertyName $k -NotePropertyValue $Pending[$k] -Force }
+    }
+    $db | ConvertTo-Json -Depth 20 | Set-Content -Path $Path -Encoding UTF8
+}
+
+function Get-LogLines {
+    if ($script:MockLogFile -and (Test-Path -LiteralPath $script:MockLogFile)) {
+        return @(Get-Content -LiteralPath $script:MockLogFile -Encoding UTF8)
+    }
+    return @()
+}
+
+function Assert-Contains {
+    param([string]$Text, [string]$Needle, [string]$Msg)
+    if ($Text -notmatch [regex]::Escape($Needle)) {
+        Write-Output ("Assert-Contains 失败：{0}`n  未找到: {1}`n  实际输出: {2}" -f $Msg, $Needle, $Text)
+        exit 1
+    }
+}
+
+# ==== 1. HPE Check：覆盖 通过/已提交待重启/不符合/查询失败/需确认 + 未支持分节 ====
+$state = Join-Path $env:TEMP ('mb-hpe-check-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{
+    'ProcAes' = 'Enabled'; 'IntelProcVtd' = 'Disabled'; 'ProcHyperthreading' = 'Disabled'
+    'UsbControl' = 'UsbEnabled'; 'Sriov' = 'Enabled'; 'MinProcIdlePower' = 'NoCStates'
+    'SerialConsoleEmulation' = 'Ansi'; 'SerialConsoleBaudRate' = 'BaudRate115200'
+    'SerialConsolePort' = 'Auto'; 'PowerRegulator' = 'StaticHighPerf'
+} -Pending @{
+    'IntelProcVtd' = 'Enabled'
+}
+$hpeCsv = Join-Path $env:TEMP ('mb-hpe-check-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state
+try {
+    $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'HPE', '-OutCsv', $hpeCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('HPE CheckAll 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -notmatch '^GET ' }).Count 0 -Msg 'CheckAll 应只读（全 GET）'
+    Assert-Equal (Test-Path -LiteralPath $hpeCsv) $true -Msg 'HPE Check 应生成 CSV'
+    $csv = Import-Csv -LiteralPath $hpeCsv
+    Assert-Equal (@($csv | Where-Object { $_.Item -eq 'aes' -and $_.Verdict -eq '通过' }).Count) 1 -Msg 'HPE aes 应为通过'
+    Assert-Equal (@($csv | Where-Object { $_.Item -eq 'iommu' -and $_.Verdict -eq '已提交待重启' }).Count) 1 -Msg 'HPE iommu 待生效=目标应已提交待重启'
+    Assert-Equal (@($csv | Where-Object { $_.Item -eq 'smt' -and $_.Verdict -eq '不符合' }).Count) 1 -Msg 'HPE smt 应为不符合'
+    Assert-Equal (@($csv | Where-Object { $_.Item -eq 'core_performance_boost' -and $_.Verdict -eq '查询失败' }).Count) 1 -Msg 'HPE 缺失属性应查询失败'
+    Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '需确认' }).Count -gt 0) $true -Msg 'HPE 应有需确认（needs-confirm 分节）'
+    Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '未支持' }).Count -gt 0) $true -Msg 'HPE 应有未支持分节'
+    Assert-Contains $r.Output '待确认（品牌映射缺失）' 'CheckAll 屏幕输出应含待确认分节标题'
+    Assert-Contains $r.Output '未支持' 'CheckAll 屏幕输出应含未支持分节'
+    # H3C 专属检查（NetworkProtocol / Storages / 账号）不应在非 H3C 执行
+    Assert-Equal ($log -contains 'GET /redfish/v1/Managers/1/NetworkProtocol 200') $false -Msg '非 H3C 不应读取 H3C NetworkProtocol'
+    Assert-Equal (@($log | Where-Object { $_ -match 'Storages' }).Count) 0 -Msg '非 H3C 不应读取 H3C Storages'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $hpeCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 2. Lenovo / Dell Check：可运行、只读、带未支持分节 ====
+foreach ($brand in @('Lenovo', 'Dell')) {
+    $state = Join-Path $env:TEMP ('mb-' + $brand + '-check-' + [guid]::NewGuid().ToString('N') + '.json')
+    New-BrandState -Path $state
+    $csvPath = Join-Path $env:TEMP ('mb-' + $brand + '-check-' + [guid]::NewGuid().ToString('N') + '.csv')
+    Start-Mock -AuthMode Basic -Brand $brand -StateFile $state
+    try {
+        $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', $brand, '-OutCsv', $csvPath)
+        Assert-Equal $r.ExitCode 0 -Msg ("$brand CheckAll 应正常退出(0)（输出：" + $r.Output + '）')
+        $log = Get-LogLines
+        Assert-Equal @($log | Where-Object { $_ -notmatch '^GET ' }).Count 0 -Msg "$brand CheckAll 应只读"
+        $csv = Import-Csv -LiteralPath $csvPath
+        Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '需确认' }).Count -gt 0) $true -Msg "$brand 应有需确认项"
+        Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '未支持' }).Count -gt 0) $true -Msg "$brand 应有未支持项"
+    } finally {
+        Stop-Mock
+        Remove-Item -LiteralPath $csvPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# ==== 3. HPE Apply：只写 Action=change 行，needs-confirm 不写，不执行 H3C 专属 PATCH ====
+$state = Join-Path $env:TEMP ('mb-hpe-apply-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{
+    'ProcAes' = 'Disabled'; 'IntelProcVtd' = 'Disabled'; 'ProcHyperthreading' = 'Enabled'
+    'UsbControl' = 'UsbEnabled'; 'Sriov' = 'Enabled'; 'MinProcIdlePower' = 'NoCStates'
+    'SerialConsoleEmulation' = 'Ansi'; 'SerialConsoleBaudRate' = 'BaudRate115200'
+    'ProcTurbo' = 'Disabled'; 'SerialConsolePort' = 'Auto'; 'PowerRegulator' = 'StaticHighPerf'
+}
+$applyCsv = Join-Path $env:TEMP ('mb-hpe-apply-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'HPE' -StateFile $state
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-Brand', 'HPE', '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('HPE Apply 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 3 -Msg 'HPE 应只写 3 个 change 行（iommu/terminal_type/core_performance_boost）'
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/Managers/1/NetworkProtocol' }).Count 0 -Msg '非 H3C 不应 PATCH NetworkProtocol'
+    Assert-Equal @($log | Where-Object { $_ -match '^POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset' }).Count 0 -Msg '-NoReboot 不应重启'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db.settings.Attributes.IntelProcVtd 'Enabled' -Msg 'HPE iommu 应写入待生效值'
+    Assert-Equal $db.settings.Attributes.SerialConsoleEmulation 'Vt100' -Msg 'HPE 串口终端应写入 Vt100'
+    Assert-Equal $db.settings.Attributes.ProcTurbo 'Enabled' -Msg 'HPE core_performance_boost 应写入'
+    Assert-Equal (([string]$db.settings.Attributes.ProcAes) -ne 'Enabled') $true -Msg 'HPE confirm 行（aes）不应写入待生效值'
+    $csv = Import-Csv -LiteralPath $applyCsv
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcAes' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'HPE confirm 行应跳过'
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'IntelProcVtd' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'HPE iommu 应成功'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 4. Lenovo Apply：写入落 Bios/Pending；needs-confirm 不写 ====
+$tmpLenovoMap = Join-Path $env:TEMP ('mb-lenovo-map-' + [guid]::NewGuid().ToString('N') + '.json')
+$lenovoMap = @{
+    brand = 'Lenovo'
+    items = @{
+        iommu     = @{ status = 'mapped'; attributes = @(@{ name = 'Processors_CStates'; target = 'Disable' }) }
+        boot_mode = @{ status = 'needs-confirm'; attributes = @(@{ name = 'BootModes_SystemBootMode'; target = 'UEFI' }); reason = '取值待确认' }
+    }
+}
+[IO.File]::WriteAllText($tmpLenovoMap, ($lenovoMap | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+$state = Join-Path $env:TEMP ('mb-lenovo-apply-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{
+    'Processors_CStates' = 'Enable'; 'BootModes_SystemBootMode' = 'Legacy'
+}
+$applyCsv = Join-Path $env:TEMP ('mb-lenovo-apply-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'Lenovo' -StateFile $state
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-Brand', 'Lenovo', '-MapPath', $tmpLenovoMap, '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('Lenovo Apply 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Pending 200' }).Count 1 -Msg 'Lenovo 写入应落 Bios/Pending（1 次）'
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings' }).Count 0 -Msg 'Lenovo 不应写 Bios/Settings'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db.settings.Attributes.Processors_CStates 'Disable' -Msg 'Lenovo mapped change 应写入 Pending'
+    Assert-Equal (([string]$db.settings.Attributes.BootModes_SystemBootMode) -ne 'UEFI') $true -Msg 'Lenovo needs-confirm 不应写入'
+    $csv = Import-Csv -LiteralPath $applyCsv
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'Processors_CStates' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Lenovo change 行应成功'
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'BootModes_SystemBootMode' -and $_.结果 -eq '跳过' }).Count) 1 -Msg 'Lenovo needs-confirm 行应跳过'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmpLenovoMap -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 5. Dell Apply：PATCH 202 + Job 轮询到完成 ====
+$tmpDellMap = Join-Path $env:TEMP ('mb-dell-map-' + [guid]::NewGuid().ToString('N') + '.json')
+$dellMap = @{
+    brand = 'Dell'
+    items = @{
+        iommu = @{ status = 'mapped'; attributes = @(@{ name = 'ProcVirtualization'; target = 'Enabled' }) }
+        usb3  = @{ status = 'mapped'; attributes = @(@{ name = 'UsbPort'; target = 'Enabled' }) }
+    }
+}
+[IO.File]::WriteAllText($tmpDellMap, ($dellMap | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+$state = Join-Path $env:TEMP ('mb-dell-apply-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{ 'ProcVirtualization' = 'Disabled'; 'UsbPort' = 'Disabled' }
+$applyCsv = Join-Path $env:TEMP ('mb-dell-apply-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'Dell' -StateFile $state
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-Brand', 'Dell', '-MapPath', $tmpDellMap, '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('Dell Apply 应正常退出(0)（输出：' + $r.Output + '）')
+    $log = Get-LogLines
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/System.Embedded.1/Bios/Settings 202' }).Count 2 -Msg 'Dell 应 2 次 202（Job 异步）'
+    Assert-Equal (@($log | Where-Object { $_ -match '^GET /redfish/v1/Managers/iDRAC\.Embedded\.1/Jobs/' }).Count -ge 4) $true -Msg 'Dell 应对每个 Job 轮询到完成'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db.settings.Attributes.ProcVirtualization 'Enabled' -Msg 'Dell Job 完成后应从待生效值读回 Enabled'
+    Assert-Equal $db.settings.Attributes.UsbPort 'Enabled' -Msg 'Dell 第二行 Job 应同样完成'
+    $csv = Import-Csv -LiteralPath $applyCsv
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcVirtualization' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Dell 第一行应成功'
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'UsbPort' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Dell 第二行应成功'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 6. Dell Job 失败：仅该行失败，其余继续 ====
+$state = Join-Path $env:TEMP ('mb-dell-fail-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state -Current @{ 'ProcVirtualization' = 'Disabled'; 'UsbPort' = 'Disabled' }
+$applyCsv = Join-Path $env:TEMP ('mb-dell-fail-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic -Brand 'Dell' -StateFile $state -FailDellJobFor 'ProcVirtualization'
+try {
+    $env:H3C_AUTO_YES = 'Y'
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                           '-Brand', 'Dell', '-MapPath', $tmpDellMap, '-Confirm', '-NoReboot', '-OutCsv', $applyCsv)
+    Assert-Equal $r.ExitCode 0 -Msg ('Dell Job 失败场景应正常退出(0)（输出：' + $r.Output + '）')
+    $csv = Import-Csv -LiteralPath $applyCsv
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'ProcVirtualization' -and $_.结果 -eq '失败' }).Count) 1 -Msg 'Dell 失败 Job 对应行应标记失败'
+    Assert-Equal (@($csv | Where-Object { $_.字段 -eq 'UsbPort' -and $_.结果 -eq '成功' }).Count) 1 -Msg 'Dell 后续行应继续并成功'
+    $db = Get-Content -LiteralPath $state -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $db.settings.Attributes.UsbPort 'Enabled' -Msg 'Dell 后续行 Job 仍应完成'
+} finally {
+    Stop-Mock
+    Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $applyCsv -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmpDellMap -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 7. H3C 回归：既有测试断言必须保持一致（子进程运行既有测试） ====
+foreach ($t in @('test-plan.ps1', 'test-verdict.ps1', 'test-apply.ps1', 'test-check.ps1', 'test-step.ps1')) {
+    $p = Join-Path $script:testRoot $t
+    $out = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $p | Out-String)
+    Assert-Equal $LASTEXITCODE 0 -Msg ("H3C 回归 $t 应通过（输出：" + $out + '）')
+}
+
+Write-Output 'PASS: test-multibrand-bios.ps1 全部通过'

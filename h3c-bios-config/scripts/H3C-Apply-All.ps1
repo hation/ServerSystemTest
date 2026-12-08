@@ -32,7 +32,9 @@ param(
     [string]$OutCsv,
     [string]$ManifestPath = 'scripts/bios-targets.json',
     [ValidateSet('Socket', 'Die')]
-    [string]$MemoryInterleave
+    [string]$MemoryInterleave,
+    [string]$Brand,
+    [string]$MapPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +74,12 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
+    # 1b. 品牌：显式 -Brand 优先，否则用统一资源解析的识别结果（H3C 走既有清单，其他品牌走语义映射）
+    $effectiveBrand = [string]$Brand
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    $isH3C = ($effectiveBrand -ieq 'H3C')
+
     # 2. 读当前值 / 待生效值
     #    待生效值资源：真机无待生效变更时可能返回无 Attributes 的文档或 404 → 一律容错为 $null，
     #    由 New-BiosPlan（[AllowNull()]）按"无待生效值"处理，不中断一键流程
@@ -107,34 +115,43 @@ try {
     # 3. 清单 + 允许值装配（注册表优先、参考表兜底，设计 4.3）：
     #    注册表含该字段 → 只用注册表允许值；注册表缺失/字段不在注册表 → 回退内置参考表。
     #    不做并集：参考表对 RDSEEDandRDRANDControl 恒含 Enabled，并集会掩盖注册表更严的取值 → 盲 400。
-    if (-not (Test-Path -LiteralPath $ManifestPath)) {
-        $cand = Join-Path $PSScriptRoot $ManifestPath
-        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
-        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+    # H3C 保留默认清单的存在性校验；非 H3C 不读取/不校验该默认文件（设计 §7.2）
+    if ($isH3C) {
+        if (-not (Test-Path -LiteralPath $ManifestPath)) {
+            $cand = Join-Path $PSScriptRoot $ManifestPath
+            if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+            else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+        }
     }
-    $manifest = Get-Manifest -Path $ManifestPath
+    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath
 
     # 3b. 内存交错模式选择（先选择再执行）：
     #     Die（MongoDB 机器，需 16/32 条内存，三字段配合）/ Socket（其他机器，默认）
     #     清单中 dieMode=true 的行 = Die 模式（Memoryinterleaving=Die + Channelinterleavinghash=Disabled + Memoryinterleavingsize=2KB）；
     #     dieMode=false 的行 = Socket 模式（Memoryinterleaving=Socket）；无 dieMode 标记的行两种模式都执行。
-    if (-not $MemoryInterleave) {
-        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
-        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+    #     仅 H3C 生效：其他品牌传 -MemoryInterleave 时提示已忽略，不交互询问。
+    $isDie = $false
+    if ($isH3C) {
+        if (-not $MemoryInterleave) {
+            $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+            $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+        }
+        $isDie = ($MemoryInterleave -ieq 'Die')
+        if ($isDie) {
+            # Die 模式：保留 dieMode=true（Die+两配套）行与无标记行；排除 dieMode=false（Socket）行
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+            })
+        } else {
+            # Socket 模式：保留无标记行与 dieMode=false 行；排除 dieMode=true（Die 配套）行
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+            })
+        }
+        Write-Host ("内存交错模式：{0}" -f $(if ($isDie) { 'Die（MongoDB，三字段配合，需 16/32 条内存）' } else { 'Socket（其他机器）' }))
+    } elseif (-not [string]::IsNullOrWhiteSpace($MemoryInterleave)) {
+        Write-Host '该品牌不支持内存交错快捷项，已忽略'
     }
-    $isDie = ($MemoryInterleave -ieq 'Die')
-    if ($isDie) {
-        # Die 模式：保留 dieMode=true（Die+两配套）行与无标记行；排除 dieMode=false（Socket）行
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
-        })
-    } else {
-        # Socket 模式：保留无标记行与 dieMode=false 行；排除 dieMode=true（Die 配套）行
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
-        })
-    }
-    Write-Host ("内存交错模式：{0}" -f $(if ($isDie) { 'Die（MongoDB，三字段配合，需 16/32 条内存）' } else { 'Socket（其他机器）' }))
 
     $allowed = @{}
     $needFields = [System.Collections.Generic.List[string]]::new()
@@ -178,7 +195,39 @@ try {
         }
     }
 
-    # 6. 逐项 PATCH（单项失败记录失败原因，继续其余项，不中止）
+    # 6. 逐项写 BIOS：统一经品牌钩子 InvokeBiosWrite（无钩子品牌走默认逐项 PATCH）；
+    #    单项失败记录失败原因并继续其余项，不中止。
+    $hookCtx = [pscustomobject]@{
+        Brand        = $effectiveBrand
+        Resources    = $script:RfRes
+        Capabilities = $script:RfRes.Capabilities
+        Base         = $script:Base
+        User         = $script:BaseUser
+        Pass         = $script:BasePass
+        Get          = { param($p) Get-Rf -Path $p }
+        Patch        = { param($p, $j) Patch-Rf -Path $p -Json $j }
+        Post         = { param($p, $j) Post-Rf -Path $p -Json $j }
+        PatchRaw     = { param($p, $j) Invoke-CurlRaw -Method 'PATCH' -Path $p -Json $j }
+        Sleep        = { param($s) Start-Sleep -Seconds $s }
+    }
+    # 默认实现：单行 PATCH；非 H3C 追加回读校验（H3C 请求序列/输出保持不变）
+    $defaultBiosWrite = {
+        param($Ctx, [hashtable]$Body)
+        $json = @{ Attributes = $Body.Attributes } | ConvertTo-Json -Compress -Depth 5
+        $null = Patch-Rf -Path $Body.Path -Json $json
+        $warnings = @()
+        if ($Body.ReadBack) {
+            $readBack = $null
+            try { $readBack = (Get-Rf -Path $Body.Path).Attributes } catch { $readBack = $null }
+            foreach ($k in @($Body.Attributes.Keys)) {
+                $want = [string]$Body.Attributes[$k]
+                $got = $null
+                if ($null -ne $readBack -and $readBack.PSObject.Properties.Name -contains $k) { $got = [string]$readBack.$k }
+                if ($got -ne $want) { $warnings += ("回读 {0}={1}（目标 {2}），待重启生效" -f $k, $got, $want) }
+            }
+        }
+        [pscustomobject]@{ Success = $true; Written = @($Body.Attributes.Keys); Skipped = @(); Warnings = @($warnings); Error = $null }
+    }
     $results = @()
     foreach ($row in @($plan)) {
         if ($row.Action -ne 'change') {
@@ -206,20 +255,29 @@ try {
         }
         $attrs = @{}
         $attrs[$row.Field] = $row.Target
-        $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
-        try {
-            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
+        $hookResult = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{
+            Brand = $effectiveBrand
+            Ctx   = $hookCtx
+            Body  = @{ Path = $script:RfRes.BiosSettings; Attributes = $attrs; ReadBack = (-not $isH3C) }
+        } -Default $defaultBiosWrite
+        $writeOk = ($null -ne $hookResult -and $hookResult.Success -eq $true)
+        if ($writeOk) {
+            foreach ($w in @($hookResult.Warnings)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$w)) { Write-Host ("[BIOS] {0}" -f [string]$w) }
+            }
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
                 结果 = '成功'; 说明 = $row.Note
             }
             Write-Host ("[BIOS] {0}：{1} → {2} 成功" -f $row.Field, $row.Current, $row.Target)
-        } catch {
+        } else {
+            $errText = '未知错误'
+            if ($null -ne $hookResult -and -not [string]::IsNullOrWhiteSpace([string]$hookResult.Error)) { $errText = [string]$hookResult.Error }
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
-                结果 = '失败'; 说明 = $_.Exception.Message
+                结果 = '失败'; 说明 = $errText
             }
-            Write-Host ("[BIOS] {0}：{1} → {2} 失败：{3}" -f $row.Field, $row.Current, $row.Target, $_.Exception.Message)
+            Write-Host ("[BIOS] {0}：{1} → {2} 失败：{3}" -f $row.Field, $row.Current, $row.Target, $errText)
         }
     }
 
@@ -292,23 +350,27 @@ try {
     $mgrId = [string]$script:RfRes.ManagerId
     if ([string]::IsNullOrWhiteSpace($mgrId)) { $mgrId = '1' }
     $npPath = '/redfish/v1/Managers/' + $mgrId + '/NetworkProtocol'
-    foreach ($np in @($manifest.network_protocol)) {
-        $proto = [string]$np.protocol
-        try {
-            $npDoc = Get-Rf $npPath
-            $cur = $null
-            if ($npDoc -and $npDoc.$proto -and $null -ne $npDoc.$proto.ProtocolEnabled) { $cur = [bool]$npDoc.$proto.ProtocolEnabled }
-            if ($cur -eq $true) {
-                $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = 'Enabled'; 目标值 = 'Enabled'; 结果 = '已满足'; 说明 = '无需改动' }
-            } else {
-                $patch = @{}; $patch[$proto] = @{ ProtocolEnabled = $true }
-                $null = Patch-Rf -Path $npPath -Json ($patch | ConvertTo-Json -Compress)
-                $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = "$cur"; 目标值 = 'Enabled'; 结果 = '成功'; 说明 = '已启用' }
-                Write-Host ("[协议] {0}：已启用" -f $proto)
+    # 仅 H3C：NetworkProtocol 为 H3C 专属协议开关，非 H3C 不检查、不 PATCH
+    if ($isH3C) {
+        foreach ($np in @($manifest.network_protocol)) {
+            $proto = [string]$np.protocol
+            if ([string]::IsNullOrWhiteSpace($proto)) { continue }
+            try {
+                $npDoc = Get-Rf $npPath
+                $cur = $null
+                if ($npDoc -and $npDoc.$proto -and $null -ne $npDoc.$proto.ProtocolEnabled) { $cur = [bool]$npDoc.$proto.ProtocolEnabled }
+                if ($cur -eq $true) {
+                    $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = 'Enabled'; 目标值 = 'Enabled'; 结果 = '已满足'; 说明 = '无需改动' }
+                } else {
+                    $patch = @{}; $patch[$proto] = @{ ProtocolEnabled = $true }
+                    $null = Patch-Rf -Path $npPath -Json ($patch | ConvertTo-Json -Compress)
+                    $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = "$cur"; 目标值 = 'Enabled'; 结果 = '成功'; 说明 = '已启用' }
+                    Write-Host ("[协议] {0}：已启用" -f $proto)
+                }
+            } catch {
+                $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = ''; 目标值 = 'Enabled'; 结果 = '失败'; 说明 = $_.Exception.Message }
+                Write-Host ("[协议] {0} 失败：{1}" -f $proto, $_.Exception.Message)
             }
-        } catch {
-            $results += [pscustomobject]@{ 类型 = '协议'; 字段 = $proto; 当前值 = ''; 目标值 = 'Enabled'; 结果 = '失败'; 说明 = $_.Exception.Message }
-            Write-Host ("[协议] {0} 失败：{1}" -f $proto, $_.Exception.Message)
         }
     }
 

@@ -53,7 +53,8 @@ param(
     [switch]$EnforceComplexity,
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
     [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
-    [switch]$FailFirstFruPatch412
+    [switch]$FailFirstFruPatch412,
+    [string]$FailDellJobFor = ''
 )
 
 # ---- 通用内部工具 ----
@@ -233,8 +234,9 @@ function Get-MockBrandSystemDoc {
     }
     $oem = [ordered]@{}
     $oem[$Cfg.OemKey] = [ordered]@{}
+    $sysBase = '/redfish/v1/Systems/' + $Cfg.SystemId
     $doc = [ordered]@{
-        '@odata.id'    = '/redfish/v1/Systems/' + $Cfg.SystemId
+        '@odata.id'    = $sysBase
         Id             = $Cfg.SystemId
         Name           = 'Computer System'
         Manufacturer   = $Cfg.Manufacturer
@@ -243,7 +245,10 @@ function Get-MockBrandSystemDoc {
         SerialNumber   = $Cfg.SerialNumber
         AssetTag       = $asset
         SKU            = $Cfg.SKU
-        Bios           = [ordered]@{ '@odata.id' = '/redfish/v1/Systems/' + $Cfg.SystemId + '/Bios' }
+        Bios           = [ordered]@{ '@odata.id' = $sysBase + '/Bios' }
+        Actions        = [ordered]@{
+            'ComputerSystem.Reset' = [ordered]@{ target = $sysBase + '/Actions/ComputerSystem.Reset' }
+        }
         Oem            = $oem
     }
     return ($doc | ConvertTo-Json -Depth 10 -Compress)
@@ -437,6 +442,7 @@ function Start-Mock {
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
         [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
+        [string]$FailDellJobFor = '',
         [int]$Port = 0,
         [string]$StateFile = '',
         [string]$LogFile = ''
@@ -464,7 +470,8 @@ function Start-Mock {
         "EnforceComplexity=$([bool]$EnforceComplexity)",
         "FruGen=$FruGen",
         "Brand=$Brand",
-        "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)"
+        "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)",
+        "FailDellJobFor=$FailDellJobFor"
     ) -join '|')
     # 显式传入 -StateFile/-LogFile（含显式空串）即禁用复用：按 $PSBoundParameters 判断，而非看值是否为空
     $explicitState = $PSBoundParameters.ContainsKey('StateFile') -or (-not [string]::IsNullOrWhiteSpace($StateFile))
@@ -519,6 +526,7 @@ function Start-Mock {
     $argList += @('-FruGen', $FruGen)
     if (-not [string]::IsNullOrWhiteSpace($Brand)) { $argList += @('-Brand', $Brand) }
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
+    if (-not [string]::IsNullOrWhiteSpace($FailDellJobFor)) { $argList += @('-FailDellJobFor', $FailDellJobFor) }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -577,6 +585,7 @@ function Resolve-MockRoute {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [string]$FailDellJobFor = '',
         [string]$IfMatchHeader = '',
         [string]$AuthHeader = '',
         [string]$TokenHeader = '',
@@ -677,6 +686,186 @@ function Resolve-MockRoute {
             }
             return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
         }
+
+        # ---- 品牌 BIOS / 待生效资源 / Job / 账号 / 管理口（Task 9：多品牌 Apply/Check 接入）----
+        $sysDocBase = '/redfish/v1/Systems/' + $cfg.SystemId
+        $mgrDocBase = '/redfish/v1/Managers/' + $cfg.ManagerId
+        $biosDocPath = $sysDocBase + '/Bios'
+        $isLenovo = ($cfg.Brand -eq 'Lenovo')
+        $pendingDocPath = $biosDocPath + '/Settings'
+        if ($isLenovo) { $pendingDocPath = $biosDocPath + '/Pending' }
+
+        # GET Bios（Attributes 复用 StateFile 的 bios 文档；品牌属性由测试写入）
+        # 修正 @odata.id 与 @Redfish.Settings 指向本品牌实际路径，避免样本里的 H3C 路径串台
+        if ($Method -eq 'GET' -and $lower -eq $biosDocPath.ToLowerInvariant()) {
+            $biosCopy = $Db.bios | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+            $biosCopy | Add-Member -NotePropertyName '@odata.id' -NotePropertyValue $biosDocPath -Force
+            $biosCopy | Add-Member -NotePropertyName '@Redfish.Settings' -NotePropertyValue ([pscustomobject]@{ SettingsObject = [pscustomobject]@{ '@odata.id' = $pendingDocPath } }) -Force
+            if ($biosCopy.PSObject.Properties.Name -contains 'AttributeRegistry') { $biosCopy.PSObject.Properties.Remove('AttributeRegistry') }
+            return [pscustomobject]@{ Status = 200; Body = ($biosCopy | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+        }
+
+        # GET/PATCH 待生效资源：Lenovo=Bios/Pending，其他=Bios/Settings
+        if ($lower -eq $pendingDocPath.ToLowerInvariant()) {
+            if ($Method -eq 'GET') {
+                $settingsCopy = $Db.settings | ConvertTo-Json -Depth 20 | ConvertFrom-Json
+                $settingsCopy | Add-Member -NotePropertyName '@odata.id' -NotePropertyValue $pendingDocPath -Force
+                return [pscustomobject]@{ Status = 200; Body = ($settingsCopy | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'PATCH') {
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch -or $null -eq $patch.Attributes) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Attributes 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                # 允许值校验（未登记字段放行，便于品牌属性测试）
+                foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                    $name = $prop.Name
+                    $vals = Get-MockAllowed -Allowed $Db.allowed -Name $name
+                    if ($null -ne $vals) {
+                        if ($vals -cnotcontains $prop.Value) {
+                            $errBody = '{"error":{"@Message.ExtendedInfo":[{"Message":"The value ' + $prop.Value + ' for the property ' + $name + ' is not in the list of acceptable values.","MessageId":"Base.1.0.PropertyValueNotInList","MessageArgs":["' + $prop.Value + '","' + $name + '"]}]}}'
+                            return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                        }
+                    }
+                }
+                # Dell：先判定本次 Job 是否注定失败（-FailDellJobFor 命中的属性）
+                $jobFail = $false
+                if ($cfg.Brand -eq 'Dell' -and -not [string]::IsNullOrWhiteSpace($FailDellJobFor)) {
+                    foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                        if ([string]$prop.Name -ieq $FailDellJobFor) { $jobFail = $true; break }
+                    }
+                }
+                # 合并进待生效值（Job 注定失败时不落值，贴近真机异步语义）
+                if (-not $jobFail) {
+                    $attrs = $Db.settings.Attributes
+                    foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                        if ($null -ne $attrs -and $attrs.PSObject.Properties.Name -contains $prop.Name) { $attrs.$($prop.Name) = $prop.Value }
+                        elseif ($null -ne $attrs) { $attrs | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
+                    }
+                }
+                # Dell：202 + Location，异步 Job；轮询 GET 到 Completed/Failed
+                if ($cfg.Brand -eq 'Dell') {
+                    $Db | Add-Member -NotePropertyName 'dell_job_fail' -NotePropertyValue $jobFail -Force
+                    $Db | Add-Member -NotePropertyName 'dell_job_polls' -NotePropertyValue 0 -Force
+                    $jobPath = $mgrDocBase + '/Jobs/JID_1'
+                    return [pscustomobject]@{ Status = 202; Body = ('{"@odata.id":"' + $jobPath + '"}'); Headers = @{ 'Location' = $jobPath }; WriteOp = $true }
+                }
+                return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+
+        # Dell Job 轮询端点：第 1 次 Running，第 2 次 Completed；-FailDellJobFor 命中则 Failed
+        $jobMatch = '^' + [regex]::Escape(($mgrDocBase + '/Jobs/').ToLowerInvariant()) + '[^/]+$'
+        if ($Method -eq 'GET' -and $lower -match $jobMatch) {
+            $polls = 0
+            if ($Db.PSObject.Properties.Name -contains 'dell_job_polls' -and $null -ne $Db.dell_job_polls) { $polls = [int]$Db.dell_job_polls }
+            $polls = $polls + 1
+            $Db | Add-Member -NotePropertyName 'dell_job_polls' -NotePropertyValue $polls -Force
+            $failed = $false
+            if ($Db.PSObject.Properties.Name -contains 'dell_job_fail' -and $Db.dell_job_fail -eq $true) { $failed = $true }
+            $jobState = 'Completed'
+            $pct = 100
+            if ($failed) { $jobState = 'Failed'; $pct = 0 }
+            elseif ($polls -lt 2) { $jobState = 'Running'; $pct = 50 }
+            $body = '{"@odata.id":"' + $mgrDocBase + '/Jobs/JID_1","Id":"JID_1","Name":"Job","JobState":"' + $jobState + '","PercentComplete":' + $pct + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+
+        # 根 AccountService / Accounts（非 H3C 最小支持：让 Apply 账号步骤可运行）
+        if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/accountservice') {
+            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq (($mgrDocBase + '/AccountService').ToLowerInvariant())) {
+            $body = '{"@odata.id":"' + $mgrDocBase + '/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($lower -eq '/redfish/v1/accountservice/accounts') {
+            if ($Method -eq 'GET') {
+                $accounts = @($Db.accounts)
+                $members = @($accounts | ForEach-Object { [ordered]@{ '@odata.id' = "/redfish/v1/AccountService/Accounts/$($_.Id)" } })
+                $membersJson = ConvertTo-MockJsonArray -Items $members
+                $body = '{"@odata.id":"/redfish/v1/AccountService/Accounts","Name":"Accounts Collection","Members@odata.count":' + $accounts.Count + ',"Members":' + $membersJson + '}'
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'POST') {
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                $accounts = @($Db.accounts)
+                $maxId = 0
+                foreach ($a in $accounts) {
+                    $n = 0
+                    if ([int]::TryParse([string]$a.Id, [ref]$n) -and $n -gt $maxId) { $maxId = $n }
+                }
+                $newAccount = [ordered]@{ Id = ($maxId + 1).ToString(); UserName = $patch.UserName; RoleId = $patch.RoleId; Enabled = $true }
+                if ($patch.PSObject.Properties.Name -contains 'Password') { $newAccount['Password'] = $patch.Password }
+                $Db.accounts = $accounts + @($newAccount)
+                return [pscustomobject]@{ Status = 201; Body = ($newAccount | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+        if ($lower -match '^/redfish/v1/accountservice/accounts/[^/]+$') {
+            $id = ($Path -split '/')[-1]
+            $target = @($Db.accounts) | Where-Object { [string]$_.Id -eq $id } | Select-Object -First 1
+            if ($null -eq $target) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+            if ($Method -eq 'GET') {
+                return [pscustomobject]@{ Status = 200; Body = ($target | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'PATCH') {
+                $patch = $null
+                try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                if ($null -eq $patch) {
+                    return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                foreach ($prop in $patch.PSObject.Properties) {
+                    if ($target.PSObject.Properties.Name -contains $prop.Name) { $target.$($prop.Name) = $prop.Value }
+                    else { $target | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force }
+                }
+                return [pscustomobject]@{ Status = 200; Body = ($target | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+            }
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+
+        # 管理口 EthernetInterfaces / NetworkProtocol（统一资源解析与多品牌展示用）
+        $eiBase = $mgrDocBase + '/EthernetInterfaces'
+        if ($Method -eq 'GET' -and $lower -eq $eiBase.ToLowerInvariant()) {
+            $ids = @('1')
+            if ($isLenovo) { $ids = @('NIC', 'ToHost') }
+            elseif ($cfg.Brand -eq 'Dell') { $ids = @('iDRAC.Embedded.1-1-1') }
+            $members = @($ids | ForEach-Object { [ordered]@{ '@odata.id' = $eiBase + '/' + $_ } })
+            $membersJson = ConvertTo-MockJsonArray -Items $members
+            $body = '{"@odata.id":"' + $eiBase + '","Name":"Ethernet Interfaces Collection","Members@odata.count":' + $ids.Count + ',"Members":' + $membersJson + '}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -match ('^' + [regex]::Escape($eiBase.ToLowerInvariant()) + '/[^/]+$')) {
+            $id = ($Path -split '/')[-1]
+            $doc = [ordered]@{
+                '@odata.id'      = $eiBase + '/' + $id
+                Id               = $id
+                Name             = 'Ethernet Interface ' + $id
+                MACAddress       = 'AA:BB:CC:00:11:22'
+                SpeedMbps        = 1000
+                InterfaceEnabled = $true
+                IPv4Addresses    = @([ordered]@{ Address = '10.0.0.10'; AddressOrigin = 'Static'; Gateway = '10.0.0.1'; SubnetMask = '255.255.255.0' })
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+        if ($Method -eq 'GET' -and $lower -eq (($mgrDocBase + '/NetworkProtocol').ToLowerInvariant())) {
+            $doc = [ordered]@{
+                '@odata.id' = $mgrDocBase + '/NetworkProtocol'
+                Id          = 'NetworkProtocol'
+                Name        = 'Network Protocol'
+                IPMI        = [ordered]@{ ProtocolEnabled = $true }
+                KVMIP       = [ordered]@{ ProtocolEnabled = $true }
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($doc | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
+
         return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
@@ -1309,6 +1498,7 @@ function Start-MockServer {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [string]$FailDellJobFor = '',
         [string]$User = 'admin',
         [string]$Pass = 'admin'
     )
@@ -1390,7 +1580,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1429,7 +1619,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailDellJobFor -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1440,5 +1630,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -User $User -Pass $Pass
 }

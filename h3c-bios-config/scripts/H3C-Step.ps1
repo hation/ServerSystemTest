@@ -32,7 +32,9 @@ param(
     [string]$PasswordFile,
     [string]$ManifestPath = 'scripts/bios-targets.json',
     [ValidateSet('Socket', 'Die')]
-    [string]$MemoryInterleave
+    [string]$MemoryInterleave,
+    [string]$Brand,
+    [string]$MapPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +78,43 @@ function Get-RfEthPath {
         if (-not [string]::IsNullOrWhiteSpace([string]$p) -and (([string]$p -split '/')[-1] -ieq $Id)) { return [string]$p }
     }
     return ((Get-RfManagerPath) + '/EthernetInterfaces/' + $Id)
+}
+
+# 品牌钩子上下文：供 Invoke-RfBrandHook 使用（钩子不得直接读写核心全局变量）
+function New-RfBiosHookContext {
+    param([string]$EffectiveBrand)
+    return [pscustomobject]@{
+        Brand        = $EffectiveBrand
+        Resources    = $script:RfRes
+        Capabilities = $script:RfRes.Capabilities
+        Base         = $script:Base
+        User         = $script:BaseUser
+        Pass         = $script:BasePass
+        Get          = { param($p) Get-Rf -Path $p }
+        Patch        = { param($p, $j) Patch-Rf -Path $p -Json $j }
+        Post         = { param($p, $j) Post-Rf -Path $p -Json $j }
+        PatchRaw     = { param($p, $j) Invoke-CurlRaw -Method 'PATCH' -Path $p -Json $j }
+        Sleep        = { param($s) Start-Sleep -Seconds $s }
+    }
+}
+
+# 默认 BIOS 写入实现：单行 PATCH；非 H3C 追加回读校验（H3C 请求序列/输出保持不变）
+$script:DefaultBiosWrite = {
+    param($Ctx, [hashtable]$Body)
+    $json = @{ Attributes = $Body.Attributes } | ConvertTo-Json -Compress -Depth 5
+    $null = Patch-Rf -Path $Body.Path -Json $json
+    $warnings = @()
+    if ($Body.ReadBack) {
+        $readBack = $null
+        try { $readBack = (Get-Rf -Path $Body.Path).Attributes } catch { $readBack = $null }
+        foreach ($k in @($Body.Attributes.Keys)) {
+            $want = [string]$Body.Attributes[$k]
+            $got = $null
+            if ($null -ne $readBack -and $readBack.PSObject.Properties.Name -contains $k) { $got = [string]$readBack.$k }
+            if ($got -ne $want) { $warnings += ("回读 {0}={1}（目标 {2}），待重启生效" -f $k, $got, $want) }
+        }
+    }
+    [pscustomobject]@{ Success = $true; Written = @($Body.Attributes.Keys); Skipped = @(); Warnings = @($warnings); Error = $null }
 }
 
 # 读取当前值/待生效值，装配允许值（注册表优先、参考表兜底；不做并集——并集会掩盖注册表更严的取值，如 RDSEEDandRDRANDControl），生成计划并按清单条目分组。
@@ -226,12 +265,18 @@ function Invoke-BiosItem {
         }
         $attrs = @{}
         $attrs[$row.Field] = $row.Target
-        $body = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
-        try {
-            $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
+        $hookCtx = New-RfBiosHookContext -EffectiveBrand $effectiveBrand
+        $hookResult = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{
+            Brand = $effectiveBrand
+            Ctx   = $hookCtx
+            Body  = @{ Path = $script:RfRes.BiosSettings; Attributes = $attrs; ReadBack = (-not $isH3C) }
+        } -Default $script:DefaultBiosWrite
+        if ($null -ne $hookResult -and $hookResult.Success -eq $true) {
             Write-Host ("  [{0}] {1} → {2} 已提交（重启后生效）" -f $row.Field, $cur, $row.Target)
-        } catch {
-            Write-Host ("  [{0}] 提交失败：{1}（继续后续项）" -f $row.Field, $_.Exception.Message)
+        } else {
+            $errText = '未知错误'
+            if ($null -ne $hookResult -and -not [string]::IsNullOrWhiteSpace([string]$hookResult.Error)) { $errText = [string]$hookResult.Error }
+            Write-Host ("  [{0}] 提交失败：{1}（继续后续项）" -f $row.Field, $errText)
         }
     }
 }
@@ -348,35 +393,62 @@ try {
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
 
-    # 2. 清单（菜单从 manifest 生成）
-    if (-not (Test-Path -LiteralPath $ManifestPath)) {
-        $cand = Join-Path $PSScriptRoot $ManifestPath
-        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
-        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
-    }
-    $manifest = Get-Manifest -Path $ManifestPath
+    # 1b. 品牌：显式 -Brand 优先，否则用统一资源解析结果
+    $effectiveBrand = [string]$Brand
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    $isH3C = ($effectiveBrand -ieq 'H3C')
 
-    # 2b. 内存交错模式选择（先选择再执行）：Die（MongoDB）/ Socket（其他，默认）
-    if (-not $MemoryInterleave) {
-        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
-        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+    # 2. 清单（菜单从 manifest 生成）：H3C 用 Legacy 清单，非 H3C 用语义映射编译行
+    if ($isH3C) {
+        if (-not (Test-Path -LiteralPath $ManifestPath)) {
+            $cand = Join-Path $PSScriptRoot $ManifestPath
+            if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+            else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+        }
     }
-    $isDie = ($MemoryInterleave -ieq 'Die')
-    if ($isDie) {
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
-        })
-    } else {
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
-        })
+    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath
+
+    # 2b. 内存交错模式选择（先选择再执行）：Die（MongoDB）/ Socket（其他，默认）；仅 H3C 生效
+    if ($isH3C) {
+        if (-not $MemoryInterleave) {
+            $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+            $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+        }
+        $isDie = ($MemoryInterleave -ieq 'Die')
+        if ($isDie) {
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+            })
+        } else {
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+            })
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($MemoryInterleave)) {
+        Write-Host '该品牌不支持内存交错快捷项，已忽略'
     }
 
     $biosCount = @($manifest.bios).Count
     $menuBase = 5
-    $accountsMenu = $menuBase + $biosCount
-    $dhcpMenu = $accountsMenu + 1
-    $rebootMenu = $accountsMenu + 2
+    # 固定尾项由品牌 profile 的 menuExtras 声明（H3C 声明账户/DHCP/重启；其他品牌未声明则不显示）
+    $script:menuExtras = @()
+    try {
+        $script:menuExtras = @(Get-JsonPropertyValue -Object (Get-RfBrandProfile -Brand $effectiveBrand) -Name 'menuExtras')
+    } catch { $script:menuExtras = @() }
+    $extraLabels = @{
+        accounts = '账号管理（admin/taobao 密码 + 复杂度校验）'
+        bmc_dhcp = 'BMC eth1 → DHCP（强警告，连接将断开）'
+        reboot   = '重启服务器'
+    }
+    $menuActions = @()
+    $nextMenu = $menuBase + $biosCount
+    foreach ($ex in @($script:menuExtras)) {
+        $key = ([string]$ex).ToLowerInvariant()
+        if (-not $extraLabels.ContainsKey($key)) { continue }
+        $menuActions += [pscustomobject]@{ Number = $nextMenu; Key = $key; Label = $extraLabels[$key] }
+        $nextMenu = $nextMenu + 1
+    }
 
     $labels = @()
     for ($i = 0; $i -lt $biosCount; $i++) {
@@ -387,20 +459,22 @@ try {
 
     Write-Host ''
     Write-Host ("已连接 $script:Base（认证方式：$script:AuthMode）")
-    Write-Host ("清单：$ManifestPath（bios 共 $biosCount 项）")
+    if ($isH3C) {
+        Write-Host ("清单：$ManifestPath（bios 共 $biosCount 项）")
+    } else {
+        Write-Host ("品牌：$effectiveBrand（语义映射生成 bios 共 $biosCount 项）")
+    }
 
     # 3. 菜单主循环
     while ($true) {
         Write-Host ''
-        Write-Host '============ H3C 单步修改 ============'
+        Write-Host ("============ {0} 单步修改 ============" -f $effectiveBrand)
         Write-Host ' 1  测试连接'
         Write-Host ' 2  查看 BIOS 当前值'
         Write-Host ' 3  查看 BIOS 待生效值'
         Write-Host ' 4  查询允许值（注册表/参考表）'
         for ($i = 0; $i -lt $biosCount; $i++) { Write-Host (" {0}" -f $labels[$i]) }
-        Write-Host (" {0}  账号管理（admin/taobao 密码 + 复杂度校验）" -f $accountsMenu)
-        Write-Host (" {0}  BMC eth1 → DHCP（强警告，连接将断开）" -f $dhcpMenu)
-        Write-Host (" {0}  重启服务器" -f $rebootMenu)
+        foreach ($m in $menuActions) { Write-Host (" {0}  {1}" -f $m.Number, $m.Label) }
         Write-Host ' 0  退出'
         Write-Host '======================================'
         $choice = Read-Host '请选择'
@@ -412,9 +486,16 @@ try {
             if ($choiceS -eq '2') { Invoke-ShowCurrent; continue }
             if ($choiceS -eq '3') { Invoke-ShowPending; continue }
             if ($choiceS -eq '4') { Invoke-ShowAllowed; continue }
-            if ($choiceS -eq "$accountsMenu") { Invoke-Accounts; continue }
-            if ($choiceS -eq "$dhcpMenu") { Invoke-BmcDhcp; continue }
-            if ($choiceS -eq "$rebootMenu") { Invoke-Reboot; continue }
+            $matchedMenu = $null
+            foreach ($m in $menuActions) { if ($choiceS -eq "$($m.Number)") { $matchedMenu = $m; break } }
+            if ($null -ne $matchedMenu) {
+                switch ($matchedMenu.Key) {
+                    'accounts' { Invoke-Accounts }
+                    'bmc_dhcp' { Invoke-BmcDhcp }
+                    'reboot' { Invoke-Reboot }
+                }
+                continue
+            }
             $num = 0
             if ([int]::TryParse($choiceS, [ref]$num) -and $num -ge $menuBase -and $num -lt ($menuBase + $biosCount)) {
                 Invoke-BiosItem -Index ($num - $menuBase)

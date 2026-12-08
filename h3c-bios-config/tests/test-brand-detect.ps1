@@ -139,7 +139,8 @@ Assert-Equal $dynamicBySystemId 'ZZTestBrand' -Msg '只加 profile（System Id �
 Assert-Equal (Resolve-RfBrand -RootDoc (New-Doc @{ Oem = @{ ZzTestOem = @{} } }) -SystemDoc $null -ManagerDoc $null) 'Unknown' -Msg '删除临时 profile 后应不再识别（profile 列表不缓存）'
 
 # ---- 6. 钩子加载、缓存与回落 ----
-Assert-Equal (Get-RfBrandHook -Brand 'Dell' -Name 'InvokeBiosWrite') $null -Msg '无钩子文件应返回 null'
+# 注：Dell 自 Task 9 起提供 brands/dell.brand.ps1（Job 轮询），无钩子断言改用 Huawei（无 .brand.ps1）
+Assert-Equal (Get-RfBrandHook -Brand 'Huawei' -Name 'InvokeBiosWrite') $null -Msg '无钩子文件应返回 null'
 Assert-Equal (Get-RfBrandHook -Brand '' -Name 'InvokeBiosWrite') $null -Msg '空品牌应返回 null'
 $tplHook = Get-RfBrandHook -Brand '_template' -Name 'InvokeBiosWrite'
 Assert-Equal ($tplHook -is [scriptblock]) $true -Msg '模板钩子应返回 scriptblock'
@@ -154,12 +155,12 @@ $viaHook = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = '_te
 Assert-Equal $viaHook.Success $false -Msg '存在钩子时应调用模板钩子（未实现 → Success=false）'
 Assert-Equal $flags.Default $false -Msg '存在钩子时不应调用 Default'
 
-$viaDefault = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Dell'; Ctx = @{ Brand = 'Dell' } } -Default $defaultHook
+$viaDefault = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Huawei'; Ctx = @{ Brand = 'Huawei' } } -Default $defaultHook
 Assert-Equal $viaDefault.Via 'default' -Msg '无钩子时应调用 Default'
 Assert-Equal $flags.Default $true
 
 $boom = { throw 'boom-default' }
-$wrapped = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Dell'; Ctx = @{ Brand = 'Dell' } } -Default $boom
+$wrapped = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{ Brand = 'Huawei'; Ctx = @{ Brand = 'Huawei' } } -Default $boom
 Assert-Equal $wrapped.Success $false
 Assert-Equal $wrapped.Error 'boom-default'
 Assert-Equal (@($wrapped.Written).Count) 0

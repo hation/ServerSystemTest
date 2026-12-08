@@ -34,7 +34,9 @@ param(
     [string]$OutCsv,
     [string]$ManifestPath = 'scripts/bios-targets.json',
     [ValidateSet('Socket', 'Die')]
-    [string]$MemoryInterleave
+    [string]$MemoryInterleave,
+    [string]$Brand,
+    [string]$MapPath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,6 +113,24 @@ try {
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
 
+    # 1a. 品牌：显式 -Brand 优先，否则用统一资源解析结果；非 H3C 只渲染 manifest 行 + 未支持/待确认分节
+    $effectiveBrand = [string]$Brand
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand) -and $null -ne $script:RfRes) { $effectiveBrand = [string]$script:RfRes.Brand }
+    if ([string]::IsNullOrWhiteSpace($effectiveBrand)) { $effectiveBrand = 'Unknown' }
+    $isH3C = ($effectiveBrand -ieq 'H3C')
+    # H3C 专属核对项由品牌 profile 的 checkItems 声明（设计 §7.2），其他品牌未声明则不执行
+    $script:checkItems = @()
+    try {
+        $script:checkItems = @(Get-JsonPropertyValue -Object (Get-RfBrandProfile -Brand $effectiveBrand) -Name 'checkItems')
+    } catch { $script:checkItems = @() }
+    function Test-CheckItem {
+        param([string]$Name)
+        foreach ($c in @($script:checkItems)) {
+            if ($null -ne $c -and ([string]$c) -ieq $Name) { return $true }
+        }
+        return $false
+    }
+
     # 1b. 服务器标识（写入 CSV"服务器SN"列）：优先 ComputerSystem.SerialNumber，
     #     回退 Chassis/1.SerialNumber，仍无则"未知"；读取失败不中止
     $serverSn = ''
@@ -127,28 +147,34 @@ try {
     if (-not $serverSn) { $serverSn = '未知' }
     Write-Host "服务器 SN：$serverSn"
 
-    # 2. 清单
-    if (-not (Test-Path -LiteralPath $ManifestPath)) {
-        $cand = Join-Path $PSScriptRoot $ManifestPath
-        if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
-        else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+    # 2. 清单（H3C：Legacy 清单；非 H3C：requirements+map 编译成同形行）
+    if ($isH3C) {
+        if (-not (Test-Path -LiteralPath $ManifestPath)) {
+            $cand = Join-Path $PSScriptRoot $ManifestPath
+            if (Test-Path -LiteralPath $cand) { $ManifestPath = $cand }
+            else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
+        }
     }
-    $manifest = Get-Manifest -Path $ManifestPath
+    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath
 
-    # 2b. 内存交错模式选择（Die=MongoDB / Socket=其他，默认），按模式过滤清单（与一键脚本一致）
-    if (-not $MemoryInterleave) {
-        $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
-        $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
-    }
-    $isDie = ($MemoryInterleave -ieq 'Die')
-    if ($isDie) {
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
-        })
-    } else {
-        $manifest.bios = @($manifest.bios | Where-Object {
-            (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
-        })
+    # 2b. 内存交错模式选择（Die=MongoDB / Socket=其他，默认），按模式过滤清单（与一键脚本一致）；仅 H3C 生效
+    if ($isH3C) {
+        if (-not $MemoryInterleave) {
+            $miChoice = Read-Host '内存交错模式：1=Die（MongoDB） 2=Socket（其他，默认）'
+            $MemoryInterleave = if ($miChoice -match '^1$') { 'Die' } else { 'Socket' }
+        }
+        $isDie = ($MemoryInterleave -ieq 'Die')
+        if ($isDie) {
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $true)
+            })
+        } else {
+            $manifest.bios = @($manifest.bios | Where-Object {
+                (-not $_.PSObject.Properties.Name.Contains('dieMode')) -or ($_.dieMode -eq $false)
+            })
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($MemoryInterleave)) {
+        Write-Host '该品牌不支持内存交错快捷项，已忽略'
     }
 
     # 3. 读当前值 / 待生效值（Settings 读取失败不中止：整节按字段缺失判定）
@@ -238,6 +264,8 @@ try {
     }
 
     # ---- 6. 内置确认项（设计 2.1，不在清单中，仅核对；含 C-State 属性名 bug 修复）----
+    # 仅当品牌 profile 的 checkItems 声明 bios_builtins 时执行（H3C 声明；其他品牌不执行）
+    if (Test-CheckItem 'bios_builtins') {
     $builtIns = @(
         @{ Item = '启动模式';     Field = 'BootMode';            Target = 'UEFI' },
         @{ Item = 'C-State';      Field = 'GlobalC-stateControl'; Target = 'Disabled' },
@@ -265,16 +293,24 @@ try {
     } else {
         Add-CheckRow -Category 'BIOS' -Item 'PXE 启动' -Field 'OCP3.0Pxe/NetworkBoot' -Expected 'Enabled' -Actual $pxeActual -Pending '' -Verdict '不符合' -Note 'OCP3.0Pxe 与 NetworkBoot 需均开启'
     }
+    }
 
     # ---- 7. BMC 网络（单项读取失败 → 对应行 查询失败，继续）----
+    # 仅当 profile 声明了任一 BMC 相关 checkItems 时读取接口/协议资源
+    $checkBmcIp = Test-CheckItem 'bmc_ip_source'
+    $checkMgmtPort = Test-CheckItem 'management_network_port'
+    $checkNetProto = Test-CheckItem 'network_protocol'
     $eth0 = $null
     $eth1 = $null
     $np = $null
-    try { $eth0 = Get-Rf (Get-RfEthPath 'eth0') } catch { $eth0 = $null }
-    try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch { $eth1 = $null }
-    try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch { $np = $null }
+    if ($checkBmcIp -or $checkMgmtPort -or $checkNetProto) {
+        try { $eth0 = Get-Rf (Get-RfEthPath 'eth0') } catch { $eth0 = $null }
+        try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch { $eth1 = $null }
+        try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch { $np = $null }
+    }
 
     # bmc_ip_source：按清单 interface 字段选定目标接口（默认 eth1），取该接口当前活动地址来源判定
+    if ($checkBmcIp) {
     foreach ($bm in @($manifest.bmc_network)) {
         $target = [string]$bm.addressOrigin
         $ifaceName = if ($null -ne $bm.interface) { [string]$bm.interface } else { '' }
@@ -311,8 +347,10 @@ try {
                 -Actual $origin -Pending '' -Verdict $v -Note $note
         }
     }
+    }
 
     # bmc_mgmt_port：eth1 Oem.ManagementNetworkPort[].Type = Dedicated
+    if ($checkMgmtPort) {
     $portType = $null
     if ($null -ne $eth1 -and $null -ne $eth1.Oem -and $null -ne $eth1.Oem.Public -and $null -ne $eth1.Oem.Public.ManagementNetworkPort) {
         $portType = @($eth1.Oem.Public.ManagementNetworkPort)[0].Type
@@ -330,8 +368,10 @@ try {
         Add-CheckRow -Category 'BMC' -Item 'bmc_mgmt_port' -Field 'eth1.Oem.ManagementNetworkPort[].Type' -Expected 'Dedicated' `
             -Actual $portType -Pending '' -Verdict '不符合' -Note "当前管理口类型为 $portType"
     }
+    }
 
     # ikvm / ipmi_lan_access（ikvm 需确认 license；ipmi_lan_access 按真实状态判定）
+    if ($checkNetProto) {
     $kvmVal = if ($null -ne $np -and $null -ne $np.KVMIP) { $np.KVMIP.ProtocolEnabled } else { $null }
     $ipmiVal = if ($null -ne $np -and $null -ne $np.IPMI) { $np.IPMI.ProtocolEnabled } else { $null }
     if ($null -eq $np) {
@@ -368,8 +408,10 @@ try {
     } else {
         Add-CheckRow -Category 'BMC' -Item 'factory_default_configuration_accounts' -Field '账号/IPMI/SOL 组合' -Expected '三项均启用' -Actual $fdActual -Pending '' -Verdict '不符合' -Note "组合判定未全满足：$fdActual"
     }
+    }
 
     # ---- 8. 账号（只读列表；密码无法验证 → 需确认）----
+    if (Test-CheckItem 'accounts') {
     $accErr = ''
     $accList = @()
     try { $accList = @(Get-AccountList) } catch { $accErr = $_.Exception.Message }
@@ -389,8 +431,10 @@ try {
             Add-CheckRow -Category '账号' -Item $uname -Field '存在' -Expected '存在' -Actual '不存在' -Pending '' -Verdict '不符合' -Note '账号不存在于 AccountService'
         }
     }
+    }
 
     # ---- 9. 存储（HBA 直通 → I/O policy 不适用；raid_level 无卷通过）----
+    if (Test-CheckItem 'storages') {
     $ctrlModel = ''
     $volCount = $null
     $storageErr = ''
@@ -447,6 +491,21 @@ try {
         }
         Add-RaidLevelRow -ModelText $ctrlModel -VolCount $volCount -FailNote ''
     }
+    }
+
+    # ---- 9b. 非 H3C：未支持 / 待确认（品牌映射缺失）单列；Apply 永不写入 ----
+    $unsupportedRows = @($manifest.unsupported)
+    if (-not $isH3C -and $unsupportedRows.Count -gt 0) {
+        foreach ($u in $unsupportedRows) {
+            $status = [string]$u.status
+            $isNeedsConfirm = ($status -ieq 'needs-confirm')
+            $rowLabel = if ($isNeedsConfirm) { '待确认（品牌映射缺失）' } else { '未支持' }
+            $rowVerdict = if ($isNeedsConfirm) { '需确认' } else { '未支持' }
+            $rowCategory = if ($isNeedsConfirm) { '待确认' } else { '未支持' }
+            Add-CheckRow -Category $rowCategory -Item ([string]$u.key) -Field '(品牌映射)' -Expected '' `
+                -Actual $rowLabel -Pending '' -Verdict $rowVerdict -Note ([string]$u.reason)
+        }
+    }
 
     # ---- 10. 输出：屏幕（逐行 + 分组计数）+ CSV ----
     Write-Host ''
@@ -458,6 +517,16 @@ try {
     Write-Host '=== 汇总（按判定分组）==='
     $script:results | Group-Object Verdict | Sort-Object Name | ForEach-Object {
         Write-Host ("  {0}：{1} 项" -f $_.Name, $_.Count)
+    }
+    # 非 H3C：末尾单列“未支持 / 待确认（品牌映射缺失）”
+    if (-not $isH3C -and $unsupportedRows.Count -gt 0) {
+        Write-Host ''
+        Write-Host '=== 未支持 / 待确认（品牌映射缺失）==='
+        foreach ($u in $unsupportedRows) {
+            $status = [string]$u.status
+            $label = if ($status -ieq 'needs-confirm') { '待确认（品牌映射缺失）' } else { '未支持' }
+            Write-Host ("  [{0}] {1}（{2}）：{3}" -f $label, [string]$u.key, [string]$u.label, [string]$u.reason)
+        }
     }
 
     # CSV（默认 outputs/H3C-check-<时间戳>.csv，时间戳防覆盖；同名则追加序号）

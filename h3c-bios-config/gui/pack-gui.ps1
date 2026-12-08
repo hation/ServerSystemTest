@@ -9,13 +9,17 @@ H3C FRU GUI 发布打包脚本（PowerShell 5.1）
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
   - dotnet publish 自包含单文件 exe（win-x64，离线零依赖）；
   - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1、
-    H3C-Discover.ps1、H3C-SessionCache.ps1，其中前两者被 H3C-FRU.ps1 dot-source，缺一不可）；
+    H3C-Discover.ps1、H3C-SessionCache.ps1，其中前两者被 H3C-FRU.ps1 dot-source，缺一不可）
+    + tools/（ipmitool.exe + 4 个 Cygwin DLL，源目录 -IpmiToolsSource，默认 debug_tool\Fru_tools）；
   - 产出两个 zip（内容一致）：dist/h3c-fru-gui.zip（使用版，无版本号，日常复制用）
                                 dist/h3c-fru-gui-v<版本>.zip（备份版，带版本号，留档）
   - 打包纪律：先删旧 zip 再生成；exe 被占用时中止并提示关闭；
   - 版本递增规则：修复/小改动补丁号+1、新增功能次版本号+1、破坏性变更主版本号+1。
 #>
-param([string]$Version = '')
+param(
+    [string]$Version = '',
+    [string]$IpmiToolsSource = 'C:\Users\ganxin01\Documents\trae-work\debug_tool\Fru_tools'
+)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -48,7 +52,7 @@ $exe = Join-Path $publishDir 'H3C-FRU-Gui.exe'
 if (-not (Test-Path $exe)) { throw "publish 输出缺少 exe：$exe" }
 Write-Host ("==> publish 完成：{0}" -f $exe)
 
-# 4. 组包：h3c-fru-gui/{ H3C-FRU-Gui.exe, scripts/ }（backups/、out/ 由运行时创建，空目录不入 zip）
+# 4. 组包：h3c-fru-gui/{ H3C-FRU-Gui.exe, scripts/, tools/ }（backups/、out/ 由运行时创建，空目录不入 zip）
 $stage = Join-Path $env:TEMP ('h3c-fru-gui-pkg-' + [guid]::NewGuid().ToString('N'))
 $inner = Join-Path $stage 'h3c-fru-gui'
 $scriptsSrc = Join-Path $repoRoot 'scripts'
@@ -60,7 +64,16 @@ foreach ($name in $scriptFiles) {
     if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
     Copy-Item $src -Destination (Join-Path $inner ("scripts\" + $name)) -Force
 }
-Write-Host '==> 组包完成（exe + scripts/ 5 个 ps1）'
+# tools/：ipmitool（Sugon 定制版，Cygwin 版，依赖 4 个 DLL）；IPMI 写入通道依赖它，缺失即中止
+$toolsFiles = @('ipmitool.exe', 'cygwin1.dll', 'cygcrypto-1.0.0.dll', 'cyggcc_s-1.dll', 'cygz.dll')
+if (-not (Test-Path (Join-Path $IpmiToolsSource 'ipmitool.exe'))) {
+    throw "缺少 ipmitool：$IpmiToolsSource\ipmitool.exe 不存在（可用 -IpmiToolsSource 指定源目录）"
+}
+New-Item -ItemType Directory -Force -Path (Join-Path $inner 'tools') | Out-Null
+foreach ($name in $toolsFiles) {
+    Copy-Item (Join-Path $IpmiToolsSource $name) -Destination (Join-Path $inner ("tools\" + $name)) -Force
+}
+Write-Host '==> 组包完成（exe + scripts/ 5 个 ps1 + tools/）'
 
 # 5. 两个 zip：先删旧再建，内容一致
 $dist = Join-Path $repoRoot 'dist'
@@ -102,12 +115,13 @@ $required = @(
     'h3c-fru-gui\scripts\H3C-Redfish-Lib.ps1',
     'h3c-fru-gui\scripts\H3C-IpmiFru.ps1',
     'h3c-fru-gui\scripts\H3C-Discover.ps1',
-    'h3c-fru-gui\scripts\H3C-SessionCache.ps1'
+    'h3c-fru-gui\scripts\H3C-SessionCache.ps1',
+    'h3c-fru-gui\tools\ipmitool.exe'
 )
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
-Write-Host '==> 校验通过：exe 与 scripts/ 5 个 ps1 齐全'
+Write-Host '==> 校验通过：exe、scripts/ 5 个 ps1 与 tools/ 齐全'
 Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
 
 # 7. 清理

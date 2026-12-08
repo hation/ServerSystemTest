@@ -12,15 +12,16 @@ public class BackupManagerTests
     }
 
     [Fact]
-    public void FileName_ContainsHostTimestampAndTypeSuffix()
+    public void FileName_UsesSnAndTimestamp()
     {
         var bm = new BackupManager(@"Z:\unused");
-        Assert.Equal("10.1.1.1-20261207120000-backup.json", bm.FileName("10.1.1.1", "20261207120000", BackupType.Field));
-        // 镜像对齐脚本实际命名 FRU-<host>-<ts>.bin，host 经 Get-IpmiHostPart 同款清洗
-        Assert.Equal("FRU-10.1.1.1-20261207120000.bin", bm.FileName("10.1.1.1", "20261207120000", BackupType.Image));
-        Assert.Equal("FRU-10.1.1.1-20261207120000.bin", bm.FileName("https://10.1.1.1/", "20261207120000", BackupType.Image)); // 协议/尾斜杠/大小写归一
-        Assert.Equal("FRU-10.1.1.1-623-20261207120000.bin", bm.FileName("10.1.1.1:623", "20261207120000", BackupType.Image));  // 非法字符 → '-'
-        Assert.Equal("FRU-unknown-20261207120000.bin", bm.FileName("", "20261207120000", BackupType.Image));                     // 空 → unknown
+        Assert.Equal("SN12345-20261207120000-backup.json", bm.FileName("SN12345", "20261207120000", BackupType.Field));
+        Assert.Equal("FRU-SN12345-20261207120000.bin", bm.FileName("SN12345", "20261207120000", BackupType.Image));
+        Assert.Equal("SN-AB-1-20261207120000-backup.json", bm.FileName("SN:AB 1", "20261207120000", BackupType.Field)); // 非法字符 → '-'
+        Assert.Equal("FRU-SN-AB-1-20261207120000.bin", bm.FileName("SN:AB 1", "20261207120000", BackupType.Image));
+        Assert.Equal("snLower-20261207120000-backup.json", bm.FileName("snLower", "20261207120000", BackupType.Field)); // 大小写保留
+        Assert.Equal("unknown-20261207120000-backup.json", bm.FileName("", "20261207120000", BackupType.Field));      // 空 → unknown
+        Assert.Equal("FRU-unknown-20261207120000.bin", bm.FileName("", "20261207120000", BackupType.Image));
     }
 
     [Fact]
@@ -107,6 +108,75 @@ public class BackupManagerTests
     }
 
     [Fact]
+    public void List_ParsesSnNamedBackups()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "SN12345-20261207120000-backup.json"), "{\"sn\":\"SN12345\"}");
+            File.WriteAllBytes(Path.Combine(dir, "FRU-SN12345-20261207120000.bin"), new byte[] { 1, 2, 3 });
+            var list = new BackupManager(dir).List();
+            Assert.Equal(2, list.Count);
+            Assert.All(list, e => Assert.Equal("SN12345", e.Host));
+            Assert.Equal(BackupType.Field, list.Single(e => e.FileName.EndsWith(".json")).Type);
+            Assert.Equal(BackupType.Image, list.Single(e => e.FileName.EndsWith(".bin")).Type);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void IsSameHost_FieldBackup_UsesSnField()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "SN12345-20261207120000-backup.json");
+            File.WriteAllText(file, "{\"sn\":\"SN12345\",\"host\":\"10.1.1.1\"}");
+            var bm = new BackupManager(dir);
+            Assert.True(bm.IsSameHost(file, "10.1.1.1", "SN12345"));
+            Assert.False(bm.IsSameHost(file, "10.1.1.1", "SN99999"));   // 同 host 不同 SN（IP 复用）→ 拒绝
+            Assert.False(bm.IsSameHost(file, "10.1.1.1", "sn12345"));   // 大小写敏感
+            Assert.True(bm.IsSameHost(file, "10.1.1.1", ""));           // 当前 SN 未知 → 回退 host
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void IsSameHost_FieldBackup_NoSn_FallsBackToHost()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var file = Path.Combine(dir, "10.1.1.1-20261207120000-backup.json");
+            File.WriteAllText(file, "{\"host\":\"10.1.1.1\"}");
+            var bm = new BackupManager(dir);
+            Assert.True(bm.IsSameHost(file, "10.1.1.1", "SN12345"));    // 旧备份无 sn → host 一致即可
+            Assert.False(bm.IsSameHost(file, "10.1.1.2", "SN12345"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void IsSameHost_Image_MatchesSnOrLegacyHostPrefix()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var snImage = Path.Combine(dir, "FRU-SN12345-20261207120000.bin");
+            File.WriteAllBytes(snImage, new byte[] { 0, 1 });
+            var legacyImage = Path.Combine(dir, "FRU-10.1.1.1-20261207120000.bin");
+            File.WriteAllBytes(legacyImage, new byte[] { 0, 1 });
+            var bm = new BackupManager(dir);
+            Assert.True(bm.IsSameHost(snImage, "10.1.1.1", "SN12345"));
+            Assert.False(bm.IsSameHost(snImage, "10.1.1.1", "SN99999"));
+            Assert.False(bm.IsSameHost(snImage, "10.1.1.1", ""));            // SN 未知 → 回退 host 前缀比对，SN 名 ≠ host → false
+            Assert.True(bm.IsSameHost(legacyImage, "10.1.1.1", "SN12345"));  // 旧 host 命名镜像仍可恢复
+            Assert.True(bm.IsSameHost(legacyImage, "https://10.1.1.1/", "")); // 协议/尾斜杠归一
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void IsSameHost_FieldBackup_UsesNormalizedHostField()
     {
         var dir = NewTempDir();
@@ -115,8 +185,8 @@ public class BackupManagerTests
             var file = Path.Combine(dir, "10.1.1.1-20261207120000-backup.json");
             File.WriteAllText(file, "{\"host\":\"https://10.1.1.1/\"}");
             var bm = new BackupManager(dir);
-            Assert.True(bm.IsSameHost(file, "HTTP://10.1.1.1"));   // 协议/尾斜杠/大小写差异
-            Assert.False(bm.IsSameHost(file, "10.1.1.2"));
+            Assert.True(bm.IsSameHost(file, "HTTP://10.1.1.1", ""));   // 协议/尾斜杠/大小写差异
+            Assert.False(bm.IsSameHost(file, "10.1.1.2", ""));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -130,8 +200,8 @@ public class BackupManagerTests
             var file = Path.Combine(dir, "FRU-10.1.1.1-20261207120000.bin");
             File.WriteAllBytes(file, new byte[] { 0, 1 });
             var bm = new BackupManager(dir);
-            Assert.True(bm.IsSameHost(file, "https://10.1.1.1/"));   // 协议/尾斜杠差异 → 同主机
-            Assert.False(bm.IsSameHost(file, "10.1.1.2"));           // 异主机
+            Assert.True(bm.IsSameHost(file, "https://10.1.1.1/", ""));   // 协议/尾斜杠差异 → 同主机
+            Assert.False(bm.IsSameHost(file, "10.1.1.2", ""));           // 异主机
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -145,8 +215,8 @@ public class BackupManagerTests
             var file = Path.Combine(dir, "10.1.1.1-20261207120000-backup.bin");
             File.WriteAllBytes(file, new byte[] { 0, 1 });
             var bm = new BackupManager(dir);
-            Assert.True(bm.IsSameHost(file, "https://10.1.1.1/"));
-            Assert.False(bm.IsSameHost(file, "10.1.1.2"));
+            Assert.True(bm.IsSameHost(file, "https://10.1.1.1/", ""));
+            Assert.False(bm.IsSameHost(file, "10.1.1.2", ""));
         }
         finally { Directory.Delete(dir, true); }
     }

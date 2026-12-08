@@ -64,6 +64,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private List<ChangeItem> _overlong = new();    // 超过 32 字节的改动
     private bool _submitEnabled;                   // 提交按钮可用性（有改动且无超长）
     private string _loadedHost = "";               // 加载当前值时的规范化主机（提交前二次校验防误写）
+    private string _loadedSn = "";                 // 加载当前值时的设备 SN（提交改名/恢复校验用；空则回退 host）
     private int _loadedDeviceId = -1;              // 加载当前值时的设备号
     private string _lastBackupFile = "";           // 最近一次提交结果的备份文件（恢复入口可用性 + Task 11 传参）
 
@@ -401,6 +402,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
 
         RenderFields(result);
+        _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value ?? "";
         EditStatus = "Success";
         EditStatusBadge.Text = "已加载";
         EditResultMeta.Text = "";
@@ -435,8 +437,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (!ConfirmDialog.Show(prompt, "确认修改")) { return; }
 
         Directory.CreateDirectory(ScriptPaths.BackupRoot);
+        var backupIdent = string.IsNullOrEmpty(_loadedSn) ? FruArgsBuilder.NormalizeHost(host) : _loadedSn;
         var backupFile = Path.Combine(ScriptPaths.BackupRoot,
-            _backupManager.FileName(FruArgsBuilder.NormalizeHost(host), DateTime.Now.ToString("yyyyMMddHHmmss"), BackupType.Field));
+            _backupManager.FileName(backupIdent, DateTime.Now.ToString("yyyyMMddHHmmss"), BackupType.Field));
         var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
         var setItems = _diffs.Select(d => $"{d.Key}={d.NewValue}").ToList();
@@ -516,7 +519,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
         BackupGrid.SelectedItem = entry;
         BackupGrid.ScrollIntoView(entry);
-        Growl.Info($"已选中备份 {entry.FileName}（主机 {entry.Host}，{entry.Time:yyyy-MM-dd HH:mm:ss}），确认无误后点「恢复」。");
+        Growl.Info($"已选中备份 {entry.FileName}（归属 {entry.Host}，{entry.Time:yyyy-MM-dd HH:mm:ss}），确认无误后点「恢复」。");
     }
 
     // ---------------- 备份/恢复页 ----------------
@@ -559,7 +562,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             return;
         }
         var type = entry.Type == BackupType.Image ? "EEPROM 镜像" : "字段备份";
-        RestoreSelText.Text = $"{type}：{entry.FileName}（主机 {entry.Host}，备份于 {entry.Time:yyyy-MM-dd HH:mm:ss}）";
+        RestoreSelText.Text = $"{type}：{entry.FileName}（归属 {entry.Host}，备份于 {entry.Time:yyyy-MM-dd HH:mm:ss}）";
         RestoreExecBtn.IsEnabled = !IsRunning;
     }
 
@@ -577,14 +580,15 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var (host, user, pass, ipmi) = conn.Value;
         var deviceId = (int)DeviceIdBox.Value;
 
-        // 跨主机校验：备份归属主机与当前连接 HDM 必须一致（写入不可撤销；脚本侧对字段备份同样硬性拒绝）
-        if (!_backupManager.IsSameHost(entry.Path, host))
+        // 跨主机校验：优先比 SN（唯一）；备份无 sn 或当前 SN 未知时回退 host（写入不可撤销；脚本侧同样硬性拒绝）
+        var currentSn = FruArgsBuilder.NormalizeHost(host) == _loadedHost ? _loadedSn : "";
+        if (!_backupManager.IsSameHost(entry.Path, host, currentSn))
         {
             System.Windows.MessageBox.Show(
-                $"备份主机 {entry.Host} 与当前连接的 HDM {FruArgsBuilder.NormalizeHost(host)} 不一致。" +
+                $"备份归属标识 {entry.Host} 与当前连接的设备（{(string.IsNullOrEmpty(currentSn) ? FruArgsBuilder.NormalizeHost(host) : currentSn)}）不一致。" +
                 "跨主机恢复会把 A 机的 FRU 身份字段写入 B 机，已禁止执行。",
                 "跨主机恢复已禁止", MessageBoxButton.OK, MessageBoxImage.Warning);
-            Growl.Error("备份主机与当前 HDM 不一致，已禁止跨主机恢复。");
+            Growl.Error("备份归属与当前设备不一致，已禁止跨主机恢复。");
             return;
         }
 
@@ -597,8 +601,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         var ts = $"{entry.Time:yyyy-MM-dd HH:mm:ss}";
         var prompt = entry.Type == BackupType.Field
-            ? $"恢复字段备份将覆盖当前 FRU 字段值（主机 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}"
-            : $"EEPROM 镜像恢复将整块覆盖当前 FRU 内容（主机 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}";
+            ? $"恢复字段备份将覆盖当前 FRU 字段值（归属 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}"
+            : $"EEPROM 镜像恢复将整块覆盖当前 FRU 内容（归属 {entry.Host}，备份于 {ts}），不可撤销。\n备份文件：{entry.FileName}";
         if (!ConfirmDialog.Show(prompt, "确认恢复")) { return; }
 
         var batch = "R" + DateTime.Now.ToString("yyyyMMdd_HHmmss");

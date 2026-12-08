@@ -11,26 +11,27 @@ public enum BackupType
     Image,
 }
 
-/// <summary>备份条目：Host/Time/Type 从文件名解析（字段 <c>&lt;host&gt;-&lt;yyyyMMddHHmmss&gt;-backup.json</c>，镜像 <c>FRU-&lt;host&gt;-&lt;yyyyMMddHHmmss&gt;.bin</c>）。</summary>
+/// <summary>备份条目：Host/Time/Type 从文件名解析（字段 <c>&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;-backup.json</c>，镜像 <c>FRU-&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;.bin</c>；ident 为 SN 或规范化 host）。</summary>
 public record BackupEntry(string Path, string FileName, string Host, DateTime Time, BackupType Type);
 
 /// <summary>
 /// 备份文件管理：<see cref="List"/> 扫 <c>backupRoot</c> 下 .json/.bin 备份；
-/// <see cref="IsSameHost"/> 比对备份归属主机（字段备份读文件内 host 字段，镜像读文件名前缀）。
+/// <see cref="IsSameHost"/> 比对备份归属（字段备份优先比文件内 <c>sn</c>，无 sn 回退 <c>host</c> 字段；镜像比文件名前缀）。
 /// 约定：损坏 JSON（字段备份无法解析）跳过；.bin 镜像不做内容校验；文件名不符合命名规则的文件跳过。
-/// 兼容脚本实际命名：字段备份 <c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>；IPMI 镜像 <c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>（<c>Get-IpmiHostPart</c> 清洗后的主机名）。
+/// 兼容脚本实际命名：字段备份 <c>&lt;ident&gt;-&lt;ts&gt;-backup.json</c>；IPMI 镜像 <c>FRU-&lt;ident&gt;-&lt;ts&gt;.bin</c>。
+/// ident 现为产品 SN（旧备份为 IP 主机名），两者都继续解析，不迁移旧文件。
 /// </summary>
 public class BackupManager
 {
-    /// <summary>字段备份：<c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>（GUI FileName(Field) 命名、脚本照写）。</summary>
+    /// <summary>字段备份：<c>&lt;ident&gt;-&lt;ts&gt;-backup.json</c>（GUI FileName(Field) 命名、脚本照写）。</summary>
     private static readonly Regex FieldFileNameRegex = new(
         @"^(?<host>.+)-(?<ts>\d{14})-backup\.json$", RegexOptions.Compiled);
 
-    /// <summary>IPMI 镜像：<c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>（脚本 Backup-IpmiFruImage 自动产出）。</summary>
+    /// <summary>IPMI 镜像：<c>FRU-&lt;ident&gt;-&lt;ts&gt;.bin</c>（脚本 Backup-IpmiFruImage 自动产出）。</summary>
     private static readonly Regex FruImageFileNameRegex = new(
         @"^FRU-(?<host>.+)-(?<ts>\d{14})\.bin$", RegexOptions.Compiled);
 
-    /// <summary>旧 GUI 命名 <c>&lt;host&gt;-&lt;ts&gt;-backup.bin</c>（仅解析兼容，不再产出）。</summary>
+    /// <summary>旧 GUI 命名 <c>&lt;ident&gt;-&lt;ts&gt;-backup.bin</c>（仅解析兼容，不再产出）。</summary>
     private static readonly Regex LegacyImageFileNameRegex = new(
         @"^(?<host>.+)-(?<ts>\d{14})-backup\.bin$", RegexOptions.Compiled);
 
@@ -46,13 +47,13 @@ public class BackupManager
     }
 
     /// <summary>
-    /// 生成备份文件名：字段 <c>&lt;host&gt;-&lt;ts&gt;-backup.json</c>；镜像 <c>FRU-&lt;host&gt;-&lt;ts&gt;.bin</c>，
-    /// 其中 host 按脚本 Get-IpmiHostPart 规则清洗（去协议/尾斜杠、非 <c>[A-Za-z0-9._-]</c> → <c>-</c>、小写、空 → <c>unknown</c>）。
+    /// 生成备份文件名：字段 <c>&lt;ident&gt;-&lt;ts&gt;-backup.json</c>；镜像 <c>FRU-&lt;ident&gt;-&lt;ts&gt;.bin</c>。
+    /// ident 为产品 SN（或规范化 host），按文件名安全规则清洗：非 <c>[A-Za-z0-9._-]</c> → <c>-</c>、保留大小写、空 → <c>unknown</c>。
     /// </summary>
-    public string FileName(string host, string ts, BackupType type)
+    public string FileName(string ident, string ts, BackupType type)
         => type == BackupType.Image
-            ? $"FRU-{ImageHostPart(host)}-{ts}.bin"
-            : $"{host}-{ts}-backup.json";
+            ? $"FRU-{SnPart(ident)}-{ts}.bin"
+            : $"{SnPart(ident)}-{ts}-backup.json";
 
     /// <summary>列出全部备份（按时间倒序）；目录缺失/为空 → 空列表；损坏字段备份 JSON 与命名不合规文件跳过。</summary>
     public IReadOnlyList<BackupEntry> List()
@@ -75,24 +76,35 @@ public class BackupManager
         return entries.OrderByDescending(e => e.Time).ThenBy(e => e.FileName, StringComparer.Ordinal).ToArray();
     }
 
-    /// <summary>备份是否归属给定主机（协议/尾斜杠/大小写差异经 NormalizeHost + 镜像清洗规则归一）。</summary>
-    public bool IsSameHost(string file, string host)
+    /// <summary>
+    /// 备份是否归属当前设备：字段备份优先比文件内 <c>sn</c>（大小写敏感，Ordinal）；备份无 sn 或当前 sn 未知 → 回退 <c>host</c> 比对。
+    /// 镜像比对文件名前缀：当前 sn 非空时比 <see cref="SnPart"/>，否则比 <see cref="ImageHostPart"/>（兼容旧 host 命名）。
+    /// </summary>
+    public bool IsSameHost(string file, string host, string sn)
     {
         var type = TypeOf(file);
         if (type is null) { return false; }
 
         if (type == BackupType.Field)
         {
+            var backupSn = TryReadSnField(file);
+            if (!string.IsNullOrEmpty(backupSn) && !string.IsNullOrEmpty(sn))
+            {
+                return string.Equals(backupSn, sn, StringComparison.Ordinal);
+            }
+
             var backupHost = TryReadHostField(file);
             var normalized = FruArgsBuilder.NormalizeHost(host);
             return backupHost is not null &&
                    string.Equals(FruArgsBuilder.NormalizeHost(backupHost), normalized, StringComparison.Ordinal);
         }
 
-        // 镜像：从文件名前缀 FRU-<host>- 解析 host（脚本产出时已按 Get-IpmiHostPart 清洗），
-        // 与传入 host（NormalizeHost + 同款清洗规则）比对。
+        // 镜像：从文件名前缀 FRU-<ident>- 解析归属标识。SN 命名优先按 SN 比对；
+        // 同时保留 host 前缀比对，兼容旧 host 命名的镜像（SN 未知时亦然）。
         var parsed = TryParseEntry(file);
-        return parsed is not null &&
+        if (parsed is null) { return false; }
+        var expectedSn = string.IsNullOrEmpty(sn) ? null : SnPart(sn);
+        return string.Equals(parsed.Host, expectedSn, StringComparison.Ordinal) ||
                string.Equals(parsed.Host, ImageHostPart(host), StringComparison.Ordinal);
     }
 
@@ -121,6 +133,13 @@ public class BackupManager
             return null;
         }
         return new BackupEntry(file, name, m.Groups["host"].Value, time, type);
+    }
+
+    /// <summary>标识（SN 或 host）清洗为文件名安全片段：非 <c>[A-Za-z0-9._-]</c> → <c>-</c>，保留大小写（SN 大小写敏感），空 → <c>unknown</c>。</summary>
+    private static string SnPart(string ident)
+    {
+        var s = InvalidHostCharsRegex.Replace(ident ?? "", "-");
+        return string.IsNullOrEmpty(s) ? "unknown" : s;
     }
 
     /// <summary>镜像文件名 host 部分清洗，对齐脚本 Get-IpmiHostPart：去协议/尾斜杠、非法字符 → '-'、小写、空 → unknown。</summary>
@@ -152,6 +171,23 @@ public class BackupManager
                 host.ValueKind == JsonValueKind.String)
             {
                 return host.GetString();
+            }
+        }
+        catch (JsonException) { /* 损坏 JSON → null */ }
+        return null;
+    }
+
+    /// <summary>读字段备份内 sn 字段；非对象/缺字段/损坏 JSON → null。</summary>
+    private static string? TryReadSnField(string file)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(ReadAllText(file));
+            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("sn", out var sn) &&
+                sn.ValueKind == JsonValueKind.String)
+            {
+                return sn.GetString();
             }
         }
         catch (JsonException) { /* 损坏 JSON → null */ }

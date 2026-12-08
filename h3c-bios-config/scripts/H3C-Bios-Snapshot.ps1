@@ -315,32 +315,37 @@ function Write-Summary {
 
 function Write-BiosResult {
     param([int]$Code)
-    $errorValue = $null
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:errorText)) {
-        $errorValue = [string]$script:errorText
-    }
-    $result = [ordered]@{
-        success      = [bool]($Code -eq 0)
-        action       = [string]$script:Action
-        code         = [int]$Code
-        snapshotPath = $script:snapshotPathOut
-        server       = $script:serverOut
-        changes      = @($script:ChangeList.ToArray())
-        patched      = @($script:PatchList.ToArray())
-        skipped      = @($script:SkipList.ToArray())
-        warnings     = @($script:WarnList.ToArray())
-        error        = $errorValue
-    }
-    $payload = $result | ConvertTo-Json -Depth 8 -Compress
-    if ($script:Json) { Write-Output $payload }
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:OutDir)) {
-        $dir = [string]$script:OutDir
-        if (-not (Test-Path -LiteralPath $dir)) {
-            [void](New-Item -ItemType Directory -Path $dir -Force)
+    # 输出/落盘失败只提示，不得改写原退出码（否则 Verify 差异 2 会被改成 1）
+    try {
+        $errorValue = $null
+        if (-not [string]::IsNullOrWhiteSpace([string]$script:errorText)) {
+            $errorValue = [string]$script:errorText
         }
-        [IO.File]::WriteAllText((Join-Path $dir 'result.json'), $payload, (New-Object System.Text.UTF8Encoding($true)))
+        $result = [ordered]@{
+            success      = [bool]($Code -eq 0)
+            action       = [string]$script:Action
+            code         = [int]$Code
+            snapshotPath = $script:snapshotPathOut
+            server       = $script:serverOut
+            changes      = @($script:ChangeList.ToArray())
+            patched      = @($script:PatchList.ToArray())
+            skipped      = @($script:SkipList.ToArray())
+            warnings     = @($script:WarnList.ToArray())
+            error        = $errorValue
+        }
+        $payload = $result | ConvertTo-Json -Depth 8 -Compress
+        if ($script:Json) { Write-Output $payload }
+        if (-not [string]::IsNullOrWhiteSpace([string]$script:OutDir)) {
+            $dir = [string]$script:OutDir
+            if (-not (Test-Path -LiteralPath $dir)) {
+                [void](New-Item -ItemType Directory -Path $dir -Force)
+            }
+            [IO.File]::WriteAllText((Join-Path $dir 'result.json'), $payload, (New-Object System.Text.UTF8Encoding($true)))
+        }
+        if (-not $script:Json) { Write-Summary -Result $result }
+    } catch {
+        Write-Host ("警告：结果输出/落盘失败（{0}），已保留原退出码 {1}" -f $_.Exception.Message, $Code)
     }
-    if (-not $script:Json) { Write-Summary -Result $result }
 }
 
 # 护栏/致命错误：立即输出结果并退出（不进入 catch，保留已收集的差异信息）
@@ -452,23 +457,37 @@ try {
         }
 
         $curBiosRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios'
-        $curSettingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
         $curBiosAttrs = $null
-        $curSettingsAttrs = $null
         if ($null -ne $curBiosRead.Doc) { $curBiosAttrs = $curBiosRead.Doc.Attributes }
-        if ($null -ne $curSettingsRead.Doc) { $curSettingsAttrs = $curSettingsRead.Doc.Attributes }
+        $curSettingsAttrs = $null
+        $curSettingsRead = $null
+        try {
+            $curSettingsRead = Get-RfWithEtag '/redfish/v1/Systems/1/Bios/Settings'
+            if ($null -ne $curSettingsRead.Doc) { $curSettingsAttrs = $curSettingsRead.Doc.Attributes }
+        } catch {
+            # 真机读取 Settings 可能失败/无 Attributes：降级为空 Settings，用 Bios 生效值作为基线继续
+            $curSettingsAttrs = $null
+            $null = $script:WarnList.Add(("读取当前 Bios/Settings 失败，已降级为仅用 Bios 基线对比：{0}" -f $_.Exception.Message))
+        }
 
         # 差异计算（设计 7.2）：
-        #   target = 快照 settings.attributes[field]
+        #   target = 快照 settings.attributes[field]；快照 settings 为 null/空时用快照 bios.attributes 兜底
         #   base   = 当前 Settings.Attributes[field]，缺失时用当前 Bios.Attributes[field] 兜底
-        # 真机在无待生效变更时 Settings 不返回 Attributes，若只依赖 Settings 会把所有字段误判为差异；
-        # 因此必须用 Bios 当前生效值兜底，才能得出“无差异”的正确结论。
-        $snapSettingsAttrs = $null
-        if ($null -ne $snap.settings) { $snapSettingsAttrs = $snap.settings.attributes }
+        # 真机在无待生效变更时 Settings 不返回 Attributes：若 target 也只看快照 settings 会得到空目标列表，
+        # 从而误判“一致”并漏掉回滚；若 base 只依赖 Settings 则会把所有字段误判为差异。
+        # 因此 target 用快照 bios 兜底，base 用当前 Bios 兜底。
+        $snapTargetAttrs = $null
+        if ($null -ne $snap.settings -and $null -ne $snap.settings.attributes -and
+            @($snap.settings.attributes.PSObject.Properties).Count -gt 0) {
+            $snapTargetAttrs = $snap.settings.attributes
+        } else {
+            $snapTargetAttrs = $snap.bios.attributes
+            Write-Info '快照无待生效 Settings 字段，改用快照 Bios 生效值作为恢复目标。'
+        }
 
         $patch = [ordered]@{}
-        if ($null -ne $snapSettingsAttrs) {
-            foreach ($p in @($snapSettingsAttrs.PSObject.Properties)) {
+        if ($null -ne $snapTargetAttrs) {
+            foreach ($p in @($snapTargetAttrs.PSObject.Properties)) {
                 $field = [string]$p.Name
                 $target = $p.Value
                 $hasSettingsField = Test-AttrPresent -Attributes $curSettingsAttrs -Name $field
@@ -477,8 +496,6 @@ try {
                 if ($hasSettingsField) { $baseValue = Get-AttrSafe -Attributes $curSettingsAttrs -Name $field }
                 elseif ($hasBiosField) { $baseValue = Get-AttrSafe -Attributes $curBiosAttrs -Name $field }
                 if (Test-ValueEqual $baseValue $target) { continue }
-
-                $null = $script:ChangeList.Add([ordered]@{ field = $field; expected = $target; actual = $baseValue })
 
                 # 两道校验：允许值 + 当前资源中存在该字段；任一失败只记录 skipped，不写入
                 if (-not (Test-ValueAllowed -Name $field -Value ([string]$target))) {
@@ -489,6 +506,8 @@ try {
                     $null = $script:SkipList.Add([ordered]@{ field = $field; reason = '当前资源无此字段' })
                     continue
                 }
+                # 仅通过校验的字段才算实际差异（changes），与 patched 语义保持一致
+                $null = $script:ChangeList.Add([ordered]@{ field = $field; expected = $target; actual = $baseValue })
                 $patch[$field] = $target
             }
         }
@@ -558,7 +577,15 @@ try {
         if ($IncludeNetwork -and $AllowIrreversible) {
             Write-Info '注意：即将恢复 eth1 的地址来源，BMC 当前连接可能中断！'
             $eth1Now = $null
-            try { $eth1Now = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1' } catch { $eth1Now = $null }
+            $eth1ReadFailed = $false
+            try {
+                $eth1Now = Get-Rf '/redfish/v1/Managers/1/EthernetInterfaces/eth1'
+            } catch {
+                $eth1Now = $null
+                $eth1ReadFailed = $true
+                $null = $script:WarnList.Add(("读取 eth1 失败，已跳过网络来源恢复：{0}" -f $_.Exception.Message))
+            }
+            if ($eth1ReadFailed) { Write-Info 'eth1 读取失败，网络来源恢复已跳过（见警告）。' }
 
             $snapOrigin = $null
             if ($null -ne $snap.network -and $null -ne $snap.network.eth1) {

@@ -116,9 +116,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var ipmi = _ipmiStore.Load();
         EnableIpmiCheck.IsChecked = ipmi.Enabled;
         IpmiToolBox.Text = ipmi.Tool ?? "";
-        IpmiUserBox.Text = ipmi.User ?? "";
         IpmiPortBox.Value = ipmi.Port;
-        // IPMI 密码走凭据管理器（与 HDM 密码同为地址变化时读取，见 FillCredentials）
     }
 
     /// <summary>地址记忆为空时提示输入（空状态引导）。</summary>
@@ -148,7 +146,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         FillCredentials(host);
     }
 
-    /// <summary>读取目标主机的 HDM 与 IPMI 凭据填充输入框（无保存则不覆盖用户输入）。</summary>
+    /// <summary>读取目标主机的 HDM 凭据填充输入框（无保存则不覆盖用户输入）。</summary>
     private void FillCredentials(string host)
     {
         var target = CredTarget(host);
@@ -157,12 +155,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         {
             UserBox.Text = hdm.User;
             PassBox.Password = hdm.Pass;
-        }
-        var ipmi = _credentials.Read(target + ":ipmi");
-        if (ipmi != null)
-        {
-            IpmiUserBox.Text = ipmi.User;
-            IpmiPassBox.Password = ipmi.Pass;
         }
     }
 
@@ -260,18 +252,14 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 凭据保存（勾选"保存凭据"时写入；未勾选则不覆盖已有凭据）
         if (SaveCredCheck.IsChecked == true) { _credentials.Write(CredTarget(host), user, pass); }
 
-        // IPMI 配置：IpmiOptionsStore 持久化（Save 不含密码）+ 密码入凭据管理器
+        // IPMI 配置：IpmiOptionsStore 持久化；User/Pass 恒 null（脚本回退 HDM 凭据，见 H3C-FRU.ps1 IpmiUser/IpmiPass 缺省回退）
         var ipmi = new IpmiOptions(
             Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
-            User: string.IsNullOrWhiteSpace(IpmiUserBox.Text) ? null : IpmiUserBox.Text.Trim(),
-            Pass: string.IsNullOrEmpty(IpmiPassBox.Password) ? null : IpmiPassBox.Password,
+            User: null,
+            Pass: null,
             Port: (int)IpmiPortBox.Value,
             Enabled: EnableIpmiCheck.IsChecked == true);
         _ipmiStore.Save(ipmi);
-        if (ipmi.Enabled && !string.IsNullOrEmpty(ipmi.User) && !string.IsNullOrEmpty(ipmi.Pass))
-        {
-            _credentials.Write(CredTarget(host) + ":ipmi", ipmi.User, ipmi.Pass);
-        }
         return (host, user, pass, ipmi);
     }
 
@@ -797,8 +785,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         DeviceIdBox.IsEnabled = !running;
         EnableIpmiCheck.IsEnabled = !running;
         IpmiToolBox.IsEnabled = !running;
-        IpmiUserBox.IsEnabled = !running;
-        IpmiPassBox.IsEnabled = !running;
         IpmiPortBox.IsEnabled = !running;
         // 修改页：运行中锁编辑区与提交入口，恢复入口按备份可用性联动
         LoadEditBtn.IsEnabled = !running;
@@ -819,6 +805,12 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     }
 
     // ---------------- 导出报告 / 主题 / 屏幕适配 ----------------
+
+    /// <summary>查看日志：弹窗实时展示会话日志 + 日志文件路径，支持复制。运行中也可打开。</summary>
+    private void LogBtn_Click(object sender, RoutedEventArgs e)
+    {
+        LogViewerDialog.Show(() => LogBox.Text, ScriptPaths.CmdLogPath);
+    }
 
     /// <summary>导出报告：Show 流程已把 fru-&lt;ts&gt;.json/.txt 写入 out\&lt;batch&gt;，此处直接打开 out 根目录。</summary>
     private void ExportReport_Click(object sender, RoutedEventArgs e)

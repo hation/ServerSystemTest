@@ -15,14 +15,14 @@
     </Grid.RowDefinitions>
 
     <!-- ============ 主内容 ============
-         连接参数 / IPMI 配置 / 页面 Tab / 运行日志 四段共享：查看与修改两页复用同一套连接参数与日志。
+         连接参数 / IPMI 配置 / 页面 Tab 三段共享：查看与修改两页复用同一套连接参数。
+         运行日志已改为"查看日志"按钮 + 弹窗（排错时按需查看），不占主界面空间。
          卡片本体是白色，若背景也是白则卡片间隙视觉隐形，故各段用 Background=BackgroundBrush 打底。 -->
     <Grid Grid.Row="0" Margin="{StaticResource Spacing.M}">
       <Grid.RowDefinitions>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="*"/>
-        <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
 
       <!-- 连接参数卡（查看/修改共享） -->
@@ -81,12 +81,8 @@
         <StackPanel Orientation="Horizontal">
           <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="ipmitool 路径" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <TextBlock Text="ipmitool（留空自动选择本工具目录 tools\ipmitool.exe）" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <hc:TextBox x:Name="IpmiToolBox" Width="200" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="IPMI 用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:TextBox x:Name="IpmiUserBox" Width="110" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="IPMI 密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:PasswordBox x:Name="IpmiPassBox" Width="110" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
                             VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
@@ -460,12 +456,9 @@
         </hc:TabItem>
       </hc:TabControl>
 
-      <!-- 日志卡（查看/修改共享） -->
-      <hc:Card Grid.Row="3" Header="运行日志" Height="180" Margin="{StaticResource Spacing.XS}">
-        <hc:TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
-                    VerticalScrollBarVisibility="Auto" FontFamily="Consolas"
-                    Margin="{StaticResource Spacing.XS}"/>
-      </hc:Card>
+      <!-- 隐藏日志容器（不占空间）：AppendLog 仍写入此处，查看日志弹窗读取它实时展示 -->
+      <hc:TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                  VerticalScrollBarVisibility="Auto" FontFamily="Consolas" Visibility="Collapsed"/>
     </Grid>
 
     <!-- ============ 状态栏 ============ -->
@@ -478,6 +471,7 @@
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <TextBlock Grid.Column="0" x:Name="StageText" Text="待命" MinWidth="80" VerticalAlignment="Center"/>
         <TextBlock Grid.Column="1" x:Name="BatchText" Text="-" MinWidth="150" VerticalAlignment="Center"
@@ -485,9 +479,11 @@
         <ProgressBar Grid.Column="2" x:Name="ProgressBar" Minimum="0" Maximum="1" Value="0" Height="8"
                      VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
         <TextBlock Grid.Column="3" x:Name="ProgressText" Text="0/3" MinWidth="48" VerticalAlignment="Center"/>
-        <Button Grid.Column="4" x:Name="ExportBtn" Content="导出报告" Height="32"
+        <Button Grid.Column="4" x:Name="LogBtn" Content="查看日志" Height="32"
+                Click="LogBtn_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="5" x:Name="ExportBtn" Content="导出报告" Height="32"
                 Click="ExportReport_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="5" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
+        <Button Grid.Column="6" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
                 Click="ThemeBtn_Click" Margin="{StaticResource Spacing.XS}"/>
       </Grid>
     </Border>

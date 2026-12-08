@@ -3,7 +3,7 @@
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-contract.ps1
 #
 # 覆盖（简报 Step 1 六条 + 附加）：
-#   1. -Yes 且密码缺失 → 输出"密码不能为空"并 exit 1，不出现挂起（带超时检测）
+#   1. -Yes 且密码缺失 → 输出明确认证/连接错误（v1.1：空 Pass 放行进 Connect-HDM 后失败）并 exit 1，不出现挂起（带超时检测）
 #   2. 脚本文件首 3 字节 EF BB BF（UTF-8 BOM）
 #   3. 打码正则：(-Pass\s+)(?:'[^']*(?:''[^']*)*'|\S+) → ${1}***（引号/无引号两种样本）
 #   4. param 块含 -Yes / -OutDir / -BackupFile
@@ -81,13 +81,16 @@ Assert-Equal ($maskedPlain -match 'secret123') $false -Msg '无引号密码打�
 Assert-Equal ($maskedPlain -match '-Pass \*\*\*') $true -Msg "无引号密码打码后应为 -Pass ***（实际：$maskedPlain）"
 
 # ==== 4. -Yes 且密码缺失 → 报错不挂起，exit 1；失败路径也写 result.json ====
+# v1.1（fix round 1）：密码门禁已删、Connect-HDM 的 $Pass 加 [AllowEmptyString()]，空 Pass 放行进入
+# Connect-HDM 函数体 → Basic 探测失败报错（离线目标不可达 →"HDM 连接失败"；可达但拒绝空凭据 →
+# "认证失败"）。v1.0 的"密码不能为空"本地门禁消息不再出现，属 v1.1 行为变化的必然结果。
 $noPassFile = Join-Path $env:TEMP ('no-such-passwords-' + [guid]::NewGuid().ToString('N') + '.json')
 $outDirFail = Join-Path $env:TEMP ('fru-fail-out-' + [guid]::NewGuid().ToString('N'))
 try {
     # -PasswordFile 指向不存在的路径：显式绕开仓库根 passwords.json，否则测不到"密码缺失"分支
     $r = Invoke-FruScriptTimed @('-Base', 'https://127.0.0.1:1', '-User', 'admin', '-PasswordFile', $noPassFile, '-Action', 'Show', '-Yes', '-OutDir', $outDirFail) -TimeoutSec 60
     Assert-Equal $r.ExitCode 1 -Msg "无密码 + -Yes 应 exit 1（输出：$($r.Output)）"
-    Assert-Equal ($r.Output -match '密码不能为空') $true -Msg "无密码 + -Yes 输出应含'密码不能为空'（输出：$($r.Output)）"
+    Assert-Equal ($r.Output -match '认证失败|HDM 连接失败') $true -Msg "无密码 + -Yes 输出应含明确认证/连接错误（输出：$($r.Output)）"
     Assert-Equal (Test-Path -LiteralPath (Join-Path $outDirFail 'result.json')) $true -Msg '失败路径也应写 result.json'
     $result = Get-Content -LiteralPath (Join-Path $outDirFail 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $result.success $false -Msg '失败路径 result.success 应为 false'

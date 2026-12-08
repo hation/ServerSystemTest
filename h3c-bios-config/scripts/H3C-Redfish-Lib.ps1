@@ -998,7 +998,7 @@ function Connect-HDM {
     param(
         [string]$Base = '',
         [Parameter(Mandatory = $true)][string]$User,
-        [Parameter(Mandatory = $true)][string]$Pass,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Pass,
         [switch]$NoSessionCache,
         [switch]$NonInteractive,
         [string]$SessionCachePath,

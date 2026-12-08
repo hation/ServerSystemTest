@@ -125,14 +125,15 @@ try {
 }
 
 # ==== 8. H3C-FRU.ps1 密码留空 + -Yes + 无缓存 → 报错不挂起、exit 非 0 ====
-# 留空 Pass 应放行过本地门禁（不再抛"密码不能为空"），进入 Connect-HDM 调用；结果必然报错且不挂起。
-# 实际可达错误消息（按环境/实现而异）：lib 参数绑定拒绝空 Pass（"无法将参数绑定到参数'Pass'..."）、
-# 目标不可达（"HDM 连接失败"）、认证被拒（"认证失败"）——三支均为明确错误，验证"报错不挂起"意图。
+# v1.1（fix round 1）：Connect-HDM 的 $Pass 已加 [AllowEmptyString()]，空 Pass 不再被参数绑定拒绝，
+# 可进入函数体并走 Basic 探测。离线场景（-Base https://127.0.0.1:1 不可达）下探测返回 -1 →
+# lib 抛"HDM 连接失败"；若目标可达且拒绝空凭据则抛"认证失败"。两分支均为明确错误，
+# 均证明空 Pass 已进 Connect-HDM 且不挂起（超时检测保留）、exit 非 0。
 $noPassFile = Join-Path $env:TEMP ('no-such-passwords-' + [guid]::NewGuid().ToString('N') + '.json')
 try {
     $r = Invoke-ScriptTimed -ScriptPath $script:fruScript -ArgList @('-Base', 'https://127.0.0.1:1', '-User', 'admin', '-PasswordFile', $noPassFile, '-Action', 'Show', '-Yes', '-Json') -TimeoutSec 60
     Assert-Equal ($r.ExitCode -ne 0) $true -Msg "FRU 密码留空应 exit 非 0（输出：$($r.Output)）"
-    Assert-Equal ($r.Output -match '认证失败|密码不能为空|HDM 连接失败|无法将参数绑定到参数.?Pass') $true -Msg "FRU 密码留空应输出明确错误且不挂起（输出：$($r.Output)）"
+    Assert-Equal ($r.Output -match '认证失败|HDM 连接失败') $true -Msg "FRU 密码留空应输出明确认证/连接错误且不挂起（输出：$($r.Output)）"
 } finally {
     Remove-Item -Force -LiteralPath $noPassFile -ErrorAction SilentlyContinue
 }

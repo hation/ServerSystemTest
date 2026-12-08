@@ -39,10 +39,10 @@ Assert-Equal ($m.Groups['body'].Value -match "\[string\]\`$Base = ''") $true -Ms
 #     任何新增/改名/改顺序/改类型/改默认值都必须在这里显式同步，否则本测试即失败。
 $expectedContracts = @{
     'H3C-FRU.ps1' = @{
-        Params       = 'Base,User,Pass,PasswordFile,Action,Set,JsonFile,DeviceId,Force,Json,Yes,OutDir,BackupFile,IpmiTool,IpmiUser,IpmiPass,IpmiPort,NoIpmi,BackupDir,RestoreImage'
-        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String[],System.String,System.Int32,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Management.Automation.SwitchParameter,System.String,System.String'
-        ValidateSets = '<none>,<none>,<none>,<none>,Show|Set|Interactive,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>'
-        Defaults     = (@("''", "'admin'", '<none>', '<none>', "'Show'", '@()', '<none>', '-1', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '623', '<none>', '<none>', '<none>') -join ',')
+        Params       = 'Base,User,Pass,PasswordFile,Action,Set,JsonFile,DeviceId,Force,Json,Yes,OutDir,BackupFile,IpmiTool,IpmiUser,IpmiPass,IpmiPort,NoIpmi,IpmiPreferred,BackupDir,RestoreImage'
+        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String[],System.String,System.Int32,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String'
+        ValidateSets = '<none>,<none>,<none>,<none>,Show|Set|Interactive,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>'
+        Defaults     = (@("''", "'admin'", '<none>', '<none>', "'Show'", '@()', '<none>', '-1', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '623', '<none>', '<none>', '<none>', '<none>') -join ',')
     }
     'H3C-Apply-All.ps1' = @{
         Params       = 'Base,User,Pass,AdminPassword,TaobaoPassword,PasswordFile,Confirm,NoReboot,IncludeConfirm,OutCsv,ManifestPath,MemoryInterleave'

@@ -11,7 +11,7 @@
 #   6. Set 带 -BackupFile（mock，改 asset_tag）→ 备份文件为扁平 API 键 JSON（含 host、sn 字段），
 #      result verify=passed，备份可被 -JsonFile 消费完成恢复（action=Restore）
 #   7. 跨主机恢复被拒绝（Bmc mock + JsonFile host 不一致 → exit 1 且含"禁止跨主机恢复"）
-#   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同，IP 复用场景 → exit 1 且含"禁止跨主机恢复"）
+#   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同，IP 复用场景 → exit 1 且含"产品序列号"）
 # 另验证：失败路径（无密码）也写 result.json（success=false）——全退出路径必写 result.json 硬性要求。
 
 $ErrorActionPreference = 'Stop'

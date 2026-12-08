@@ -40,8 +40,8 @@ v1.1.2：FRU 备份（字段备份 JSON 与 IPMI EEPROM 镜像）命名由 IP/�
 | 契约测试 | `powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-contract.ps1`（cwd `h3c-bios-config`） | `PASS: test-fru-contract.ps1 全部通过`（默认端口 19080，未被占用） |
 | IPMI 测试 | `tests/test-fru-ipmi.ps1` | `ALL TESTS PASSED` |
 | 会话缓存测试 | `tests/test-session-cache-script.ps1` | `PASS` |
-| 打包一致性 | `dist/h3c-fru-gui.zip` vs `dist/h3c-fru-gui-v1.1.2.zip` | 条目一致，均 70022935 字节 |
-| 部署 | `C:\h3c-fru-gui`（v1.1.2） | 已部署；旧目录备份为 `C:\h3c-fru-gui.bak-20261208124711` |
+| 打包一致性 | `dist/h3c-fru-gui.zip` vs `dist/h3c-fru-gui-v1.1.2.zip` | 条目一致（各 11 项），均 70023021 字节（收尾重打包，含最新 GUI 修复） |
+| 部署 | `C:\h3c-fru-gui`（v1.1.2） | 收尾重打包后已重新部署（robocopy 覆盖，保留 `backups\`、`out\` 运行数据）；旧目录备份为 `C:\h3c-fru-gui.bak-20261208130502`；部署后 `H3C-FRU-Gui.exe` LastWriteTime = `2026-12-08 13:04:28`（= 本次打包时间，非旧包）；`scripts\` 5 个 ps1 齐全 |
 
 ## 待实机验证（不得视为已通过）
 

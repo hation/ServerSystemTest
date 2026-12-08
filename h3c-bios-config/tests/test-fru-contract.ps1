@@ -19,7 +19,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $script:testRoot 'test-helpers.ps1')
 . (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
 
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:fruScript = Join-Path $script:rootDir 'scripts\H3C-FRU.ps1'
 
@@ -152,7 +152,7 @@ try {
     $backup = Get-Content -LiteralPath $backupFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal ([string]$backup.asset_tag_string) 'MOCK-ASSET' -Msg '备份应含 asset_tag_string 当前值'
     Assert-Equal ([string]$backup.serial_number_string) 'MOCK-SN-0' -Msg '备份应含 serial_number_string 当前值'
-    Assert-Equal ([string]$backup.host) '127.0.0.1:19080' -Msg "备份应含规范化 host（实际：$($backup.host)）"
+    Assert-Equal ([string]$backup.host) ([uri]$MockBase).Authority -Msg "备份应含规范化 host（实际：$($backup.host)）"
     Assert-Equal ([string]$backup.sn) 'MOCK-SN-0' -Msg '备份应含 sn 字段（当前设备 SN）'
 
     $result = Get-Content -LiteralPath (Join-Path $outDirSet 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json

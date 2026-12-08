@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 $cache = Join-Path $env:TEMP ('h3c-connect-cache-' + [guid]::NewGuid().ToString('N') + '.json')
 $key = Get-HdmSessionCacheKey -Base $MockBase -User 'admin'
 $loginPattern = '^POST /redfish/v1/SessionService/Sessions '
@@ -129,7 +129,7 @@ try {
 Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12') 'https://10.0.0.12' -Msg '裸 IP 应补 https://'
 Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12/') 'https://10.0.0.12' -Msg '裸 IP 的末尾斜杠应去除'
 Assert-Equal (ConvertTo-HdmBaseUrl '10.0.0.12:8443') 'https://10.0.0.12:8443' -Msg '裸 IP:端口应补 https://'
-Assert-Equal (ConvertTo-HdmBaseUrl 'http://127.0.0.1:19080') 'http://127.0.0.1:19080' -Msg '显式 http:// 不应被改写'
+Assert-Equal (ConvertTo-HdmBaseUrl $MockBase) $MockBase -Msg '显式 http:// 不应被改写'
 Assert-Equal (ConvertTo-HdmBaseUrl 'https://10.0.0.12/') 'https://10.0.0.12' -Msg '显式 https:// 只去末尾斜杠'
 
 # 9b) Connect-HDM 对裸地址归一后再连接：不可达地址抛错前 $script:Base 必须已是 https://

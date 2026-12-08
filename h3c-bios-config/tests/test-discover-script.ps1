@@ -7,6 +7,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
+$MockBase = Get-TestMockBase
+$localBase = 'http://localhost:' + ([uri]$MockBase).Port
+
 $scriptPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Discover.ps1'
 $cache = Join-Path $env:TEMP ('h3c-disc-script-' + [guid]::NewGuid().ToString('N') + '.json')
 $user = 'admin'
@@ -16,8 +19,8 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 # 历史命中 → 单候选 JSON 契约（子进程继承 H3C_SESSION_CACHE / H3C_DISCOVER_NO_DEFAULTS）
 # -ScanRanges 固定到 TEST-NET，避免枚举本机 /24（多网卡时目标翻倍、预扫吃满 TimeoutSec 预算导致 flaky）；
 # cache 目标不受 -Subnets 影响，仍会以 source='cache' 命中。
-Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base 'http://127.0.0.1:19080' -User $user) @{
-    base = 'http://127.0.0.1:19080'; user = $user; vendor = 'H3C'; token = ''; sessionId = ''
+Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $MockBase -User $user) @{
+    base = $MockBase; user = $user; vendor = 'H3C'; token = ''; sessionId = ''
     expiresUtc = $null; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
 } -Path $cache
 $oldCache = $env:H3C_SESSION_CACHE; $oldSkip = $env:H3C_DISCOVER_NO_DEFAULTS
@@ -33,10 +36,10 @@ try {
     Assert-Equal $j.success $true
     Assert-Equal $j.action 'Discover'
     Assert-Equal $j.count 1
-    Assert-Equal $j.candidates[0].base 'http://127.0.0.1:19080'
+    Assert-Equal $j.candidates[0].base $MockBase
     Assert-Equal $j.candidates[0].user $user
     Assert-Equal $j.candidates[0].source 'cache'
-    Assert-Equal $j.selected.base 'http://127.0.0.1:19080'
+    Assert-Equal $j.selected.base $MockBase
     # 候选 10 个字段齐全且顺序固定
     Assert-Equal ((@($j.candidates[0].PSObject.Properties.Name)) -join ',') `
         'base,ip,port,scheme,user,vendor,product,serial,authRequired,source' -Msg '候选字段应齐全且顺序固定'
@@ -93,7 +96,7 @@ try {
 # 两条历史 Base 不同但都指向本地 mock（127.0.0.1 与 localhost），Find-HdmCandidates 会同时命中两个目标；
 # -ScanRanges 固定 TEST-NET，避免枚举本机 /24 干扰。
 $cacheMulti = Join-Path $env:TEMP ('h3c-disc-multi-' + [guid]::NewGuid().ToString('N') + '.json')
-foreach ($b in @('http://127.0.0.1:19080', 'http://localhost:19080')) {
+foreach ($b in @($MockBase, $localBase)) {
     Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $b -User $user) @{
         base = $b; user = $user; vendor = 'H3C'; token = ''; sessionId = ''
         expiresUtc = $null; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
@@ -110,8 +113,8 @@ try {
     Assert-Equal $jm.count 2 -Msg "多候选数量应为 2（实际：$($jm.count)）"
     Assert-Equal ($null -eq $jm.selected) $true -Msg '多候选时 selected 应为空'
     $bases = @($jm.candidates | ForEach-Object { [string]$_.base })
-    Assert-Equal ($bases -contains 'http://127.0.0.1:19080') $true -Msg "候选应含 127.0.0.1（实际：$($bases -join ',')）"
-    Assert-Equal ($bases -contains 'http://localhost:19080') $true -Msg "候选应含 localhost（实际：$($bases -join ',')）"
+    Assert-Equal ($bases -contains $MockBase) $true -Msg "候选应含 127.0.0.1（实际：$($bases -join ',')）"
+    Assert-Equal ($bases -contains $localBase) $true -Msg "候选应含 localhost（实际：$($bases -join ',')）"
     $rm = Get-Content -LiteralPath (Join-Path $outDirMulti 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $rm.count 2 -Msg 'result.json 的 count 应与 stdout 一致'
     Assert-Equal ($null -eq $rm.selected) $true -Msg 'result.json 的 selected 应为空'

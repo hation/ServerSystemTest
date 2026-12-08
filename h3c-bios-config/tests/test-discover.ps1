@@ -7,6 +7,9 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
+$MockBase = Get-TestMockBase
+$MockPort = ([uri]$MockBase).Port
+
 $cache = Join-Path $env:TEMP ('h3c-disc-cache-' + [guid]::NewGuid().ToString('N') + '.json')
 function Put([string]$Base, [datetime]$When) {
     Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $Base -User 'admin') @{
@@ -107,16 +110,16 @@ Assert-Equal ($err2 -match '10\.9\.9\.13' -and $err2 -match '10\.9\.9\.14') $tru
 # 4) 真实扫描路径：本地 mock（需 Mock 根资源带 RedfishVersion）
 Start-Mock -AuthMode Basic
 try {
-    $real = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @(19080) -TimeoutSec 10)
+    $real = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @($MockPort) -TimeoutSec 10)
     Assert-Equal $real.Count 1 -Msg "真实扫描应发现本地 mock（实际：$($real.Count)）"
-    Assert-Equal $real[0].Port 19080
+    Assert-Equal $real[0].Port $MockPort
     Assert-Equal $real[0].Scheme 'http'
     Assert-Equal $real[0].Source 'subnet'
 
     # 4b) WaitHandle 上限回归：≥65 个目标必须分批探测（.NET 单次 WaitAny 上限 64）
     $many = @()
     for ($i = 0; $i -lt 66; $i++) {
-        $many += [pscustomobject]@{ Ip = '127.0.0.1'; Port = 19080; Base = 'http://127.0.0.1:19080'; Scheme = 'http'; Source = 'subnet' }
+        $many += [pscustomobject]@{ Ip = '127.0.0.1'; Port = $MockPort; Base = $MockBase; Scheme = 'http'; Source = 'subnet' }
     }
     $opened = @(Get-HdmOpenTarget -Targets $many -Deadline (Get-Date).AddSeconds(10))
     Assert-Equal $opened.Count 66 -Msg "66 个目标应全部探测成功（实际：$($opened.Count)）"
@@ -129,7 +132,7 @@ Assert-Equal $empty.Count 0
 # 5b) 真实鉴权路径：根资源开放但受保护资源需鉴权 + 凭据错误 → 仍为候选，AuthRequired=$true
 Start-Mock -AuthMode Basic -ProtectedAuthRequired
 try {
-    $guarded = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @(19080) -TimeoutSec 10 -User admin -Pass wrongpw)
+    $guarded = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @($MockPort) -TimeoutSec 10 -User admin -Pass wrongpw)
     Assert-Equal $guarded.Count 1 -Msg "凭据错误不等于没设备（实际：$($guarded.Count)）"
     Assert-Equal $guarded[0].AuthRequired $true -Msg '受保护资源需鉴权时应标记 AuthRequired'
     Assert-Equal (-not [string]::IsNullOrWhiteSpace([string]$guarded[0].Vendor)) $true -Msg 'Vendor 不应为空'
@@ -138,23 +141,23 @@ try {
 # 5c) 裸 401（根资源直接要求鉴权）→ Basic 重试仍 401，仍为候选且 AuthRequired=$true
 Start-Mock -AuthMode Session401
 try {
-    $bare = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @(19080) -TimeoutSec 10 -User admin -Pass admin)
+    $bare = @(Find-HdmCandidates -Subnets @('127.0.0.1/32') -CommonTargets @() -Ports @($MockPort) -TimeoutSec 10 -User admin -Pass admin)
     Assert-Equal $bare.Count 1 -Msg "根资源 401 也应作为候选（实际：$($bare.Count)）"
     Assert-Equal $bare[0].AuthRequired $true -Msg '根资源 401 + Basic 重试仍 401 应标记 AuthRequired'
-    Assert-Equal $bare[0].Port 19080
+    Assert-Equal $bare[0].Port $MockPort
 } finally { Stop-Mock }
 
 # 5d) 历史里的主机名（非 IPv4 字面量）不参与 TCP 预扫，由 curl 直接探测命中
 $cache5 = Join-Path $env:TEMP ('h3c-disc-c5-' + [guid]::NewGuid().ToString('N') + '.json')
-Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base 'http://localhost:19080' -User 'admin') @{
-    base = 'http://localhost:19080'; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
+Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base "http://localhost:$MockPort" -User 'admin') @{
+    base = "http://localhost:$MockPort"; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
     expiresUtc = $null
     updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
 } -Path $cache5
 Start-Mock -AuthMode Basic
 try {
-    $byHost = @(Find-HdmCandidates -Subnets @('192.0.2.0/32') -SessionCachePath $cache5 -CommonTargets @() -Ports @(19080) -TimeoutSec 10)
-    Assert-Equal (@($byHost | Where-Object { $_.Ip -eq 'localhost' -and $_.Port -eq 19080 -and $_.Source -eq 'cache' }).Count) 1 -Msg '历史主机名应由 curl 直接探测命中'
+    $byHost = @(Find-HdmCandidates -Subnets @('192.0.2.0/32') -SessionCachePath $cache5 -CommonTargets @() -Ports @($MockPort) -TimeoutSec 10)
+    Assert-Equal (@($byHost | Where-Object { $_.Ip -eq 'localhost' -and $_.Port -eq $MockPort -and $_.Source -eq 'cache' }).Count) 1 -Msg '历史主机名应由 curl 直接探测命中'
 } finally { Stop-Mock }
 Remove-Item -Force $cache5 -ErrorAction SilentlyContinue
 
@@ -162,7 +165,7 @@ Remove-Item -Force $cache5 -ErrorAction SilentlyContinue
 $cache2 = Join-Path $env:TEMP ('h3c-disc-c2-' + [guid]::NewGuid().ToString('N') + '.json')
 Start-Mock -AuthMode Basic
 try {
-    Connect-HDM -Base 'http://127.0.0.1:19080' -User admin -Pass admin -SessionCachePath $cache2 -NoSessionCache
+    Connect-HDM -Base $MockBase -User admin -Pass admin -SessionCachePath $cache2 -NoSessionCache
     Assert-Equal $script:AuthMode 'Basic'
 } finally { Stop-Mock }
 

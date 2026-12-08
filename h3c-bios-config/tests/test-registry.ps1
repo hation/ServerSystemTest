@@ -8,7 +8,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # ==== ① 注册表可用：发现 + 允许值（来自 sample-registry） ====
 Start-Mock -AuthMode Basic

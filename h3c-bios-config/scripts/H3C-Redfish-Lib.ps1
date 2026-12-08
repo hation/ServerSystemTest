@@ -1636,20 +1636,80 @@ function Get-AccountList {
     return $result
 }
 
-# 关闭密码复杂度校验：按候选端点顺序探测（AccountService 响应内字段 → /AccountService/PasswordPolicy），
-# 覆盖不同 HDM 版本的字段命名（Enabled/RequireComplexity/PasswordComplexityCheck/ComplexityEnabled/…
-# 及 Oem.Public/Oem.H3C 扩展、嵌套 PasswordPolicy 对象）。
-# 找到可写字段即 PATCH 关闭并返回 $true；字段存在但 PATCH 被拒（400/403/405 等）视为该候选不可用，
-# 继续尝试下一候选；全部候选均不可用（GET 404 或 PATCH 被拒）返回 $false（手动步骤提示由调用方输出）。
-# 探测与写入全程 try/catch 容错，绝不 throw。
+# 关闭密码复杂度校验：按候选端点顺序探测。候选顺序：
+#   0. 6W104 文档标准路径：PATCH /redfish/v1/AccountService，
+#      body {"Oem":{"Public":{"PassWordRule":{"PasswordComplexityCheckEnabled":false}}}}；
+#      仅当响应中确实存在 Oem.Public.PassWordRule 子对象时才发 PATCH（不存在则跳过，不盲发）；
+#      PATCH 成功后再 GET 读回 Oem.Public.PassWordRule.PasswordComplexityCheckEnabled 校验（读回 false 才算成功，
+#      true 或字段缺失均记录原因并继续后续候选），PassWordRule 内其它已知布尔复杂度字段亦沿用同一嵌套结构依次尝试；
+#   1. 旧探测：AccountService 响应顶层 / Oem 扩展的一层字段（1a~1d）；
+#   2. 独立 PasswordPolicy 资源。
+# 找到可写字段且（可验证时）读回为 false 即返回 $true；全部候选不可用返回 $false。
+# 失败原因记录在 $script:LastComplexityError（供调用方现场定位）；探测与写入全程 try/catch，绝不 throw。
 function Disable-PasswordComplexity {
+    $script:LastComplexityError = ''
     $fieldCandidates = @('Enabled', 'RequireComplexity', 'PasswordComplexityCheck',
                          'ComplexityEnabled', 'EnableComplexity', 'PasswordComplexityEnabled',
                          'PasswordStrengthCheck', 'PasswordPolicyEnabled')
 
-    # 候选 1：AccountService 响应内的复杂度字段
+    # 读取 AccountService 响应（候选 0/1 共用；失败则不尝试这两个候选）
     $as = $null
     try { $as = Get-Rf '/redfish/v1/AccountService' } catch { $as = $null }
+
+    # 候选 0：6W104 标准路径 Oem.Public.PassWordRule（文档 2.9 节）。
+    # 仅当响应中确实存在该子对象（属性名大小写不敏感，兼容 PassWordRule/PasswordRule）时才发 PATCH；
+    # 节点不存在则完全跳过本候选，避免对旧设备/未暴露该路径的设备盲发 PATCH。
+    if ($null -ne $as) {
+        $rulePropName = $null
+        if ($null -ne $as.Oem -and $null -ne $as.Oem.Public) {
+            foreach ($pn in $as.Oem.Public.PSObject.Properties.Name) {
+                if ($pn -eq 'PassWordRule') { $rulePropName = $pn; break }
+            }
+        }
+        if ($null -ne $rulePropName) {
+            $pwRule = $as.Oem.Public.$rulePropName
+            # PasswordComplexityCheckEnabled 优先；PassWordRule 内其它已知布尔字段也按嵌套结构尝试
+            $ruleFields = @('PasswordComplexityCheckEnabled')
+            if ($null -ne $pwRule) {
+                foreach ($f in $fieldCandidates) {
+                    if (($ruleFields -notcontains $f) -and ($pwRule.PSObject.Properties.Name -contains $f) -and ($pwRule.$f -is [bool])) {
+                        $ruleFields += $f
+                    }
+                }
+            }
+            foreach ($f in $ruleFields) {
+                try {
+                    $body = @{ Oem = @{ Public = @{ PassWordRule = @{ $f = $false } } } } | ConvertTo-Json -Compress -Depth 10
+                    $null = Patch-Rf -Path '/redfish/v1/AccountService' -Json $body
+                    # 读回校验：false → 成功；true 或字段缺失（$null）→ 记录原因并继续后续候选
+                    $as2 = $null
+                    try { $as2 = Get-Rf '/redfish/v1/AccountService' } catch { $as2 = $null }
+                    $rule2 = $null
+                    if ($null -ne $as2 -and $null -ne $as2.Oem -and $null -ne $as2.Oem.Public) {
+                        foreach ($pn2 in $as2.Oem.Public.PSObject.Properties.Name) {
+                            if ($pn2 -eq 'PassWordRule') { $rule2 = $as2.Oem.Public.$pn2; break }
+                        }
+                    }
+                    $fieldPresent = $false
+                    $readBack = $null
+                    if ($null -ne $rule2 -and ($rule2.PSObject.Properties.Name -contains $f)) {
+                        $fieldPresent = $true
+                        $readBack = $rule2.$f
+                    }
+                    if ($fieldPresent -and $readBack -eq $false) { return $true }
+                    if (-not $fieldPresent) {
+                        $script:LastComplexityError = "PATCH /AccountService 返回成功，但读回未返回 $f，无法确认已关闭"
+                    } else {
+                        $script:LastComplexityError = "PATCH /AccountService 返回成功但读回 $f 仍为 true"
+                    }
+                } catch {
+                    $script:LastComplexityError = $_.Exception.Message
+                }
+            }
+        }
+    }
+
+    # 候选 1：AccountService 响应内的复杂度字段（旧探测）
     if ($null -ne $as) {
         # 1a. Oem 扩展（Public / H3C / 其他），含 PasswordComplexityCheck / ComplexityEnabled / 内嵌 PasswordPolicy
         if ($null -ne $as.Oem) {
@@ -1664,6 +1724,7 @@ function Disable-PasswordComplexity {
                                 return $true
                             } catch {
                                 # PATCH 被拒 → 该候选不可用，继续下一候选
+                                $script:LastComplexityError = $_.Exception.Message
                             }
                         }
                     }
@@ -1678,6 +1739,7 @@ function Disable-PasswordComplexity {
                     return $true
                 } catch {
                     # PATCH 被拒 → 该候选不可用，继续下一候选
+                    $script:LastComplexityError = $_.Exception.Message
                 }
             }
         }
@@ -1692,6 +1754,7 @@ function Disable-PasswordComplexity {
                         return $true
                     } catch {
                         # PATCH 被拒 → 该候选不可用，继续下一候选字段
+                        $script:LastComplexityError = $_.Exception.Message
                     }
                 }
             }
@@ -1703,6 +1766,7 @@ function Disable-PasswordComplexity {
                 return $true
             } catch {
                 # PATCH 被拒 → 该候选不可用，继续下一候选
+                $script:LastComplexityError = $_.Exception.Message
             }
         }
     }
@@ -1717,6 +1781,7 @@ function Disable-PasswordComplexity {
                     return $true
                 } catch {
                     # PATCH 被拒 → 该候选不可用，继续下一候选字段
+                    $script:LastComplexityError = $_.Exception.Message
                 }
             }
         }

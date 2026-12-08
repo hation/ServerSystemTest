@@ -14,7 +14,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:applyScript = Join-Path $script:rootDir 'scripts\H3C-Apply-All.ps1'
 $script:manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # 以子进程运行一键脚本，返回 {ExitCode, Output}
 # 注意：不用 2>&1（子进程 stderr 直通控制台，避免 EAP=Stop 时错误记录中断测试）；

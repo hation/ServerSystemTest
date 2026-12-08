@@ -116,9 +116,62 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         var ipmi = _ipmiStore.Load();
         EnableIpmiCheck.IsChecked = ipmi.Enabled;
-        IpmiToolBox.Text = ipmi.Tool ?? "";
+        // 默认填入本工具目录 tools\ipmitool.exe 的绝对路径（存在时）；用户可清除后自定义。
+        IpmiToolBox.Text = ipmi.Tool ?? AutoDetectBundledIpmiTool();
         IpmiPortBox.Value = ipmi.Port;
         PreferredIpmiCheck.IsChecked = ipmi.Preferred;
+    }
+
+    /// <summary>探测部署包内 tools\ipmitool.exe 的绝对路径；不存在返回空串（留空由脚本回退自动选择）。</summary>
+    private static string AutoDetectBundledIpmiTool()
+    {
+        try
+        {
+            var p = Path.Combine(AppContext.BaseDirectory, "tools", "ipmitool.exe");
+            return File.Exists(p) ? p : "";
+        }
+        catch { return ""; }
+    }
+
+    /// <summary>浏览选择 ipmitool.exe（文件选择对话框）；选中后写入 IpmiToolBox 并立即持久化，下次启动读取新地址而非默认。</summary>
+    private void BrowseIpmi_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择 ipmitool.exe",
+            Filter = "ipmitool 可执行文件|ipmitool.exe|所有文件|*.*",
+            CheckFileExists = true,
+        };
+        if (dlg.ShowDialog(this) == true)
+        {
+            IpmiToolBox.Text = dlg.FileName;
+            SaveIpmiToolToStore();
+        }
+    }
+
+    /// <summary>清除 ipmitool 路径：恢复留空自动选择（本工具目录 tools\ipmitool.exe）；同时持久化清除，下次启动不回填旧地址。</summary>
+    private void ClearIpmi_Click(object sender, RoutedEventArgs e)
+    {
+        IpmiToolBox.Text = "";
+        SaveIpmiToolToStore();
+    }
+
+    /// <summary>把当前 IPMI 配置（含 ipmitool 路径）持久化到 IpmiOptionsStore，确保浏览/清除选择跨启动保留。</summary>
+    private void SaveIpmiToolToStore()
+    {
+        try
+        {
+            var current = _ipmiStore.Load();
+            var updated = new IpmiOptions(
+                Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
+                User: current.User,
+                Pass: null,
+                Port: (int)IpmiPortBox.Value,
+                Enabled: EnableIpmiCheck.IsChecked == true,
+                Preferred: PreferredIpmiCheck.IsChecked == true);
+            _ipmiStore.Save(updated);
+        }
+        catch { /* 持久化失败不阻断 UI */ }
     }
 
     /// <summary>地址记忆为空时提示输入（空状态引导）。</summary>
@@ -186,6 +239,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 SetRunning(false);
                 StageText.Text = "完成";
                 ProgressBar.Value = 1;
+                ProgressText.Text = "100%";
                 onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
             }));
         StartProgressTimer(outDir, milestones ?? ViewMilestones);
@@ -766,6 +820,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             if (!Directory.Exists(outDir)) return;
             var v = ProgressScanner.Scan(outDir);
             ProgressBar.Value = v;
+            // 百分比展示（0..100），结果文件出现即 100%
+            ProgressText.Text = $"{(int)(v * 100)}%";
             // 里程碑 = 7 阶段表下标（connect=0 … done=6）；v*7 达到某下标即显示对应段
             var total = milestones.Length;
             var idx = 0;
@@ -777,7 +833,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                     if (v * 7.0 >= milestones[i].StageIdx) { idx = i; }
                 }
             }
-            ProgressText.Text = $"{idx + 1}/{total}";
             StageText.Text = milestones[idx].Label;
         };
         _progressTimer.Start();
@@ -796,6 +851,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         DeviceIdBox.IsEnabled = !running;
         EnableIpmiCheck.IsEnabled = !running;
         IpmiToolBox.IsEnabled = !running;
+        BrowseIpmiBtn.IsEnabled = !running;
+        ClearIpmiBtn.IsEnabled = !running;
         IpmiPortBox.IsEnabled = !running;
         // 修改页：运行中锁编辑区与提交入口，恢复入口按备份可用性联动
         LoadEditBtn.IsEnabled = !running;

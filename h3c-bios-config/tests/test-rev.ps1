@@ -14,7 +14,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:revScript = Join-Path $script:rootDir 'scripts\H3C-Step-Rev.ps1'
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 function Invoke-Rev {
     param([string[]]$ArgList)

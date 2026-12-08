@@ -230,10 +230,12 @@ function Invoke-Accounts {
     if (-not $TaobaoPassword) { $TaobaoPassword = Read-PasswordTwice -Prompt 'taobao 密码' }
 
     $complexityOk = Disable-PasswordComplexity
+    $complexityDetail = if ($script:LastComplexityError) { '；API 返回：' + $script:LastComplexityError } else { '' }
+    if ($complexityDetail.Length -gt 400) { $complexityDetail = $complexityDetail.Substring(0, 400) + '…' }
     if ($complexityOk) {
         Write-Host '[账号] 密码复杂度校验已通过 API 关闭'
     } else {
-        Write-Host '[账号] 警告：无法通过 API 关闭密码复杂度校验。'
+        Write-Host ('[账号] 警告：无法通过 API 关闭密码复杂度校验。' + $complexityDetail)
         Write-Host '        请先在 HDM Web 手动关闭：HDM Web → 设置/安全 → 密码策略 → 复杂度校验；'
         Write-Host '        关闭后重新执行本菜单项，否则简单密码可能被复杂度策略拒绝。'
     }

@@ -8,7 +8,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 . (Join-Path $script:testRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $script:testRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # ==== 1. 常规：PasswordPolicy 端点存在 ====
 Start-Mock -AuthMode Basic
@@ -143,6 +143,49 @@ try {
     Assert-Equal ($null -eq (Get-LocalPassword -Username 'admin' -PasswordFile (Join-Path $env:TEMP 'no-such-pw.json'))) $true -Msg '文件缺失应返回 $null'
 } finally {
     Remove-Item $pwFile -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 7. 6W104 标准路径：Oem.Public.PassWordRule 关闭复杂度（现场故障回归）====
+Start-Mock -AuthMode Basic -EnforceAccountPolicy -EnforceComplexity -OemPasswordRule
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+
+    # ① 复杂度未关时简单密码建号被复杂度策略拒绝（复现现场故障）
+    $threw = $false
+    try { Ensure-Account -Username 'taobao' -Password '9ijn0okm' } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match '(?i)complexity|复杂度') $true -Msg '简单密码应被复杂度策略拒绝（消息含 complexity/复杂度）'
+    }
+    Assert-Equal $threw $true -Msg '复杂度未关时简单密码建号应失败'
+
+    # ② 文档标准路径关闭复杂度 → $true，且命中 PATCH /AccountService 200
+    Assert-Equal (Disable-PasswordComplexity) $true -Msg '应通过 Oem.Public.PassWordRule 关闭复杂度'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService 200') $true -Msg 'LogFile 应含标准路径 PATCH /AccountService 200'
+
+    # ③ 关闭后同简单密码建号成功
+    Assert-Equal (Ensure-Account -Username 'taobao' -Password '9ijn0okm') 'created' -Msg '关闭复杂度后简单密码应创建成功'
+
+    # ④ state 持久化：Oem.Public.PassWordRule.PasswordComplexityCheckEnabled 为 $false
+    $state = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $state.accountservice_oem.Public.PassWordRule.PasswordComplexityCheckEnabled $false -Msg 'state 中复杂度开关应持久化为 $false'
+} finally {
+    Stop-Mock
+}
+
+# ==== 8. 标准路径 PATCH 被拒且 PasswordPolicy 404 → 返回 $false 且不 throw ====
+Start-Mock -AuthMode Basic -OemPasswordRule -RejectComplexityPatch -NoComplexity
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    $threw = $false
+    $result = $null
+    try { $result = Disable-PasswordComplexity } catch { $threw = $true }
+    Assert-Equal $threw $false -Msg '标准路径被拒时不应抛异常'
+    Assert-Equal $result $false -Msg '标准路径被拒且 PasswordPolicy 404 时应返回 $false'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal ($log -contains 'PATCH /redfish/v1/AccountService 400') $true -Msg 'LogFile 应含标准路径 PATCH /AccountService 400'
+} finally {
+    Stop-Mock
 }
 
 Write-Output 'PASS: test-accounts.ps1 全部通过'

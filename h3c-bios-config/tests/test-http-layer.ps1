@@ -12,7 +12,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 # 避免同进程早先用例写入的有效 Token 被后续用例（如“错误密码必须失败”）复用而失去确定性。
 $env:H3C_NO_SESSION_CACHE = '1'
 
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # ==== 1. Basic 连接 + 通用请求 ====
 Start-Mock -AuthMode Basic

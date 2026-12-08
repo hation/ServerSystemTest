@@ -17,7 +17,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:dhcpScript = Join-Path $script:rootDir 'scripts\H3C-SetBmcDhcp.ps1'
 $script:manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # 以子进程运行 DHCP 脚本，返回 {ExitCode, Output}
 function Invoke-Dhcp {

@@ -16,6 +16,8 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
 
+$MockBase = Get-TestMockBase
+
 $root = Split-Path -Parent $PSScriptRoot
 $scripts = @('H3C-FRU.ps1', 'H3C-Apply-All.ps1', 'H3C-CheckAll.ps1', 'H3C-Step.ps1', 'H3C-Step-Rev.ps1', 'H3C-SetBmcDhcp.ps1')
 
@@ -107,8 +109,8 @@ foreach ($s in $scripts) {
 
 # 2) 端到端：不传 -Base，由历史缓存发现 mock 并完成 Show
 $cache = Join-Path $env:TEMP ('h3c-e2e-cache-' + [guid]::NewGuid().ToString('N') + '.json')
-Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base 'http://127.0.0.1:19080' -User 'admin') @{
-    base = 'http://127.0.0.1:19080'; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
+Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $MockBase -User 'admin') @{
+    base = $MockBase; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
     expiresUtc = $null; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
 } -Path $cache
 $oldCache = $env:H3C_SESSION_CACHE; $oldSkip = $env:H3C_DISCOVER_NO_DEFAULTS
@@ -136,8 +138,8 @@ try {
 # 2b) -Json 纯输出 + 主机同步：不传 -Base 时 stdout 必须是纯 JSON（自动发现提示不得混入），
 #     且 result.json 的 host 必须是发现到的真实主机（防 $Base 未随 $script:Base 同步的回归）
 $cacheJson = Join-Path $env:TEMP ('h3c-e2e-json-' + [guid]::NewGuid().ToString('N') + '.json')
-Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base 'http://127.0.0.1:19080' -User 'admin') @{
-    base = 'http://127.0.0.1:19080'; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
+Set-HdmSessionCacheEntry (Get-HdmSessionCacheKey -Base $MockBase -User 'admin') @{
+    base = $MockBase; user = 'admin'; vendor = 'H3C'; token = ''; sessionId = ''
     expiresUtc = $null; updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o')
 } -Path $cacheJson
 $env:H3C_SESSION_CACHE = $cacheJson; $env:H3C_DISCOVER_NO_DEFAULTS = '1'
@@ -156,7 +158,7 @@ try {
     Assert-Equal ($null -ne $parsed) $true -Msg "stdout 必须能被 ConvertFrom-Json 解析（实际开头：$head）"
     $resultJson = Get-Content -LiteralPath (Join-Path $outDirJson 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $resultJson.success $true -Msg '-Json 路径的 result.success'
-    Assert-Equal ([string]$resultJson.host) '127.0.0.1:19080' -Msg "result.json 的 host 应为发现到的真实主机（实际：$($resultJson.host)）"
+    Assert-Equal ([string]$resultJson.host) ([uri]$MockBase).Authority -Msg "result.json 的 host 应为发现到的真实主机（实际：$($resultJson.host)）"
 } finally {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirJson -ErrorAction SilentlyContinue
@@ -171,7 +173,7 @@ $outDir2 = Join-Path $env:TEMP ('h3c-e2e-out2-' + [guid]::NewGuid().ToString('N'
 try {
     Start-Mock -AuthMode Basic
     $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $root 'scripts\H3C-FRU.ps1'),
-                '-Base', 'http://127.0.0.1:19080', '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-Yes', '-OutDir', $outDir2)
+                '-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-Yes', '-OutDir', $outDir2)
     $out = (& powershell.exe @psArgs | Out-String)
     $code = $LASTEXITCODE
     Assert-Equal $code 0 -Msg "显式 -Base 应无需发现直接成功（输出：$out）"

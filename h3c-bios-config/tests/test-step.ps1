@@ -17,7 +17,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:stepScript = Join-Path $script:rootDir 'scripts\H3C-Step.ps1'
 $script:manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
-$MockBase = 'http://127.0.0.1:19080'
+$MockBase = Get-TestMockBase
 
 # 以子进程运行单步脚本，piped stdin 驱动菜单选择，返回 {ExitCode, Output}
 function Invoke-Step {

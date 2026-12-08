@@ -232,6 +232,8 @@ try {
 
     $pwMin = Get-PasswordMinLength
     $complexityOk = Disable-PasswordComplexity
+    $complexityDetail = if ($script:LastComplexityError) { '；API 返回：' + $script:LastComplexityError } else { '' }
+    if ($complexityDetail.Length -gt 400) { $complexityDetail = $complexityDetail.Substring(0, 400) + '…' }
     if ($complexityOk) {
         $results += [pscustomobject]@{
             类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
@@ -241,9 +243,9 @@ try {
     } else {
         $results += [pscustomobject]@{
             类型 = '账号'; 字段 = '密码复杂度校验'; 当前值 = ''; 目标值 = '关闭'
-            结果 = '跳过'; 说明 = '无法通过 API 关闭，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验），否则简单密码可能被拒'
+            结果 = '跳过'; 说明 = '无法通过 API 关闭，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验），否则简单密码可能被拒' + $complexityDetail
         }
-        Write-Host '[账号] 警告：无法通过 API 关闭密码复杂度校验，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验）'
+        Write-Host ('[账号] 警告：无法通过 API 关闭密码复杂度校验，请先在 HDM Web 手动关闭（HDM Web → 设置/安全 → 密码策略 → 复杂度校验）' + $complexityDetail)
     }
     # 7a. 逐账号建号/重置密码。改前按 HDM 密码策略最小长度预校验（过短直接记录失败，不发请求）；
     #     Basic 模式下 admin 改密成功 → 立即用新密码重连（后续账号与步骤 8/9 用新会话，避免旧凭据 401）；

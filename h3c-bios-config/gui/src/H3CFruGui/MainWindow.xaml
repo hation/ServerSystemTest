@@ -83,8 +83,13 @@
                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="ipmitool（留空自动选择本工具目录 tools\ipmitool.exe）" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:TextBox x:Name="IpmiToolBox" Width="200" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                      IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
+          <Button x:Name="BrowseIpmiBtn" Content="浏览…" Height="32" Click="BrowseIpmi_Click"
+                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+          <Button x:Name="ClearIpmiBtn" Content="清除" Height="32" Click="ClearIpmi_Click"
+                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
           <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
                             VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
@@ -473,19 +478,27 @@
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
-          <ColumnDefinition Width="Auto"/>
         </Grid.ColumnDefinitions>
         <TextBlock Grid.Column="0" x:Name="StageText" Text="待命" MinWidth="80" VerticalAlignment="Center"/>
-        <TextBlock Grid.Column="1" x:Name="BatchText" Text="-" MinWidth="150" VerticalAlignment="Center"
-                   Foreground="{DynamicResource SecondaryTextBrush}"/>
-        <ProgressBar Grid.Column="2" x:Name="ProgressBar" Minimum="0" Maximum="1" Value="0" Height="8"
-                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-        <TextBlock Grid.Column="3" x:Name="ProgressText" Text="0/3" MinWidth="48" VerticalAlignment="Center"/>
-        <Button Grid.Column="4" x:Name="LogBtn" Content="查看日志" Height="32"
+        <TextBlock Grid.Column="1" x:Name="BatchText" Text="-" MinWidth="90" VerticalAlignment="Center"
+                   Foreground="{DynamicResource SecondaryTextBrush}" TextTrimming="CharacterEllipsis"/>
+        <!-- 进度条 + 百分比：合并进 Star 弹性列，进度条自适应剩余宽度、百分比固定右侧，按钮不再挤压 -->
+        <Grid Grid.Column="2" Margin="{StaticResource Spacing.S}" VerticalAlignment="Center">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <ProgressBar Grid.Column="0" x:Name="ProgressBar" Minimum="0" Maximum="1" Value="0" Height="8"
+                       MinWidth="100" VerticalAlignment="Center"/>
+          <TextBlock Grid.Column="1" x:Name="ProgressText" Text="0%" MinWidth="40" TextAlignment="Left"
+                     FontSize="{StaticResource FontSize.Caption}"
+                     VerticalAlignment="Center" Margin="{StaticResource Spacing.M}"/>
+        </Grid>
+        <Button Grid.Column="3" x:Name="LogBtn" Content="查看日志" Height="32"
                 Click="LogBtn_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="5" x:Name="ExportBtn" Content="导出报告" Height="32"
+        <Button Grid.Column="4" x:Name="ExportBtn" Content="导出报告" Height="32"
                 Click="ExportReport_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="6" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
+        <Button Grid.Column="5" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
                 Click="ThemeBtn_Click" Margin="{StaticResource Spacing.XS}"/>
       </Grid>
     </Border>

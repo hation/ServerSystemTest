@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired] [-OemPasswordRule] [-EnforceComplexity]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -16,15 +16,22 @@
 #   PATCH /redfish/v1/Systems/1/Bios/Settings body.Attributes 逐字段对照 db.allowed；
 #         值不在允许值内→400（Redfish 风格 PropertyValueNotInList）；合法→合并进 db.settings，200
 #   GET  /redfish/v1/Registries 与 /Registries/{id}(含尾斜杠)  -NoRegistry→404，否则返回 sample-registry
-#   GET  /redfish/v1/AccountService /AccountService/Accounts
+#   GET  /redfish/v1/AccountService /AccountService/Accounts   -OemPasswordRule→响应含 Oem.Public.PassWordRule
 #   GET  /redfish/v1/AccountService/Accounts/{id}
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
+#   PATCH /redfish/v1/AccountService  关闭 Oem.Public.PassWordRule 复杂度（需 -OemPasswordRule；-RejectComplexityPatch→400）
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
+#   -EnforceComplexity：复杂度开启时，创建/改密用过于简单的密码→400（message 含 password complexity）
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
 #   GET  /redfish/v1/Managers/1/NetworkProtocol 200（IPMI/KVMIP）
 #   GET  /redfish/v1/Systems/1/Storages /Storages/1 /Storages/1/Volumes 200（HBA 直通样本）
+#   POST /redfish/v1/_mock/reset              仅测试 harness：重建 StateFile + 重载内存 $db + 清空 LogFile
+#                                             + 复位会话表/authcode/FRU412 标志，返回 204（该请求不写日志）
 # 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
+# 注意：Start-Mock 的同签名复用路径只调用上面的 reset 端点，**不执行就绪探测**（那需要重启进程），
+#       因此复用后 LogFile 里不会出现重启路径的首行 "GET /redfish/v1/ 200"；依赖日志首行/总行数
+#       的断言若要改成连续 Start-Mock（不 Stop）需自行扣除该行。
 
 [CmdletBinding()]
 param(
@@ -42,6 +49,8 @@ param(
     [switch]$NoSettingsAttributes,
     [switch]$ProtectedAuthRequired,
     [switch]$EnforceAccountPolicy,
+    [switch]$OemPasswordRule,
+    [switch]$EnforceComplexity,
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
     [switch]$FailFirstFruPatch412
 )
@@ -67,6 +76,32 @@ function Get-MockAllowed {
     }
     if ($Allowed.PSObject.Properties.Name -notcontains $Name) { return $null }
     return $Allowed.$Name
+}
+
+# 按 profile 取复杂度源：-OemPasswordRule 时读 Oem.Public.PassWordRule.PasswordComplexityCheckEnabled
+# （缺字段 / null 安全回退 $false）；未开启时读 password_policy.PasswordComplexityCheck。
+function Test-MockComplexityEnabled {
+    param($Db, [bool]$UseOemRule)
+    if ($UseOemRule) {
+        $val = $null
+        if ($Db.PSObject.Properties.Name -contains 'accountservice_oem' -and $null -ne $Db.accountservice_oem) {
+            $oem = $Db.accountservice_oem
+            if (($oem.PSObject.Properties.Name -contains 'Public') -and $null -ne $oem.Public -and
+                ($oem.Public.PSObject.Properties.Name -contains 'PassWordRule') -and
+                $null -ne $oem.Public.PassWordRule -and
+                ($oem.Public.PassWordRule.PSObject.Properties.Name -contains 'PasswordComplexityCheckEnabled')) {
+                $val = $oem.Public.PassWordRule.PasswordComplexityCheckEnabled
+            }
+        }
+        return [bool]$val
+    }
+    $val = $null
+    if (($Db.PSObject.Properties.Name -contains 'password_policy') -and
+        $null -ne $Db.password_policy -and
+        ($Db.password_policy.PSObject.Properties.Name -contains 'PasswordComplexityCheck')) {
+        $val = $Db.password_policy.PasswordComplexityCheck
+    }
+    return [bool]$val
 }
 
 # 解析 application/x-www-form-urlencoded 请求体（客户端用 EscapeDataString，故 '+' 已被编码为 %2B）。
@@ -168,6 +203,15 @@ function Set-MockDb {
         MinPasswordLength        = 8
         PasswordComplexityCheck  = $true
         Oem                      = [ordered]@{ Public = [ordered]@{ PasswordComplexityEnabled = $true } }
+    }
+
+    # 6W104 文档标准复杂度策略位置：Oem.Public.PassWordRule.PasswordComplexityCheckEnabled（始终存在）
+    $accountServiceOem = [ordered]@{
+        Public = [ordered]@{
+            PassWordRule = [ordered]@{
+                PasswordComplexityCheckEnabled = $true
+            }
+        }
     }
 
     $eth0 = [ordered]@{
@@ -273,6 +317,7 @@ function Set-MockDb {
         registry        = $registry
         accounts        = $accounts
         password_policy = $passwordPolicy
+        accountservice_oem = $accountServiceOem
         eth0            = $eth0
         eth1            = $eth1
         networkprotocol = $networkProtocol
@@ -300,12 +345,58 @@ function Start-Mock {
         [switch]$NoSettingsAttributes,
         [switch]$ProtectedAuthRequired,
         [switch]$EnforceAccountPolicy,
+        [switch]$OemPasswordRule,
+        [switch]$EnforceComplexity,
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
         [switch]$FailFirstFruPatch412,
-        [int]$Port = 19080,
+        [int]$Port = 0,
         [string]$StateFile = '',
         [string]$LogFile = ''
     )
+    # 端口解析：未显式指定时跟随 runner 分配的 H3C_TEST_PORT，直接单跑回退 19080
+    if ($Port -le 0) {
+        if (-not [string]::IsNullOrWhiteSpace($env:H3C_TEST_PORT)) { $Port = [int]$env:H3C_TEST_PORT } else { $Port = 19080 }
+    }
+
+    # 复用签名：参与 mock 行为的所有参数（不含 StateFile/LogFile —— 显式传入即禁用复用）
+    $sig = (@(
+        "Port=$Port",
+        "AuthMode=$AuthMode",
+        "User=$User",
+        "Pass=$Pass",
+        "NoRegistry=$([bool]$NoRegistry)",
+        "NoComplexity=$([bool]$NoComplexity)",
+        "RejectComplexityPatch=$([bool]$RejectComplexityPatch)",
+        "FailSettingsOnSecondRead=$([bool]$FailSettingsOnSecondRead)",
+        "BasicOldPw401AfterAdminReset=$([bool]$BasicOldPw401AfterAdminReset)",
+        "NoSettingsAttributes=$([bool]$NoSettingsAttributes)",
+        "ProtectedAuthRequired=$([bool]$ProtectedAuthRequired)",
+        "EnforceAccountPolicy=$([bool]$EnforceAccountPolicy)",
+        "OemPasswordRule=$([bool]$OemPasswordRule)",
+        "EnforceComplexity=$([bool]$EnforceComplexity)",
+        "FruGen=$FruGen",
+        "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)"
+    ) -join '|')
+    # 显式传入 -StateFile/-LogFile（含显式空串）即禁用复用：按 $PSBoundParameters 判断，而非看值是否为空
+    $explicitState = $PSBoundParameters.ContainsKey('StateFile') -or (-not [string]::IsNullOrWhiteSpace($StateFile))
+    $explicitLog = $PSBoundParameters.ContainsKey('LogFile') -or (-not [string]::IsNullOrWhiteSpace($LogFile))
+
+    # 同签名复用：存活进程 + 签名一致 + 未显式指定 StateFile/LogFile 时，不重启进程，
+    # 调用 mock 内置 reset 端点复位状态；reset 失败则回退到「Stop → 起新进程」路径。
+    if (-not $explicitState -and -not $explicitLog -and $script:MockPid -and $script:MockSig -eq $sig) {
+        if ($null -ne (Get-Process -Id $script:MockPid -ErrorAction SilentlyContinue)) {
+            $resetBase = "http://127.0.0.1:$Port"
+            $code = (& curl.exe -sk --http1.1 --noproxy * --connect-timeout 2 --max-time 5 -X POST -H 'Content-Length: 0' -o NUL -w '%{http_code}' "$resetBase/redfish/v1/_mock/reset") 2>$null
+            if (([string]$code).Trim() -eq '204') {
+                # 沿用原 StateFile/LogFile/进程，仅刷新配置变量
+                $script:MockPort = $Port
+                $script:MockAuthMode = $AuthMode
+                $script:MockBase = $resetBase
+                return
+            }
+        }
+    }
+
     Stop-Mock
     if (-not $StateFile) {
         $StateFile = Join-Path $env:TEMP ('mock-redfish-state-' + [guid]::NewGuid().ToString('N') + '.json')
@@ -334,6 +425,8 @@ function Start-Mock {
     if ($NoSettingsAttributes) { $argList += '-NoSettingsAttributes' }
     if ($ProtectedAuthRequired) { $argList += '-ProtectedAuthRequired' }
     if ($EnforceAccountPolicy) { $argList += '-EnforceAccountPolicy' }
+    if ($OemPasswordRule) { $argList += '-OemPasswordRule' }
+    if ($EnforceComplexity) { $argList += '-EnforceComplexity' }
     $argList += @('-FruGen', $FruGen)
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
@@ -348,7 +441,7 @@ function Start-Mock {
         if ($p.HasExited) { break }
         $code = (& curl.exe -sk --http1.1 --noproxy * --connect-timeout 2 --max-time 3 -o NUL -w '%{http_code}' "$script:MockBase/redfish/v1/") 2>$null
         if ($code -eq '200' -or $code -eq '401') { $ready = $true; break }
-        Start-Sleep -Milliseconds 300
+        Start-Sleep -Milliseconds 50
     }
     if (-not $ready) {
         $diag = ''
@@ -357,6 +450,8 @@ function Start-Mock {
         Stop-Mock
         throw "Mock 服务器启动失败（Port $Port）。诊断：$diag"
     }
+    # 显式 -StateFile/-LogFile 启动的进程绑定自定义路径，不得被后续默认启动复用
+    if ($explicitState -or $explicitLog) { $script:MockSig = $null } else { $script:MockSig = $sig }
 }
 
 # 停止后台 Mock 进程
@@ -366,6 +461,8 @@ function Stop-Mock {
         Wait-Process -Id $script:MockPid -Timeout 5 -ErrorAction SilentlyContinue
         $script:MockPid = $null
     }
+    # 进程已停，下一次 Start-Mock 必须重新启动（禁止跨 Stop-Mock 复用）
+    $script:MockSig = $null
 }
 
 # ---- 路由（仅在服务器进程内使用）----
@@ -385,6 +482,8 @@ function Resolve-MockRoute {
         [bool]$NoSettingsAttributes,
         [bool]$ProtectedAuthRequired,
         [bool]$EnforceAccountPolicy,
+        [bool]$OemPasswordRule,
+        [bool]$EnforceComplexity,
         [string]$FruGen = 'Legacy',
         [bool]$FailFirstFruPatch412,
         [string]$IfMatchHeader = '',
@@ -710,11 +809,72 @@ function Resolve-MockRoute {
 
     # AccountService
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/accountservice') {
+        # -OemPasswordRule：附带文档标准复杂度策略位置 Oem.Public.PassWordRule（不加则响应形态不变）
+        $oemPart = ''
+        if ($OemPasswordRule) {
+            # 空安全：旧 state 可能缺 accountservice_oem / 为 null，用默认 PassWordRule=true 节点响应
+            $oemSource = $null
+            if (($Db.PSObject.Properties.Name -contains 'accountservice_oem') -and $null -ne $Db.accountservice_oem) {
+                $oemSource = $Db.accountservice_oem
+            } else {
+                $oemSource = [ordered]@{ Public = [ordered]@{ PassWordRule = [ordered]@{ PasswordComplexityCheckEnabled = $true } } }
+            }
+            $oemJson = $oemSource | ConvertTo-Json -Depth 10 -Compress
+            if (-not $oemJson) { $oemJson = '{}' }
+            $oemPart = ',"Oem":' + $oemJson
+        }
         # -RejectComplexityPatch：响应内嵌 PasswordPolicy 对象（字段存在但 PATCH 会被拒），用于测试候选 PATCH 失败回退
         if ($RejectComplexityPatch) {
-            return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","PasswordPolicy":{"@odata.id":"/redfish/v1/AccountService/PasswordPolicy","Enabled":true},"Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'; Headers = @{}; WriteOp = $false }
+            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service"' + $oemPart + ',"PasswordPolicy":{"@odata.id":"/redfish/v1/AccountService/PasswordPolicy","Enabled":true},"Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
-        return [pscustomobject]@{ Status = 200; Body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'; Headers = @{}; WriteOp = $false }
+        $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service"' + $oemPart + ',"Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+    }
+
+    # PATCH /redfish/v1/AccountService：关闭复杂度（6W104 标准路径 Oem.Public.PassWordRule）
+    if ($Method -eq 'PATCH' -and $lower -eq '/redfish/v1/accountservice') {
+        if ($RejectComplexityPatch) {
+            return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
+        }
+        # 未启用 -OemPasswordRule 时该端点不暴露 Oem 复杂度路径（保持旧有测试行为）
+        if (-not $OemPasswordRule) {
+            return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+        }
+        if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+        $patch = $BodyText | ConvertFrom-Json
+        $rulePatch = $null
+        if ($null -ne $patch -and $patch.PSObject.Properties.Name -contains 'Oem' -and $null -ne $patch.Oem -and
+            $patch.Oem.PSObject.Properties.Name -contains 'Public' -and $null -ne $patch.Oem.Public -and
+            $patch.Oem.Public.PSObject.Properties.Name -contains 'PassWordRule') {
+            $rulePatch = $patch.Oem.Public.PassWordRule
+        }
+        if ($null -ne $rulePatch) {
+            # 空安全：旧 state 可能没有 accountservice_oem / Public / PassWordRule（或为 null），先确保节点存在
+            if (($Db.PSObject.Properties.Name -notcontains 'accountservice_oem') -or $null -eq $Db.accountservice_oem) {
+                $Db | Add-Member -NotePropertyName 'accountservice_oem' -NotePropertyValue ([pscustomobject]@{ Public = [pscustomobject]@{ PassWordRule = [pscustomobject]@{} } }) -Force
+            }
+            if (($Db.accountservice_oem.PSObject.Properties.Name -notcontains 'Public') -or $null -eq $Db.accountservice_oem.Public) {
+                $Db.accountservice_oem | Add-Member -NotePropertyName 'Public' -NotePropertyValue ([pscustomobject]@{ PassWordRule = [pscustomobject]@{} }) -Force
+            }
+            if (($Db.accountservice_oem.Public.PSObject.Properties.Name -notcontains 'PassWordRule') -or $null -eq $Db.accountservice_oem.Public.PassWordRule) {
+                $Db.accountservice_oem.Public | Add-Member -NotePropertyName 'PassWordRule' -NotePropertyValue ([pscustomobject]@{}) -Force
+            }
+            foreach ($prop in $rulePatch.PSObject.Properties) {
+                $Db.accountservice_oem.Public.PassWordRule | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+            }
+        }
+        # 空安全：state 缺 accountservice_oem 时回默认节点，避免序列化空值
+        $oemSource = $null
+        if (($Db.PSObject.Properties.Name -contains 'accountservice_oem') -and $null -ne $Db.accountservice_oem) {
+            $oemSource = $Db.accountservice_oem
+        } else {
+            $oemSource = [ordered]@{ Public = [ordered]@{ PassWordRule = [ordered]@{ PasswordComplexityCheckEnabled = $true } } }
+        }
+        $oemJson = $oemSource | ConvertTo-Json -Depth 10 -Compress
+        if (-not $oemJson) { $oemJson = '{}' }
+        $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Oem":' + $oemJson + ',"Accounts":{"@odata.id":"/redfish/v1/AccountService/Accounts"}}'
+        return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }
     }
 
     # Accounts 集合：GET / POST(201)
@@ -747,6 +907,12 @@ function Resolve-MockRoute {
                 if ($EnforceAccountPolicy -and ([string]$patch.Password).Length -lt [int]$Db.password_policy.MinPasswordLength) {
                     $len = ([string]$patch.Password).Length
                     $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept.","MessageId":"Base.1.0.PropertyValueFormatError","RelatedProperties":["#/Password"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueFormatError","message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept."}}'
+                    return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                }
+                # -EnforceComplexity：复杂度仍开启且密码过于简单（无大写、无特殊字符）→ 400
+                if ($EnforceComplexity -and (Test-MockComplexityEnabled -Db $Db -UseOemRule ([bool]$OemPasswordRule)) -and
+                    ([string]$patch.Password) -cnotmatch '[A-Z]' -and ([string]$patch.Password) -notmatch '[^A-Za-z0-9]') {
+                    $errBody = '{"error":{"code":"Mock.PasswordComplexity","message":"The password does not meet password complexity requirements."}}'
                     return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
                 }
                 $newAccount['Password'] = $patch.Password
@@ -783,6 +949,12 @@ function Resolve-MockRoute {
             if ($EnforceAccountPolicy -and $patch.PSObject.Properties.Name -contains 'Password' -and ([string]$patch.Password).Length -lt [int]$Db.password_policy.MinPasswordLength) {
                 $len = ([string]$patch.Password).Length
                 $errBody = '{"error":{"@Message.ExtendedInfo":[{"@odata.type":"#Message.v1_0_5.Message","Message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept.","MessageId":"Base.1.0.PropertyValueFormatError","RelatedProperties":["#/Password"],"Resolution":"Correct the value for the property in the request body and resubmit the request if the operation failed.","Severity":"Warning"}],"code":"Base.1.0.PropertyValueFormatError","message":"The value of length ' + $len + ' for the property #/Password is of a different format than the property can accept."}}'
+                return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+            }
+            # -EnforceComplexity：复杂度仍开启且密码过于简单（无大写、无特殊字符）→ 400
+            if ($EnforceComplexity -and $patch.PSObject.Properties.Name -contains 'Password' -and (Test-MockComplexityEnabled -Db $Db -UseOemRule ([bool]$OemPasswordRule)) -and
+                ([string]$patch.Password) -cnotmatch '[A-Z]' -and ([string]$patch.Password) -notmatch '[^A-Za-z0-9]') {
+                $errBody = '{"error":{"code":"Mock.PasswordComplexity","message":"The password does not meet password complexity requirements."}}'
                 return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
             }
             foreach ($prop in $patch.PSObject.Properties) {
@@ -928,6 +1100,8 @@ function Start-MockServer {
         [bool]$NoSettingsAttributes,
         [bool]$ProtectedAuthRequired,
         [bool]$EnforceAccountPolicy,
+        [bool]$OemPasswordRule,
+        [bool]$EnforceComplexity,
         [string]$FruGen = 'Legacy',
         [bool]$FailFirstFruPatch412,
         [string]$User = 'admin',
@@ -964,6 +1138,36 @@ function Start-MockServer {
                 $bodyText = $reader.ReadToEnd()
                 $reader.Dispose()
             }
+
+            # ---- 测试 harness 专用复位端点：POST /redfish/v1/_mock/reset ----
+            # 供 Start-Mock 复用进程时调用：重建初始 StateFile、重载内存 $db、清空 LogFile、
+            # 重置内存会话表/authcode/FRU412 标志。该请求本身不写 LogFile（避免污染日志计数断言）。
+            if ($method -eq 'POST' -and $path.ToLowerInvariant() -eq '/redfish/v1/_mock/reset') {
+                try {
+                    Set-MockDb -Path $StateFile
+                    $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+                    $script:MockSessions = @{}
+                    $script:MockAuthcodes = New-Object System.Collections.ArrayList
+                    $script:MockFru412Fired = $false
+                    [System.IO.File]::WriteAllText($LogFile, '')
+                    $res.StatusCode = 204
+                    $res.ContentLength64 = 0
+                } catch {
+                    # reset 失败：返回 500 并带诊断（204 正常路径不受影响）。
+                    # 诊断双写：服务进程 stdout（Start-Mock 重定向为 $script:MockStdOut 文件）+ 响应体。
+                    $errMsg = $_.Exception.Message
+                    [Console]::Out.WriteLine("MOCK RESET FAILED: $errMsg")
+                    $errBody = '{"error":{"code":"Mock.ResetFailed","message":"' + ($errMsg -replace '"', '\"') + '"}}'
+                    $errBytes = [Text.Encoding]::UTF8.GetBytes($errBody)
+                    $res.StatusCode = 500
+                    $res.ContentType = 'application/json'
+                    $res.ContentLength64 = $errBytes.Length
+                    try { $res.OutputStream.Write($errBytes, 0, $errBytes.Length) } catch { }
+                }
+                $res.Close()
+                continue
+            }
+
             $status = 404
             $body = $null
             $extraHeaders = @{}
@@ -981,7 +1185,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1020,7 +1224,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, FruGen, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, FailFirstFruPatch412 -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1031,5 +1235,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -FailFirstFruPatch412:$FailFirstFruPatch412 -User $User -Pass $Pass
 }

@@ -989,3 +989,256 @@ function Invoke-RfBrandHook {
         }
     }
 }
+
+# ===== BIOS 语义清单与品牌映射编译（设计 §7：双来源、单执行路径）=====
+
+# 读取并解析必需 JSON（需求清单 / 品牌映射）；缺失或解析失败直接抛带路径的错误，不静默回落。
+function Read-RfBiosProfileJson {
+    param([string]$Path, [string]$Label)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw ("{0}不存在：{1}" -f $Label, $Path)
+    }
+    $obj = $null
+    try {
+        $obj = (Get-Content -LiteralPath $Path -Raw -Encoding UTF8) | ConvertFrom-Json
+    } catch {
+        throw ("{0} JSON 解析失败：{1}（{2}）" -f $Label, $Path, $_.Exception.Message)
+    }
+    if ($null -eq $obj) { throw ("{0}内容为空：{1}" -f $Label, $Path) }
+    return $obj
+}
+
+# 统一 manifest 入口：H3C 原样返回 bios-targets.json（Legacy）；非 H3C 把
+# requirements.json + <brand>.map.json 编译成现有 manifest 行（Semantic），
+# 复用 New-BiosPlan / Get-Verdict / CheckAll，不新增并行执行路径。
+# -ManifestPath 仅 H3C 生效；-MapPath 仅非 H3C 生效；误传只提示不抛错。
+function Get-ActiveManifest {
+    param(
+        [string]$Brand,
+        [string]$ManifestPath = '',
+        [string]$MapPath = ''
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Brand)) {
+        throw 'Get-ActiveManifest：缺少 -Brand（由品牌决定 H3C/非 H3C 执行路径）'
+    }
+    $brandName = ConvertTo-RfBrandName -Name $Brand
+    if ($null -eq $brandName) { $brandName = $Brand.Trim() }
+
+    # ---- H3C：Legacy，清单原样返回 ----
+    if ($brandName -ieq 'H3C') {
+        if (-not [string]::IsNullOrWhiteSpace($MapPath)) {
+            Write-Warning ("该参数仅对 非 H3C 品牌 生效，已忽略：-MapPath {0}" -f $MapPath)
+        }
+        $path = $ManifestPath
+        if ([string]::IsNullOrWhiteSpace($path)) {
+            $path = Join-Path $script:RfBrandLibDir 'bios-targets.json'
+        }
+        $manifest = Get-Manifest -Path $path
+        if ($null -eq $manifest.PSObject.Properties['Mode']) {
+            $manifest | Add-Member -NotePropertyName Mode -NotePropertyValue 'Legacy'
+        } else {
+            $manifest.Mode = 'Legacy'
+        }
+        if ($null -eq $manifest.PSObject.Properties['unsupported']) {
+            $manifest | Add-Member -NotePropertyName unsupported -NotePropertyValue @()
+        } else {
+            $manifest.unsupported = @()
+        }
+        return $manifest
+    }
+
+    # ---- 非 H3C：-ManifestPath 默认值不读取/不校验；仅显式非默认值时提示 ----
+    if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+        $defaultPath = Join-Path $script:RfBrandLibDir 'bios-targets.json'
+        $isDefault = ($ManifestPath -ieq $defaultPath) -or ([System.IO.Path]::GetFileName($ManifestPath) -ieq 'bios-targets.json')
+        if (-not $isDefault) {
+            Write-Warning ("该参数仅对 H3C 生效，已忽略：-ManifestPath {0}" -f $ManifestPath)
+        }
+    }
+
+    # ---- 读取需求清单与品牌映射 ----
+    $profilesDir = Join-Path $script:RfBrandLibDir 'bios-profiles'
+    $requirements = Read-RfBiosProfileJson -Path (Join-Path $profilesDir 'requirements.json') -Label 'BIOS 语义需求清单'
+
+    $profile = Get-RfBrandProfile -Brand $brandName
+    $mapFileName = [string](Get-JsonPropertyValue -Object $profile -Name 'biosMapFile')
+    if ([string]::IsNullOrWhiteSpace($mapFileName)) {
+        $mapFileName = $brandName.ToLowerInvariant() + '.map.json'
+    }
+    $resolvedMapPath = $MapPath
+    if ([string]::IsNullOrWhiteSpace($resolvedMapPath)) {
+        $resolvedMapPath = Join-Path $profilesDir $mapFileName
+    }
+    $map = Read-RfBiosProfileJson -Path $resolvedMapPath -Label ('品牌 BIOS 映射（' + $brandName + '）')
+    $mapItems = Get-JsonPropertyValue -Object $map -Name 'items'
+    if ($null -eq $mapItems) {
+        throw ("品牌 BIOS 映射缺少 items：{0}" -f $resolvedMapPath)
+    }
+
+    # ---- 编译 bios 行 / unsupported ----
+    $bios = New-Object System.Collections.ArrayList
+    $unsupported = New-Object System.Collections.ArrayList
+
+    foreach ($reqItem in @(Get-JsonPropertyValue -Object $requirements -Name 'items')) {
+        if ($null -eq $reqItem) { continue }
+        $key = [string](Get-JsonPropertyValue -Object $reqItem -Name 'key')
+        if ([string]::IsNullOrWhiteSpace($key)) { continue }
+        $label = [string](Get-JsonPropertyValue -Object $reqItem -Name 'label')
+        $reqMode = [string](Get-JsonPropertyValue -Object $reqItem -Name 'mode')
+        $defaultTarget = [string](Get-JsonPropertyValue -Object $reqItem -Name 'defaultTarget')
+
+        $mapItem = Get-JsonPropertyValue -Object $mapItems -Name $key
+        if ($null -eq $mapItem) {
+            [void]$unsupported.Add([pscustomobject]@{
+                key    = $key
+                label  = $label
+                status = 'unsupported'
+                reason = '品牌映射未声明该语义项'
+            })
+            continue
+        }
+
+        $status = [string](Get-JsonPropertyValue -Object $mapItem -Name 'status')
+        if ([string]::IsNullOrWhiteSpace($status)) { $status = 'needs-confirm' }
+        $statusLower = $status.ToLowerInvariant()
+        $reason = [string](Get-JsonPropertyValue -Object $mapItem -Name 'reason')
+
+        # unsupported / not-applicable：不进入 bios
+        if ($statusLower -eq 'unsupported' -or $statusLower -eq 'not-applicable') {
+            [void]$unsupported.Add([pscustomobject]@{
+                key    = $key
+                label  = $label
+                status = $status
+                reason = $reason
+            })
+            continue
+        }
+
+        # 收集有效属性（过滤 $null）
+        $attrList = New-Object System.Collections.ArrayList
+        foreach ($a in @(Get-JsonPropertyValue -Object $mapItem -Name 'attributes')) {
+            if ($null -ne $a) { [void]$attrList.Add($a) }
+        }
+
+        # mapped/needs-confirm 但无属性名 → 无法编译成行，按未支持项保留状态（供 CheckAll 单列）
+        if ($attrList.Count -eq 0) {
+            $noAttrReason = $reason
+            if ([string]::IsNullOrWhiteSpace($noAttrReason)) { $noAttrReason = '品牌映射未提供属性名' }
+            [void]$unsupported.Add([pscustomobject]@{
+                key    = $key
+                label  = $label
+                status = $status
+                reason = $noAttrReason
+            })
+            continue
+        }
+
+        # 编译模式：mapped 跟随需求（change→change，make-sure→confirm）；
+        # needs-confirm/未知状态一律 confirm（只核对、默认不写）。
+        $rowMode = 'confirm'
+        if ($statusLower -eq 'mapped' -and $reqMode -eq 'change') { $rowMode = 'change' }
+
+        $statusNote = ''
+        if ($statusLower -eq 'needs-confirm') {
+            $statusNote = '品牌映射待确认'
+        } elseif ($statusLower -ne 'mapped') {
+            $statusNote = ('品牌映射状态未知（{0}），仅核对不写入' -f $status)
+        }
+
+        $attrCount = $attrList.Count
+        for ($i = 0; $i -lt $attrCount; $i++) {
+            $attr = $attrList[$i]
+            $name = [string](Get-JsonPropertyValue -Object $attr -Name 'name')
+            if ([string]::IsNullOrWhiteSpace($name)) {
+                [void]$unsupported.Add([pscustomobject]@{
+                    key    = $key
+                    label  = $label
+                    status = $status
+                    reason = '品牌映射属性缺少 name'
+                })
+                continue
+            }
+            $target = [string](Get-JsonPropertyValue -Object $attr -Name 'target')
+            if ([string]::IsNullOrWhiteSpace($target)) { $target = $defaultTarget }
+
+            $rowKey = $key
+            if ($attrCount -gt 1) { $rowKey = $key + '#' + ($i + 1) }
+
+            $note = [string](Get-JsonPropertyValue -Object $attr -Name 'note')
+            if (-not [string]::IsNullOrWhiteSpace($statusNote)) {
+                if ([string]::IsNullOrWhiteSpace($note)) { $note = $statusNote }
+                else { $note = $statusNote + '；' + $note }
+            }
+
+            $rowData = @{
+                key    = $rowKey
+                field  = $name
+                target = $target
+                mode   = $rowMode
+            }
+
+            $prereq = Get-JsonPropertyValue -Object $attr -Name 'prereq'
+            if ($null -ne $prereq) {
+                $pf = [string](Get-JsonPropertyValue -Object $prereq -Name 'field')
+                $pt = [string](Get-JsonPropertyValue -Object $prereq -Name 'target')
+                if (-not [string]::IsNullOrWhiteSpace($pf) -and -not [string]::IsNullOrWhiteSpace($pt)) {
+                    $rowData['prereq'] = [pscustomobject]@{ field = $pf; target = $pt }
+                }
+            }
+            $fallback = [string](Get-JsonPropertyValue -Object $attr -Name 'fallback')
+            if (-not [string]::IsNullOrWhiteSpace($fallback)) { $rowData['fallback'] = $fallback }
+            if (-not [string]::IsNullOrWhiteSpace($note)) { $rowData['note'] = $note }
+
+            [void]$bios.Add([pscustomobject]$rowData)
+        }
+    }
+
+    # ---- accounts / account_policy：需求清单默认值 ----
+    $accounts = New-Object System.Collections.ArrayList
+    foreach ($a in @(Get-JsonPropertyValue -Object $requirements -Name 'accounts')) {
+        if ($null -eq $a) { continue }
+        $u = [string](Get-JsonPropertyValue -Object $a -Name 'username')
+        $m = [string](Get-JsonPropertyValue -Object $a -Name 'mode')
+        if ([string]::IsNullOrWhiteSpace($u) -or [string]::IsNullOrWhiteSpace($m)) { continue }
+        [void]$accounts.Add([pscustomobject]@{ username = $u; mode = $m })
+    }
+    if ($accounts.Count -eq 0) {
+        [void]$accounts.Add([pscustomobject]@{ username = 'admin'; mode = 'reset-if-exists' })
+        [void]$accounts.Add([pscustomobject]@{ username = 'taobao'; mode = 'create-or-reset' })
+    }
+
+    $pcc = $false
+    $policy = Get-JsonPropertyValue -Object $requirements -Name 'account_policy'
+    if ($null -ne $policy) {
+        $v = Get-JsonPropertyValue -Object $policy -Name 'password_complexity_check'
+        if ($null -ne $v) { $pcc = [bool]$v }
+    }
+    $accountPolicy = [pscustomobject]@{ password_complexity_check = $pcc }
+
+    # ---- bmc_network：profile 管理口 fallbackId / 字面量 idPattern / eth1 ----
+    $mgmt = Get-JsonPropertyValue -Object (Get-JsonPropertyValue -Object $profile -Name 'resources') -Name 'managementInterface'
+    $iface = [string](Get-JsonPropertyValue -Object $mgmt -Name 'fallbackId')
+    if ([string]::IsNullOrWhiteSpace($iface)) {
+        $pattern = [string](Get-JsonPropertyValue -Object $mgmt -Name 'idPattern')
+        # 仅接受字面量 Id；含正则元字符的模式无法用作接口名
+        if (-not [string]::IsNullOrWhiteSpace($pattern) -and $pattern -notmatch '[\\\^\$\*\+\?\[\]\(\)\{\}\|]') {
+            $iface = $pattern
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($iface)) { $iface = 'eth1' }
+    $bmcNetwork = @([pscustomobject]@{
+        key           = 'bmc_ip_source'
+        interface     = $iface
+        addressOrigin = 'DHCP'
+    })
+
+    return [pscustomobject]@{
+        Mode           = 'Semantic'
+        bios           = @($bios.ToArray())
+        accounts       = @($accounts.ToArray())
+        account_policy = $accountPolicy
+        bmc_network    = $bmcNetwork
+        unsupported    = @($unsupported.ToArray())
+    }
+}

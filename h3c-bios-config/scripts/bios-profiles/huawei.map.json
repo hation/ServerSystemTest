@@ -1,0 +1,32 @@
+{
+  "brand": "Huawei",
+  "source": "docs/redfish-manual/vendors/huawei/华为iRM-Redfish接口说明02-文字版.md（确认 Bios/Settings 与注册表资源，未列具体属性名）",
+  "items": {
+    "aes": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "boot_mode": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "iommu": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "memory_interleaving": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "memory_interleaving_die": { "status": "not-applicable", "attributes": [], "reason": "H3C 专用 Die 交错变体，华为文档无对应项" },
+    "channel_interleaving_hash": { "status": "not-applicable", "attributes": [], "reason": "H3C Die 模式专用项，华为文档无对应项" },
+    "memory_interleaving_size": { "status": "not-applicable", "attributes": [], "reason": "H3C Die 模式专用项，华为文档无对应项" },
+    "smt": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "usb3": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "usb_3_0": { "status": "not-applicable", "attributes": [], "reason": "H3C 清单键别名（语义同 usb3），运行时由 bios-targets.json 承担" },
+    "sr_iov": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "c_state": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "rdrand": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "terminal_type": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "terminal_bit_rate": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "terminal_flow_control": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "console_redirection": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "p_state": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "core_performance_boost": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "svm": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "pxe": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列 BIOS 属性名，需现场 BiosAttributeRegistry 确认" },
+    "raid_mode": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "raid_cache": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "boot_order": { "status": "needs-confirm", "attributes": [], "reason": "iRM 手册未列启动顺序属性名，需现场确认" },
+    "bmc_ip_source": { "status": "not-applicable", "attributes": [], "reason": "由 bmc_network（管理口 DHCP）处理，非 BIOS 属性" },
+    "bmc_mgmt_port": { "status": "not-applicable", "attributes": [], "reason": "由 bmc_network（管理口声明）处理，非 BIOS 属性" }
+  }
+}

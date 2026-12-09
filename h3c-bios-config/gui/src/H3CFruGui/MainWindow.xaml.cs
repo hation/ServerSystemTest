@@ -381,6 +381,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RunTask(ScriptPaths.DiscoverScript, args, outDir, ParseDiscoverResult);
     }
 
+    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
+    private void LocalIp_Click(object sender, RoutedEventArgs e)
+        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
+
     /// <summary>扫描结束：解析 result.json → 候选弹窗；未发现/失败 → Growl 引导；选中回填地址+账号，密码读凭据。</summary>
     private void ParseDiscoverResult(string outDir)
     {
@@ -843,6 +847,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         ConnectBtn.IsEnabled = !running;
         StopBtn.IsEnabled = running;
         ScanBmcBtn.IsEnabled = !running;
+        LocalIpBtn.IsEnabled = !running;
         ClearSessionBtn.IsEnabled = !running;
         HostBox.IsEnabled = !running;
         UserBox.IsEnabled = !running;

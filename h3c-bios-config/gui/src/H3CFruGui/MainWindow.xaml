@@ -40,6 +40,8 @@
             <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
                     Foreground="{StaticResource ButtonTextBrush}"
                     Width="96" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.S}"/>
+            <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
+                    Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.S}"/>
             <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
             <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>

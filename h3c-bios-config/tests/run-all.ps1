@@ -51,7 +51,9 @@ $script:testFiles = @(
     'test-bios-profiles.ps1',
     'test-multibrand-bios.ps1',
     'test-multibrand-accounts.ps1',
-    'test-multibrand-network.ps1'
+    'test-multibrand-network.ps1',
+    'test-config-preview.ps1',
+    'test-config-apply.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈

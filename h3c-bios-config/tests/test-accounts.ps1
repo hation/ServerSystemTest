@@ -188,4 +188,24 @@ try {
     Stop-Mock
 }
 
+# ==== 9. Ensure-Account -RoleId：显式角色覆盖；不传时保留账号原角色 ====
+Start-Mock -AuthMode Basic
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    # ① 显式 -RoleId 覆盖已有账号角色
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123' -RoleId 'Operator') 'reset' -Msg '带 -RoleId 的已有账号应 reset'
+    $acc = @(Get-AccountList | Where-Object { $_.UserName -eq 'admin' })[0]
+    Assert-Equal $acc.RoleId 'Operator' -Msg '显式 -RoleId 应覆盖账号角色'
+    # ② 不传 -RoleId → 保留账号当前角色（Operator），不回落默认 Administrator
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123') 'reset' -Msg '不传 -RoleId 的重置应 reset'
+    $acc2 = @(Get-AccountList | Where-Object { $_.UserName -eq 'admin' })[0]
+    Assert-Equal $acc2.RoleId 'Operator' -Msg '不传 -RoleId 应保留账号原角色'
+    # ③ 显式传回 Administrator → 覆盖生效
+    Assert-Equal (Ensure-Account -Username 'admin' -Password 'NewPass123' -RoleId 'Administrator') 'reset' -Msg '带 -RoleId Administrator 应 reset'
+    $acc3 = @(Get-AccountList | Where-Object { $_.UserName -eq 'admin' })[0]
+    Assert-Equal $acc3.RoleId 'Administrator' -Msg '显式 -RoleId Administrator 应写回'
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-accounts.ps1 全部通过'

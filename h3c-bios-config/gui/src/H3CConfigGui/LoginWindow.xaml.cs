@@ -1,0 +1,286 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using H3CConfigGui.Core;
+
+namespace H3CConfigGui;
+
+/// <summary>
+/// 登录页：主机记忆（<see cref="HostsStore"/>）+ 扫描 BMC（<see cref="ScanRangeDialog"/>）+
+/// 用户名/密码 + 保存凭据 + 清除登录状态 + 连接。
+/// 连接 = <c>H3C-Config.ps1 -Action Preview</c> 只读校验，成功后打开 <see cref="ConfigWindow"/>。
+/// </summary>
+public partial class LoginWindow : HandyControl.Controls.Window
+{
+    private readonly HostsStore _hostsStore = new(Path.Combine(ScriptPaths.AppDataDir, "hosts.json"));
+    private readonly ConfigStateStore _stateStore = new(Path.Combine(ScriptPaths.AppDataDir, "config-state.json"));
+
+    private bool _busy;
+    private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
+
+    public LoginWindow()
+    {
+        InitializeComponent();
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        var state = _stateStore.Load();
+        _scanRanges = state.LastScanRanges;
+
+        // 主机下拉：HostsStore 与配置状态里的主机合并（去重保序）
+        var hosts = _hostsStore.Load().ToList();
+        foreach (var h in state.Hosts)
+        {
+            if (!hosts.Any(x => string.Equals(x, h, StringComparison.OrdinalIgnoreCase))) { hosts.Add(h); }
+        }
+        HostBox.ItemsSource = hosts;
+        HostBox.Text = state.LastHost;
+        UserBox.Text = state.LastUser;
+    }
+
+    // ---------------- 主机记忆 ----------------
+
+    private void HostBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) { return; }
+        var host = HostBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) { return; }
+        HostBox.ItemsSource = _hostsStore.Add(host);
+        HostBox.Text = host;   // ItemsSource 重置后重写显示值，防被清空
+        SetStatus($"已加入地址记忆：{host}", false);
+    }
+
+    // ---------------- 扫描 BMC ----------------
+
+    private void ScanBmc_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) { return; }
+        var dlg = ScanRangeDialog.Show(this, UserBox.Text?.Trim() ?? "", _scanRanges);
+
+        // 无论是否选中候选/是否发现，都记住用户本次输入的扫描网段
+        _scanRanges = dlg.ScanRanges;
+        var state = _stateStore.Load();
+        state.LastScanRanges = _scanRanges.ToList();
+
+        var baseUrl = dlg.SelectedBase ?? "";
+        if (string.IsNullOrEmpty(baseUrl))
+        {
+            _stateStore.Save(state);
+            SetStatus("扫描结束，未选中主机；已记住本次扫描网段。", false);
+            return;
+        }
+
+        // 仅当有选中候选时回填主机
+        HostBox.Text = baseUrl;
+        state.LastHost = baseUrl;
+        _stateStore.Save(state);
+        SetStatus($"已选中 BMC：{baseUrl}", false);
+    }
+
+    // ---------------- 连接（Preview 校验） ----------------
+
+    private async void Connect_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) { return; }
+        var host = HostBox.Text?.Trim() ?? "";
+        var user = UserBox.Text?.Trim() ?? "";
+        var pass = PassBox.Password;
+
+        if (string.IsNullOrEmpty(host)) { SetStatus("请输入 HDM 地址。", true); return; }
+        if (string.IsNullOrEmpty(user)) { SetStatus("请输入用户名。", true); return; }
+        // H3C-Config.ps1 在 -Json 模式缺 -Pass 时直接报错（早于会话缓存复用），故必须要求密码
+        if (string.IsNullOrEmpty(pass)) { SetStatus("请输入密码。", true); return; }
+        if (!File.Exists(ScriptPaths.ConfigScript))
+        {
+            SetStatus($"未找到脚本 {ScriptPaths.ConfigScript}（部署时与 exe 旁挂）。", true);
+            return;
+        }
+
+        var outDir = NewTempDir("preview");
+        var args = ConfigArgsBuilder.Preview(host, user, pass, configPath: null, outDir);
+        WriteCmdLog(ScriptPaths.ConfigScript, args);
+
+        SetBusy(true);
+        SetStatus("正在连接并预演当前配置…", false);
+        LogBox.Clear();
+        try
+        {
+            await RunScriptAsync(ScriptPaths.ConfigScript, args);
+            var result = ConfigResultParser.Parse(Path.Combine(outDir, "result.json"));
+            if (!result.Success)
+            {
+                var err = string.IsNullOrEmpty(result.Error) ? "连接失败，请检查地址/用户名/密码或登录状态" : result.Error;
+                SetStatus($"连接失败：{LogRedactor.RedactLine(err)}", true);
+                return;
+            }
+
+            // 成功：记忆主机 + 上次主机/用户名（密码永不落盘）；打开配置页并隐藏登录页
+            HostBox.ItemsSource = _hostsStore.Add(host);
+            HostBox.Text = host;
+            SaveLoginState(host, user);
+            SetStatus($"连接成功：{result.Server.Model} / SN {result.Server.SerialNumber} / BIOS {result.Server.BiosVersion}", false);
+            OpenConfigWindow(new ConnectionContext
+            {
+                BaseUrl = host,
+                User = user,
+                Pass = pass,
+                Preview = result,
+            });
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"连接失败：{LogRedactor.RedactLine(ex.Message)}", true);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    /// <summary>打开配置页并隐藏登录页；配置页关闭后关闭登录页（OnLastWindowClose 触发退出）。</summary>
+    private void OpenConfigWindow(ConnectionContext context)
+    {
+        var window = new ConfigWindow(context);
+        window.Closed += (_, _) => Close();
+        Application.Current.MainWindow = window;
+        window.Show();
+        Hide();
+    }
+
+    // ---------------- 清除登录状态（会话缓存） ----------------
+
+    private async void ClearSession_Click(object sender, RoutedEventArgs e)
+    {
+        if (_busy) { return; }
+        var confirm = MessageBox.Show(this,
+            "将删除本机保存的 HDM 登录状态（会话缓存）。是否继续？",
+            "确认清除", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+        if (confirm != MessageBoxResult.Yes) { return; }
+        if (!File.Exists(ScriptPaths.SessionCacheScript))
+        {
+            SetStatus($"未找到脚本 {ScriptPaths.SessionCacheScript}（部署时与 exe 旁挂）。", true);
+            return;
+        }
+
+        var outDir = NewTempDir("sessionclear");
+        var args = ConfigArgsBuilder.SessionCacheClear(outDir);
+        WriteCmdLog(ScriptPaths.SessionCacheScript, args);
+
+        SetBusy(true);
+        SetStatus("正在清除登录状态…", false);
+        LogBox.Clear();
+        try
+        {
+            await RunScriptAsync(ScriptPaths.SessionCacheScript, args);
+            var result = ConfigResultParser.Parse(Path.Combine(outDir, "result.json"));
+            if (result.Success)
+            {
+                PassBox.Password = "";
+                SetStatus("已清除本机保存的 HDM 登录状态。", false);
+            }
+            else
+            {
+                var err = string.IsNullOrEmpty(result.Error) ? "请查看运行日志" : result.Error;
+                SetStatus($"清除登录状态失败：{LogRedactor.RedactLine(err)}", true);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"清除登录状态失败：{LogRedactor.RedactLine(ex.Message)}", true);
+        }
+        finally
+        {
+            SetBusy(false);
+        }
+    }
+
+    // ---------------- 状态 / 运行 ----------------
+
+    /// <summary>
+    /// 记忆上次主机/用户名到配置状态。
+    /// 注意：密码绝不落盘——勾选「保存凭据」仅表示在 <c>config-state.json</c> 中记住主机+用户名；
+    /// 密码由脚本侧 <c>H3C-SessionCache.ps1</c> 管理的会话缓存复用。
+    /// </summary>
+    private void SaveLoginState(string host, string user)
+    {
+        var rememberUser = SaveCredCheck.IsChecked == true;
+        var state = _stateStore.Load();
+        state.LastHost = host;
+        state.LastUser = rememberUser ? user : "";
+        state.LastScanRanges = _scanRanges.ToList();
+        state.Hosts = _hostsStore.Load().ToList();
+        _stateStore.Save(state);
+    }
+
+    private void SetBusy(bool busy)
+    {
+        _busy = busy;
+        HostBox.IsEnabled = !busy;
+        ScanBmcBtn.IsEnabled = !busy;
+        UserBox.IsEnabled = !busy;
+        PassBox.IsEnabled = !busy;
+        SaveCredCheck.IsEnabled = !busy;
+        ConnectBtn.IsEnabled = !busy;
+        ClearSessionBtn.IsEnabled = !busy;
+    }
+
+    private void SetStatus(string text, bool error)
+    {
+        StatusText.Text = text;
+        StatusText.Foreground = error
+            ? (TryFindResource("DangerBrush") as Brush ?? Brushes.Red)
+            : (TryFindResource("SecondaryTextBrush") as Brush ?? Brushes.Gray);
+    }
+
+    private void AppendLog(string line)
+    {
+        var safe = LogRedactor.RedactLine(line);
+        LogBox.AppendText(safe + Environment.NewLine);
+        LogBox.ScrollToEnd();
+    }
+
+    /// <summary>启动 ps1 并等待退出码；输出逐行打码后回显到日志框（后台线程经 Dispatcher 调度）。
+    /// 不依赖退出码判定成功，结论以 result.json 为准。</summary>
+    private Task<int> RunScriptAsync(string scriptPath, string args)
+    {
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            ProcessRunner.StartPs1(scriptPath, args,
+                onOutput: line => Dispatcher.BeginInvoke(new Action(() => AppendLog(line))),
+                onExit: code => tcs.TrySetResult(code));
+        }
+        catch (Exception ex)
+        {
+            tcs.TrySetException(ex);
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>命令日志落盘（打码后写 AppData\cmdlog.txt，绝不落明文密码）。</summary>
+    private static void WriteCmdLog(string scriptPath, string args)
+    {
+        try
+        {
+            Directory.CreateDirectory(ScriptPaths.AppDataDir);
+            var line = LogRedactor.RedactLine(scriptPath + " " + args);
+            File.AppendAllText(ScriptPaths.CmdLogPath,
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {line}{Environment.NewLine}", Encoding.UTF8);
+        }
+        catch { /* cmdlog 写失败不影响连接 */ }
+    }
+
+    private static string NewTempDir(string prefix)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "H3CConfigGui", prefix + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+}

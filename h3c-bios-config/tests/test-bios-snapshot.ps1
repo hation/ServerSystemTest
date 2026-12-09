@@ -230,6 +230,40 @@ try {
     Assert-True ($log9 -match 'POST /redfish/v1/Systems/1/Actions/ComputerSystem\.Reset') 'Restore -Reboot 应产生 ComputerSystem.Reset POST'
     $settingsFinal = Invoke-RfGet '/redfish/v1/Systems/1/Bios/Settings'
     Assert-Equal ([string]$settingsFinal.Attributes.IOMMU) 'Disabled' 'Restore -Reboot 后 Settings 的 IOMMU 应为 Disabled'
+
+    # ==== 10. Restore -IncludeAccounts（无 -AllowIrreversible）→ exit 3，且无账号 PATCH ====
+    $accPatchBefore10 = @((Get-MockLog) | Where-Object { $_ -like 'PATCH /redfish/v1/AccountService/Accounts/*' }).Count
+    $r10 = Invoke-SnapshotScript ($script:stdArgs + @('-Action', 'Restore', '-SnapshotPath', $script:snapshotPath, '-IncludeAccounts'))
+    Assert-Equal $r10.ExitCode 3 ("-IncludeAccounts 未配 -AllowIrreversible 应 exit 3（输出：{0}）" -f $r10.Output)
+    Assert-True ($r10.Output -match 'AllowIrreversible') '账号恢复拦截输出应说明需要 -AllowIrreversible'
+    $accPatchAfter10 = @((Get-MockLog) | Where-Object { $_ -like 'PATCH /redfish/v1/AccountService/Accounts/*' }).Count
+    Assert-Equal $accPatchAfter10 $accPatchBefore10 '被护栏拦截时不应产生账号 PATCH'
+
+    # ==== 11. Restore -IncludeAccounts -AllowIrreversible：还原 RoleId/Enabled；缺失账号 skipped；不写密码 ====
+    $accCode = Invoke-RfPatch '/redfish/v1/AccountService/Accounts/1' '{"RoleId":"Operator","Enabled":false}'
+    Assert-Equal $accCode '200' '用例 11 前置：改 admin 角色/启停应返回 200'
+    $accChanged = Invoke-RfGet '/redfish/v1/AccountService/Accounts/1'
+    Assert-Equal ([string]$accChanged.RoleId) 'Operator' '前置：admin RoleId 应为 Operator'
+    Assert-Equal ([string]$accChanged.Enabled) 'False' '前置：admin Enabled 应为 False'
+    $snap11 = Join-Path $script:workDir 'snapshot-accounts.json'
+    Copy-Item -LiteralPath $script:snapshotPath -Destination $snap11 -Force
+    $doc11 = Read-SnapshotJson $snap11
+    $doc11.accounts = @(@($doc11.accounts)) + @([pscustomobject]@{ id = '99'; userName = 'ghost'; roleId = 'Administrator'; enabled = $true; locked = $false })
+    Save-SnapshotJson $doc11 $snap11
+    $accPatchBefore11 = @((Get-MockLog) | Where-Object { $_ -like 'PATCH /redfish/v1/AccountService/Accounts/*' }).Count
+    $r11 = Invoke-SnapshotScript ($script:stdArgs + @('-Action', 'Restore', '-SnapshotPath', $snap11, '-IncludeAccounts', '-AllowIrreversible'))
+    Assert-Equal $r11.ExitCode 0 ("Restore -IncludeAccounts 应 exit 0（输出：{0}）" -f $r11.Output)
+    $accRestored = Invoke-RfGet '/redfish/v1/AccountService/Accounts/1'
+    Assert-Equal ([string]$accRestored.RoleId) 'Administrator' '账号还原后 RoleId 应与快照一致'
+    Assert-Equal ([string]$accRestored.Enabled) 'True' '账号还原后 Enabled 应与快照一致'
+    Assert-True ($r11.Output -match '需手动重建') '当前不存在的账号应记为需手动重建'
+    Assert-True ($r11.Output -match 'ghost') 'skipped 输出应含缺失账号名 ghost'
+    $newAccLines = @((Get-MockLog) | Select-Object -Skip $accPatchBefore11 | Where-Object { $_ -like 'PATCH /redfish/v1/AccountService/Accounts/*' })
+    Assert-True ($newAccLines.Count -ge 1) '账号还原应产生账号 PATCH'
+    Assert-True ((($newAccLines -join "`n") -match 'Password') -eq $false) '账号还原日志不应含 Password'
+    $state11 = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $admin11 = @($state11.accounts) | Where-Object { $_.UserName -eq 'admin' } | Select-Object -First 1
+    Assert-True ($admin11.PSObject.Properties.Name -notcontains 'Password') '账号还原不应写入 Password 字段'
 } finally {
     Stop-Mock
     Remove-Item -Recurse -Force -LiteralPath $script:workDir -ErrorAction SilentlyContinue

@@ -9,7 +9,7 @@
 #   Get-BiosRegistry / Get-AllowedValues -Name / Test-ValueAllowed -Name -Value / Get-ReferenceAllowed -Name
 #   Read-YesNo [-Prompt]
 #   Get-Manifest -Path / New-BiosPlan -Manifest -Current -Settings -Allowed
-#   Get-AccountList / Disable-PasswordComplexity / Ensure-Account -Username -Password
+#   Get-AccountList / Disable-PasswordComplexity / Ensure-Account -Username -Password [-RoleId]
 #   Invoke-CurlWebRaw -Method -Path [-Json] [-Form] [-Anonymous] [-NoCsrf]（HDM Web 会话 HTTP）
 #   Connect-HdmWeb -Base -User -Pass / Disconnect-HdmWeb
 #   Get-BmcVendor（只读探测设备品牌）
@@ -2071,14 +2071,19 @@ function Get-PasswordMinLength {
 #   patch-empty-slot → 找集合中的空槽（UserName 为空 / Enabled=false）PATCH 占用（Dell）
 #   manual/unsupported → 不创建，写 $script:LastAccountManualSteps 并返回 'manual'，由调用方打印手动步骤且不中断
 # 账号集合取 $script:RfRes.Accounts；角色先取 profile capabilities.accountRole，再交 GetRoleId 钩子覆盖。
+# 可选 -RoleId：非空时覆盖钩子解析结果（重置/创建均优先用它）；为空保持原行为
+# （已存在账号保留当前角色，新建用 profile/Administrator）。
 # 注意：真机 HDM 的账号 PATCH 重置密码也**必须带 RoleId**（否则 400 PropertyMissing，现场实测），
 # POST 创建必须带 Locked（布尔）字段（否则 400 PropertyValueTypeError）；Enabled 一并带上。
 function Ensure-Account {
     param(
         [Parameter(Mandatory = $true)][string]$Username,
-        [Parameter(Mandatory = $true)][string]$Password
+        [Parameter(Mandatory = $true)][string]$Password,
+        [string]$RoleId = ''
     )
     $script:LastAccountManualSteps = ''
+    # PowerShell 变量名大小写不敏感：$RoleId 与下方 $roleId 是同一个变量，先保存传入值再计算默认角色
+    $requestedRole = [string]$RoleId
 
     $accountsPath = ''
     if ($null -ne $script:RfRes) {
@@ -2115,11 +2120,15 @@ function Ensure-Account {
         Role  = $roleBase
     } -Default $defaultRole)
     if (-not ($roleId -is [string]) -or [string]::IsNullOrWhiteSpace($roleId)) { $roleId = $roleBase }
+    # 显式传入角色优先于钩子解析结果
+    if (-not [string]::IsNullOrWhiteSpace($requestedRole)) { $roleId = $requestedRole }
 
     $existing = @(Get-AccountList | Where-Object { $_.UserName -eq $Username })
     if ($existing.Count -gt 0) {
         $acc = $existing[0]
-        $resetRole = if ($acc.RoleId) { [string]$acc.RoleId } else { [string]$roleId }
+        # 重置角色顺序：传入角色 > 账号原角色 > 默认
+        $resetRole = [string]$roleId
+        if ([string]::IsNullOrWhiteSpace($requestedRole) -and $acc.RoleId) { $resetRole = [string]$acc.RoleId }
         $null = Patch-Rf -Path ($accountsPath.TrimEnd('/') + '/' + $acc.Id) -Json (@{ Password = $Password; RoleId = $resetRole } | ConvertTo-Json -Compress)
         return 'reset'
     }

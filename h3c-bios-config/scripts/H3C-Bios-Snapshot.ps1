@@ -7,7 +7,7 @@
 #       [-SnapshotPath <json>] [-OutDir <dir>] [-Json]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
 #       -Action Restore -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
-#       [-Reboot] [-RebootTimeoutSec 900] [-IncludeNetwork] [-AllowIrreversible] `
+#       [-Reboot] [-RebootTimeoutSec 900] [-IncludeNetwork] [-IncludeAccounts] [-AllowIrreversible] `
 #       [-Force] [-Yes] [-OutDir <dir>] [-Json]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
 #       -Action Verify -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
@@ -24,6 +24,7 @@
 #   - 不使用整机恢复出厂设置的 BIOS 动作（会覆盖自定义配置，无法还原测试前状态）。
 #   - 不使用 BIOS 改密动作；账号与密码经 Redfish 读不回来，只记录、不写回。
 #   - 网络仅可选恢复 eth1 的 AddressOrigin（需 -IncludeNetwork -AllowIrreversible 双开关）。
+#   - 账号仅可选恢复 RoleId/Enabled（需 -IncludeAccounts -AllowIrreversible 双开关）；密码永不写回。
 #
 # 注：lib 顶层会重置同名 $Base 变量（dot-source 后），先保存 $paramBase 再恢复。
 
@@ -38,6 +39,7 @@ param(
     [string]$OutDir,
     [switch]$Json,
     [switch]$IncludeNetwork,
+    [switch]$IncludeAccounts,
     [switch]$AllowIrreversible,
     [switch]$Reboot,
     [int]$RebootTimeoutSec = 900,
@@ -518,6 +520,9 @@ try {
         if ($IncludeNetwork -and -not $AllowIrreversible) {
             Stop-WithResult -Code 3 -Message '-IncludeNetwork 需要同时提供 -AllowIrreversible（网络来源恢复可能导致 BMC 连接中断）'
         }
+        if ($IncludeAccounts -and -not $AllowIrreversible) {
+            Stop-WithResult -Code 3 -Message '-IncludeAccounts 需要同时提供 -AllowIrreversible（账号角色/启用状态恢复可能导致无法登录）'
+        }
 
         $curBiosRead = Get-RfWithEtag $script:RfRes.Bios
         $curBiosAttrs = $null
@@ -682,11 +687,53 @@ try {
             $null = $script:SkipList.Add([ordered]@{ field = 'eth1.IPv4Addresses[0].Gateway'; reason = '地址字段不恢复（真机只读或存在断连风险）' })
         }
 
-        # 账号/密码策略固定跳过（不可经 Redfish 安全还原）
-        $null = $script:SkipList.Add([ordered]@{ field = 'accounts'; reason = '账号/密码不可经 Redfish 安全还原' })
+        # 账号恢复：仅在 -IncludeAccounts -AllowIrreversible 同时给时执行；只还原 RoleId/Enabled，绝不写密码
+        $accountsPatched = $false
+        if ($IncludeAccounts -and $AllowIrreversible) {
+            $accountsPath = '/redfish/v1/AccountService/Accounts'
+            if ($null -ne $script:RfRes) {
+                $v = Get-JsonPropertyValue -Object $script:RfRes -Name 'Accounts'
+                if ($null -ne $v -and -not [string]::IsNullOrWhiteSpace([string]$v)) { $accountsPath = [string]$v }
+            }
+            $curAccounts = @(Get-AccountList)
+            foreach ($sa in @($snap.accounts)) {
+                if ($null -eq $sa) { continue }
+                $userName = [string]$sa.userName
+                if ([string]::IsNullOrWhiteSpace($userName)) { continue }
+                $cur = @($curAccounts | Where-Object { $_.UserName -eq $userName }) | Select-Object -First 1
+                if ($null -eq $cur) {
+                    $null = $script:SkipList.Add([ordered]@{ field = ("accounts/{0}" -f $userName); reason = '当前设备无此账号，需手动重建（快照无密码）' })
+                    continue
+                }
+                # 仅组装 RoleId/Enabled，绝不包含 Password
+                $body = [ordered]@{}
+                $targetRole = ''
+                if ($null -ne $sa.roleId) { $targetRole = [string]$sa.roleId }
+                if (-not [string]::IsNullOrWhiteSpace($targetRole)) { $body['RoleId'] = $targetRole }
+                $targetEnabled = $null
+                if ($null -ne $sa.enabled) { $targetEnabled = [bool]$sa.enabled; $body['Enabled'] = $targetEnabled }
+                if ($body.Count -eq 0) { continue }
+                # 只写差异：RoleId/Enabled 均与当前一致时不发 PATCH
+                $sameRole = ([string]$cur.RoleId -eq $targetRole)
+                $sameEnabled = ($null -eq $targetEnabled -or ([bool]$cur.Enabled -eq $targetEnabled))
+                if ($sameRole -and $sameEnabled) { continue }
+                $field = ("accounts/{0}" -f $userName)
+                $expectedText = ("RoleId={0},Enabled={1}" -f $targetRole, [string]$targetEnabled)
+                $actualText = ("RoleId={0},Enabled={1}" -f [string]$cur.RoleId, [string]$cur.Enabled)
+                $null = Patch-Rf -Path ($accountsPath.TrimEnd('/') + '/' + [string]$cur.Id) -Json ($body | ConvertTo-Json -Compress)
+                $null = $script:ChangeList.Add([ordered]@{ field = $field; expected = $expectedText; actual = $actualText })
+                $null = $script:PatchList.Add($field)
+                $accountsPatched = $true
+            }
+        }
+
+        # 账号/密码策略固定跳过（不可经 Redfish 安全还原）；启用 -IncludeAccounts 时账号角色/状态已按上块还原
+        if (-not $IncludeAccounts) {
+            $null = $script:SkipList.Add([ordered]@{ field = 'accounts'; reason = '账号/密码不可经 Redfish 安全还原（如需还原角色与启用状态，请加 -IncludeAccounts -AllowIrreversible）' })
+        }
         $null = $script:SkipList.Add([ordered]@{ field = 'passwordPolicy'; reason = '账号/密码不可经 Redfish 安全还原' })
 
-        if ($patch.Count -eq 0 -and -not $networkPatched) {
+        if ($patch.Count -eq 0 -and -not $networkPatched -and -not $accountsPatched) {
             if ($script:ChangeList.Count -eq 0) { Write-Info '当前配置与快照一致，无需恢复。' }
             else { Write-Info '所有差异项均被跳过，未写入设备（详见跳过列表）。' }
         }

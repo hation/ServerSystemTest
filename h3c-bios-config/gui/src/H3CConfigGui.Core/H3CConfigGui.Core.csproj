@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>H3CConfigGui.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 测试工程可访问 internal 成员（如 ProcessRunner.BuildStartInfo），避免反射黑盒 -->
+    <InternalsVisibleTo Include="H3CConfigGui.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Excel 导入/导出/模板（ClosedXML） -->
+    <PackageReference Include="ClosedXML" Version="0.104.2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows DPAPI（ProtectedData，CurrentUser）用于本地密码加密落盘 -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

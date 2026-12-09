@@ -1,0 +1,43 @@
+<hc:Window x:Class="H3CConfigGui.PreviewDialog"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="配置预演 — 仅查看不写入"
+           Width="1000" Height="620"
+           WindowStartupLocation="CenterOwner"
+           ShowInTaskbar="False"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <Grid Margin="{StaticResource Spacing.L}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <TextBlock Grid.Row="0" x:Name="SummaryText" TextWrapping="Wrap"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.S}"/>
+
+    <DataGrid Grid.Row="1" x:Name="RowGrid" IsReadOnly="True" AutoGenerateColumns="False"
+              HeadersVisibility="Column" GridLinesVisibility="None"
+              AlternationCount="2" SelectionMode="Single"
+              Margin="{StaticResource Spacing.XS}">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="类型" Binding="{Binding Type}" Width="90"/>
+        <DataGridTextColumn Header="配置项" Binding="{Binding Label}" Width="1.6*"/>
+        <DataGridTextColumn Header="当前值" Binding="{Binding Current}" Width="1.4*"/>
+        <DataGridTextColumn Header="目标值" Binding="{Binding Target}" Width="1.2*"/>
+        <DataGridTextColumn Header="判定" Binding="{Binding Verdict}" Width="1*"/>
+        <DataGridTextColumn Header="备注" Binding="{Binding Note}" Width="2.2*"/>
+      </DataGrid.Columns>
+    </DataGrid>
+
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
+                Margin="{StaticResource Spacing.S}">
+      <Button Content="关闭" Width="90" Height="32" Click="Close_Click"
+              Style="{StaticResource ButtonDefault}"
+              Margin="{StaticResource Spacing.XS}"/>
+    </StackPanel>
+  </Grid>
+</hc:Window>

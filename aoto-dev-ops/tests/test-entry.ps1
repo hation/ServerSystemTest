@@ -30,4 +30,21 @@ try {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+# 非 Mock discover 必须先加载 vendor：临时目录只复制入口/scripts/VERSION（不含 vendor），
+# 应以“缺少 vendor”失败，而不是“未提供 Find-HdmCandidates”。
+$tmpNoVendor = Join-Path $env:TEMP ('bat-novendor-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmpNoVendor -Force | Out-Null
+try {
+    $copyEntry = Join-Path $tmpNoVendor 'Batch-OSDeploy.ps1'
+    Copy-Item -LiteralPath $entry -Destination $copyEntry
+    Copy-Item -LiteralPath (Join-Path $root 'scripts') -Destination (Join-Path $tmpNoVendor 'scripts') -Recurse
+    Copy-Item -LiteralPath (Join-Path $root 'VERSION') -Destination (Join-Path $tmpNoVendor 'VERSION')
+    $noVendor = & powershell -NoProfile -ExecutionPolicy Bypass -File $copyEntry -Command discover -User u -Pass p 2>&1 | Out-String
+    Assert-Equal 2 $LASTEXITCODE '非 Mock discover 缺 vendor 应以退出码 2 结束'
+    Assert-True ($noVendor -match '缺少 vendor/H3C-Redfish-Lib\.ps1') '非 Mock discover 应先尝试加载 vendor'
+    Assert-True ($noVendor -notmatch '未提供 Find-HdmCandidates') '不应在未加载 vendor 时报缺少 Find-HdmCandidates'
+} finally {
+    Remove-Item -LiteralPath $tmpNoVendor -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'test-entry: PASS'

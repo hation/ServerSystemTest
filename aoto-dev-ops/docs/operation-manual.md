@@ -25,7 +25,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
-  -Command prepare -Os kylin -Iso D:\iso\Kylin-Server.iso `
+  -Command prepare -Os kylin -Iso D:\osdeploy\share\Kylin-Server.iso `
   -Hosts .\config\hosts.csv -Profile .\config\deploy.json `
   -CredentialsFile D:\secure\credentials.json -OutputDir .\outputs\run-001
 ```
@@ -34,7 +34,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 - 只做校验并生成计划，不生成应答盘、不创建 SMB 共享；这些动作在 `install` 阶段按台完成。
 - 非 Mock 模式会校验 ISO、profile、凭据文件是否存在；缺失时退出码 `2`。
-- `hosts.csv` 中不确定的主机先设置 `allowReinstall=false`，可确保任何阶段都不会被触碰。
+- ISO 必须位于 `share.path` 目录内并保持原文件名（部署时只按文件名拼 `cifs://` URI）；`share.path` 为空或 ISO 不在其中会直接报错。
+- Windows 安装会在 `prepare` 阶段挂载 ISO 读取 `sources\install.wim` 索引，校验 `deploy.json` 的 `windows.imageName`（默认 `Windows Server 2022 SERVERSTANDARD`，可配 Standard/Datacenter/桌面体验全名，忽略大小写）；需管理员权限与可用的 `dism.exe`，读取完成后自动卸载 ISO。
+- `hosts.csv` 中不确定的主机先设置 `allowReinstall=false`：未带 `-Yes` 时会以 `FAILED(NEEDS_CONFIRMATION)` 拒绝执行，带 `-Yes` 则执行。
 - 计划文件只记录凭据文件路径，不包含明文口令。
 
 ## 3. 预检（install 内部阶段）
@@ -44,7 +46,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 - BMC 连通性与账号可登录。
 - HDM 固件版本不低于 `firmware.minHdm`（默认 `3.31`）；低于门槛时按 `onUnsupported` 策略拦截（`gate`）或告警继续。
 - RAID 配置与磁盘槽位、应答介质路径与共享可达性。
-- Windows 镜像 `install.wim` 索引名与 `deploy.json` 的映射匹配。
+- Windows 镜像 `install.wim` 索引名与 `deploy.json` 的 `windows.imageName` 匹配（在 `prepare` 阶段挂载 ISO 校验）。
 
 失败会以 `FAILED(...)` 写入计划与 `journal.jsonl`，不会误判为安装完成。
 
@@ -65,7 +67,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 ```
 
 - 默认并发 8；`-InstallTimeoutSec` 默认 3600 秒（Windows 可配 5400 秒）。
-- 需要重装已标记 `DONE_UNVERIFIED` 的主机时必须显式 `-Yes`；`allowReinstall=false` 的主机始终跳过。
+- 需要重装已标记 `DONE_UNVERIFIED` 的主机时必须显式 `-Yes`；`allowReinstall=false` 的主机未带 `-Yes` 时以 `FAILED(NEEDS_CONFIRMATION)` 拒绝执行，带 `-Yes` 则执行。
 - 单台失败默认不阻断整批；需要失败即停时用 `-StopOnError`。
 - 每台结果写入计划状态与 `journal.jsonl`；完成后生成 `summary.csv` 与 `summary.md`。
 
@@ -154,13 +156,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 7. Windows `install.wim` 索引名与 `deploy.json` 映射匹配。
 8. HDM 固件 ≥ `3.31`；低版本能按 `onUnsupported` 正确拦截并给出升级清单。
 9. Kylin UEFI 模式 ESP 分区创建与引导注册正常。
-10. 6W104 `Systems/1` 无 `BootProgress` 时能按电源与引导回退判定完成。
+10. 【风险/待验证】6W104 `Systems/1` 若不暴露 `BootProgress`，当前实现不会降级判定（Spec 5.8 三条件为权威），只能等待超时并结合现场证据人工判定；需真机确认，必要时再补充降级策略。
 11. HDM ≥ `1.30.12` 不支持 `Disabled` 回落时，引导复位回退路径可用。
 
 ## 12. 安全注意事项
 
 - 禁止在命令行、脚本、计划或日志中写入明文口令；凭据文件建议 DPAPI 加密。
-- 白名单外主机不得操作；`allowReinstall=false` 是第二道保护。
+- 白名单外主机不得操作；`allowReinstall=false` 是第二道保护（未带 `-Yes` 时拒绝执行）。
 - 对已完成主机重装必须显式 `-Yes`；先确认数据已备份。
 - 生产环境禁止使用 `-Mock` / `-MockRuntime`。
 

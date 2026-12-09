@@ -21,15 +21,20 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
     throw "VERSION 格式非法：$version"
 }
 
-# vendor 单一事实来源：仅当本地 vendor 缺失且上游源存在时复制；否则沿用现有 vendor，不阻断打包。
-$vendorDest = Join-Path $root 'vendor/H3C-Redfish-Lib.ps1'
-$vendorSource = Join-Path (Split-Path -Parent $root) 'h3c-bios-config/scripts/H3C-Redfish-Lib.ps1'
-if (-not (Test-Path -LiteralPath $vendorDest -PathType Leaf)) {
-    if (Test-Path -LiteralPath $vendorSource -PathType Leaf) {
-        New-Item -ItemType Directory -Path (Split-Path -Parent $vendorDest) -Force | Out-Null
-        Copy-Item -LiteralPath $vendorSource -Destination $vendorDest -Force
-    } else {
-        Write-Warning "未找到 vendor 源目录与现有 vendor，打包继续进行（不包含 vendor）：$vendorDest"
+# vendor 单一事实来源：逐个补齐运行所需库（Redfish 库会 dot-source Brand 库）。
+# 仅当本地缺失且上游源存在时复制；否则沿用现有 vendor，不阻断打包。
+$vendorRoot = Join-Path $root 'vendor'
+$vendorUpstreamDir = Join-Path (Split-Path -Parent $root) 'h3c-bios-config/scripts'
+foreach ($vendorName in @('H3C-Redfish-Lib.ps1', 'H3C-Brand-Lib.ps1')) {
+    $vendorDest = Join-Path $vendorRoot $vendorName
+    if (-not (Test-Path -LiteralPath $vendorDest -PathType Leaf)) {
+        $vendorSource = Join-Path $vendorUpstreamDir $vendorName
+        if (Test-Path -LiteralPath $vendorSource -PathType Leaf) {
+            New-Item -ItemType Directory -Path $vendorRoot -Force | Out-Null
+            Copy-Item -LiteralPath $vendorSource -Destination $vendorDest -Force
+        } else {
+            Write-Warning "未找到 vendor 源文件与现有 vendor，打包继续进行（缺少 $vendorName）：$vendorDest"
+        }
     }
 }
 
@@ -131,11 +136,15 @@ try {
     # 应答文件模板
     Copy-IntoStaging -Source (Join-Path $root 'templates') -Destination (Join-Path $staging 'templates')
 
-    # Redfish vendor 库
-    if (Test-Path -LiteralPath $vendorDest -PathType Leaf) {
+    # vendor 运行库（Redfish + Brand 以及后续新增的 *.ps1 一并打包）
+    if (Test-Path -LiteralPath $vendorRoot -PathType Container) {
         $vendorDir = Join-Path $staging 'vendor'
-        New-Item -ItemType Directory -Path $vendorDir -Force | Out-Null
-        Copy-Item -LiteralPath $vendorDest -Destination (Join-Path $vendorDir 'H3C-Redfish-Lib.ps1') -Force
+        foreach ($vendorFile in @(Get-ChildItem -LiteralPath $vendorRoot -File -Filter '*.ps1')) {
+            if (-not (Test-Path -LiteralPath $vendorDir -PathType Container)) {
+                New-Item -ItemType Directory -Path $vendorDir -Force | Out-Null
+            }
+            Copy-Item -LiteralPath $vendorFile.FullName -Destination (Join-Path $vendorDir $vendorFile.Name) -Force
+        }
     }
 
     $zipNames = @(

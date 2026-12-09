@@ -13,7 +13,7 @@ aoto-dev-ops/
   scripts/                  # 编排、预检、RAID、介质、应答盘、监控、汇总、BMC 账号
   templates/                # kylin-ks.template / windows-autounattend.template
   config/                   # deploy.sample.json / hosts.sample.csv
-  vendor/                   # H3C-Redfish-Lib.ps1（不修改）
+  vendor/                   # H3C-Redfish-Lib.ps1 + H3C-Brand-Lib.ps1（不修改）
   tests/                    # 离线测试
   docs/operation-manual.md  # 操作手册（含回滚与 P0 真机清单）
 ```
@@ -24,7 +24,9 @@ aoto-dev-ops/
 - 控制机可访问 H3C HDM/BMC 管理网；需要时开放 SMB/TCP 445。
 - HDM 固件不低于 `3.31`（HD 虚拟介质要求，可在 `deploy.json` 中通过 `firmware.minHdm` 调整）。
 - 准备 ISO、`hosts.csv` 白名单、可选 `deploy.json` 与 `credentials.json`。
+- ISO 必须放在 `share.path` 目录内，并保持原文件名（部署时只按文件名拼 `cifs://` URI）；不在共享目录内会在 `prepare` 阶段直接报错。
 - Windows 应答文件如需密码哈希，需在控制机准备 `mkpasswd`/ADK 等工具；口令只写入运行时内存与加密凭据，不进入计划、日志和汇总。
+- Windows 安装的 `prepare` 会挂载 ISO 读取 `sources\install.wim` 索引，校验 `deploy.json` 的 `windows.imageName`（默认 `Windows Server 2022 SERVERSTANDARD`，可配 Standard/Datacenter/桌面体验全名）；该步骤需管理员权限与可用的 `dism.exe`。
 - 凭据文件建议使用 DPAPI 加密；工具只读取文件路径，计划中不保存明文口令。
 - 控制机若无法访问业务网，安装结果只能判定为 `DONE_UNVERIFIED`，需要到 DHCP 服务器或交换机查新系统 IP 并现场抽查。
 
@@ -37,7 +39,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 # 2. 校验输入并生成安装计划（不生成应答盘、不创建共享）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
-  -Command prepare -Os kylin -Iso D:\iso\Kylin-Server.iso `
+  -Command prepare -Os kylin -Iso D:\osdeploy\share\Kylin-Server.iso `
   -Hosts .\config\hosts.csv -Profile .\config\deploy.json `
   -CredentialsFile D:\secure\credentials.json -OutputDir .\outputs\run-001
 
@@ -69,7 +71,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | --- | --- | --- |
 | `help` | 无 | 显示帮助，退出码恒为 0 |
 | `discover` | `-User` `-Pass` `-Brands` `-Json` | 复用 vendor 发现函数，只输出候选，不写计划 |
-| `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；不生成应答盘、不创建共享 |
+| `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；不生成应答盘、不创建共享 |
 | `install` | `-Plan` `-Concurrency` `-InstallTimeoutSec` `-Yes` `-OnlyFailed` `-StopOnError` `-Json` | 按计划安装；每台结果写入计划与 journal |
 | `status` | `-Plan` `-Json` | 读取计划与 `journal.jsonl` 汇总状态，不连 BMC |
 | `retry` | `-Plan` `-Concurrency` `-Yes` `-StopOnError` `-Json` | 等价 `install -OnlyFailed`，只跑 `FAILED*` 主机 |
@@ -80,7 +82,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 ## 计划、白名单与凭据
 
-- `hosts.csv` 是唯一操作白名单，必须含 `ip` 列；`allowReinstall=false` 的主机在任何阶段都不会被触碰。
+- `hosts.csv` 是唯一操作白名单，必须含 `ip` 列；`allowReinstall=false` 的主机在未带 `-Yes` 时会以 `FAILED(NEEDS_CONFIRMATION)` 拒绝执行，带 `-Yes` 则执行。
 - `prepare` 只做校验并生成 `plan-<planId>.json`，其中记录 ISO 路径、共享配置、主机与状态，不保存明文口令。
 - `credentials.json` 建议 DPAPI 加密（`dpapi:` 前缀）；计划与日志只保留文件路径和引用名。
 
@@ -131,7 +133,7 @@ zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`conf
 
 - `hosts.csv` 是唯一操作白名单，白名单外的主机在任何阶段都不会被触碰。
 - 计划文件只保存凭据文件路径，不保存明文口令；日志和汇总做了兜底脱敏。
-- `allowReinstall=false` 的主机默认跳过；对已完成机器重装需要显式 `-Yes`。
+- `allowReinstall=false` 的主机在未带 `-Yes` 时以 `FAILED(NEEDS_CONFIRMATION)` 拒绝执行，带 `-Yes` 则执行；对已完成机器重装仍需显式 `-Yes`。
 - `DONE_UNVERIFIED` 必须现场抽查，不能仅凭 BMC 证据视为业务可用。
 - 生产环境禁止使用 `-Mock` / `-MockRuntime`，它们只用于自动化测试。
 

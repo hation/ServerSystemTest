@@ -12,5 +12,8 @@
   "firmware": {
     "minHdm": "3.31",
     "onUnsupported": "gate"
+  },
+  "windows": {
+    "imageName": "Windows Server 2022 SERVERSTANDARD"
   }
 }

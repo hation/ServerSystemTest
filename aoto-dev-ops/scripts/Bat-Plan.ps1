@@ -111,6 +111,7 @@ function New-BatPlan {
     $raid = [ordered]@{ mode = 'auto'; level = 'RAID1'; createIfAbsent = $true }
     $firmware = [ordered]@{ minHdm = '3.31'; onUnsupported = 'gate' }
     $share = [ordered]@{ path = ''; unc = ''; credentialRef = 'share' }
+    $windows = [ordered]@{ imageName = 'Windows Server 2022 SERVERSTANDARD' }
     $callback = $null
 
     if (-not [string]::IsNullOrWhiteSpace($Profile)) {
@@ -131,13 +132,19 @@ function New-BatPlan {
                     if ($p.share.PSObject.Properties.Name -contains $k) { $share[$k] = $p.share.$k }
                 }
             }
+            if ($null -ne $p.windows) {
+                foreach ($k in @('imageName')) {
+                    if ($p.windows.PSObject.Properties.Name -contains $k) { $windows[$k] = $p.windows.$k }
+                }
+            }
             if ($p.PSObject.Properties.Name -contains 'callback') { $callback = $p.callback }
         }
     }
 
+    $isWindows = ($Os -ieq 'windows')
     $planHosts = @()
     foreach ($h in $hosts) {
-        $planHosts += [pscustomobject]@{
+        $entry = [ordered]@{
             ip             = $h.ip
             brand          = $h.brand
             hostname       = $h.hostname
@@ -148,6 +155,8 @@ function New-BatPlan {
             state          = 'DISCOVERED'
             attempts       = 0
         }
+        if ($isWindows) { $entry['imageName'] = [string]$windows.imageName }
+        $planHosts += [pscustomobject]$entry
     }
 
     $planId = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -159,6 +168,7 @@ function New-BatPlan {
         credentialsFile = $CredentialsFile
         raid            = [pscustomobject]$raid
         firmware        = [pscustomobject]$firmware
+        windows         = [pscustomobject]$windows
         hosts           = $planHosts
     }
     if ($null -ne $callback) {
@@ -184,6 +194,93 @@ function Save-BatPlan {
         [Parameter(Mandatory = $true)][string]$Path
     )
     Write-BatJson -Path $Path -Object $Plan
+}
+
+function Assert-BatIsoInSharePath {
+    # Spec 5.5：ISO 必须位于 SMB 共享目录内，且保持原文件名（部署时仅用文件名拼 cifs URI）。
+    param(
+        [Parameter(Mandatory = $true)][string]$IsoPath,
+        [string]$SharePath = ''
+    )
+    if ([string]::IsNullOrWhiteSpace($SharePath)) {
+        throw '前置条件不满足：deploy.json 未配置 share.path'
+    }
+    $isoFull = [System.IO.Path]::GetFullPath($IsoPath)
+    $shareFull = [System.IO.Path]::GetFullPath($SharePath).TrimEnd('\', '/')
+    $isoDir = [System.IO.Path]::GetDirectoryName($isoFull).TrimEnd('\', '/')
+    if (-not [string]::Equals($isoDir, $shareFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw ('前置条件不满足：ISO 不在共享目录内（ISO 父目录：{0}；share.path：{1}）；请把 ISO 放入共享目录内并保持原文件名' -f $isoDir, $shareFull)
+    }
+}
+
+function ConvertFrom-BatWimInfoText {
+    # 解析 dism /Get-WimInfo 输出中的镜像名称行，兼容英文 Name 与中文 名称。
+    param([AllowEmptyString()][string]$Text = '')
+    $names = New-Object System.Collections.Generic.List[string]
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    foreach ($line in ($Text -split "\r?\n")) {
+        if ($line -match '^\s*(?:Name|名称)\s*:\s*(.+?)\s*$') {
+            $names.Add($Matches[1])
+        }
+    }
+    return $names.ToArray()
+}
+
+function Assert-BatWindowsImageName {
+    param(
+        [string[]]$Names = @(),
+        [Parameter(Mandatory = $true)][string]$ImageName
+    )
+    $available = @($Names)
+    foreach ($name in $available) {
+        if ([string]::Equals([string]$name, $ImageName, [System.StringComparison]::OrdinalIgnoreCase)) { return }
+    }
+    throw ('Windows 镜像索引不存在：{0}；可用索引：{1}' -f $ImageName, (($available | ForEach-Object { [string]$_ }) -join '；'))
+}
+
+function Get-BatWindowsImageNames {
+    # 挂载 ISO，读取 sources\install.wim 的镜像索引名；无论成功失败都卸载。
+    param([Parameter(Mandatory = $true)][string]$IsoPath)
+    if (-not (Test-Path -LiteralPath $IsoPath -PathType Leaf)) {
+        throw ('前置条件不满足：ISO 不存在：{0}' -f $IsoPath)
+    }
+    $dism = Get-Command dism.exe -ErrorAction SilentlyContinue
+    if ($null -eq $dism) {
+        throw '前置条件不满足：未找到 dism.exe，无法读取 Windows 镜像索引（需在管理员 PowerShell 中运行）'
+    }
+    $image = $null
+    try {
+        try {
+            $image = Mount-DiskImage -ImagePath $IsoPath -PassThru -ErrorAction Stop
+        } catch {
+            throw ('前置条件不满足：无法挂载 ISO {0}（{1}）；读取 install.wim 索引需管理员权限' -f $IsoPath, $_.Exception.Message)
+        }
+        $volume = @($image | Get-Volume -ErrorAction Stop) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_.DriveLetter) } |
+            Select-Object -First 1
+        if ($null -eq $volume) {
+            throw ('前置条件不满足：ISO 已挂载但未分配盘符：{0}' -f $IsoPath)
+        }
+        $wim = Join-Path ([string]$volume.DriveLetter + ':') 'sources\install.wim'
+        if (-not (Test-Path -LiteralPath $wim -PathType Leaf)) {
+            throw ('前置条件不满足：ISO 中未找到 sources\install.wim：{0}' -f $IsoPath)
+        }
+        $output = & $dism.Path /English /Get-WimInfo ('/WimFile:' + $wim)
+        if ($LASTEXITCODE -ne 0) {
+            throw ('前置条件不满足：dism 读取镜像索引失败（exit {0}）：{1}' -f $LASTEXITCODE, $wim)
+        }
+        $names = @(ConvertFrom-BatWimInfoText -Text (($output | Out-String)))
+        if ($names.Count -eq 0) {
+            throw ('前置条件不满足：未能解析 Windows 镜像索引名：{0}' -f $wim)
+        }
+        return $names
+    } finally {
+        if ($null -ne $image) {
+            try { Dismount-DiskImage -ImagePath $IsoPath -ErrorAction Stop } catch {
+                Write-BatLog -Level 'WARN' -Message ('卸载 ISO 失败：{0}（{1}）' -f $IsoPath, $_.Exception.Message)
+            }
+        }
+    }
 }
 
 function Set-BatHostState {

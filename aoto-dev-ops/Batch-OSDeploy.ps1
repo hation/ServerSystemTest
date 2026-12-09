@@ -107,6 +107,8 @@ function Invoke-DiscoverCommand {
             [pscustomobject]@{ ip = '192.0.2.12'; port = 443; brand = 'H3C'; base = 'https://192.0.2.12'; source = 'mock' }
         )
     } else {
+        # 与 install/cleanup/bmc-account 一致：真实发现前先加载 vendor，缺失时 fail-fast。
+        Import-BatVendorForRealRun
         $hasCandidates = Get-Command Find-HdmCandidates -ErrorAction SilentlyContinue
         $hasScan = Get-Command Find-HdmScan -ErrorAction SilentlyContinue
         if (-not $hasCandidates -and -not $hasScan) {
@@ -183,6 +185,15 @@ function Invoke-PrepareCommand {
     }
 
     $plan = New-BatPlan -Os $os -Iso $iso -HostsCsv $hostsCsv -Profile $profile -CredentialsFile $credentialsFile -OutputDir $outputDir
+    if (-not $Mock) {
+        # Spec 5.5：ISO 必须位于共享目录内（部署时只按文件名拼 cifs URI）。
+        Assert-BatIsoInSharePath -IsoPath $iso -SharePath ([string]$plan.share.path)
+        if ($os -ieq 'windows') {
+            # 挂载 ISO 读取 install.wim 索引，校验 profile.windows.imageName（需管理员权限）。
+            $imageNames = @(Get-BatWindowsImageNames -IsoPath $iso)
+            Assert-BatWindowsImageName -Names $imageNames -ImageName ([string]$plan.windows.imageName)
+        }
+    }
     $planDir = (Resolve-Path -LiteralPath $outputDir).Path
     $planPath = Join-Path $planDir ("plan-{0}.json" -f $plan.planId)
     $status = Get-BatBatchStatus -Plan $plan

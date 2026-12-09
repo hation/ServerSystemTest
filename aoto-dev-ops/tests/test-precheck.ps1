@@ -96,7 +96,7 @@ try {
         -Credential @{ user = 'admin'; pass = 'admin' } `
         -FirmwareConfig @{ minHdm = '3.99'; onUnsupported = 'gate' }
     Assert-True (-not $gate.Ok) '固件低于门槛且 gate 时应失败'
-    Assert-Equal 'FIRMWARE_TOO_OLD' $gate.Reason 'gate 时应给出 FIRMWARE_TOO_OLD'
+    Assert-True ($gate.Reason -match '^FIRMWARE_TOO_OLD:') 'gate 时应给出 CODE: detail 形式的 FIRMWARE_TOO_OLD'
 
     $fallback = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = $mockBase; brand = 'H3C' }) `
         -Credential @{ user = 'admin'; pass = 'admin' } `

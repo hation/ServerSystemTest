@@ -241,7 +241,7 @@ function Invoke-BatPrecheck {
         if ($onUnsupported -eq 'fallback') {
             Write-BatLog -Message ("固件版本 {0} 低于门槛 {1}，按 fallback 策略继续" -f $result.Firmware, $minHdm) -Level WARN
         } else {
-            $result.Reason = 'FIRMWARE_TOO_OLD'
+            $result.Reason = ('FIRMWARE_TOO_OLD: 固件版本 {0} 低于门槛 {1}' -f $result.Firmware, $minHdm)
         }
     }
 

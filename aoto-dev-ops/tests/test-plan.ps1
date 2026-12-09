@@ -135,6 +135,64 @@ ip,brand,hostname,diskIndex,allowReinstall,note
     Assert-Equal '' $h12.reason 'reason 写空即清空'
     Assert-Equal 1 @(Get-BatHostsToRun -Plan $plan).Count '非 DONE_UNVERIFIED 的 allowed 主机应返回'
 
+    # Windows 计划：imageName 默认值与逐台下发
+    $planWin = New-BatPlan -Os windows -Iso 'D:\iso\win.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp
+    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $planWin.windows.imageName 'windows.imageName 默认 Standard'
+    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $planWin.hosts[0].imageName 'os=windows 时每台主机带 imageName'
+    Assert-True ($null -eq $plan.hosts[0].PSObject.Properties['imageName']) '非 windows 计划不写 host.imageName'
+
+    # ISO 必须位于 share.path 目录内
+    $shareA = Join-Path $tmp 'shareA'
+    $shareB = Join-Path $tmp 'shareB'
+    New-Item -ItemType Directory -Path $shareA -Force | Out-Null
+    New-Item -ItemType Directory -Path $shareB -Force | Out-Null
+    $isoInA = Join-Path $shareA 'Kylin.iso'
+    Set-Content -LiteralPath $isoInA -Value 'iso' -Encoding ASCII
+    $threw = $false
+    try { Assert-BatIsoInSharePath -IsoPath $isoInA -SharePath $shareA } catch { $threw = $true }
+    Assert-True (-not $threw) 'ISO 位于 share.path 内应通过'
+    $threw = $false
+    try { Assert-BatIsoInSharePath -IsoPath $isoInA -SharePath $shareA.ToUpperInvariant() } catch { $threw = $true }
+    Assert-True (-not $threw) 'share.path 比较应忽略大小写'
+    $threw = $false
+    $msg = ''
+    try { Assert-BatIsoInSharePath -IsoPath $isoInA -SharePath $shareB } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw 'ISO 不在 share.path 内应抛错'
+    Assert-True ($msg -match '共享目录') 'ISO 不在共享目录的报错应说明原因'
+    $threw = $false
+    $msg = ''
+    try { Assert-BatIsoInSharePath -IsoPath $isoInA -SharePath '' } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw 'share.path 为空应抛错'
+    Assert-True ($msg -match 'share\.path') 'share.path 为空的报错应点名配置项'
+
+    # dism 输出解析（英文/中文）与镜像索引校验
+    $enText = @'
+Index : 1
+Name : Windows Server 2022 SERVERSTANDARD
+Description : Windows Server 2022 SERVERSTANDARD
+'@
+    $enNames = @(ConvertFrom-BatWimInfoText -Text $enText)
+    Assert-Equal 1 $enNames.Count '英文 dism 输出应解析 1 个名称'
+    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $enNames[0] '英文名称解析正确'
+    $zhText = @'
+索引: 1
+名称: Windows Server 2022 SERVERDATACENTER
+索引: 2
+名称: Windows Server 2022 SERVERSTANDARD
+'@
+    $zhNames = @(ConvertFrom-BatWimInfoText -Text $zhText)
+    Assert-Equal 2 $zhNames.Count '中文 dism 输出应解析 2 个名称'
+    Assert-Equal 'Windows Server 2022 SERVERDATACENTER' $zhNames[0] '中文名称解析正确'
+    $threw = $false
+    try { Assert-BatWindowsImageName -Names $zhNames -ImageName 'windows server 2022 serverstandard' } catch { $threw = $true }
+    Assert-True (-not $threw) '镜像名匹配应忽略大小写'
+    $threw = $false
+    $msg = ''
+    try { Assert-BatWindowsImageName -Names $zhNames -ImageName 'Windows Server 2022 SERVERCORE' } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw '镜像名未命中应抛错'
+    Assert-True ($msg -match '可用索引') '未命中报错应列出可用索引'
+    Assert-True ($msg -match 'SERVERDATACENTER') '可用索引列表应包含已有名称'
+
     # 重复 IP 应报错
     @'
 ip,brand,hostname,diskIndex,allowReinstall,note

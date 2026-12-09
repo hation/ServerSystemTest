@@ -351,6 +351,8 @@ function Invoke-BatHostPipeline {
     $dir = Get-BatPlanDirectory -Plan $Plan -PlanDir $PlanDir
     $ip = [string](Get-BatDeployProperty -Object $HostEntry -Name 'ip' -Default '')
     $started = (Get-Date).ToString('o')
+    # 本次流水线对应的尝试序号：与 Apply-BatHostResult 的 Add-BatHostAttempt 结果一致，避免中间/最终记录不一致。
+    $attempt = [int](Get-BatDeployProperty -Object $HostEntry -Name 'attempts' -Default 0) + 1
     $result = New-BatHostResult -Ip $ip -State 'DONE_UNVERIFIED' -StartedAt $started -FinishedAt '' -Attempts 1
 
     try {
@@ -381,9 +383,11 @@ function Invoke-BatHostPipeline {
             return New-BatFailedResult -Ip $ip -Code 'NEEDS_CONFIRMATION' -Reason '主机标记为不可重装，需显式 -Yes' -StartedAt $started
         }
 
-        # 3) 预检
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'PRECHECK' -Reason '' -Attempt 1
+        # 3) 预检（完成后记录固件版本与虚拟介质槽位证据）
         $precheck = Invoke-BatPrecheck -HostEntry $HostEntry -Credential $bmcCredential -FirmwareConfig $Plan.firmware
+        $slotIds = @(@($precheck.Slots) | ForEach-Object { [string](Get-BatDeployProperty -Object $_ -Name 'Id' -Default '') })
+        $precheckEvidence = ('firmware={0};slots={1}' -f [string]$precheck.Firmware, ($slotIds -join ','))
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'PRECHECK' -Reason ([string]$precheck.Reason) -Attempt $attempt -Evidence $precheckEvidence
         if (-not $precheck.Ok) {
             # 先脱敏再解析 code，避免异常/预检文本把口令带进状态与汇总。
             $reasonText = ConvertTo-BatRedactedMessage ([string]$precheck.Reason)
@@ -396,13 +400,13 @@ function Invoke-BatHostPipeline {
             return New-BatFailedResult -Ip $ip -Code $code -Reason $detail -StartedAt $started
         }
 
-        # 4) RAID
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'RAID' -Reason '' -Attempt 1
+        # 4) RAID（完成后记录 action/卷证据）
         $diskIndex = [int](Get-BatDeployProperty -Object $HostEntry -Name 'diskIndex' -Default 0)
-        $null = Invoke-BatRaidPrepare -Inventory $precheck.Storage -Config $Plan.raid -DiskIndex $diskIndex
+        $raidResult = Invoke-BatRaidPrepare -Inventory $precheck.Storage -Config $Plan.raid -DiskIndex $diskIndex
+        $raidEvidence = ('action={0};volume={1};level={2}' -f [string]$raidResult.Action, [string]$raidResult.VolumeId, [string]$raidResult.Level)
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'RAID' -Attempt $attempt -Evidence $raidEvidence
 
         # 5) 应答镜像
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'ANSWER' -Reason '' -Attempt 1
         $share = Get-BatDeployProperty -Object $Plan -Name 'share' -Default $null
         $sharePath = [string](Get-BatDeployProperty -Object $share -Name 'path' -Default '')
         if ([string]::IsNullOrWhiteSpace($sharePath)) {
@@ -412,9 +416,9 @@ function Invoke-BatHostPipeline {
         $answerPath = Join-Path $sharePath $answerName
         $secrets = Read-BatSystemSecrets -Path ([string]$Plan.credentialsFile)
         New-BatAnswerImage -Os ([string]$Plan.os) -Path $answerPath -HostConfig $HostEntry -Secrets $secrets
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'ANSWER' -Attempt $attempt -Evidence ('answer={0}' -f $answerName)
 
         # 6) 虚拟介质
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'MEDIA' -Reason '' -Attempt 1
         $unc = [string](Get-BatDeployProperty -Object $share -Name 'unc' -Default '')
         $shareName = Get-BatShareNameFromUnc -Unc $unc
         $serverIp = Get-BatShareServerFromUnc -Unc $unc
@@ -459,11 +463,12 @@ function Invoke-BatHostPipeline {
             }
             return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason $msg -StartedAt $started
         }
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'MEDIA' -Attempt $attempt -Evidence ('mounted={0};iso={1}' -f ((@($mounted)) -join ','), [string]$Plan.iso)
 
         # 7) 启动与等待
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'START' -Reason '' -Attempt 1
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'START' -Attempt $attempt
         Start-BatInstall -BootMode 'UEFI'
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'WAIT' -Reason '' -Attempt 1
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'WAIT' -Attempt $attempt
         $wait = Wait-BatInstallComplete -TimeoutSec $InstallTimeoutSec
         if (-not $wait.Ok) {
             # 超时保留介质与引导设置，便于现场排查（不自动卸载）。
@@ -472,14 +477,17 @@ function Invoke-BatHostPipeline {
             return New-BatFailedResult -Ip $ip -Code $code -Reason '等待安装完成超时' -StartedAt $started -Evidence $wait.Evidence
         }
 
-        # 8) 收尾（失败仅告警）
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'CLEANUP' -Reason '' -Attempt 1
+        # 8) 收尾（失败仅告警，记录卸载结果作为证据）
+        $dismounted = New-Object System.Collections.Generic.List[string]
+        $dismountFailed = New-Object System.Collections.Generic.List[string]
         foreach ($slot in @('CD', 'HD')) {
-            try { Dismount-BatVirtualMedia -Slot $slot } catch {
+            try { Dismount-BatVirtualMedia -Slot $slot; $dismounted.Add($slot) } catch {
+                $dismountFailed.Add($slot)
                 Write-BatLog -Level 'WARN' -Message ("收尾卸载 {0} 失败：{1}" -f $slot, (ConvertTo-BatRedactedMessage $_.Exception.Message))
             }
         }
         $null = Invoke-BatBootOverrideReset
+        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'CLEANUP' -Attempt $attempt -Evidence ('dismounted={0};failed={1}' -f ($dismounted -join ','), ($dismountFailed -join ','))
 
         $result.State = 'DONE_UNVERIFIED'
         $result.Evidence = $wait.Evidence

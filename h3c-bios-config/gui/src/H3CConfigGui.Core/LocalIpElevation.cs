@@ -22,6 +22,17 @@ public static class LocalIpElevation
     private const int VerifyIntervalMs = 300;
     private const int DiagnosticsTailLength = 2000;
 
+    /// <summary>
+    /// 提权脚本编码：UTF-8 带 BOM。Windows PowerShell 5.1 用 <c>-File</c> 执行无 BOM 脚本时
+    /// 按系统 ANSI 代码页解析，中文网卡名会变乱码，导致 netsh 找不到接口。
+    /// </summary>
+    internal static readonly Encoding ScriptEncoding =
+        new UTF8Encoding(encoderShouldEmitUTF8Identifier: true);
+
+    /// <summary>以 UTF-8 BOM 写入提权脚本。</summary>
+    internal static void WriteScript(string path, string script)
+        => File.WriteAllText(path, script, ScriptEncoding);
+
     /// <summary>当前进程是否以管理员身份运行；任何异常（如受限环境取不到身份）都返回 false。</summary>
     public static bool IsAdministrator()
     {
@@ -68,10 +79,7 @@ public static class LocalIpElevation
             var scriptPath = Path.Combine(tempDir, "apply.ps1");
             var resultPath = Path.Combine(tempDir, "result.json");
 
-            File.WriteAllText(
-                scriptPath,
-                LocalIpConfig.BuildElevationScript(request, resultPath),
-                new UTF8Encoding(false));
+            WriteScript(scriptPath, LocalIpConfig.BuildElevationScript(request, resultPath));
 
             var stdOut = "";
             var stdErr = "";

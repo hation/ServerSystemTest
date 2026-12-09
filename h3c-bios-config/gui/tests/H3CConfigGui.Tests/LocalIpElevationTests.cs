@@ -43,4 +43,23 @@ public class LocalIpElevationTests
         Assert.False(result.Success);
         Assert.Contains("IP 地址格式不正确", result.Message);
     }
+
+    [Fact]
+    public void WriteScript_EmitsUtf8BomAndRoundTripsChinese()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "h3c-writescript-" + Guid.NewGuid().ToString("N") + ".ps1");
+        try
+        {
+            LocalIpElevation.WriteScript(path, "# 中文适配器 '以太网 2'");
+
+            var bytes = File.ReadAllBytes(path);
+            Assert.True(bytes.Length >= 3);
+            Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, bytes[..3]);
+            Assert.Contains("以太网 2", File.ReadAllText(path));
+        }
+        finally
+        {
+            if (File.Exists(path)) { File.Delete(path); }
+        }
+    }
 }

@@ -32,6 +32,7 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "H3CFruGui", "local-ip.json"));
         _state = _store.Load();
 
+        Closing += LocalIpDialog_Closing;
         LoadAdapters();
         LoadPresets();
         UpdateInfo();
@@ -64,7 +65,7 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
     private void RefreshAdaptersKeepSelection(string? preferredId = null)
     {
         var keepId = preferredId ?? SelectedAdapter?.Id;
-        _adapters = LocalIpConfig.ReadAdapters();
+        _adapters = LocalIpConfig.ReadAdapters().Where(a => !a.IsLoopback).ToList();
         AdapterBox.ItemsSource = _adapters.Select(a => new AdapterItem(a)).ToList();
 
         var targetId = keepId != null && LocalIpConfig.FindAdapter(_adapters, keepId) != null
@@ -242,11 +243,14 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         }
     }
 
-    /// <summary>应用失败时把备份表恢复到写入前的快照（spec 决策 12：失败保留原备份不变）。</summary>
+    /// <summary>
+    /// 应用失败时恢复备份表：写入前已有备份则还原旧备份（spec 决策 12）；
+    /// 之前没有备份时保留本次写入的新备份，作为失败后唯一的还原点，绝不删除。
+    /// </summary>
     private void RevertBackup(string adapterId, bool hadPrevious, LocalIpBackup? previous)
     {
-        if (hadPrevious && previous != null) { _state.Backups[adapterId] = previous; }
-        else { _state.Backups.Remove(adapterId); }
+        if (!hadPrevious || previous == null) { return; }
+        _state.Backups[adapterId] = previous;
         TrySaveState();
     }
 
@@ -362,7 +366,10 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             if (!result.Success)
             {
                 if (!isRestore) { RevertBackup(adapter.Id, hadPreviousBackup, previousBackup); }
-                SetStatus(ComposeFailure(result), true);
+                var hint = !isRestore && !hadPreviousBackup
+                    ? "（网络可能已部分变更，可点击『恢复上次设置』尝试还原）"
+                    : "";
+                SetStatus(ComposeFailure(result) + hint, true);
                 return false;
             }
             applied = true;
@@ -419,6 +426,14 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
+
+    /// <summary>应用进行中禁止关闭窗口，避免进程/备份状态被中断。</summary>
+    private void LocalIpDialog_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (!_busy) { return; }
+        e.Cancel = true;
+        SetStatus("正在应用网络设置，请稍候…", false);
+    }
 
     // ------------------------------ 状态 / 忙碌 ------------------------------
 

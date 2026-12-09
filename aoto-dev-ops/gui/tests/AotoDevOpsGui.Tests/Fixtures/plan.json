@@ -1,0 +1,49 @@
+{
+    "planId":  "20261210-064850",
+    "os":  "windows",
+    "iso":  "C:\\Users\\ganxin01\\AppData\\Local\\Temp\\gui-fixtures-0fe53c1c0d1548e7aa094faf7f963d97\\win.iso",
+    "share":  {
+                  "path":  "",
+                  "unc":  "",
+                  "credentialRef":  "share"
+              },
+    "credentialsFile":  "",
+    "raid":  {
+                 "mode":  "auto",
+                 "level":  "RAID1",
+                 "createIfAbsent":  true
+             },
+    "firmware":  {
+                     "minHdm":  "3.31",
+                     "onUnsupported":  "gate"
+                 },
+    "windows":  {
+                    "imageName":  "Windows Server 2022 SERVERSTANDARD"
+                },
+    "hosts":  [
+                  {
+                      "ip":  "192.168.1.12",
+                      "brand":  "H3C",
+                      "hostname":  "node-012",
+                      "bmcCredRef":  "192.168.1.12",
+                      "diskIndex":  0,
+                      "allowReinstall":  false,
+                      "allowed":  true,
+                      "state":  "DISCOVERED",
+                      "attempts":  0,
+                      "imageName":  "Windows Server 2022 SERVERSTANDARD"
+                  },
+                  {
+                      "ip":  "192.168.1.13",
+                      "brand":  "H3C",
+                      "hostname":  "node-013",
+                      "bmcCredRef":  "192.168.1.13",
+                      "diskIndex":  0,
+                      "allowReinstall":  true,
+                      "allowed":  true,
+                      "state":  "DISCOVERED",
+                      "attempts":  0,
+                      "imageName":  "Windows Server 2022 SERVERSTANDARD"
+                  }
+              ]
+}

@@ -1,0 +1,20 @@
+{
+    "command":  "cleanup",
+    "planId":  "20261210-064850",
+    "cleaned":  2,
+    "failed":  0,
+    "results":  [
+                    {
+                        "Ip":  "192.168.1.12",
+                        "Ok":  true,
+                        "State":  "CLEANED",
+                        "Reason":  ""
+                    },
+                    {
+                        "Ip":  "192.168.1.13",
+                        "Ok":  true,
+                        "State":  "CLEANED",
+                        "Reason":  ""
+                    }
+                ]
+}

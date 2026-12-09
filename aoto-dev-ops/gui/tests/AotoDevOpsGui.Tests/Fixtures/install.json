@@ -1,0 +1,26 @@
+{
+    "command":  "install",
+    "planId":  "20261210-064850",
+    "planPath":  "C:\\Users\\ganxin01\\AppData\\Local\\Temp\\gui-fixtures-0fe53c1c0d1548e7aa094faf7f963d97\\outputs\\plan-20261210-064850.json",
+    "total":  2,
+    "done":  1,
+    "failed":  1,
+    "skipped":  0,
+    "resumed":  2,
+    "results":  [
+                    {
+                        "ip":  "192.168.1.12",
+                        "state":  "FAILED(NEEDS_CONFIRMATION)",
+                        "reason":  "主机标记为不可重装，需显式 -Yes",
+                        "ok":  false
+                    },
+                    {
+                        "ip":  "192.168.1.13",
+                        "state":  "DONE_UNVERIFIED",
+                        "reason":  "",
+                        "ok":  true
+                    }
+                ],
+    "summaryCsv":  "C:\\Users\\ganxin01\\AppData\\Local\\Temp\\gui-fixtures-0fe53c1c0d1548e7aa094faf7f963d97\\outputs\\summary.csv",
+    "summaryMd":  "C:\\Users\\ganxin01\\AppData\\Local\\Temp\\gui-fixtures-0fe53c1c0d1548e7aa094faf7f963d97\\outputs\\summary.md"
+}

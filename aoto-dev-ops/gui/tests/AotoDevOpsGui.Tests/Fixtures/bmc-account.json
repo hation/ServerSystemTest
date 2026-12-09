@@ -1,0 +1,23 @@
+{
+    "command":  "bmc-account",
+    "planId":  "20261210-064850",
+    "action":  "EnsureOps",
+    "role":  "Administrator",
+    "total":  2,
+    "ok":  2,
+    "failed":  0,
+    "results":  [
+                    {
+                        "Ip":  "192.168.1.12",
+                        "Ok":  true,
+                        "Action":  "created",
+                        "Reason":  ""
+                    },
+                    {
+                        "Ip":  "192.168.1.13",
+                        "Ok":  true,
+                        "Action":  "created",
+                        "Reason":  ""
+                    }
+                ]
+}

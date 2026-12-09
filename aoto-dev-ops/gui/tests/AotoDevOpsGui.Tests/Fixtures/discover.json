@@ -1,0 +1,19 @@
+{
+    "command":  "discover",
+    "candidates":  [
+                       {
+                           "ip":  "192.0.2.11",
+                           "port":  443,
+                           "brand":  "H3C",
+                           "base":  "https://192.0.2.11",
+                           "source":  "mock"
+                       },
+                       {
+                           "ip":  "192.0.2.12",
+                           "port":  443,
+                           "brand":  "H3C",
+                           "base":  "https://192.0.2.12",
+                           "source":  "mock"
+                       }
+                   ]
+}

@@ -1,0 +1,26 @@
+{
+    "command":  "status",
+    "planId":  "20261210-064850",
+    "planPath":  "C:\\Users\\ganxin01\\AppData\\Local\\Temp\\gui-fixtures-0fe53c1c0d1548e7aa094faf7f963d97\\outputs\\plan-20261210-064850.json",
+    "total":  2,
+    "done":  1,
+    "failed":  1,
+    "skipped":  0,
+    "journalCount":  2,
+    "hosts":  [
+                  {
+                      "ip":  "192.168.1.12",
+                      "hostname":  "node-012",
+                      "state":  "FAILED(NEEDS_CONFIRMATION)",
+                      "reason":  "主机标记为不可重装，需显式 -Yes",
+                      "attempts":  1
+                  },
+                  {
+                      "ip":  "192.168.1.13",
+                      "hostname":  "node-013",
+                      "state":  "DONE_UNVERIFIED",
+                      "reason":  "",
+                      "attempts":  1
+                  }
+              ]
+}

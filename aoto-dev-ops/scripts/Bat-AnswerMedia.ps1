@@ -41,20 +41,27 @@ function Get-BatCryptHash {
         $candidates += , @{ Command = 'wsl'; Arguments = @('-e', 'openssl', 'passwd', '-6', '-stdin') }
     }
 
-    foreach ($candidate in $candidates) {
-        $output = $null
-        $exitCode = 1
-        try {
-            $output = $Password | & $candidate.Command @($candidate.Arguments) 2>$null
-            $exitCode = $LASTEXITCODE
-        } catch {
-            continue
+    # 管道传给原生程序时按 UTF-8 无 BOM 编码，避免 PS5.1 默认 ASCII 静默损坏非 ASCII 口令。
+    $previousEncoding = $OutputEncoding
+    try {
+        $OutputEncoding = New-Object System.Text.UTF8Encoding($false)
+        foreach ($candidate in $candidates) {
+            $output = $null
+            $exitCode = 1
+            try {
+                $output = $Password | & $candidate.Command @($candidate.Arguments) 2>$null
+                $exitCode = $LASTEXITCODE
+            } catch {
+                continue
+            }
+            if ($exitCode -ne 0) { continue }
+            $hash = [string](@($output)[0])
+            if ([string]::IsNullOrWhiteSpace($hash)) { continue }
+            $hash = $hash.Trim()
+            if ($hash -match '^\$6\$') { return $hash }
         }
-        if ($exitCode -ne 0) { continue }
-        $hash = [string](@($output)[0])
-        if ([string]::IsNullOrWhiteSpace($hash)) { continue }
-        $hash = $hash.Trim()
-        if ($hash -match '^\$6\$') { return $hash }
+    } finally {
+        $OutputEncoding = $previousEncoding
     }
 
     throw '缺少 crypt 口令生成工具（需要 WSL 或 openssl）'
@@ -84,11 +91,16 @@ function New-BatKylinKs {
 
     $sshOption = ''
     if (-not [string]::IsNullOrWhiteSpace($SshPublicKey)) {
+        if ($SshPublicKey -match '["\r\n]') { throw 'SshPublicKey 含非法字符' }
         $sshOption = ' --sshkey="' + $SshPublicKey + '"'
     }
 
     $templatePath = Join-Path $script:BatAnswerTemplateDir 'kylin-ks.template'
-    $template = [System.IO.File]::ReadAllText($templatePath, [System.Text.Encoding]::UTF8)
+    try {
+        $template = [System.IO.File]::ReadAllText($templatePath, [System.Text.Encoding]::UTF8)
+    } catch {
+        throw ("缺少应答模板文件：{0}（{1}）" -f $templatePath, $_.Exception.Message)
+    }
 
     $rendered = $template.
         Replace('@@HOSTNAME@@', $Hostname).
@@ -111,7 +123,11 @@ function New-BatWindowsUnattend {
     )
 
     $templatePath = Join-Path $script:BatAnswerTemplateDir 'windows-autounattend.template'
-    $template = [System.IO.File]::ReadAllText($templatePath, [System.Text.Encoding]::UTF8)
+    try {
+        $template = [System.IO.File]::ReadAllText($templatePath, [System.Text.Encoding]::UTF8)
+    } catch {
+        throw ("缺少应答模板文件：{0}（{1}）" -f $templatePath, $_.Exception.Message)
+    }
 
     $rendered = $template.
         Replace('@@HOSTNAME@@', [System.Security.SecurityElement]::Escape($Hostname)).
@@ -138,7 +154,8 @@ function Invoke-BatAnswerDiskpart {
         [Parameter(Mandatory = $true)][string]$ScriptPath
     )
     $text = (($Lines -join "`r`n") + "`r`n")
-    [System.IO.File]::WriteAllText($ScriptPath, $text, (New-Object System.Text.UTF8Encoding($false)))
+    # diskpart 按 ANSI 解析脚本；用系统默认编码避免 TEMP 路径含中文时解析失败。
+    [System.IO.File]::WriteAllText($ScriptPath, $text, [System.Text.Encoding]::Default)
     $output = & diskpart /s $ScriptPath 2>&1
     return [pscustomobject]@{
         ExitCode = $LASTEXITCODE
@@ -157,7 +174,9 @@ function New-BatFatImage {
 
     if (-not (Test-BatAdmin)) { throw '生成应答盘镜像需要管理员权限' }
     $labelText = $Label.ToUpperInvariant()
-    if ($labelText.Length -gt 11) { throw "卷标长度超过 11 字符：$Label" }
+    if ($labelText -notmatch '^[A-Z0-9_-]{1,11}$') {
+        throw "卷标非法（仅允许 A-Z 0-9 _ -，长度 1-11）：$Label"
+    }
 
     $vhd = $Path + '.vhd'
     $parent = Split-Path -Parent $Path
@@ -171,7 +190,6 @@ function New-BatFatImage {
     $drive = "${letter}:"
     $attachScript = Join-Path $env:TEMP ("bat-ans-attach-" + [guid]::NewGuid().ToString('N') + '.txt')
     $detachScript = Join-Path $env:TEMP ("bat-ans-detach-" + [guid]::NewGuid().ToString('N') + '.txt')
-    $attached = $false
 
     try {
         Write-BatAnswerLog -Message ("创建应答盘镜像 {0}（{1} MB，卷标 {2}）" -f $Path, $SizeMB, $labelText)
@@ -188,7 +206,6 @@ function New-BatFatImage {
         if ($attachResult.ExitCode -ne 0) {
             throw ("diskpart 创建/格式化应答盘失败（exit={0}）" -f $attachResult.ExitCode)
         }
-        $attached = $true
 
         $ready = $false
         for ($i = 0; $i -lt 40; $i++) {
@@ -207,30 +224,45 @@ function New-BatFatImage {
             [System.IO.File]::WriteAllText($dest, [string]$Files[$name], (New-Object System.Text.UTF8Encoding($false)))
         }
     } catch {
-        if ($attached) {
-            try {
-                Invoke-BatAnswerDiskpart -Lines @("select vdisk file=`"$vhd`"", 'detach vdisk', 'exit') -ScriptPath $detachScript | Out-Null
-            } catch { }
+        # 失败路径无条件 best-effort 卸载：attach 可能已部分生效（VHD 已挂载但后续步骤失败）。
+        $originalError = $_
+        try {
+            $cleanup = Invoke-BatAnswerDiskpart -Lines @("select vdisk file=`"$vhd`"", 'detach vdisk', 'exit') -ScriptPath $detachScript
+            if ($cleanup.ExitCode -ne 0) {
+                Write-BatAnswerLog -Message ("应答盘异常清理 detach 失败（exit={0}）" -f $cleanup.ExitCode) -Level WARN
+            }
+        } catch {
+            Write-BatAnswerLog -Message ("应答盘异常清理 detach 异常：{0}" -f $_.Exception.Message) -Level WARN
         }
         Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
-        throw
+        throw $originalError
     } finally {
         Remove-Item -LiteralPath $attachScript, $detachScript -Force -ErrorAction SilentlyContinue
     }
 
     try {
-        $detachLines = @("select vdisk file=`"$vhd`"", 'detach vdisk', 'exit')
-        $detachResult = Invoke-BatAnswerDiskpart -Lines $detachLines -ScriptPath $detachScript
-        if ($detachResult.ExitCode -ne 0) {
-            throw ("卸载应答盘 VHD 失败（exit={0}）" -f $detachResult.ExitCode)
-        }
-
+        # 卸载加固：最多 3 次尝试，每次先 select/remove 盘符（忽略该步失败）再 detach。
         $gone = $false
-        for ($i = 0; $i -lt 40; $i++) {
-            if (-not (Test-Path -LiteralPath "${letter}:\")) { $gone = $true; break }
-            Start-Sleep -Milliseconds 250
+        $lastExit = $null
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            $detachLines = @(
+                "select vdisk file=`"$vhd`"",
+                "select volume $letter",
+                "remove letter=$letter",
+                'detach vdisk',
+                'exit'
+            )
+            $detachResult = Invoke-BatAnswerDiskpart -Lines $detachLines -ScriptPath $detachScript
+            $lastExit = $detachResult.ExitCode
+
+            for ($i = 0; $i -lt 20; $i++) {
+                if (-not (Test-Path -LiteralPath "${letter}:\")) { $gone = $true; break }
+                Start-Sleep -Milliseconds 250
+            }
+            if ($gone) { break }
+            Start-Sleep -Seconds 1
         }
-        if (-not $gone) { throw "应答盘符未卸载：$drive" }
+        if (-not $gone) { throw ("卸载应答盘 VHD 失败（exit={0}）" -f $lastExit) }
 
         # 截掉固定 VHD 尾部 512 字节 footer，得到裸 FAT 镜像。
         $stream = [System.IO.File]::Open($vhd, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
@@ -247,6 +279,8 @@ function New-BatFatImage {
         throw
     } finally {
         Remove-Item -LiteralPath $detachScript -Force -ErrorAction SilentlyContinue
+        # 兜底清理中间 VHD；成功路径 Move-Item 后已不存在，不会误删最终镜像。
+        Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
     }
 
     Write-BatAnswerLog -Message ("应答盘镜像已生成：{0}" -f $Path)
@@ -281,8 +315,12 @@ function New-BatAnswerImage {
     $rootPassword = [string](Get-BatAnswerValue -Config $Secrets -Name 'rootPassword' -Default '')
     $sshPublicKey = [string](Get-BatAnswerValue -Config $Secrets -Name 'sshPublicKey' -Default '')
 
+    if ([string]::IsNullOrWhiteSpace($sysUser)) { throw '缺少系统用户名 sysUser' }
+    if ([string]::IsNullOrWhiteSpace($sysPassword)) { throw '缺少系统口令 sysPassword' }
+
     switch ($Os.ToLowerInvariant()) {
         'kylin' {
+            if ([string]::IsNullOrWhiteSpace($rootPassword)) { throw '缺少 root 口令 rootPassword' }
             $ks = New-BatKylinKs -Hostname $hostname -SysUser $sysUser -SysPassword $sysPassword -RootPassword $rootPassword -SshPublicKey $sshPublicKey -DiskIndex $diskIndex
             New-BatFatImage -Path $Path -Label 'OEMDRV' -Files @{ 'ks.cfg' = $ks }
         }

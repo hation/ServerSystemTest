@@ -1,0 +1,46 @@
+<hc:Window x:Class="H3CConfigGui.LogViewerDialog"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="运行日志"
+           Width="760" Height="480"
+           WindowStartupLocation="CenterOwner"
+           ShowInTaskbar="False"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <Grid Margin="{StaticResource Spacing.L}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 日志内容（实时同步当前会话日志） -->
+    <hc:TextBox Grid.Row="0" x:Name="LogView" IsReadOnly="True" AcceptsReturn="True" TextWrapping="NoWrap"
+                VerticalScrollBarVisibility="Auto" FontFamily="Consolas"
+                Background="{DynamicResource BackgroundBrush}"
+                Margin="{StaticResource Spacing.XS}"/>
+
+    <!-- 日志路径 + 操作 -->
+    <Grid Grid.Row="1" Margin="{StaticResource Spacing.XS}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+      <TextBlock Grid.Column="0" Text="日志文件："
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+      <TextBlock Grid.Column="1" x:Name="LogPathText" TextWrapping="Wrap"
+                 Foreground="{DynamicResource PrimaryTextBrush}"
+                 VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+      <Button Grid.Column="2" Content="复制日志" Height="32" Click="Copy_Click"
+              Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button Grid.Column="3" Content="关闭" Height="32" Click="Close_Click"
+              Style="{StaticResource ButtonDefault}"
+              Margin="{StaticResource Spacing.XS}"/>
+    </Grid>
+  </Grid>
+</hc:Window>

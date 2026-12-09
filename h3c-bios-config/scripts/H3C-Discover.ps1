@@ -82,8 +82,9 @@ try {
     # 未传 -ScanRanges → $null（由 lib 枚举本机网段）
     $scanSubnets = if ($subnets.Count -gt 0) { $subnets } else { $null }
 
-    # 2) 扫描候选（历史 → 邻近 → 常用默认 → 指定/本机网段），全程非交互
-    $found = @(Find-HdmCandidates -Subnets $scanSubnets -TimeoutSec $TimeoutSec -User $User -Pass $Pass)
+    # 2) 扫描候选 + 扫描明细（历史 → 邻近 → 常用默认 → 指定/本机网段），全程非交互
+    $scan = Find-HdmScan -Subnets $scanSubnets -TimeoutSec $TimeoutSec -User $User -Pass $Pass
+    $found = @($scan.Candidates)
 
     # 3) 映射为冻结契约字段
     $candidates = New-Object System.Collections.ArrayList
@@ -91,6 +92,35 @@ try {
         [void]$candidates.Add((ConvertTo-DiscoverCandidate -Candidate $c -UserName $User))
     }
     $candidateArray = $candidates.ToArray()
+
+    # 每个 IP 取一条最佳扫描状态：优先 found，其次 443，再其次首个（供 GUI 展示全部扫描过的 IP）
+    $byIp = [ordered]@{}
+    foreach ($d in @($scan.ScanDetails)) {
+        $ip = [string]$d.Ip
+        if ([string]::IsNullOrWhiteSpace($ip)) { continue }
+        $cur = $null
+        if ($byIp.Contains($ip)) { $cur = $byIp[$ip] }
+        $replace = $false
+        if ($null -eq $cur) { $replace = $true }
+        elseif ($d.Found -and -not $cur.Found) { $replace = $true }
+        elseif (([bool]$d.Found -eq [bool]$cur.Found) -and [int]$d.Port -eq 443 -and [int]$cur.Port -ne 443) { $replace = $true }
+        if ($replace) { $byIp[$ip] = $d }
+    }
+    $scanned = New-Object System.Collections.ArrayList
+    foreach ($ip in $byIp.Keys) {
+        $d = $byIp[$ip]
+        [void]$scanned.Add([ordered]@{
+            ip           = [string]$d.Ip
+            port         = [int]$d.Port
+            status       = [string]$d.Status
+            found        = [bool]$d.Found
+            authRequired = [bool]$d.AuthRequired
+            vendor       = [string]$d.Vendor
+            product      = [string]$d.Product
+            serial       = [string]$d.Serial
+            source       = [string]$d.Source
+        })
+    }
 
     $selected = $null
     if ($candidateArray.Count -eq 1) { $selected = $candidateArray[0] }
@@ -104,6 +134,7 @@ try {
         action     = 'Discover'
         count      = $candidateArray.Count
         candidates = $candidateArray
+        scanned    = @($scanned.ToArray())
         selected   = $selected
         error      = $errorText
     }

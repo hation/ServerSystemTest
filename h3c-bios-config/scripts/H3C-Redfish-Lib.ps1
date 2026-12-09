@@ -325,11 +325,22 @@ function Remove-HdmReplacedSession {
 # 端口探测用 .NET Socket.BeginConnect + WaitHandle 实现并发（单连接 300ms 超时，每批 32 个），
 # 总预算 TimeoutSec（默认 15 秒）到点即返回当前已找到的结果；Redfish 校验一律走 curl.exe。
 
-# 常用默认地址：H3C 常见 192.168.1.2，中科可控常见 10.0.0.10~10.0.0.20。
+# 常用默认地址：汇总各品牌 profile 的 defaultBmcIps（去重、保持 profile 文件顺序）。
+# 未提供扫描区间时优先探测这些地址；无 profile 时回退 H3C 常见 192.168.1.2。
 # 环境变量 H3C_DISCOVER_NO_DEFAULTS=1 时置空（测试/CI 用）。
 function Get-HdmDefaultCommonTargets {
     if ($env:H3C_DISCOVER_NO_DEFAULTS -eq '1') { return @() }
-    return @(@('192.168.1.2') + @(10..20 | ForEach-Object { "10.0.0.$_" }))
+    $list = New-Object System.Collections.ArrayList
+    foreach ($entry in @(Get-RfBrandProfileEntries)) {
+        foreach ($ip in @(Get-JsonPropertyValue -Object $entry.Profile -Name 'defaultBmcIps')) {
+            $text = ([string]$ip).Trim()
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            if (-not (Test-HdmIPv4 $text)) { continue }
+            if ($list -notcontains $text) { [void]$list.Add($text) }
+        }
+    }
+    if ($list.Count -eq 0) { return @('192.168.1.2') }
+    return $list.ToArray()
 }
 
 # （内部）解析 lastOkUtc：缺失或无法解析按最早时间处理（排序时排最后）。
@@ -366,6 +377,29 @@ function ConvertFrom-HdmCidr {
     if (-not [int]::TryParse($prefixText, [ref]$prefix)) { return $null }
     if ($prefix -lt 0 -or $prefix -gt 32) { return $null }
     return [pscustomobject]@{ Address = ([IPAddress]::Parse($ipText)).ToString(); Prefix = $prefix }
+}
+
+# 计算 CIDR 的可用主机范围（int64）：/31 取 2 个地址，/32 取 1 个，/30 及更小排除网络号/广播。
+function Get-HdmCidrHostRange {
+    param([string]$Address, [int]$Prefix)
+    $ipBytes = ([IPAddress]::Parse($Address)).GetAddressBytes()
+    $mask = @(0, 0, 0, 0)
+    for ($i = 0; $i -lt 4; $i++) {
+        $bits = [Math]::Max(0, [Math]::Min(8, $Prefix - ($i * 8)))
+        $mask[$i] = [byte]((255 -shl (8 - $bits)) -band 255)
+    }
+    $net = @(0, 0, 0, 0)
+    $bc = @(0, 0, 0, 0)
+    for ($i = 0; $i -lt 4; $i++) {
+        $net[$i] = [byte]($ipBytes[$i] -band $mask[$i])
+        $bc[$i] = [byte]($net[$i] -bor (255 - $mask[$i]))
+    }
+    $netInt = ([int64]$net[0] * 16777216) + ([int64]$net[1] * 65536) + ([int64]$net[2] * 256) + [int64]$net[3]
+    $bcInt = ([int64]$bc[0] * 16777216) + ([int64]$bc[1] * 65536) + ([int64]$bc[2] * 256) + [int64]$bc[3]
+    $start = $netInt
+    $end = $bcInt
+    if ($Prefix -le 30) { $start = $netInt + 1; $end = $bcInt - 1 }
+    return [pscustomobject]@{ Start = $start; End = $end; Count = ($end - $start + 1) }
 }
 
 # 解析待扫描网段：显式传入 CIDR 时只保留 IPv4/前缀并原样（规范化）返回；
@@ -553,24 +587,22 @@ function Get-HdmScanTargets {
         }
     }
 
-    # 4) 本机网段：每个 CIDR 的可用地址（/24 排除网络号与广播地址；/31、/32 保留单地址）
-    #    -PriorityOnly 时跳过本步（不调用 Get-NetIPAddress 等，省掉首次约 5 秒的网卡枚举）。
+    # 4) 本机网段：按 CIDR 前缀计算可用地址（/31 取 2 个、/32 取 1 个；更小前缀排除网络号/广播）。
+    #    单段上限 1024 个地址，避免 /16 等大网段生成海量探测目标；-PriorityOnly 时跳过本步。
     if (-not $PriorityOnly) {
         foreach ($cidrText in @(Get-HdmDiscoverySubnets -Subnets $Subnets)) {
             $cidr = ConvertFrom-HdmCidr $cidrText
             if ($null -eq $cidr) { continue }
-            $parts = $cidr.Address.Split('.')
-            $prefix3 = "$($parts[0]).$($parts[1]).$($parts[2])"
-            $start = 1
-            $end = 254
-            if ($cidr.Prefix -ge 31) {
-                $single = 0
-                [void][int]::TryParse($parts[3], [ref]$single)
-                $start = $single
-                $end = $single
+            $range = Get-HdmCidrHostRange -Address $cidr.Address -Prefix $cidr.Prefix
+            if ($range.Count -gt 1024) {
+                throw ("扫描网段过大：{0} 含 {1} 个地址（单段上限 1024）。请缩小到 /22 或更小，例如 /24、/28、/32。" -f $cidrText, $range.Count)
             }
-            for ($last = $start; $last -le $end; $last++) {
-                $ip = "$prefix3.$last"
+            for ($hostInt = $range.Start; $hostInt -le $range.End; $hostInt++) {
+                $o1 = [int]([Math]::Floor($hostInt / 16777216) % 256)
+                $o2 = [int]([Math]::Floor($hostInt / 65536) % 256)
+                $o3 = [int]([Math]::Floor($hostInt / 256) % 256)
+                $o4 = [int]($hostInt % 256)
+                $ip = "$o1.$o2.$o3.$o4"
                 foreach ($port in $portList) {
                     Add-HdmScanTargetDeduped $targets $seen (New-HdmScanTarget -Ip $ip -Port $port -Source 'subnet')
                 }
@@ -883,27 +915,51 @@ function New-HdmCandidateFromIdentity {
 }
 
 # （内部）对一组目标执行探测并返回候选：ProbeScript 注入时逐个调用，否则 IPv4 字面量先并发 TCP 预扫再 Redfish 校验。
-# 到 Deadline 立即停止（不抛错，0 台由调用方处理）。
+# 到 Deadline 立即停止（不抛错，0 台由调用方处理）。可选 $ScanDetails 记录每个目标的扫描状态。
 function Find-HdmCandidatesInGroup {
     param(
         [object[]]$Targets,
         [datetime]$Deadline,
         [string]$User,
         [string]$Pass,
-        [scriptblock]$ProbeScript
+        [scriptblock]$ProbeScript,
+        [System.Collections.ArrayList]$ScanDetails
     )
     $candidates = New-Object System.Collections.ArrayList
     $list = @($Targets)
     if ($list.Count -eq 0) { return $candidates.ToArray() }
 
+    $addDetail = {
+        param($Target, [string]$Status, [bool]$Found, $Identity)
+        if ($null -eq $ScanDetails) { return }
+        $vendor = ''
+        $product = ''
+        $serial = ''
+        $auth = $false
+        if ($null -ne $Identity) {
+            if ($null -ne $Identity.Vendor) { $vendor = [string]$Identity.Vendor }
+            if ($null -ne $Identity.Product) { $product = [string]$Identity.Product }
+            if ($null -ne $Identity.Serial) { $serial = [string]$Identity.Serial }
+            if ($null -ne $Identity.AuthRequired) { $auth = [bool]$Identity.AuthRequired }
+        }
+        [void]$ScanDetails.Add([pscustomobject]@{
+            Ip = [string]$Target.Ip; Port = [int]$Target.Port; Source = [string]$Target.Source
+            Status = $Status; Found = $Found; AuthRequired = $auth
+            Vendor = $vendor; Product = $product; Serial = $serial
+        })
+    }
+
     # 注入探针（测试/外部复用）：逐个目标调用，返回非空即候选
     if ($null -ne $ProbeScript) {
         foreach ($t in $list) {
-            if ((Get-Date) -gt $Deadline) { break }
+            if ((Get-Date) -gt $Deadline) { & $addDetail $t '未扫描（超时）' $false $null; continue }
             $probeResult = $null
             try { $probeResult = & $ProbeScript $t } catch { $probeResult = $null }
-            if ($null -eq $probeResult) { continue }
-            [void]$candidates.Add((ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $t))
+            if ($null -eq $probeResult) { & $addDetail $t '未响应' $false $null; continue }
+            $cand = ConvertTo-HdmCandidate -ProbeResult $probeResult -Target $t
+            $status = if ($cand.AuthRequired) { '需登录' } else { '已发现' }
+            & $addDetail $t $status $true $probeResult
+            [void]$candidates.Add($cand)
         }
         return $candidates.ToArray()
     }
@@ -919,15 +975,18 @@ function Find-HdmCandidatesInGroup {
         }
     }
     foreach ($t in $list) {
-        if ((Get-Date) -gt $Deadline) { break }
+        if ((Get-Date) -gt $Deadline) { & $addDetail $t '未扫描（超时）' $false $null; continue }
         $isIPv4 = Test-HdmIPv4 ([string]$t.Ip)
         if ($isIPv4) {
             $key = ("{0}:{1}" -f $t.Ip, $t.Port).ToLowerInvariant()
-            if (-not $openKeys.ContainsKey($key)) { continue }
+            if (-not $openKeys.ContainsKey($key)) { & $addDetail $t '未响应' $false $null; continue }
         }
         $identity = Get-HdmRedfishIdentity -Target $t -User $User -Pass $Pass -Deadline $Deadline
-        if ($null -eq $identity) { continue }
-        [void]$candidates.Add((New-HdmCandidateFromIdentity -Target $t -Identity $identity))
+        if ($null -eq $identity) { & $addDetail $t '端口开放，非 BMC 或认证失败' $false $null; continue }
+        $cand = New-HdmCandidateFromIdentity -Target $t -Identity $identity
+        $status = if ($cand.AuthRequired) { '需登录' } else { '已发现' }
+        & $addDetail $t $status $true $identity
+        [void]$candidates.Add($cand)
     }
     return $candidates.ToArray()
 }
@@ -966,6 +1025,66 @@ function Find-HdmCandidates {
     # 2) priority 0 台才枚举并扫描 subnet 组（复用同一个绝对 Deadline，仍受 TimeoutSec 总预算约束）
     $subnetTargets = @(Get-HdmScanTargets @targetArgs | Where-Object { [string]$_.Source -eq 'subnet' })
     return @(Find-HdmCandidatesInGroup -Targets $subnetTargets @groupArgs)
+}
+
+# 扫描并返回候选 + 每个目标的扫描状态（供 GUI 展示“扫过但失败”的 IP）。
+# 与 Find-HdmCandidates 的差异：显式传入 -Subnets 时，即使 priority 命中也会继续扫描网段，保证状态完整。
+function Find-HdmScan {
+    param(
+        [string[]]$Subnets,
+        [string]$SessionCachePath,
+        [string[]]$CommonTargets,
+        [int[]]$Ports = @(443, 80),
+        [int]$TimeoutSec = 15,
+        [string]$User,
+        [string]$Pass,
+        [scriptblock]$ProbeScript
+    )
+    $budget = 15
+    $parsedBudget = 0
+    if ([int]::TryParse([string]$TimeoutSec, [ref]$parsedBudget) -and $parsedBudget -gt 0) { $budget = $parsedBudget }
+    $deadline = (Get-Date).AddSeconds($budget)
+
+    $targetArgs = @{ Subnets = $Subnets; Ports = $Ports }
+    if ($PSBoundParameters.ContainsKey('SessionCachePath')) { $targetArgs['SessionCachePath'] = $SessionCachePath }
+    if ($PSBoundParameters.ContainsKey('CommonTargets')) { $targetArgs['CommonTargets'] = $CommonTargets }
+
+    $details = New-Object System.Collections.ArrayList
+    $groupArgs = @{ Deadline = $deadline; User = $User; Pass = $Pass; ScanDetails = $details }
+    if ($null -ne $ProbeScript) { $groupArgs['ProbeScript'] = $ProbeScript }
+
+    $priorityCandidates = @(Find-HdmCandidatesInGroup -Targets @(Get-HdmScanTargets @targetArgs -PriorityOnly) @groupArgs)
+    $explicitSubnets = ($null -ne $Subnets -and @($Subnets).Count -gt 0)
+    $allCandidates = New-Object System.Collections.ArrayList
+    foreach ($c in $priorityCandidates) { [void]$allCandidates.Add($c) }
+
+    if (-not ($priorityCandidates.Count -gt 0 -and -not $explicitSubnets)) {
+        $subnetTargets = @(Get-HdmScanTargets @targetArgs | Where-Object { [string]$_.Source -eq 'subnet' })
+        foreach ($c in @(Find-HdmCandidatesInGroup -Targets $subnetTargets @groupArgs)) { [void]$allCandidates.Add($c) }
+    }
+
+    $seen = @{}
+    $uniqueCandidates = New-Object System.Collections.ArrayList
+    foreach ($c in $allCandidates) {
+        $k = ("{0}:{1}" -f $c.Ip, $c.Port).ToLowerInvariant()
+        if ($seen.ContainsKey($k)) { continue }
+        $seen[$k] = $true
+        [void]$uniqueCandidates.Add($c)
+    }
+
+    $detailSeen = @{}
+    $uniqueDetails = New-Object System.Collections.ArrayList
+    foreach ($d in $details) {
+        $k = ("{0}:{1}" -f $d.Ip, $d.Port).ToLowerInvariant()
+        if ($detailSeen.ContainsKey($k)) { continue }
+        $detailSeen[$k] = $true
+        [void]$uniqueDetails.Add($d)
+    }
+
+    return [pscustomobject]@{
+        Candidates = $uniqueCandidates.ToArray()
+        ScanDetails = $uniqueDetails.ToArray()
+    }
 }
 
 # （内部）把本次命中的地址写入会话缓存历史（保留已有 Token，仅供下次发现优先命中）。

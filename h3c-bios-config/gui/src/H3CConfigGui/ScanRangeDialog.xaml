@@ -18,10 +18,11 @@
 
     <!-- 扫描网段输入 -->
     <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
-      <TextBlock Text="扫描网段（CIDR，逗号分隔；留空=本机网段）"
+      <TextBlock Text="扫描网段"
                  VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
                  Margin="{StaticResource Spacing.S}"/>
       <hc:TextBox x:Name="RangesBox" Width="320" VerticalAlignment="Center"
+                  hc:InfoElement.Placeholder="可填前三位 192.168.1，或 192.168.1.0/24；留空=本机"
                   Margin="{StaticResource Spacing.S}"/>
       <Button x:Name="ScanBtn" Content="扫描" Style="{StaticResource ButtonPrimary}"
               Foreground="{StaticResource ButtonTextBrush}"
@@ -41,10 +42,32 @@
                 Margin="{StaticResource Spacing.XS}"
                 MouseDoubleClick="CandidateGrid_MouseDoubleClick">
         <DataGrid.Columns>
-          <DataGridTextColumn Header="IP" Binding="{Binding Ip}" Width="1.2*"/>
-          <DataGridTextColumn Header="厂商" Binding="{Binding Vendor}" Width="1*"/>
-          <DataGridTextColumn Header="产品" Binding="{Binding Product}" Width="1.6*"/>
-          <DataGridTextColumn Header="序列号" Binding="{Binding Serial}" Width="1.6*"/>
+          <DataGridTextColumn Header="IP" Binding="{Binding Ip}" Width="1.0*"/>
+          <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="1.1*"/>
+          <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" Width="0.7*"/>
+          <DataGridTextColumn Header="厂商" Binding="{Binding Vendor}" Width="0.8*"/>
+          <DataGridTextColumn Header="产品" Binding="{Binding Product}" Width="1.1*"/>
+          <DataGridTextColumn Header="序列号" Binding="{Binding Serial}" Width="1.1*"/>
+          <DataGridTemplateColumn Header="操作" Width="0.7*">
+            <DataGridTemplateColumn.CellTemplate>
+              <DataTemplate>
+                <Button Content="登录" Height="26" Padding="8,0"
+                        Foreground="{StaticResource ButtonTextBrush}"
+                        Tag="{Binding}" Click="SelectScanned_Click">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource ButtonPrimary}">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Found}" Value="True">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                </Button>
+              </DataTemplate>
+            </DataGridTemplateColumn.CellTemplate>
+          </DataGridTemplateColumn>
         </DataGrid.Columns>
       </DataGrid>
       <TextBlock x:Name="EmptyHint" Text="未发现 BMC 候选，检查网络与本机网段后重新扫描"

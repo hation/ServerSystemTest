@@ -1,6 +1,7 @@
 {
   "brand": "Huawei",
   "displayName": "Huawei iBMC",
+  "defaultBmcIps": ["192.168.2.100", "192.168.2.101"],
   "identity": {
     "oemKeys": ["Huawei"],
     "manufacturerPatterns": ["(?i)Huawei", "华为"],

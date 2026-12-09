@@ -1,6 +1,7 @@
 {
   "brand": "HPE",
   "displayName": "HPE iLO",
+  "defaultBmcIps": ["192.168.0.120"],
   "identity": {
     "oemKeys": ["Hpe", "Hp"],
     "manufacturerPatterns": ["(?i)HPE", "(?i)Hewlett", "(?i)\\bHP\\b", "惠普"],

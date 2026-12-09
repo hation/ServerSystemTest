@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
@@ -24,7 +25,10 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
     public string? SelectedBase { get; private set; }
 
     /// <summary>用户本次输入的扫描网段（读取输入框当前文本，关闭时即使未选中/未发现也可持久化）。</summary>
-    public IReadOnlyList<string> ScanRanges => ParseRanges(RangesBox.Text);
+    public IReadOnlyList<string> ScanRanges => ScanRangeParser.Parse(RangesBox.Text);
+
+    /// <summary>用户原始输入文本（不补全，供登录页按原样记忆与回填）。</summary>
+    public string RawRangesText => RangesBox.Text?.Trim() ?? "";
 
     /// <summary>最近一次扫描得到的候选（供调用方按序列号匹配找回）。</summary>
     public IReadOnlyList<DiscoverCandidate> Candidates { get; private set; } = Array.Empty<DiscoverCandidate>();
@@ -59,7 +63,7 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
             return;
         }
 
-        var ranges = ParseRanges(RangesBox.Text);
+        var ranges = ScanRangeParser.Parse(RangesBox.Text);
         var outDir = NewTempDir("discover");
         var args = ConfigArgsBuilder.Discover(_user, _pass, ranges, outDir);
         WriteCmdLog(args);
@@ -82,9 +86,23 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
             }
 
             Candidates = result.Candidates;
-            CandidateGrid.ItemsSource = result.Candidates;
-            EmptyHint.Visibility = result.Candidates.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
-            SetStatus($"发现 {result.Count} 台候选设备，选择一行后点「选中该主机」。", false);
+            IReadOnlyList<DiscoverScannedItem> rows;
+            if (result.Scanned.Count > 0)
+            {
+                rows = result.Scanned;
+            }
+            else
+            {
+                rows = result.Candidates
+                    .Select(c => new DiscoverScannedItem(c.Ip, c.Port, c.AuthRequired ? "需登录" : "已发现",
+                        true, c.AuthRequired, c.Vendor, c.Product, c.Serial, c.Source))
+                    .ToList();
+            }
+            CandidateGrid.ItemsSource = rows;
+            EmptyHint.Visibility = rows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+            var foundCount = rows.Count(r => r.Found);
+            var authCount = rows.Count(r => r.Found && r.AuthRequired);
+            SetStatus($"扫描范围：{string.Join(", ", ranges)}；共 {rows.Count} 个 IP，发现 {foundCount} 台（需登录 {authCount} 台）。选择一行后点「选中该主机」。", false);
         }
         catch (Exception ex)
         {
@@ -102,13 +120,23 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
 
     private void PickSelected()
     {
-        if (CandidateGrid.SelectedItem is DiscoverCandidate c)
+        if (CandidateGrid.SelectedItem is DiscoverScannedItem row && row.Found)
         {
-            SelectedBase = c.Base;
+            SelectedBase = row.LoginBase;
             Close();
             return;
         }
-        SetStatus("请先选择一行候选设备。", true);
+        SetStatus("请先选择一行已发现的候选设备（状态为「已发现」或「需登录」）。", true);
+    }
+
+    /// <summary>行尾「登录」按钮：把该行 IP 的地址填入登录页 HDM 地址栏。</summary>
+    private void SelectScanned_Click(object sender, RoutedEventArgs e)
+    {
+        if ((sender as FrameworkElement)?.Tag is DiscoverScannedItem row && row.Found)
+        {
+            SelectedBase = row.LoginBase;
+            Close();
+        }
     }
 
     private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
@@ -128,18 +156,6 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         StatusText.Foreground = error
             ? (TryFindResource("DangerBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Red)
             : (TryFindResource("SecondaryTextBrush") as System.Windows.Media.Brush ?? System.Windows.Media.Brushes.Gray);
-    }
-
-    /// <summary>解析网段文本：支持英文/中文逗号与分号分隔，去空去重。</summary>
-    private static IReadOnlyList<string> ParseRanges(string text)
-    {
-        var list = new List<string>();
-        foreach (var part in (text ?? "").Split(new[] { ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries))
-        {
-            var v = part.Trim();
-            if (!string.IsNullOrEmpty(v) && !list.Contains(v)) { list.Add(v); }
-        }
-        return list;
     }
 
     /// <summary>启动 ps1 并等待退出码（不依赖退出码判定，结论以 result.json 为准）。</summary>

@@ -1,6 +1,7 @@
 {
   "brand": "XorcoreBMC",
   "displayName": "Xorcore BMC (中科可控)",
+  "defaultBmcIps": ["192.168.1.100"],
   "identity": {
     "oemKeys": ["BMC"],
     "requiresOemSubPath": "Fru",

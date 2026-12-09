@@ -29,6 +29,7 @@ public partial class ConfigWindow : HandyControl.Controls.Window
     private string _lastSerial = "";
     private string _lastPreviewedSignature = "";
     private bool _previewed;
+    private readonly StringBuilder _sessionLog = new();
 
     /// <summary>登录传入的连接上下文（含连接参数与 Preview 结果）。</summary>
     public ConnectionContext Context { get; }
@@ -449,10 +450,10 @@ public partial class ConfigWindow : HandyControl.Controls.Window
         if (_busy) { return; }
         if (!EnsureScript(ScriptPaths.DiscoverScript)) { return; }
 
-        // 带密码扫描：Discover 有鉴权时才会读取候选序列号（供序列号找回）。
+        // 带密码扫描：Discover 有鉴权时才会读取候选序列号（供序列号找回）。回填用户原始输入。
         var dialog = ScanRangeDialog.Show(this, Context.User, Context.Pass,
             _baseline.LastScanRanges ?? new List<string>());
-        _baseline.LastScanRanges = dialog.ScanRanges.ToList();
+        _baseline.LastScanRanges = ScanRangeParser.SplitRaw(dialog.RawRangesText).ToList();
 
         var candidates = dialog.Candidates ?? Array.Empty<DiscoverCandidate>();
         var serial = FirstNonEmpty(_lastSerial, Context.Preview.Server.SerialNumber);
@@ -509,22 +510,7 @@ public partial class ConfigWindow : HandyControl.Controls.Window
 
     private void ViewLog_Click(object sender, RoutedEventArgs e)
     {
-        if (!File.Exists(ScriptPaths.CmdLogPath))
-        {
-            MessageBox.Show(this, "暂无命令日志：" + ScriptPaths.CmdLogPath, "查看日志",
-                MessageBoxButton.OK, MessageBoxImage.Information);
-            return;
-        }
-
-        try
-        {
-            Process.Start(new ProcessStartInfo(ScriptPaths.CmdLogPath) { UseShellExecute = true });
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show(this, "打开日志失败：" + LogRedactor.RedactLine(ex.Message), "查看日志",
-                MessageBoxButton.OK, MessageBoxImage.Error);
-        }
+        LogViewerDialog.Show(this, () => _sessionLog.ToString(), ScriptPaths.CmdLogPath);
     }
 
     // ---------------- 配置 JSON / Excel 映射 ----------------
@@ -755,9 +741,7 @@ public partial class ConfigWindow : HandyControl.Controls.Window
 
     private void AppendLog(string line)
     {
-        var safe = LogRedactor.RedactLine(line);
-        LogBox.AppendText(safe + Environment.NewLine);
-        LogBox.ScrollToEnd();
+        _sessionLog.AppendLine(LogRedactor.RedactLine(line));
     }
 
     /// <summary>启动 ps1 并等待退出码；输出逐行打码后回显（后台线程经 Dispatcher 调度）。

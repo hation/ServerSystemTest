@@ -1,6 +1,7 @@
 {
   "brand": "H3C",
   "displayName": "H3C HDM",
+  "defaultBmcIps": ["192.168.1.2"],
   "identity": {
     "oemKeys": ["BMC"],
     "requiresOemSubPath": null,

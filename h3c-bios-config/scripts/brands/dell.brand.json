@@ -1,6 +1,7 @@
 {
   "brand": "Dell",
   "displayName": "Dell iDRAC",
+  "defaultBmcIps": ["192.168.0.120"],
   "identity": {
     "oemKeys": ["Dell"],
     "manufacturerPatterns": ["(?i)Dell", "戴尔"],

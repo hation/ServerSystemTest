@@ -103,8 +103,8 @@
                 Width="100" Height="34" Click="Restore_Click" Margin="{StaticResource Spacing.S}"/>
         <Button x:Name="RescanBtn" Content="扫描找回" Style="{StaticResource ButtonDefault}"
                 Width="110" Height="34" Click="Rescan_Click" Margin="{StaticResource Spacing.S}"/>
-        <Button x:Name="ViewLogBtn" Content="查看日志" Style="{StaticResource ButtonDefault}"
-                Width="110" Height="34" Click="ViewLog_Click" Margin="{StaticResource Spacing.S}"/>
+        <Button x:Name="ViewLogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
+                Width="90" Height="34" Click="ViewLog_Click" Margin="{StaticResource Spacing.S}"/>
       </WrapPanel>
     </hc:Card>
 
@@ -232,17 +232,9 @@
       </StackPanel>
     </Border>
 
-    <!-- 运行日志 + 状态 -->
-    <hc:Card Grid.Row="4" Header="运行日志" Margin="{StaticResource Spacing.XS}">
-      <StackPanel>
-        <TextBlock x:Name="StatusText" Text="就绪。先导入/填写配置，再「预演」确认判定后「一键设置」。"
-                   TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
-                   Margin="{StaticResource Spacing.S}"/>
-        <TextBox x:Name="LogBox" Height="120" IsReadOnly="True" AcceptsReturn="True"
-                 TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto"
-                 FontFamily="Consolas" Background="{DynamicResource RegionBrush}"
-                 BorderThickness="0"/>
-      </StackPanel>
-    </hc:Card>
+    <!-- 状态栏（原运行日志位置；日志改为按钮打开） -->
+    <TextBlock Grid.Row="4" x:Name="StatusText" Text="就绪。先导入/填写配置，再「预演」确认判定后「一键设置」。"
+               TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.S}"/>
   </Grid>
 </hc:Window>

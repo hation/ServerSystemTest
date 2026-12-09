@@ -1,6 +1,7 @@
 {
   "brand": "Lenovo",
   "displayName": "Lenovo XCC",
+  "defaultBmcIps": ["192.168.70.125"],
   "identity": {
     "oemKeys": ["Lenovo"],
     "manufacturerPatterns": ["(?i)Lenovo", "联想"],

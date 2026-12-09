@@ -1,6 +1,7 @@
 {
   "brand": "Inspur",
   "displayName": "Inspur BMC",
+  "defaultBmcIps": ["192.168.1.100", "192.168.0.100"],
   "identity": {
     "oemKeys": ["Inspur"],
     "manufacturerPatterns": ["(?i)Inspur", "浪潮"],

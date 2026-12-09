@@ -75,7 +75,14 @@ function Import-BatVendorLib {
     if (-not (Test-Path -LiteralPath $lib -PathType Leaf)) {
         throw '缺少 vendor/H3C-Redfish-Lib.ps1'
     }
+    # 函数内 dot-source 只会把新函数定义到局部作用域，返回后即失效；这里显式导出到调用方 script 作用域。
+    $before = @(Get-ChildItem function: | ForEach-Object { $_.Name })
     . $lib
+    foreach ($fn in @(Get-ChildItem function:)) {
+        if ($before -notcontains $fn.Name) {
+            Set-Item -Path ('function:script:' + $fn.Name) -Value $fn.ScriptBlock
+        }
+    }
 }
 
 function Import-BatCommon {

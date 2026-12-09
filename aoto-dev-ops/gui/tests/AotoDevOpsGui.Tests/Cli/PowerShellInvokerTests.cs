@@ -20,6 +20,9 @@ public sealed class PowerShellInvokerTests : IDisposable
         if (-not [string]::IsNullOrEmpty($env:AOTO_INVOKER_TEST_STDERR)) {
             [Console]::Error.WriteLine($env:AOTO_INVOKER_TEST_STDERR)
         }
+        $lines = 1
+        if (-not [string]::IsNullOrEmpty($env:AOTO_INVOKER_TEST_LINES)) { $lines = [int]$env:AOTO_INVOKER_TEST_LINES }
+        for ($i = 1; $i -le $lines; $i++) { Write-Output ('line-' + $i) }
         Write-Output '{"ok":true}'
         $code = 0
         if (-not [string]::IsNullOrEmpty($env:AOTO_INVOKER_TEST_EXIT)) { $code = [int]$env:AOTO_INVOKER_TEST_EXIT }
@@ -91,6 +94,8 @@ public sealed class PowerShellInvokerTests : IDisposable
         var log = File.ReadAllText(_cmdLogPath);
         Assert.Contains("***", log);
         Assert.Contains("install", log);
+        Assert.Contains("$env:AOTO_GUI_SECRET", log);
+        Assert.Contains("$env:AOTO_GUI_NEW_SECRET", log);
         Assert.DoesNotContain(SentinelSecret, log);
         Assert.DoesNotContain(SentinelNewSecret, log);
     }
@@ -142,6 +147,58 @@ public sealed class PowerShellInvokerTests : IDisposable
         Assert.Equal(2, exception.ExitCode);
         Assert.Contains("bad arguments", exception.StdErr);
         Assert.Empty(Directory.GetDirectories(_runnerRoot));
+    }
+
+    [Fact]
+    public async Task ExitCodeTwoExceptionMessageIsRedacted()
+    {
+        var client = new BatchCliClient(_fakeCliPath, CreateInvoker());
+        var options = CreateOptions(
+            ("AOTO_INVOKER_TEST_EXIT", "2"),
+            ("AOTO_INVOKER_TEST_STDERR", $"bad arguments pass={SentinelSecret}"));
+
+        var exception = await Assert.ThrowsAsync<CliCommandException>(
+            () => client.DiscoverAsync("admin", Array.Empty<string>(), SentinelSecret, options, CancellationToken.None));
+
+        Assert.Contains("bad arguments", exception.Message);
+        Assert.Contains("***", exception.Message);
+        Assert.DoesNotContain(SentinelSecret, exception.Message);
+        Assert.DoesNotContain(SentinelSecret, exception.StdErr);
+        Assert.DoesNotContain(SentinelSecret, exception.ToString());
+    }
+
+    [Fact]
+    public async Task OutputCallbackExceptionsDoNotKillProcessOrLoseOutput()
+    {
+        var options = CreateOptions(
+            ("AOTO_INVOKER_TEST_LINES", "5"),
+            ("AOTO_INVOKER_TEST_STDERR", "warn line"));
+        var stdoutCallbacks = 0;
+        options.OnStdOut = _ =>
+        {
+            stdoutCallbacks++;
+            throw new InvalidOperationException("stdout 回调故障");
+        };
+        options.OnStdErr = _ => throw new InvalidOperationException("stderr 回调故障");
+
+        var result = await CreateInvoker().InvokeAsync(
+            _fakeCliPath,
+            "discover",
+            new[] { "-Json" },
+            null,
+            null,
+            options,
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+        Assert.True(stdoutCallbacks >= 5, $"stdout 回调应被调用至少 5 次，实际 {stdoutCallbacks} 次。");
+        for (var i = 1; i <= 5; i++)
+        {
+            Assert.Contains($"line-{i}", result.StdOut);
+        }
+
+        Assert.Contains("\"ok\":true", result.StdOut);
+        Assert.Contains("warn line", result.StdErr);
     }
 
     [Fact]

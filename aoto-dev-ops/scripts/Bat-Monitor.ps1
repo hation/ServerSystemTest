@@ -1,11 +1,13 @@
 ﻿# scripts/Bat-Monitor.ps1
 # 启动与安装监控：设置一次性 CD 引导、强制重启、采集 BMC 证据并判定安装完成，
 # 以及 JSONL 台账的并发安全追加与容错读取。
-# 依赖：Bat-Common 的 Write-BatLog；Redfish 调用 Get-Rf/Patch-Rf/Post-Rf 由 vendor 库提供
+# 依赖：Bat-Common 的 Write-BatLog；Redfish 调用 Invoke-CurlRaw/Get-Rf/Post-Rf 由 vendor 库提供
 # （测试中由本文件之外的桩覆盖，不连接真实 BMC）。
 
 # 设置一次性从 CD 引导并强制重启。
-# BootMode 仅允许 UEFI/Legacy（大小写不敏感）；PATCH 失败时直接抛出且不发送重启。
+# BootMode 仅允许 UEFI/Legacy（大小写不敏感）。
+# BootOverride 写入按 vendor Set-FruInfoStandard 范式：GET 取 ETag（有则带 If-Match，无则不带），
+# 首次 412 重取 ETag 重试一次；GET/PATCH 失败直接抛出且不发送重启。
 function Start-BatInstall {
     param([string]$BootMode = 'UEFI')
 
@@ -32,10 +34,38 @@ function Start-BatInstall {
     } | ConvertTo-Json -Compress -Depth 5
 
     Write-BatLog -Message ("设置一次性 CD 引导：BootMode={0}" -f $mode)
-    try {
-        Patch-Rf -Path $systemPath -Json $bootBody | Out-Null
-    } catch {
-        throw ("设置引导失败（BootOverride 阶段，已中止，未发送重启）：{0}" -f $_.Exception.Message)
+
+    $patch = $null
+    for ($attempt = 1; $attempt -le 2; $attempt++) {
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path $systemPath
+        if ($getResp.Status -eq -1) {
+            throw ("设置引导失败（BootOverride 阶段读取 ETag 时无法连接 BMC，已中止，未发送重启）：{0}" -f $getResp.Body)
+        }
+        if ($getResp.Status -ge 400) {
+            throw ("设置引导失败（BootOverride 阶段读取 ETag 失败，HTTP {0}，已中止，未发送重启）：{1}" -f $getResp.Status, $getResp.Body)
+        }
+
+        # 逐行匹配响应头中的 ETag；无 ETag 时不带 If-Match（兼容不返回 ETag 的固件）。
+        $etag = ''
+        foreach ($line in ([string]$getResp.Headers -split "\r?\n")) {
+            if ($line -match '(?i)^ETag:\s*(.+)$') { $etag = $Matches[1].Trim(); break }
+        }
+        $headers = @()
+        if (-not [string]::IsNullOrWhiteSpace($etag)) { $headers = @("If-Match: $etag") }
+
+        $patch = Invoke-CurlRaw -Method 'PATCH' -Path $systemPath -Json $bootBody -Headers $headers
+        if ($patch.Status -eq 412 -and $attempt -lt 2) { continue }
+        break
+    }
+
+    if ($null -eq $patch) {
+        throw '设置引导失败（BootOverride 阶段未能发出 PATCH 请求，已中止，未发送重启）'
+    }
+    if ($patch.Status -eq -1) {
+        throw ("设置引导失败（BootOverride 阶段无法连接 BMC，已中止，未发送重启）：{0}" -f $patch.Body)
+    }
+    if ($patch.Status -ge 400) {
+        throw ("设置引导失败（BootOverride 阶段 PATCH 返回 HTTP {0}，已中止，未发送重启）：{1}" -f $patch.Status, $patch.Body)
     }
 
     $resetBody = [pscustomobject]@{ ResetType = 'ForceRestart' } | ConvertTo-Json -Compress
@@ -48,7 +78,8 @@ function Start-BatInstall {
 }
 
 # 读取单台 BMC 的安装证据；字段缺失时以空字符串占位，不抛错。
-# BootProgress 兼容对象（取 LastState）与字符串两种形态。
+# BootProgress 兼容对象（取 LastState）与字符串两种形态；额外采集 BootSourceOverrideTarget
+# 便于现场判断引导目标是否仍为 Cd（不参与完成判定）。
 function Get-BatInstallEvidence {
     $doc = Get-Rf -Path '/redfish/v1/Systems/1'
 
@@ -56,6 +87,7 @@ function Get-BatInstallEvidence {
     $bootProgress = ''
     $bootProgressLastState = ''
     $bootOverrideEnabled = ''
+    $bootOverrideTarget = ''
 
     if ($null -ne $doc -and $doc -isnot [string]) {
         $names = @($doc.PSObject.Properties.Name)
@@ -82,15 +114,19 @@ function Get-BatInstallEvidence {
                 if ($bootNames -contains 'BootSourceOverrideEnabled') {
                     $bootOverrideEnabled = [string]$boot.BootSourceOverrideEnabled
                 }
+                if ($bootNames -contains 'BootSourceOverrideTarget') {
+                    $bootOverrideTarget = [string]$boot.BootSourceOverrideTarget
+                }
             }
         }
     }
 
     return [pscustomobject]@{
-        PowerState            = $powerState
-        BootProgress          = $bootProgress
-        BootOverrideEnabled   = $bootOverrideEnabled
-        BootProgressLastState = $bootProgressLastState
+        PowerState              = $powerState
+        BootProgress            = $bootProgress
+        BootOverrideEnabled     = $bootOverrideEnabled
+        BootOverrideTarget      = $bootOverrideTarget
+        BootProgressLastState   = $bootProgressLastState
     }
 }
 
@@ -149,7 +185,13 @@ function Wait-BatInstallComplete {
         & $sleepBlock
     }
 
-    Write-BatLog -Level 'WARN' -Message ("等待安装完成超时（{0} 秒）" -f $TimeoutSec)
+    $evidenceSummary = if ($null -ne $lastEvidence) {
+        "PowerState={0}; BootOverrideEnabled={1}; BootProgressLastState={2}" -f `
+            ([string]$lastEvidence.PowerState), ([string]$lastEvidence.BootOverrideEnabled), ([string]$lastEvidence.BootProgressLastState)
+    } else {
+        '无证据（探测从未成功）'
+    }
+    Write-BatLog -Level 'WARN' -Message ("等待安装完成超时（{0} 秒）；最后证据：{1}" -f $TimeoutSec, $evidenceSummary)
     return [pscustomobject]@{ Ok = $false; Reason = 'TIMEOUT'; Evidence = $lastEvidence }
 }
 

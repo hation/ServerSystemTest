@@ -1,0 +1,3 @@
+﻿ip,brand,hostname,diskIndex,allowReinstall,note
+192.168.1.12,H3C,node-012,0,false,机房A-01
+192.168.1.13,H3C,node-013,0,true,可清空

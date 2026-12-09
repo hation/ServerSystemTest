@@ -1,0 +1,16 @@
+{
+  "share": {
+    "path": "D:\\osdeploy\\share",
+    "unc": "\\\\192.168.1.50\\OSDEPLOY",
+    "credentialRef": "share"
+  },
+  "raid": {
+    "mode": "auto",
+    "level": "RAID1",
+    "createIfAbsent": true
+  },
+  "firmware": {
+    "minHdm": "3.31",
+    "onUnsupported": "gate"
+  }
+}

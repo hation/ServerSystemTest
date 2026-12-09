@@ -145,7 +145,10 @@ function Show-BatHelp {
     Write-Output '              [-Role Administrator] [-Concurrency 1] [-StopOnError] [-Yes] [-Json]'
     Write-Output ''
     Write-Output '退出码: 0 成功；1 有主机失败；2 用法/参数/前置条件错误'
-    Write-Output '测试开关: -Mock / -MockRuntime 仅供自动化测试，生产环境禁止使用'
+    Write-Output '测试开关（仅自动化测试，生产环境禁止使用）:'
+    Write-Output '  -Mock          discover/prepare/cleanup/bmc-account 走离线模拟'
+    Write-Output '  -Mock          在 install/retry 上等价 -MockRuntime（仅测试）'
+    Write-Output '  -MockRuntime   仅 install/retry 支持，注入模拟完成结果、不触达 BMC'
 }
 
 # 解析 -Name value 形式的 CLI 参数（大小写不敏感）。

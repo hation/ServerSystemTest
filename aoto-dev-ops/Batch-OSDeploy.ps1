@@ -382,7 +382,10 @@ function Invoke-BmcAccountCommand {
     $role = Get-CliValue -Map $Map -Name 'Role'
     if ([string]::IsNullOrWhiteSpace($role)) { $role = 'Administrator' }
     $concurrency = Get-IntCliValue -Map $Map -Name 'Concurrency' -Default 1
-    if ($concurrency -lt 1) { throw '参数 -Concurrency 必须大于等于 1' }
+    # 账号变更不支持并发；Mock 路径也必须执行同一校验，避免参数被静默忽略。
+    if ($concurrency -ne 1) {
+        throw ("批量 BMC 账号变更当前仅支持顺序执行，-Concurrency 必须为 1（收到 {0}）" -f $concurrency)
+    }
     $stopOnError = [bool](Test-CliSwitch -Map $Map -Name 'StopOnError')
     $yes = [bool](Test-CliSwitch -Map $Map -Name 'Yes')
 
@@ -431,7 +434,14 @@ function Invoke-BmcAccountCommand {
 $jsonMode = [bool](Test-CliSwitch -Map $cli -Name 'Json')
 if ($jsonMode) { Set-BatLogQuiet -Quiet $true }
 $mockMode = [bool](Test-CliSwitch -Map $cli -Name 'Mock')
-$mockRuntimeMode = [bool](Test-CliSwitch -Map $cli -Name 'MockRuntime') -or $mockMode
+$mockRuntimeFlag = [bool](Test-CliSwitch -Map $cli -Name 'MockRuntime')
+# -MockRuntime 只对安装类命令有意义；其他命令传入视为用法错误。
+if ($mockRuntimeFlag -and @('install', 'retry') -notcontains $Command) {
+    [Console]::Error.WriteLine(("用法错误：-MockRuntime 仅支持 install/retry（收到命令 {0}）" -f $Command))
+    exit 2
+}
+# install/retry 上 -Mock 是 -MockRuntime 的兼容别名；其余命令仍按各自的离线模拟处理。
+$mockRuntimeMode = $mockRuntimeFlag -or $mockMode
 
 try {
     switch ($Command) {
@@ -441,8 +451,8 @@ try {
         'install' { Invoke-InstallCommand -Map $cli -Json $jsonMode -MockRuntime $mockRuntimeMode -CommandName 'install' }
         'status' { Invoke-StatusCommand -Map $cli -Json $jsonMode }
         'retry' { Invoke-InstallCommand -Map $cli -Json $jsonMode -MockRuntime $mockRuntimeMode -CommandName 'retry' -ForceOnlyFailed $true }
-        'cleanup' { Invoke-CleanupCommand -Map $cli -Json $jsonMode -Mock $mockRuntimeMode }
-        'bmc-account' { Invoke-BmcAccountCommand -Map $cli -Json $jsonMode -Mock $mockRuntimeMode }
+        'cleanup' { Invoke-CleanupCommand -Map $cli -Json $jsonMode -Mock $mockMode }
+        'bmc-account' { Invoke-BmcAccountCommand -Map $cli -Json $jsonMode -Mock $mockMode }
     }
 } catch {
     Write-BatLog ("{0} 失败：{1}" -f $Command, $_.Exception.Message) 'ERROR'

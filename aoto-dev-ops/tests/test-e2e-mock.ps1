@@ -133,6 +133,18 @@ try {
     Assert-Equal @($journalLines | ForEach-Object { ($_ | ConvertFrom-Json) } | Where-Object { $_.state -eq 'DONE_UNVERIFIED' }).Count 2 'journal 应记录两台 DONE_UNVERIFIED'
     $savedPlan = (Get-Content -LiteralPath $planPath -Raw -Encoding UTF8) | ConvertFrom-Json
     Assert-Equal @($savedPlan.hosts | Where-Object { $_.state -eq 'DONE_UNVERIFIED' }).Count 2 '计划状态应持久化为 DONE_UNVERIFIED'
+    # 运行证据与耗时必须落盘到计划与 summary（Spec 5.9），且 summary 的 evidence 有模拟关键字。
+    foreach ($savedHost in @($savedPlan.hosts)) {
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$savedHost.startedAt)) ("计划主机 {0} 应记录 startedAt" -f $savedHost.ip)
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$savedHost.finishedAt)) ("计划主机 {0} 应记录 finishedAt" -f $savedHost.ip)
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$savedHost.evidence)) ("计划主机 {0} 应记录 evidence" -f $savedHost.ip)
+    }
+    foreach ($summaryRow in @($summaryRows)) {
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$summaryRow.startedAt)) ("summary 主机 {0} 应记录 startedAt" -f $summaryRow.ip)
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$summaryRow.finishedAt)) ("summary 主机 {0} 应记录 finishedAt" -f $summaryRow.ip)
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$summaryRow.evidence)) ("summary 主机 {0} 应记录 evidence" -f $summaryRow.ip)
+        Assert-True ([string]$summaryRow.evidence -match '(?i)mock|powerstate') ("summary 主机 {0} 的 evidence 应含模拟证据关键字" -f $summaryRow.ip)
+    }
     $leakText = $planRaw + (Get-Content -LiteralPath $summaryCsv -Raw -Encoding UTF8) + (Get-Content -LiteralPath $summaryMd -Raw -Encoding UTF8) + (Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8)
     Assert-True (-not $leakText.Contains($secret)) '计划/汇总/台账均不得包含哨兵口令'
 
@@ -242,6 +254,15 @@ try {
     Assert-Equal $lower.Code 0 '参数名应大小写不敏感'
     $lowerJson = Convert-OutputJson -Result $lower -Label 'status(lower)'
     Assert-Equal ([int]$lowerJson.done) 2 '大小写不敏感调用应得到相同结果'
+
+    # -MockRuntime 仅允许 install/retry；bmc-account -Mock 也必须校验 -Concurrency 为 1。
+    Assert-True ($help.StdOut -match '等价 -MockRuntime') 'help 应说明 -Mock 在 install/retry 上等价 -MockRuntime'
+    $badRuntime = Invoke-Cli @('cleanup', '-Plan', $planPath, '-MockRuntime')
+    Assert-Equal $badRuntime.Code 2 '-MockRuntime 用于 cleanup 应返回 2'
+    Assert-True ((($badRuntime.StdOut + $badRuntime.StdErr) -match 'MockRuntime')) '错误信息应指明 -MockRuntime 仅支持 install/retry'
+    $badConcurrency = Invoke-Cli @('bmc-account', '-Plan', $planPath, '-Action', 'EnsureOps', '-User', 'opsadmin', '-NewPass', $secret, '-Yes', '-Mock', '-Concurrency', '2')
+    Assert-Equal $badConcurrency.Code 2 'bmc-account -Mock -Concurrency 2 应返回 2'
+    Assert-True (-not (($badConcurrency.StdOut + $badConcurrency.StdErr).Contains($secret))) '校验失败信息不得回显新口令'
 
     # 文档存在性与关键内容（README 前置条件/bmc-account；手册回滚/DONE_UNVERIFIED）。
     $readmeText = [System.IO.File]::ReadAllText((Join-Path $root 'README.md'), [System.Text.Encoding]::UTF8)

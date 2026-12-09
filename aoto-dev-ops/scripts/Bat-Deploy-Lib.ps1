@@ -64,24 +64,55 @@ function ConvertTo-BatRedactedMessage {
     return $text
 }
 
+function ConvertTo-BatEvidenceText {
+    # 证据统一为字符串：null -> ''；字符串原样；对象/字典压缩成单行 JSON。
+    param($Evidence)
+    if ($null -eq $Evidence) { return '' }
+    if ($Evidence -is [string]) { return $Evidence }
+    try { return ($Evidence | ConvertTo-Json -Compress -Depth 6) } catch { return [string]$Evidence }
+}
+
+function Set-BatPlanHostProperty {
+    param(
+        $HostEntry,
+        [Parameter(Mandatory = $true)][string]$Name,
+        $Value
+    )
+    if ($null -eq $HostEntry) { return }
+    if ($HostEntry -is [System.Collections.IDictionary]) {
+        $HostEntry[$Name] = $Value
+        return
+    }
+    $HostEntry | Add-Member -MemberType NoteProperty -Name $Name -Value $Value -Force
+}
+
 function Write-BatDeployJournal {
     param(
         [Parameter(Mandatory = $true)][string]$PlanDir,
         [Parameter(Mandatory = $true)][string]$Ip,
         [Parameter(Mandatory = $true)][string]$State,
         [string]$Reason = '',
-        [int]$Attempt = 0
+        [int]$Attempt = 0,
+        [string]$StartedAt = '',
+        [string]$FinishedAt = '',
+        [string]$Evidence = ''
     )
     if (-not (Get-Command Add-BatJournal -ErrorAction SilentlyContinue)) { return }
     # 统一二次脱敏：即使调用方传入未脱敏文本，journal 也不落地明文口令。
     $safeState = ConvertTo-BatRedactedMessage ([string]$State)
     $safeReason = ConvertTo-BatRedactedMessage ([string]$Reason)
+    $safeStartedAt = ConvertTo-BatRedactedMessage ([string]$StartedAt)
+    $safeFinishedAt = ConvertTo-BatRedactedMessage ([string]$FinishedAt)
+    $safeEvidence = ConvertTo-BatRedactedMessage ([string]$Evidence)
     $record = [pscustomobject]@{
-        ts      = (Get-Date).ToString('o')
-        ip      = $Ip
-        state   = $safeState
-        reason  = $safeReason
-        attempt = $Attempt
+        ts         = (Get-Date).ToString('o')
+        ip         = $Ip
+        state      = $safeState
+        reason     = $safeReason
+        attempt    = $Attempt
+        startedAt  = $safeStartedAt
+        finishedAt = $safeFinishedAt
+        evidence   = $safeEvidence
     }
     try {
         Add-BatJournal -PlanDir $PlanDir -Record $record
@@ -171,9 +202,17 @@ function Apply-BatHostResult {
     # 写入计划与 journal 前统一脱敏，避免上游漏脱敏时把口令带到落盘文件。
     $safeState = ConvertTo-BatRedactedMessage ([string]$Result.State)
     $safeReason = ConvertTo-BatRedactedMessage ([string]$Result.Reason)
+    $safeStartedAt = ConvertTo-BatRedactedMessage ([string](Get-BatDeployProperty -Object $Result -Name 'StartedAt' -Default ''))
+    $safeFinishedAt = ConvertTo-BatRedactedMessage ([string](Get-BatDeployProperty -Object $Result -Name 'FinishedAt' -Default ''))
+    $safeEvidence = ConvertTo-BatRedactedMessage (ConvertTo-BatEvidenceText (Get-BatDeployProperty -Object $Result -Name 'Evidence' -Default $null))
     Set-BatPlanHostState -HostEntry $entry -State $safeState -Reason $safeReason
+    # 运行证据与耗时同样落盘到计划，供 summary 与事后审计使用（Spec 5.9）。
+    Set-BatPlanHostProperty -HostEntry $entry -Name 'startedAt' -Value $safeStartedAt
+    Set-BatPlanHostProperty -HostEntry $entry -Name 'finishedAt' -Value $safeFinishedAt
+    Set-BatPlanHostProperty -HostEntry $entry -Name 'evidence' -Value $safeEvidence
     $attempt = Add-BatHostAttempt -HostEntry $entry
-    Write-BatDeployJournal -PlanDir $PlanDir -Ip ([string]$Result.Ip) -State $safeState -Reason $safeReason -Attempt $attempt
+    Write-BatDeployJournal -PlanDir $PlanDir -Ip ([string]$Result.Ip) -State $safeState -Reason $safeReason -Attempt $attempt `
+        -StartedAt $safeStartedAt -FinishedAt $safeFinishedAt -Evidence $safeEvidence
 }
 
 function Get-BatBatchStatus {

@@ -31,6 +31,16 @@ function Format-BatEvidenceText {
     try { return ($Evidence | ConvertTo-Json -Compress -Depth 8) } catch { return [string]$Evidence }
 }
 
+# 汇总写盘前的兜底脱敏；脱敏函数不在此文件时保持原样，避免单独使用本文件报错。
+function ConvertTo-BatSummarySafeText {
+    param([AllowNull()][string]$Text)
+    if ($null -eq $Text) { return '' }
+    if (Get-Command ConvertTo-BatRedactedMessage -ErrorAction SilentlyContinue) {
+        return (ConvertTo-BatRedactedMessage $Text)
+    }
+    return $Text
+}
+
 function Get-BatSummaryStatus {
     param($Plan)
     if (Get-Command Get-BatBatchStatus -ErrorAction SilentlyContinue) {
@@ -87,10 +97,10 @@ function Write-BatSummary {
             [string]$h.brand,
             [string]$h.hostname,
             [string]$h.state,
-            [string]$h.reason,
+            (ConvertTo-BatSummarySafeText ([string](Get-BatDeployProperty -Object $h -Name 'reason' -Default ''))),
             [string](Get-BatDeployProperty -Object $h -Name 'startedAt' -Default ''),
             [string](Get-BatDeployProperty -Object $h -Name 'finishedAt' -Default ''),
-            (Format-BatEvidenceText (Get-BatDeployProperty -Object $h -Name 'evidence' -Default $null))
+            (ConvertTo-BatSummarySafeText (Format-BatEvidenceText (Get-BatDeployProperty -Object $h -Name 'evidence' -Default $null)))
         )
         $escaped = @($fields | ForEach-Object { ConvertTo-BatCsvField $_ })
         $lines.Add(($escaped -join ','))
@@ -130,7 +140,7 @@ function Write-BatSummary {
                     (ConvertTo-BatMarkdownCell ([string]$h.brand)), `
                     (ConvertTo-BatMarkdownCell ([string]$h.hostname)), `
                     (ConvertTo-BatMarkdownCell ([string]$h.state)), `
-                    (ConvertTo-BatMarkdownCell ([string]$h.reason))))
+                    (ConvertTo-BatMarkdownCell (ConvertTo-BatSummarySafeText ([string]$h.reason)))))
     }
     $md.Add('')
     $md.Add('## 失败项与建议动作')
@@ -144,7 +154,7 @@ function Write-BatSummary {
             $md.Add(('- {0}：{1} {2} 建议：{3}' -f `
                         (ConvertTo-BatMarkdownCell ([string]$h.ip)), `
                         (ConvertTo-BatMarkdownCell ([string]$h.state)), `
-                        (ConvertTo-BatMarkdownCell ([string]$h.reason)), `
+                        (ConvertTo-BatMarkdownCell (ConvertTo-BatSummarySafeText ([string]$h.reason))), `
                         (ConvertTo-BatMarkdownCell ([string]$action))))
         }
     }

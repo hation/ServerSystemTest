@@ -223,12 +223,13 @@ public sealed class PowerShellInvoker
 
         if (!string.IsNullOrEmpty(secret))
         {
-            builder.Append(" -Pass ***");
+            // 保留环境变量名，值只显示掩码。
+            builder.Append(" -Pass $env:").Append(SecretVariable).Append("=***");
         }
 
         if (!string.IsNullOrEmpty(newSecret))
         {
-            builder.Append(" -NewPass ***");
+            builder.Append(" -NewPass $env:").Append(NewSecretVariable).Append("=***");
         }
 
         var line = LogRedactor.Redact(builder.ToString());

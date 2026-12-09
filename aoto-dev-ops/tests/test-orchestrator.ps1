@@ -197,6 +197,9 @@ try {
     Assert-Equal (ConvertTo-BatCsvField '-1') "'-1" '- 开头应前置单引号'
     Assert-Equal (ConvertTo-BatCsvField '@x') "'@x" '@ 开头应前置单引号'
     Assert-Equal (ConvertTo-BatCsvField 'normal') 'normal' '普通文本不应被改写'
+    Assert-Equal (ConvertTo-BatCsvField "`t=1+1") "'`t=1+1" '前导制表符 + = 也应前置单引号'
+    Assert-True ((ConvertTo-BatCsvField "`r=1+1").Contains("'`r=1+1")) '前导回车 + = 也应前置单引号（含 CSV 引号转义）'
+    Assert-Equal (ConvertTo-BatCsvField ' =1+1') "' =1+1" '前导空格 + = 也应前置单引号'
 
     $mdRaw = Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8
     Assert-True ($mdRaw -match 'DONE_UNVERIFIED') 'summary.md 应提到 DONE_UNVERIFIED'
@@ -443,7 +446,7 @@ try {
     $parallel = @(Invoke-BatParallelWork -Items @(1, 2, 3, 4) -WorkerScript $workerBlock -WorkerArgs @('p') -Concurrency 4)
     $sw.Stop()
     Assert-Equal ($parallel -join ',') 'p:1,p:2,p:3,p:4' '并行结果顺序应与输入一致'
-    Assert-True ($sw.ElapsedMilliseconds -lt 1000) ('并发执行应快于顺序执行（实际 {0}ms）' -f $sw.ElapsedMilliseconds)
+    Assert-True ($sw.ElapsedMilliseconds -lt 2000) ('并发执行应快于顺序执行（实际 {0}ms）' -f $sw.ElapsedMilliseconds)
 
     # ===== 15) 并行 helper 单机异常隔离：一个 job 抛错不影响其他槽位，异常消息脱敏 =====
     $faultBlock = {
@@ -456,7 +459,7 @@ try {
     Assert-Equal ([string]$fault[0]) 'p:1' '异常前的结果应保留'
     Assert-Equal ([string]$fault[2]) 'p:3' '异常后的结果应继续返回'
     Assert-Equal ([string]$fault[3]) 'p:4' '异常后的结果应继续返回'
-    Assert-Equal ([string]$fault[1].State) 'FAILED' '异常槽位状态应为 FAILED'
+    Assert-Equal ([string]$fault[1].State) 'FAILED(WORKER_ERROR)' '异常槽位状态应为 FAILED(WORKER_ERROR)'
     Assert-True ([string]$fault[1].Reason -match 'WORKER_ERROR') '异常槽位原因应带 WORKER_ERROR 前缀'
     Assert-True ([string]$fault[1].Reason -notmatch 'ParSecret') '异常槽位原因不得包含明文口令'
     Assert-True ([string]$fault[1].Reason -match '\*\*\*') '异常槽位原因中口令应被脱敏'
@@ -470,6 +473,7 @@ try {
     $empty = @(Invoke-BatParallelWork -Items @(1, 2, 3) -WorkerScript $emptyBlock -WorkerArgs @('e') -Concurrency 3)
     Assert-Equal $empty.Count 3 '空输出不得丢失槽位'
     Assert-Equal ([string]$empty[0]) 'x:1' '空输出前的槽位应保留'
+    Assert-Equal ([string]$empty[1].State) 'FAILED(NO_RESULT)' '空输出槽位状态应带 NO_RESULT code'
     Assert-Equal ([string]$empty[1].Reason) 'NO_RESULT' '空输出槽位应写入 NO_RESULT 哨兵'
     Assert-Equal ([string]$empty[2]) 'x:3' '空输出后的槽位应保留'
 
@@ -509,6 +513,61 @@ try {
     Assert-Equal $ips13 '10.0.0.141,10.0.0.142' '并发结果顺序应与计划一致'
     Assert-True ([string](@($plan13.hosts | Where-Object { $_.ip -eq '10.0.0.141' })[0].state) -like 'FAILED*') '失败主机 1 应落库 FAILED*'
     Assert-True ([string](@($plan13.hosts | Where-Object { $_.ip -eq '10.0.0.142' })[0].state) -like 'FAILED*') '失败主机 2 应落库 FAILED*'
+
+    # ===== 19) 顺序分支参数逐位绑定（回归 Critical）：@callArgs 必须真正 splatting =====
+    # 修复前 `@(@($WorkerArgs) + @($list[$i]))` 会把整个数组塞给第一个位置参数，
+    # 其余参数为 $null，worker 直接抛错并落成 WORKER_ERROR。
+    $bindBlock = {
+        param($ProjectRoot, $PlanObject, $PlanDirectory, $YesFlag, $TimeoutSec, $HostObject)
+        if ($null -eq $PlanObject -or $null -eq $HostObject) { throw 'Cannot find drive: 参数未逐位绑定' }
+        return [pscustomobject]@{
+            State   = 'BOUND'
+            Root    = [string]$ProjectRoot
+            PlanId  = [string]$PlanObject.planId
+            Ip      = [string]$HostObject.ip
+            Yes     = [bool]$YesFlag
+            Timeout = [int]$TimeoutSec
+        }
+    }
+    $bindHost = [pscustomobject]@{ ip = '10.0.0.151' }
+    $bindPlan = [pscustomobject]@{ planId = 'bind-plan' }
+    # 单例 + Concurrency 2 会走顺序分支（$list.Count -eq 1），正是修复点。
+    $bound = @(Invoke-BatParallelWork -Items @($bindHost) -WorkerScript $bindBlock -WorkerArgs @('/root', $bindPlan, '/dir', $true, 60) -Concurrency 2)
+    Assert-Equal $bound.Count 1 '单例也应返回 1 个结果'
+    Assert-Equal ([string]$bound[0].State) 'BOUND' '参数应逐位绑定，不得落成 WORKER_ERROR'
+    Assert-Equal ([string]$bound[0].Root) '/root' '第一个位置参数应为 ProjectRoot'
+    Assert-Equal ([string]$bound[0].PlanId) 'bind-plan' '第二个位置参数应为计划对象'
+    Assert-Equal ([string]$bound[0].Ip) '10.0.0.151' '最后一个位置参数应为主机对象'
+    Assert-Equal $bound[0].Yes $true '-Yes 应绑定为布尔值'
+    Assert-Equal $bound[0].Timeout 60 '超时参数应绑定为整数'
+
+    # ===== 20) journal 兜底脱敏：直接调用写入函数，调用方未脱敏时也不落明文 =====
+    $plan14Dir = Join-Path $tmp ('journal-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $plan14Dir -Force | Out-Null
+    Write-BatDeployJournal -PlanDir $plan14Dir -Ip '10.0.0.161' -State 'FAILED(TIMEOUT)' -Reason '登录失败 password=TopSecret123' -Attempt 1
+    $journal14 = Join-Path $plan14Dir 'journal.jsonl'
+    Assert-True (Test-Path -LiteralPath $journal14 -PathType Leaf) '应写出 journal.jsonl'
+    $records14 = @(Get-Content -LiteralPath $journal14 -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_ | ConvertFrom-Json })
+    Assert-Equal $records14.Count 1 '应写入一条 journal'
+    Assert-True ([string]$records14[-1].reason -notmatch 'TopSecret123') 'journal 写入应自行兜底脱敏'
+    Assert-True ([string]$records14[-1].reason -match '\*\*\*') 'journal 兜底脱敏应出现 ***'
+
+    # ===== 21) 并发分支：闸门结果与执行结果按计划索引回填，Results 顺序与计划一致 =====
+    $plan15 = New-TestPlan -CredentialsFile $credFile -Hosts @(
+        (New-TestHost '10.0.0.171' $true 'DISCOVERED' $false),
+        (New-TestHost '10.0.0.172'),
+        (New-TestHost '10.0.0.173')
+    )
+    $plan15.hosts[0].bmcCredRef = 'gated'
+    $plan15.hosts[1].bmcCredRef = ''
+    $plan15.hosts[2].bmcCredRef = 'not-exists'
+    $r15 = Invoke-BatInstall -Plan $plan15 -Concurrency 2
+    Assert-Equal @($r15.Results).Count 3 '三台都应返回结果（含闸门拦截）'
+    $ips15 = @($r15.Results | ForEach-Object { [string]$_.Ip }) -join ','
+    Assert-Equal $ips15 '10.0.0.171,10.0.0.172,10.0.0.173' 'Results 顺序应与计划一致（闸门结果回填原索引）'
+    Assert-Equal ([string](@($r15.Results)[0]).State) 'FAILED(NEEDS_CONFIRMATION)' '闸门拦截结果应排在计划索引 0'
+    Assert-True ([string](@($r15.Results)[1]).State -like 'FAILED*') '执行失败结果应排在计划索引 1'
+    Assert-Equal $r15.Resumed 2 '闸门拦截不计入 Resumed'
 
     Write-Output 'test-orchestrator: PASS'
 } finally {

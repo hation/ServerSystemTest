@@ -462,9 +462,14 @@ function ConvertTo-BatRunnerResult {
         $null -ne $_ -and $_.PSObject.Properties.Name -contains 'State'
     } | Select-Object -Last 1
     if ($null -ne $candidate) {
+        # 并发路径下 worker 自带真实 StartedAt/FinishedAt，优先保留，主线程不再用 Get-Date 统一覆盖。
+        $candidateStarted = [string](Get-BatDeployProperty -Object $candidate -Name 'StartedAt' -Default '')
+        $candidateFinished = [string](Get-BatDeployProperty -Object $candidate -Name 'FinishedAt' -Default '')
+        if ([string]::IsNullOrWhiteSpace($candidateStarted)) { $candidateStarted = $StartedAt }
+        if ([string]::IsNullOrWhiteSpace($candidateFinished)) { $candidateFinished = (Get-Date).ToString('o') }
         return New-BatHostResult -Ip $Ip -State ([string]$candidate.State) `
             -Reason ([string](Get-BatDeployProperty -Object $candidate -Name 'Reason' -Default '')) `
-            -StartedAt $StartedAt -FinishedAt ((Get-Date).ToString('o')) `
+            -StartedAt $candidateStarted -FinishedAt $candidateFinished `
             -Evidence (Get-BatDeployProperty -Object $candidate -Name 'Evidence' -Default $null) -Attempts 1
     }
     return New-BatHostResult -Ip $Ip -State 'FAILED(NO_RESULT)' -Reason '执行器未返回结果' -StartedAt $StartedAt -FinishedAt ((Get-Date).ToString('o')) -Attempts 1
@@ -483,21 +488,24 @@ function Invoke-BatHostWorker {
 }
 
 # 空输出槽位的哨兵：worker 未返回任何对象时仍占位，保证结果长度等于输入长度。
+# 状态带 NO_RESULT code，与顺序路径 ConvertTo-BatRunnerResult 的 FAILED(NO_RESULT) 一致。
 function New-BatEmptyWorkResult {
-    return [pscustomobject]@{ State = 'FAILED'; Reason = 'NO_RESULT' }
+    return [pscustomobject]@{ State = 'FAILED(NO_RESULT)'; Reason = 'NO_RESULT' }
 }
 
-# 单台 worker 异常的占位结果：保持索引，避免整批丢弃已成功结果。
+# 单台 worker 异常的占位结果：保持槽位，避免整批丢弃已成功结果。
+# 注意：$SlotIndex 是输入中的槽位下标，不是真实 IP；Ip 字段仅作占位，
+# 调用方（Invoke-BatInstall）会用真实主机 IP 覆盖，切勿把它当作可路由地址。
 function New-BatWorkerErrorResult {
     param(
-        [int]$Index,
+        [int]$SlotIndex,
         [AllowEmptyString()][string]$Message = ''
     )
     $safe = ConvertTo-BatRedactedMessage $Message
     if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'worker 执行失败' }
     return [pscustomobject]@{
-        Ip     = [string]$Index
-        State  = 'FAILED'
+        Ip     = [string]$SlotIndex
+        State  = 'FAILED(WORKER_ERROR)'
         Reason = ('WORKER_ERROR: {0}' -f $safe)
     }
 }
@@ -520,7 +528,9 @@ function Invoke-BatParallelWork {
         $ordered = New-Object 'object[]' $list.Count
         for ($i = 0; $i -lt $list.Count; $i++) {
             try {
-                $output = @(& $WorkerScript @(@($WorkerArgs) + @($list[$i])))
+                # 必须用变量 splatting 逐位绑定；@(...) 只是数组表达式，会把整个数组塞给第一个位置参数。
+                $callArgs = @(@($WorkerArgs) + @($list[$i]))
+                $output = @(& $WorkerScript @callArgs)
                 if ($output.Count -eq 0) {
                     $ordered[$i] = New-BatEmptyWorkResult
                 } elseif ($output.Count -eq 1) {
@@ -529,7 +539,7 @@ function Invoke-BatParallelWork {
                     $ordered[$i] = $output
                 }
             } catch {
-                $ordered[$i] = New-BatWorkerErrorResult -Index $i -Message $_.Exception.Message
+                $ordered[$i] = New-BatWorkerErrorResult -SlotIndex $i -Message $_.Exception.Message
             }
         }
         return $ordered
@@ -542,11 +552,17 @@ function Invoke-BatParallelWork {
         $pool.Open()
         foreach ($item in $list) {
             $ps = [powershell]::Create()
-            $ps.RunspacePool = $pool
-            $null = $ps.AddScript([string]$WorkerScript)
-            foreach ($arg in @(@($WorkerArgs) + @($item))) { $null = $ps.AddArgument($arg) }
-            $handle = $ps.BeginInvoke()
-            $jobs.Add([pscustomobject]@{ PowerShell = $ps; Handle = $handle; Index = $jobs.Count })
+            try {
+                $ps.RunspacePool = $pool
+                $null = $ps.AddScript([string]$WorkerScript)
+                foreach ($arg in @(@($WorkerArgs) + @($item))) { $null = $ps.AddArgument($arg) }
+                $handle = $ps.BeginInvoke()
+                $jobs.Add([pscustomobject]@{ PowerShell = $ps; Handle = $handle; Index = $jobs.Count })
+            } catch {
+                # BeginInvoke/AddArgument 失败时，本 job 尚未登记，需就地释放，避免泄漏 runspace。
+                try { $ps.Dispose() } catch { }
+                throw
+            }
         }
 
         $ordered = New-Object 'object[]' $list.Count
@@ -562,7 +578,7 @@ function Invoke-BatParallelWork {
                     $ordered[$job.Index] = $output
                 }
             } catch {
-                $ordered[$job.Index] = New-BatWorkerErrorResult -Index $job.Index -Message $_.Exception.Message
+                $ordered[$job.Index] = New-BatWorkerErrorResult -SlotIndex $job.Index -Message $_.Exception.Message
             } finally {
                 if ($null -ne $job.PowerShell) {
                     try { $job.PowerShell.Dispose() } catch { }
@@ -571,6 +587,12 @@ function Invoke-BatParallelWork {
         }
         return $ordered
     } finally {
+        # 兜底释放：BeginInvoke 循环中途失败时，已登记但尚未 EndInvoke 的 job 也要回收。
+        foreach ($job in $jobs) {
+            if ($null -ne $job.PowerShell) {
+                try { $job.PowerShell.Dispose() } catch { }
+            }
+        }
         if ($null -ne $pool) {
             try { $pool.Close() } catch { }
             try { $pool.Dispose() } catch { }
@@ -636,13 +658,18 @@ function Invoke-BatInstall {
         }
     } else {
         # 并发：runspace 只执行 worker 并返回结果；状态统一回主线程落库。
-        $gated = New-Object System.Collections.Generic.List[object]
+        # 按计划中的选中顺序建立槽位：闸门结果与执行结果都回填到自己的索引，
+        # 最终 Results 顺序与 Plan.hosts（allowed）保持一致。
+        $selectedList = @($selected)
+        $slots = New-Object 'object[]' $selectedList.Count
         $toRun = New-Object System.Collections.Generic.List[object]
-        foreach ($hostEntry in $selected) {
+        for ($i = 0; $i -lt $selectedList.Count; $i++) {
+            $hostEntry = $selectedList[$i]
             if (-not (Test-BatAllowReinstall -HostEntry $hostEntry) -and -not $Yes) {
-                $gated.Add((& $newGateResult $hostEntry))
+                # 闸门拒绝不进入执行，也不计入 Resumed。
+                $slots[$i] = & $newGateResult $hostEntry
             } else {
-                $toRun.Add($hostEntry)
+                $toRun.Add([pscustomobject]@{ Index = $i; Host = $hostEntry })
             }
         }
 
@@ -658,31 +685,35 @@ function Invoke-BatInstall {
                 Invoke-BatHostWorker -Plan $PlanObject -HostEntry $HostObject -PlanDir $PlanDirectory -Yes:$YesFlag -InstallTimeoutSec $TimeoutSec
             }
 
+            $runItems = @($toRun | ForEach-Object { $_.Host })
             $outputs = @()
             $parallelError = ''
             try {
-                $outputs = @(Invoke-BatParallelWork -Items $toRun.ToArray() -WorkerScript $worker -WorkerArgs @($projectRoot, $Plan, $dir, [bool]$Yes, $InstallTimeoutSec) -Concurrency $Concurrency)
+                $outputs = @(Invoke-BatParallelWork -Items $runItems -WorkerScript $worker -WorkerArgs @($projectRoot, $Plan, $dir, [bool]$Yes, $InstallTimeoutSec) -Concurrency $Concurrency)
             } catch {
                 $parallelError = ConvertTo-BatRedactedMessage $_.Exception.Message
             }
 
-            for ($i = 0; $i -lt $toRun.Count; $i++) {
-                $hostEntry = $toRun[$i]
+            for ($j = 0; $j -lt $toRun.Count; $j++) {
+                $hostEntry = $toRun[$j].Host
+                $slotIndex = [int]$toRun[$j].Index
                 $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
-                if ($i -lt $outputs.Count) {
-                    $result = ConvertTo-BatRunnerResult -Output @($outputs[$i]) -Ip $ip -StartedAt ((Get-Date).ToString('o'))
+                if ($j -lt $outputs.Count) {
+                    # 时间戳以 worker 返回为准（ConvertTo-BatRunnerResult 优先保留自带 StartedAt/FinishedAt）。
+                    $result = ConvertTo-BatRunnerResult -Output @($outputs[$j]) -Ip $ip -StartedAt ''
                 } else {
                     $reason = '并发执行未返回结果'
                     if (-not [string]::IsNullOrWhiteSpace($parallelError)) { $reason = $parallelError }
                     $result = New-BatFailedResult -Ip $ip -Code 'PARALLEL_FAILED' -Reason $reason -StartedAt ((Get-Date).ToString('o'))
                 }
                 $resumed++
-                Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
-                $results.Add($result)
+                $slots[$slotIndex] = $result
             }
         }
 
-        foreach ($result in $gated) {
+        for ($i = 0; $i -lt $selectedList.Count; $i++) {
+            $result = $slots[$i]
+            if ($null -eq $result) { continue }
             Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
             $results.Add($result)
         }

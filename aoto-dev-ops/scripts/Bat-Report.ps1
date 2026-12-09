@@ -7,7 +7,8 @@ function ConvertTo-BatCsvField {
     if ($null -eq $Value) { return '' }
     $text = $Value
     # Excel 公式注入防护：以 = + - @ 开头的值前置单引号，使其按文本展示。
-    if ($text -match '^[=+@\-]') { $text = "'" + $text }
+    # 前置制表符/回车/空格常被 Excel 忽略后仍按公式解析，因此一并纳入判断。
+    if ($text -match '^[ \t\r]*[=+@\-]') { $text = "'" + $text }
     if ($text -match '[",\r\n]') {
         return '"' + ($text -replace '"', '""') + '"'
     }

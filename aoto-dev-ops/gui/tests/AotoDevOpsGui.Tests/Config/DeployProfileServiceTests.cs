@@ -1,0 +1,216 @@
+using System.Text.Json.Nodes;
+using AotoDevOpsGui.Core.Config;
+using AotoDevOpsGui.Core.Models;
+
+namespace AotoDevOpsGui.Tests.Config;
+
+public sealed class DeployProfileServiceTests
+{
+    private const string SampleJson = """
+        {
+          "share": {
+            "path": "D:\\osdeploy\\share",
+            "unc": "\\\\192.168.1.50\\OSDEPLOY",
+            "credentialRef": "share"
+          },
+          "raid": {
+            "mode": "auto",
+            "level": "RAID1",
+            "createIfAbsent": true
+          },
+          "firmware": {
+            "minHdm": "3.31",
+            "onUnsupported": "gate"
+          },
+          "windows": {
+            "imageName": "Windows Server 2022 SERVERSTANDARD"
+          }
+        }
+        """;
+
+    [Fact]
+    public void LoadReadsSampleDefaults()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", SampleJson);
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.Equal(@"D:\osdeploy\share", profile.SharePath);
+        Assert.Equal(@"\\192.168.1.50\OSDEPLOY", profile.ShareUnc);
+        Assert.Equal("share", profile.ShareCredentialRef);
+        Assert.Equal("auto", profile.RaidMode);
+        Assert.Equal("RAID1", profile.RaidLevel);
+        Assert.True(profile.RaidCreateIfAbsent);
+        Assert.Equal("3.31", profile.FirmwareMinHdm);
+        Assert.Equal("gate", profile.FirmwareOnUnsupported);
+        Assert.Equal("Windows Server 2022 SERVERSTANDARD", profile.WindowsImageName);
+        Assert.NotNull(profile.Raw);
+    }
+
+    [Fact]
+    public void LoadAppliesCliDefaultsWhenFieldsMissing()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", "{}");
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.Equal(string.Empty, profile.SharePath);
+        Assert.Equal("share", profile.ShareCredentialRef);
+        Assert.Equal("auto", profile.RaidMode);
+        Assert.Equal("RAID1", profile.RaidLevel);
+        Assert.True(profile.RaidCreateIfAbsent);
+        Assert.Equal("3.31", profile.FirmwareMinHdm);
+        Assert.Equal("gate", profile.FirmwareOnUnsupported);
+        Assert.Equal("Windows Server 2022 SERVERSTANDARD", profile.WindowsImageName);
+    }
+
+    [Fact]
+    public void SavePreservesUnknownCallbackAndNestedFields()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "deploy.json",
+            """
+            {
+              "share": { "path": "D:\\share", "unc": "\\\\srv\\share", "credentialRef": "share", "future": "keep" },
+              "raid": { "mode": "auto", "level": "RAID1", "createIfAbsent": true },
+              "firmware": { "minHdm": "3.31", "onUnsupported": "gate" },
+              "windows": { "imageName": "Windows Server 2022 SERVERSTANDARD" },
+              "callback": { "url": "https://example.test/hook", "token": "abc" }
+            }
+            """);
+        var target = Path.Combine(temp.Path, "saved.json");
+        var service = new DeployProfileService();
+        var profile = service.Load(source);
+        profile.SharePath = @"D:\share2";
+        profile.WindowsImageName = "Windows Server 2022 DATACENTER";
+
+        service.Save(target, profile);
+
+        var root = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
+        Assert.Equal(@"D:\share2", root["share"]!["path"]!.GetValue<string>());
+        Assert.Equal("keep", root["share"]!["future"]!.GetValue<string>());
+        Assert.Equal("https://example.test/hook", root["callback"]!["url"]!.GetValue<string>());
+        Assert.Equal("abc", root["callback"]!["token"]!.GetValue<string>());
+        Assert.Equal("Windows Server 2022 DATACENTER", root["windows"]!["imageName"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void SavePreservesUnknownRootCallbackValue()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText("deploy.json", """{ "callback": "https://example.test/hook" }""");
+        var target = Path.Combine(temp.Path, "saved.json");
+        var service = new DeployProfileService();
+
+        service.Save(target, service.Load(source));
+
+        var root = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
+        Assert.Equal("https://example.test/hook", root["callback"]!.GetValue<string>());
+    }
+
+    [Fact]
+    public void ValidatePassesWhenIsoParentEqualsSharePath()
+    {
+        using var temp = new TempDirectory();
+        var share = Path.Combine(temp.Path, "share");
+        Directory.CreateDirectory(share);
+        var iso = Path.Combine(share, "image.iso");
+        var profile = new DeployProfile { SharePath = share };
+
+        var errors = new DeployProfileService().Validate(profile, "kylin", iso);
+
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void ValidateFailsWhenIsoIsInSubdirectoryOfSharePath()
+    {
+        using var temp = new TempDirectory();
+        var share = Path.Combine(temp.Path, "share");
+        var sub = Path.Combine(share, "sub");
+        Directory.CreateDirectory(sub);
+        var iso = Path.Combine(sub, "image.iso");
+        var profile = new DeployProfile { SharePath = share };
+
+        var errors = new DeployProfileService().Validate(profile, "kylin", iso);
+
+        Assert.Contains(errors, e => e.Contains("父目录", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidateRejectsRelativeSharePath()
+    {
+        var profile = new DeployProfile { SharePath = @"relative\share" };
+
+        var errors = new DeployProfileService().Validate(profile, "kylin", string.Empty);
+
+        Assert.Contains(errors, e => e.Contains("绝对路径", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidateWindowsRequiresImageName()
+    {
+        using var temp = new TempDirectory();
+        var share = Path.Combine(temp.Path, "share");
+        Directory.CreateDirectory(share);
+        var iso = Path.Combine(share, "image.iso");
+        var profile = new DeployProfile { SharePath = share, WindowsImageName = string.Empty };
+
+        var errors = new DeployProfileService().Validate(profile, "windows", iso);
+
+        Assert.Contains(errors, e => e.Contains("imageName", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void ValidateKylinDoesNotRequireImageName()
+    {
+        using var temp = new TempDirectory();
+        var share = Path.Combine(temp.Path, "share");
+        Directory.CreateDirectory(share);
+        var iso = Path.Combine(share, "image.iso");
+        var profile = new DeployProfile { SharePath = share, WindowsImageName = string.Empty };
+
+        var errors = new DeployProfileService().Validate(profile, "kylin", iso);
+
+        Assert.Empty(errors);
+    }
+
+    private sealed class TempDirectory : IDisposable
+    {
+        public TempDirectory()
+        {
+            Path = System.IO.Path.Combine(
+                System.IO.Path.GetTempPath(),
+                "AotoDevOpsGuiTests",
+                Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path);
+        }
+
+        public string Path { get; }
+
+        public string WriteText(string name, string content)
+        {
+            var full = System.IO.Path.Combine(Path, name);
+            File.WriteAllText(full, content);
+            return full;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (Directory.Exists(Path))
+                {
+                    Directory.Delete(Path, recursive: true);
+                }
+            }
+            catch (IOException)
+            {
+                // 测试清理失败不掩盖断言结果
+            }
+        }
+    }
+}

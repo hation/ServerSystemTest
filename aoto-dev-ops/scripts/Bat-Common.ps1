@@ -29,6 +29,10 @@ function Write-BatLog {
         [string]$LogFile = ''
     )
     $lvl = $Level.ToUpperInvariant()
+    # 兜底脱敏：即使调用方忘记处理，也不让 cifs/smb URI 中的口令写入控制台或日志文件。
+    if (-not [string]::IsNullOrEmpty($Message)) {
+        $Message = [regex]::Replace($Message, '(?i)((?:cifs|smb)://[^:/@]+:)[^@/\s]+@', '$1***@')
+    }
     $ipPart = if ([string]::IsNullOrWhiteSpace($HostIp)) { '' } else { " [$HostIp]" }
     $text = "[$lvl]$ipPart $Message"
     if ($lvl -eq 'WARN' -or $lvl -eq 'WARNING' -or $lvl -eq 'ERROR') {

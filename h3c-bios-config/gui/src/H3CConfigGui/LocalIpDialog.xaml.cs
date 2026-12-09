@@ -207,12 +207,13 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
 
     // ------------------------------ 备份 ------------------------------
 
-    /// <summary>按钮禁用状态：当前网卡有备份且不在应用中才可恢复。</summary>
+    /// <summary>按钮禁用状态：当前网卡有备份且不在应用中才可恢复；无网卡时禁用应用。</summary>
     private void LoadBackupState()
     {
         var adapter = SelectedAdapter;
         var backup = adapter == null ? null : LocalIpStore.FindBackup(_state, adapter.Id, adapter.Name);
         RestoreBtn.IsEnabled = !_busy && backup != null;
+        ApplyBtn.IsEnabled = !_busy && adapter != null;
     }
 
     /// <summary>应用前记录该网卡原配置；失败返回错误文案（仅提示，不阻断应用）。</summary>
@@ -238,6 +239,14 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             else { _state.Backups.Remove(adapter.Id); }
             return ex.Message;
         }
+    }
+
+    /// <summary>应用失败时把备份表恢复到写入前的快照（spec 决策 12：失败保留原备份不变）。</summary>
+    private void RevertBackup(string adapterId, bool hadPrevious, LocalIpBackup? previous)
+    {
+        if (hadPrevious && previous != null) { _state.Backups[adapterId] = previous; }
+        else { _state.Backups.Remove(adapterId); }
+        TrySaveState();
     }
 
     private void TrySaveState()
@@ -335,12 +344,15 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         }
     }
 
-    /// <summary>实际执行应用：备份（非恢复）→ 后台提权执行 → 成功后刷新/写入预设。返回是否成功。</summary>
+    /// <summary>实际执行应用：快照备份 → 写入备份（非恢复）→ 后台提权执行；失败回滚备份。返回是否成功。</summary>
     private async Task<bool> RunApplyAsync(LocalIpRequest request, NetworkAdapterInfo adapter, bool isRestore)
     {
+        // 写入前快照原备份，应用失败时精确还原，避免丢失旧的还原点
+        var hadPreviousBackup = _state.Backups.TryGetValue(adapter.Id, out var previousBackup);
         string? backupWarning = null;
         if (!isRestore) { backupWarning = TrySaveBackup(adapter); }
 
+        var applied = false;
         SetBusy(true);
         SetStatus(isRestore ? "正在恢复上次设置…" : "正在应用本机 IP 配置…", false);
         try
@@ -348,9 +360,11 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             var result = await Task.Run(() => LocalIpElevation.Apply(request));
             if (!result.Success)
             {
+                if (!isRestore) { RevertBackup(adapter.Id, hadPreviousBackup, previousBackup); }
                 SetStatus(ComposeFailure(result), true);
                 return false;
             }
+            applied = true;
 
             // 刷新展示：保持当前网卡选中，回填应用后的新值
             RefreshAdaptersKeepSelection(adapter.Id);
@@ -378,6 +392,7 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         }
         catch (Exception ex)
         {
+            if (!isRestore && !applied) { RevertBackup(adapter.Id, hadPreviousBackup, previousBackup); }
             SetStatus($"应用失败：{ex.Message}", true);
             return false;
         }
@@ -414,8 +429,9 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         DhcpRadio.IsEnabled = !busy;
         RestoreBtn.IsEnabled = false;
         RefreshBtn.IsEnabled = !busy;
-        ApplyBtn.IsEnabled = !busy;
+        ApplyBtn.IsEnabled = !busy && SelectedAdapter != null;
         CancelBtn.IsEnabled = !busy;
+        foreach (Button preset in PresetPanel.Children) { preset.IsEnabled = !busy; }
         UpdateModeEnabled();
         if (!busy) { LoadBackupState(); }
     }

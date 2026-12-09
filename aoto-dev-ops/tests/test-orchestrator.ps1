@@ -505,6 +505,12 @@ try {
     $singleRedacted = ConvertTo-BatRedactedMessage "{'user':'ops','passwd':'TopSecret2'}"
     Assert-True ($singleRedacted -notmatch 'TopSecret2') '单引号 JSON 口令应被脱敏'
     Assert-True ($singleRedacted -match '\*\*\*') '单引号 JSON 口令应替换为 ***'
+    # 左边界回归：普通文本不能被误脱敏，但真正的 password= 仍必须脱敏。
+    Assert-Equal (ConvertTo-BatRedactedMessage 'bypass=1') 'bypass=1' 'bypass=1 不应被误脱敏'
+    Assert-Equal (ConvertTo-BatRedactedMessage 'compass: north') 'compass: north' 'compass: north 不应被误脱敏'
+    $plainRedacted = ConvertTo-BatRedactedMessage 'password=TopSecret5'
+    Assert-True ($plainRedacted -notmatch 'TopSecret5') 'password= 口令应被脱敏'
+    Assert-True ($plainRedacted -match '\*\*\*') 'password= 口令应替换为 ***'
 
     # ===== 18) Invoke-BatInstall -Concurrency 2：runspace 逐台返回独立结果，单台失败不整批中断 =====
     # 两台都在进入网络前失败（一个 bmcCredRef 为空、一个凭据缺失），用于验证 runspace 结果按主机返回。

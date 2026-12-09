@@ -23,6 +23,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     private bool _busy;
     private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
+    private readonly StringBuilder _sessionLog = new();
 
     public LoginWindow()
     {
@@ -62,27 +63,40 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private void ScanBmc_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) { return; }
-        var dlg = ScanRangeDialog.Show(this, UserBox.Text?.Trim() ?? "", _scanRanges);
 
-        // 无论是否选中候选/是否发现，都记住用户本次输入的扫描网段
-        _scanRanges = dlg.ScanRanges;
+        // 记住用户字面输入（如 10.0.0），不保存补全后的 CIDR；地址框可扫时优先带入
+        IReadOnlyList<string> initialRanges = _scanRanges;
+        var hostText = HostBox.Text?.Trim() ?? "";
+        if (ScanRangeParser.LooksLikeRange(hostText))
+        {
+            initialRanges = ScanRangeParser.SplitRaw(hostText);
+        }
+
+        var dlg = ScanRangeDialog.Show(this, UserBox.Text?.Trim() ?? "", PassBox.Password, initialRanges);
+
+        // 无论是否选中候选/是否发现，都按用户原始输入记住扫描网段
+        _scanRanges = ScanRangeParser.SplitRaw(dlg.RawRangesText);
         var state = _stateStore.Load();
         state.LastScanRanges = _scanRanges.ToList();
+        _stateStore.Save(state);
 
         var baseUrl = dlg.SelectedBase ?? "";
         if (string.IsNullOrEmpty(baseUrl))
         {
-            _stateStore.Save(state);
-            SetStatus("扫描结束，未选中主机；已记住本次扫描网段。", false);
+            SetStatus("扫描完成；请在结果列表中点「登录」选择要连接的 BMC。", false);
             return;
         }
 
-        // 仅当有选中候选时回填主机
+        // 通过行尾「登录」或「选中该主机」选定：填入地址框，登录成功后才加入下拉
         HostBox.Text = baseUrl;
-        state.LastHost = baseUrl;
-        _stateStore.Save(state);
-        SetStatus($"已选中 BMC：{baseUrl}", false);
+        SetStatus($"已选择 BMC：{baseUrl}（登录成功后才会加入地址下拉）", false);
     }
+
+    // ---------------- 设置本机IP ----------------
+
+    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
+    private void LocalIp_Click(object sender, RoutedEventArgs e)
+        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
 
     // ---------------- 连接（Preview 校验） ----------------
 
@@ -109,7 +123,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
         SetBusy(true);
         SetStatus("正在连接并预演当前配置…", false);
-        LogBox.Clear();
+        _sessionLog.Clear();
         try
         {
             await RunScriptAsync(ScriptPaths.ConfigScript, args);
@@ -175,7 +189,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
         SetBusy(true);
         SetStatus("正在清除登录状态…", false);
-        LogBox.Clear();
+        _sessionLog.Clear();
         try
         {
             await RunScriptAsync(ScriptPaths.SessionCacheScript, args);
@@ -224,6 +238,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         _busy = busy;
         HostBox.IsEnabled = !busy;
         ScanBmcBtn.IsEnabled = !busy;
+        LocalIpBtn.IsEnabled = !busy;
         UserBox.IsEnabled = !busy;
         PassBox.IsEnabled = !busy;
         SaveCredCheck.IsEnabled = !busy;
@@ -241,9 +256,13 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     private void AppendLog(string line)
     {
-        var safe = LogRedactor.RedactLine(line);
-        LogBox.AppendText(safe + Environment.NewLine);
-        LogBox.ScrollToEnd();
+        _sessionLog.AppendLine(LogRedactor.RedactLine(line));
+    }
+
+    /// <summary>打开运行日志查看器（实时展示当前会话日志，路径为 cmdlog.txt）。</summary>
+    private void LogBtn_Click(object sender, RoutedEventArgs e)
+    {
+        LogViewerDialog.Show(this, () => _sessionLog.ToString(), ScriptPaths.CmdLogPath);
     }
 
     /// <summary>启动 ps1 并等待退出码；输出逐行打码后回显到日志框（后台线程经 Dispatcher 调度）。

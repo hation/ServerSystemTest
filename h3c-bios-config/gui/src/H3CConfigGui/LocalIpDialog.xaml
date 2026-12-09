@@ -1,0 +1,170 @@
+<hc:Window x:Class="H3CConfigGui.LocalIpDialog"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="设置本机IP"
+           Width="720" Height="560"
+           WindowStartupLocation="CenterOwner"
+           ShowInTaskbar="False" ResizeMode="NoResize"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <Grid Margin="{StaticResource Spacing.L}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 网卡选择 -->
+    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+      <TextBlock Text="网卡" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <hc:ComboBox x:Name="AdapterBox" Width="560" IsEditable="False"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                   SelectionChanged="Adapter_SelectionChanged"/>
+    </StackPanel>
+
+    <!-- 当前网卡信息 -->
+    <hc:Card Grid.Row="1" Header="当前网卡信息" Margin="{StaticResource Spacing.XS}">
+      <Grid Margin="{StaticResource Spacing.XS}">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Grid.Column="0" Text="当前 IPv4"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="0" Grid.Column="1" x:Name="InfoIpv4Text" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="0" Grid.Column="2" Text="子网掩码"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="0" Grid.Column="3" x:Name="InfoMaskText" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+
+        <TextBlock Grid.Row="1" Grid.Column="0" Text="默认网关"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="1" Grid.Column="1" x:Name="InfoGatewayText" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="1" Grid.Column="2" Text="DHCP"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="1" Grid.Column="3" x:Name="InfoDhcpText" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+
+        <TextBlock Grid.Row="2" Grid.Column="0" Text="MAC"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="2" Grid.Column="1" x:Name="InfoMacText" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="2" Grid.Column="2" Text="状态"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Row="2" Grid.Column="3" x:Name="InfoStatusText" Text="—"
+                   TextTrimming="CharacterEllipsis" Margin="{StaticResource Spacing.XS}"/>
+      </Grid>
+    </hc:Card>
+
+    <!-- 模式 -->
+    <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+      <TextBlock Text="模式" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <RadioButton x:Name="StaticRadio" Content="静态 IP" IsChecked="True" GroupName="LocalIpMode"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                   Checked="Mode_Checked"/>
+      <RadioButton x:Name="DhcpRadio" Content="自动获取 (DHCP)" GroupName="LocalIpMode"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                   Checked="Mode_Checked"/>
+      <TextBlock Text="DHCP 模式忽略 IP/掩码/网关输入"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource ThirdlyTextBrush}"
+                 VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+    </StackPanel>
+
+    <!-- 静态参数输入 -->
+    <Grid Grid.Row="3" Margin="{StaticResource Spacing.XS}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="180"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="180"/>
+        <ColumnDefinition Width="*"/>
+      </Grid.ColumnDefinitions>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <TextBlock Grid.Row="0" Grid.Column="0" Text="IP 地址" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <hc:TextBox Grid.Row="0" Grid.Column="1" x:Name="IpBox"
+                  hc:InfoElement.Placeholder="如 192.168.1.100"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+      <TextBlock Grid.Row="0" Grid.Column="2" Text="子网掩码" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <hc:ComboBox Grid.Row="0" Grid.Column="3" x:Name="MaskBox" IsEditable="True"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}">
+        <ComboBoxItem Content="255.255.255.0"/>
+        <ComboBoxItem Content="255.255.255.128"/>
+        <ComboBoxItem Content="255.255.0.0"/>
+        <ComboBoxItem Content="255.0.0.0"/>
+      </hc:ComboBox>
+
+      <TextBlock Grid.Row="1" Grid.Column="0" Text="默认网关" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <hc:TextBox Grid.Row="1" Grid.Column="1" x:Name="GatewayBox"
+                  hc:InfoElement.Placeholder="可留空"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+      <TextBlock Grid.Row="1" Grid.Column="2" Grid.ColumnSpan="3" Text="网关可留空；非空时必须与本机 IP 同网段"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource ThirdlyTextBrush}"
+                 VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+    </Grid>
+
+    <!-- 预设 -->
+    <StackPanel Grid.Row="4" Margin="{StaticResource Spacing.XS}">
+      <TextBlock Text="常用预设（点击只填入 IP 与掩码，不会立即生效）"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="0,0,0,4"/>
+      <WrapPanel x:Name="PresetPanel"/>
+    </StackPanel>
+
+    <!-- 状态 -->
+    <TextBlock Grid.Row="5" x:Name="StatusText"
+               Text="选择网卡后设置静态 IP 或 DHCP，点「应用」生效；应用前会自动记录原配置以便一键恢复。"
+               TextWrapping="Wrap" VerticalAlignment="Top"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.S}"/>
+
+    <!-- 操作 -->
+    <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right"
+                Margin="{StaticResource Spacing.S}">
+      <Button x:Name="RestoreBtn" Content="恢复上次设置" Width="120" Height="32"
+              Style="{StaticResource ButtonDefault}" Click="Restore_Click"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="RefreshBtn" Content="刷新" Width="80" Height="32"
+              Style="{StaticResource ButtonDefault}" Click="Refresh_Click"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="ApplyBtn" Content="应用" Width="90" Height="32"
+              Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}" Click="Apply_Click"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="CancelBtn" Content="取消" Width="90" Height="32"
+              Style="{StaticResource ButtonDefault}" Click="Cancel_Click"
+              Margin="{StaticResource Spacing.XS}"/>
+    </StackPanel>
+  </Grid>
+</hc:Window>

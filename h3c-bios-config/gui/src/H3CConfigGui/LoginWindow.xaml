@@ -43,6 +43,8 @@
           <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
                   Foreground="{StaticResource ButtonTextBrush}"
                   Width="100" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.S}"/>
+          <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
+                  Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.S}"/>
           <TextBlock Text="地址框回车可加入记忆列表"
                      FontSize="{StaticResource FontSize.Caption}"
                      Foreground="{DynamicResource ThirdlyTextBrush}"
@@ -69,6 +71,8 @@
           <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
                   Foreground="{StaticResource ButtonTextBrush}"
                   Width="130" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.S}"/>
+          <Button x:Name="LogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
+                  Width="90" Height="34" Click="LogBtn_Click" Margin="{StaticResource Spacing.S}"/>
         </StackPanel>
       </Grid>
     </hc:Card>
@@ -78,12 +82,31 @@
                TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
                Margin="{StaticResource Spacing.S}"/>
 
-    <!-- 运行日志 -->
-    <hc:Card Grid.Row="3" Header="运行日志" Margin="{StaticResource Spacing.XS}">
-      <TextBox x:Name="LogBox" Height="120" IsReadOnly="True" AcceptsReturn="True"
-               TextWrapping="NoWrap" VerticalScrollBarVisibility="Auto"
-               FontFamily="Consolas" Background="{DynamicResource RegionBrush}"
-               BorderThickness="0"/>
+    <!-- 登录示例与说明（原运行日志位置；日志改为按钮打开） -->
+    <hc:Card Grid.Row="3" Header="登录示例与说明" Margin="{StaticResource Spacing.XS}">
+      <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel Margin="{StaticResource Spacing.XS}">
+          <TextBlock Text="示例 1：已知 HDM 地址直连" FontWeight="Bold" Margin="0,2,0,2"/>
+          <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"
+                     Text="HDM 地址：192.168.1.2（或 https://192.168.1.2）｜用户名：admin｜密码：你的 HDM 密码（必填，本机不保存）→ 点「连接」。" />
+
+          <TextBlock Text="示例 2：只填前三位扫描（推荐）" FontWeight="Bold" Margin="0,2,0,2"/>
+          <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"
+                     Text="在「HDM 地址」填 192.168.1（或 10.0.0，只填前三段）→ 输入用户名/密码 → 点「扫描 BMC」→ 自动扫最后一位 1–254；嗅探到的 IP 会填入 HDM 地址框（默认第一个），点「连接」成功后该地址才会加入下拉。" />
+
+          <TextBlock Text="示例 3：复用记忆主机" FontWeight="Bold" Margin="0,2,0,2"/>
+          <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"
+                     Text="在「HDM 地址」下拉中选择之前连过的地址 → 输入用户名/密码 → 点「连接」。" />
+
+          <TextBlock Text="本机网段" FontWeight="Bold" Margin="0,2,0,2"/>
+          <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"
+                     Text="扫描前可用「设置本机IP」把本机改到 BMC 同网段，改错可一键恢复。" />
+
+          <TextBlock Text="说明" FontWeight="Bold" Margin="0,2,0,2"/>
+          <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+                     Text="扫描需与 BMC 同网段且网络可达；跨网段请先配置路由/VLAN。扫描端口为 443/80。扫描到的 IP 只回填到地址框，只有登录成功的地址才会加入下拉记忆。密码必填；「保存凭据」只记忆主机与用户名，不保存密码。DHCP 切换后原地址会失效，可在配置页用「扫描找回」定位新地址。登录失败时点「日志」查看打码后的运行日志。" />
+        </StackPanel>
+      </ScrollViewer>
     </hc:Card>
   </Grid>
 </hc:Window>

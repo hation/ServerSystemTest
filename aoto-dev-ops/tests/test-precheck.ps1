@@ -64,17 +64,20 @@ try {
 
     # 虚拟介质槽位
     $slots = @(Get-BatVirtualMediaSlots)
-    Assert-Equal 2 $slots.Count '应有 CD/HD 两个槽'
+    Assert-Equal $slots.Count 2 '应有 CD/HD 两个槽'
     Assert-True (@($slots | Where-Object { $_.Id -eq 'CD' }).Count -eq 1) '应包含 CD 槽'
     Assert-True (@($slots | Where-Object { $_.Id -eq 'HD' }).Count -eq 1) '应包含 HD 槽'
     Assert-True (@($slots | Where-Object { $_.Connected -eq $true }).Count -eq 0) '初始应均未连接'
 
-    # 存储清单：Mock 只有 Storages（复数），验证 404 回退
+    # 存储清单：Mock 只有 Storages（复数），验证 404 回退；Drives 为链接数组
     $inventory = Get-BatStorageInventory
     Assert-True ($inventory.Controllers.Count -ge 1) '应发现存储控制器'
     Assert-Equal '1' $inventory.Controllers[0].Id '控制器 Id 应为路径末段'
     Assert-True ($inventory.Controllers[0].Volumes -is [System.Array]) 'Volumes 应为数组'
     Assert-True ($inventory.Controllers[0].Drives -is [System.Array]) 'Drives 应为数组'
+    Assert-Equal @($inventory.Controllers[0].Drives).Count 2 '应展开 Drives 链接数组为 2 个硬盘'
+    Assert-Equal 'DiskFront1' $inventory.Controllers[0].Drives[0].Id '首个硬盘 Id 应为 DiskFront1'
+    Assert-Equal 'DiskFront2' $inventory.Controllers[0].Drives[1].Id '次个硬盘 Id 应为 DiskFront2'
 
     # 完整预检（HostEntry.ip 可带协议头，供 Mock 明文连接）
     $r = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = $mockBase; brand = 'H3C' }) `
@@ -83,9 +86,23 @@ try {
     Assert-True $r.Ok '预检应通过'
     Assert-Equal '' $r.Reason '成功时 Reason 应为空'
     Assert-Equal '3.40' $r.Firmware '预检应带固件版本'
-    Assert-Equal 2 @($r.Slots).Count '预检应带两个虚拟介质槽'
+    Assert-Equal @($r.Slots).Count 2 '预检应带两个虚拟介质槽'
     Assert-True ($r.Storage.Controllers.Count -ge 1) '预检应发现存储控制器'
+    Assert-Equal @($r.Storage.Controllers[0].Drives).Count 2 '预检结果应带 2 个硬盘'
     Assert-True ($r.PSObject.Properties.Name -contains 'PowerState') '预检结果应含 PowerState'
+
+    # 固件门槛：低于门槛时 gate 拦截 / fallback 继续
+    $gate = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = $mockBase; brand = 'H3C' }) `
+        -Credential @{ user = 'admin'; pass = 'admin' } `
+        -FirmwareConfig @{ minHdm = '3.99'; onUnsupported = 'gate' }
+    Assert-True (-not $gate.Ok) '固件低于门槛且 gate 时应失败'
+    Assert-Equal 'FIRMWARE_TOO_OLD' $gate.Reason 'gate 时应给出 FIRMWARE_TOO_OLD'
+
+    $fallback = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = $mockBase; brand = 'H3C' }) `
+        -Credential @{ user = 'admin'; pass = 'admin' } `
+        -FirmwareConfig @{ minHdm = '3.99'; onUnsupported = 'fallback' }
+    Assert-True $fallback.Ok 'fallback 时固件低版本仍应继续'
+    Assert-Equal '' $fallback.Reason 'fallback 成功时 Reason 应为空'
 
     # 连接失败时 Ok=false 且 Reason 非空
     $bad = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = 'http://127.0.0.1:1'; brand = 'H3C' }) `

@@ -29,6 +29,7 @@
 #   GET  /redfish/v1/Managers/1/VirtualMedia/{CD,HD} 200，Connected=false
 #   GET  /redfish/v1/Managers/1/NetworkProtocol 200（IPMI/KVMIP）
 #   GET  /redfish/v1/Systems/1/Storages /Storages/1 /Storages/1/Volumes 200（HBA 直通样本）
+#   GET  /redfish/v1/Chassis/1/Drives/{DiskFront1,DiskFront2} 200（Storage.Drives 为链接数组）
 #   POST /redfish/v1/_mock/reset              仅测试 harness：重建 StateFile + 重载内存 $db + 清空 LogFile
 #                                             + 复位会话表/authcode/FRU412 标志，返回 204（该请求不写日志）
 # 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
@@ -404,6 +405,11 @@ function Set-MockDb {
             }
         )
         Volumes                = [ordered]@{ '@odata.id' = '/redfish/v1/Systems/1/Storages/1/Volumes' }
+        # 真机 H3C 的 Storage.Drives 是链接数组，不是集合链接
+        Drives                 = @(
+            [ordered]@{ '@odata.id' = '/redfish/v1/Chassis/1/Drives/DiskFront1' }
+            [ordered]@{ '@odata.id' = '/redfish/v1/Chassis/1/Drives/DiskFront2' }
+        )
     }
     $volumes = [ordered]@{
         '@odata.id'            = '/redfish/v1/Systems/1/Storages/1/Volumes'
@@ -412,6 +418,22 @@ function Set-MockDb {
         'Members@odata.count'  = 0
         Members                = @()
     }
+    $drives = @(
+        [ordered]@{
+            '@odata.id'   = '/redfish/v1/Chassis/1/Drives/DiskFront1'
+            Id            = 'DiskFront1'
+            Name          = 'Drive DiskFront1'
+            SerialNumber  = 'MOCK-DRIVE-SN-1'
+            CapacityBytes = 6001175126016
+        },
+        [ordered]@{
+            '@odata.id'   = '/redfish/v1/Chassis/1/Drives/DiskFront2'
+            Id            = 'DiskFront2'
+            Name          = 'Drive DiskFront2'
+            SerialNumber  = 'MOCK-DRIVE-SN-2'
+            CapacityBytes = 6001175126016
+        }
+    )
 
     # FRU：默认 1 台设备（device.id=0），结构与 HDM /api/fru 真机返回一致
     $fru = @(
@@ -450,6 +472,7 @@ function Set-MockDb {
         storages        = $storages
         storage1        = $storage1
         volumes         = $volumes
+        drives          = $drives
         fru             = $fru
         fru_bmc         = (Get-MockDefaultBmcFru)
         fru_etag        = 1609434379
@@ -1638,6 +1661,13 @@ function Resolve-MockRoute {
     }
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/storages/1/volumes') {
         return [pscustomobject]@{ Status = 200; Body = ($Db.volumes | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+    }
+    # 真机 Storage.Drives 指向的硬盘资源（Chassis 下的 Drive 集合成员）
+    if ($Method -eq 'GET' -and $lower -match '^/redfish/v1/chassis/1/drives/[^/]+$') {
+        $drive = @($Db.drives | Where-Object { ([string]($_.'@odata.id')).ToLowerInvariant() -eq $lower }) | Select-Object -First 1
+        if ($null -ne $drive) {
+            return [pscustomobject]@{ Status = 200; Body = ($drive | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+        }
     }
 
     return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }

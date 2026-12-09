@@ -90,8 +90,15 @@ function Import-BatCommon {
     $dir = Join-Path $Root 'scripts'
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) { return }
     $self = Join-Path $dir 'Bat-Common.ps1'
+    # 与 Import-BatVendorLib 一致：函数内 dot-source 后显式导出到调用方 script 作用域。
+    $before = @(Get-ChildItem function: | ForEach-Object { $_.Name })
     Get-ChildItem -LiteralPath $dir -Filter 'Bat-*.ps1' -File | ForEach-Object {
         if ($_.FullName -ne $self) { . $_.FullName }
+    }
+    foreach ($fn in @(Get-ChildItem function:)) {
+        if ($before -notcontains $fn.Name) {
+            Set-Item -Path ('function:script:' + $fn.Name) -Value $fn.ScriptBlock
+        }
     }
 }
 

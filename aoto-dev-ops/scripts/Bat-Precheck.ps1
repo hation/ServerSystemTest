@@ -67,18 +67,46 @@ function Get-BatCollectionObjects {
 }
 
 # 从文档（及其回退文档）里取指定属性的 @odata.id 链接路径。
-function Get-BatResourceLink {
+# 兼容单链接对象与链接数组（真机 Storage.Drives 为数组）；返回路径列表。
+function Get-BatResourceLinks {
     param($Doc, [string]$Name, $FallbackDocs = @())
     foreach ($candidate in (@($Doc) + @($FallbackDocs))) {
         if ($null -eq $candidate) { continue }
         if ($candidate.PSObject.Properties.Name -notcontains $Name) { continue }
         $value = $candidate.$Name
         if ($null -eq $value) { continue }
-        if ($value.PSObject.Properties.Name -contains '@odata.id') {
-            return [string]$value.'@odata.id'
+        $paths = @()
+        foreach ($item in @($value)) {
+            if ($null -eq $item) { continue }
+            if ($item.PSObject.Properties.Name -contains '@odata.id') {
+                $paths += [string]$item.'@odata.id'
+            }
+        }
+        if ($paths.Count -gt 0) { return $paths }
+    }
+    return @()
+}
+
+# 按链接展开资源：链接指向集合（含 Members）时展开成员，否则视为单个资源。
+function Get-BatLinkedObjects {
+    param([string[]]$Paths)
+    $items = @()
+    foreach ($path in @($Paths)) {
+        if ([string]::IsNullOrWhiteSpace($path)) { continue }
+        try {
+            $doc = Get-Rf -Path $path
+        } catch {
+            Write-BatLog -Message ("子资源缺失：{0}（{1}）" -f $path, $_.Exception.Message) -Level WARN
+            continue
+        }
+        if ($null -eq $doc) { continue }
+        if ($doc.PSObject.Properties.Name -contains 'Members') {
+            $items += @(Get-BatCollectionObjects -Path $path)
+        } else {
+            $items += $doc
         }
     }
-    return ''
+    return $items
 }
 
 # 虚拟介质槽位：集合成员逐个读取；缺少 CD 或 HD 时返回空数组。
@@ -123,7 +151,7 @@ function Get-BatVirtualMediaSlots {
 # 存储清单：兼容 Storage / Storages 两种集合路径，展开每个控制器的 Volumes/Drives。
 function Get-BatStorageInventory {
     $controllers = @()
-    $collectionPath = $null
+    $collection = $null
     foreach ($candidate in @('/redfish/v1/Systems/1/Storage', '/redfish/v1/Systems/1/Storages')) {
         try {
             $doc = Get-Rf -Path $candidate
@@ -131,16 +159,15 @@ function Get-BatStorageInventory {
             continue
         }
         if ($null -ne $doc -and $doc.PSObject.Properties.Name -contains 'Members') {
-            $collectionPath = $candidate
+            $collection = $doc
             break
         }
     }
-    if ([string]::IsNullOrWhiteSpace($collectionPath)) {
+    if ($null -eq $collection) {
         Write-BatLog -Message '未发现 Storage/Storages 集合' -Level WARN
         return [pscustomobject]@{ Controllers = @() }
     }
 
-    $collection = Get-Rf -Path $collectionPath
     foreach ($member in @($collection.Members)) {
         if ($null -eq $member) { continue }
         $storagePath = [string]$member.'@odata.id'
@@ -155,12 +182,12 @@ function Get-BatStorageInventory {
         if ($null -eq $storage) { continue }
 
         $controllerDocs = @($storage.StorageControllers)
-        $volumePath = Get-BatResourceLink -Doc $storage -Name 'Volumes' -FallbackDocs $controllerDocs
-        $drivePath = Get-BatResourceLink -Doc $storage -Name 'Drives' -FallbackDocs $controllerDocs
+        $volumeLinks = Get-BatResourceLinks -Doc $storage -Name 'Volumes' -FallbackDocs $controllerDocs
+        $driveLinks = Get-BatResourceLinks -Doc $storage -Name 'Drives' -FallbackDocs $controllerDocs
         $controllers += [pscustomobject]@{
             Id      = [string]$id
-            Volumes = @(Get-BatCollectionObjects -Path $volumePath)
-            Drives  = @(Get-BatCollectionObjects -Path $drivePath)
+            Volumes = @(Get-BatLinkedObjects -Paths $volumeLinks)
+            Drives  = @(Get-BatLinkedObjects -Paths $driveLinks)
         }
     }
     return [pscustomobject]@{ Controllers = $controllers }

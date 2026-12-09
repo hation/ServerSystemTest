@@ -498,6 +498,14 @@ try {
     Assert-True ([string]$tmpRecords[-1].reason -notmatch 'JournalSecret') 'journal 原因不得包含明文口令'
     Assert-True ([string]$tmpRecords[-1].reason -match '\*\*\*') 'journal 原因应出现 ***'
 
+    # JSON 形态口令（双引号/单引号键与值）也必须脱敏。
+    $jsonRedacted = ConvertTo-BatRedactedMessage '{"user":"ops","password":"TopSecret1"}'
+    Assert-True ($jsonRedacted -notmatch 'TopSecret1') '双引号 JSON 口令应被脱敏'
+    Assert-True ($jsonRedacted -match '\*\*\*') '双引号 JSON 口令应替换为 ***'
+    $singleRedacted = ConvertTo-BatRedactedMessage "{'user':'ops','passwd':'TopSecret2'}"
+    Assert-True ($singleRedacted -notmatch 'TopSecret2') '单引号 JSON 口令应被脱敏'
+    Assert-True ($singleRedacted -match '\*\*\*') '单引号 JSON 口令应替换为 ***'
+
     # ===== 18) Invoke-BatInstall -Concurrency 2：runspace 逐台返回独立结果，单台失败不整批中断 =====
     # 两台都在进入网络前失败（一个 bmcCredRef 为空、一个凭据缺失），用于验证 runspace 结果按主机返回。
     $plan13 = New-TestPlan -CredentialsFile $credFile -Hosts @(

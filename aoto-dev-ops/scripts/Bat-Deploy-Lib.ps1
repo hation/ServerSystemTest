@@ -59,6 +59,9 @@ function ConvertTo-BatRedactedMessage {
     if (Get-Command ConvertTo-BatRedactedUri -ErrorAction SilentlyContinue) {
         $text = ConvertTo-BatRedactedUri $text
     }
+    # JSON 形态：键名可带引号、值带引号（值内允许空格），先处理带引号值再走通用规则。
+    $text = [regex]::Replace($text, '(?i)((?<![A-Za-z0-9_\-])(?:password|passwd|pwd|pass)["'']?\s*[:=]\s*")(?:[^"\\]|\\.)*(")', '$1***$2')
+    $text = [regex]::Replace($text, '(?i)((?<![A-Za-z0-9_\-])(?:password|passwd|pwd|pass)["'']?\s*[:=]\s*'')(?:[^''\\]|\\.)*('')', '$1***$2')
     $text = [regex]::Replace($text, '(?i)((?:password|passwd|pwd|pass)\s*[=:]\s*)\S+', '$1***')
     $text = [regex]::Replace($text, '([A-Za-z][A-Za-z0-9+.\-]*://[^:/@\s]+:)[^@/\s]+@', '$1***@')
     return $text

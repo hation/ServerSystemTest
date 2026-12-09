@@ -145,7 +145,9 @@ try {
         Assert-True (-not [string]::IsNullOrWhiteSpace([string]$summaryRow.evidence)) ("summary 主机 {0} 应记录 evidence" -f $summaryRow.ip)
         Assert-True ([string]$summaryRow.evidence -match '(?i)mock|powerstate') ("summary 主机 {0} 的 evidence 应含模拟证据关键字" -f $summaryRow.ip)
     }
-    $leakText = $planRaw + (Get-Content -LiteralPath $summaryCsv -Raw -Encoding UTF8) + (Get-Content -LiteralPath $summaryMd -Raw -Encoding UTF8) + (Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8)
+    # $planRaw 是安装前快照，需再读安装后的计划，确保落盘的 evidence/reason 也纳入哨兵扫描。
+    $planRawAfter = Get-Content -LiteralPath $planPath -Raw -Encoding UTF8
+    $leakText = $planRaw + $planRawAfter + (Get-Content -LiteralPath $summaryCsv -Raw -Encoding UTF8) + (Get-Content -LiteralPath $summaryMd -Raw -Encoding UTF8) + (Get-Content -LiteralPath $journalPath -Raw -Encoding UTF8)
     Assert-True (-not $leakText.Contains($secret)) '计划/汇总/台账均不得包含哨兵口令'
 
     # 第 4 组：status -Json 输出可解析 JSON，done=2。

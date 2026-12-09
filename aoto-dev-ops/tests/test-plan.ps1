@@ -137,8 +137,8 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 
     # Windows 计划：imageName 默认值与逐台下发
     $planWin = New-BatPlan -Os windows -Iso 'D:\iso\win.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp
-    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $planWin.windows.imageName 'windows.imageName 默认 Standard'
-    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $planWin.hosts[0].imageName 'os=windows 时每台主机带 imageName'
+    Assert-Equal $planWin.windows.imageName 'Windows Server 2022 SERVERSTANDARD' 'windows.imageName 默认 Standard'
+    Assert-Equal $planWin.hosts[0].imageName 'Windows Server 2022 SERVERSTANDARD' 'os=windows 时每台主机带 imageName'
     Assert-True ($null -eq $plan.hosts[0].PSObject.Properties['imageName']) '非 windows 计划不写 host.imageName'
 
     # ISO 必须位于 share.path 目录内
@@ -172,8 +172,8 @@ Name : Windows Server 2022 SERVERSTANDARD
 Description : Windows Server 2022 SERVERSTANDARD
 '@
     $enNames = @(ConvertFrom-BatWimInfoText -Text $enText)
-    Assert-Equal 1 $enNames.Count '英文 dism 输出应解析 1 个名称'
-    Assert-Equal 'Windows Server 2022 SERVERSTANDARD' $enNames[0] '英文名称解析正确'
+    Assert-Equal $enNames.Count 1 '英文 dism 输出应解析 1 个名称'
+    Assert-Equal $enNames[0] 'Windows Server 2022 SERVERSTANDARD' '英文名称解析正确'
     $zhText = @'
 索引: 1
 名称: Windows Server 2022 SERVERDATACENTER
@@ -181,8 +181,8 @@ Description : Windows Server 2022 SERVERSTANDARD
 名称: Windows Server 2022 SERVERSTANDARD
 '@
     $zhNames = @(ConvertFrom-BatWimInfoText -Text $zhText)
-    Assert-Equal 2 $zhNames.Count '中文 dism 输出应解析 2 个名称'
-    Assert-Equal 'Windows Server 2022 SERVERDATACENTER' $zhNames[0] '中文名称解析正确'
+    Assert-Equal $zhNames.Count 2 '中文 dism 输出应解析 2 个名称'
+    Assert-Equal $zhNames[0] 'Windows Server 2022 SERVERDATACENTER' '中文名称解析正确'
     $threw = $false
     try { Assert-BatWindowsImageName -Names $zhNames -ImageName 'windows server 2022 serverstandard' } catch { $threw = $true }
     Assert-True (-not $threw) '镜像名匹配应忽略大小写'

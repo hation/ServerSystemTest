@@ -40,7 +40,7 @@ try {
     Copy-Item -LiteralPath (Join-Path $root 'scripts') -Destination (Join-Path $tmpNoVendor 'scripts') -Recurse
     Copy-Item -LiteralPath (Join-Path $root 'VERSION') -Destination (Join-Path $tmpNoVendor 'VERSION')
     $noVendor = & powershell -NoProfile -ExecutionPolicy Bypass -File $copyEntry -Command discover -User u -Pass p 2>&1 | Out-String
-    Assert-Equal 2 $LASTEXITCODE '非 Mock discover 缺 vendor 应以退出码 2 结束'
+    Assert-Equal $LASTEXITCODE 2 '非 Mock discover 缺 vendor 应以退出码 2 结束'
     Assert-True ($noVendor -match '缺少 vendor/H3C-Redfish-Lib\.ps1') '非 Mock discover 应先尝试加载 vendor'
     Assert-True ($noVendor -notmatch '未提供 Find-HdmCandidates') '不应在未加载 vendor 时报缺少 Find-HdmCandidates'
 } finally {

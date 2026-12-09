@@ -360,10 +360,23 @@ try {
     Assert-True ($r10a.Reason -match '\*\*\*') '预检失败原因中口令应被替换为 ***'
 
     $script:precheckMode = 'coded'
+    $plan10.hosts[0].attempts = 1   # 模拟已完成一次尝试，第二次流水线应使用 attempt=2
     $r10b = Invoke-BatHostPipeline -Plan $plan10 -HostEntry $plan10.hosts[0] -PlanDir $tmp
     Assert-Equal $r10b.State 'FAILED(FIRMWARE_TOO_OLD)' '带 code 前缀时应用该 code'
     Assert-True ($r10b.Reason -notmatch 'TopSecret') '带 code 的失败原因不得包含明文口令'
     Assert-True ($r10b.Reason -match '\*\*\*') '带 code 的失败原因中口令应被替换为 ***'
+
+    # M3：中间 journal 使用本次 attempt，且预检记录带证据；与最终记录 attempt 一致
+    $journal10 = @(Get-Content -LiteralPath (Join-Path $tmp 'journal.jsonl') -Encoding UTF8 |
+        ForEach-Object { $_ | ConvertFrom-Json } |
+        Where-Object { [string]$_.ip -eq '10.0.0.101' })
+    $pre10 = @($journal10 | Where-Object { [string]$_.state -eq 'PRECHECK' })
+    Assert-Equal $pre10.Count 2 '两次尝试都应写入 PRECHECK journal'
+    Assert-Equal ([int]$pre10[0].attempt) 1 '首次 PRECHECK journal attempt 应为 1'
+    Assert-Equal ([int]$pre10[1].attempt) 2 '重试 PRECHECK journal attempt 应为 2'
+    foreach ($rec in $pre10) {
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$rec.evidence)) 'PRECHECK journal 应带 evidence'
+    }
 
     # ===== 13) share.unc 为空：用 Initialize-BatShare 返回的 UNC；再回退本机地址；最后 SHARE_NOT_CONFIGURED =====
     $plan11 = New-TestPlan -Hosts @((New-TestHost '10.0.0.111'))

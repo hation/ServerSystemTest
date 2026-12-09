@@ -24,7 +24,7 @@ try {
     # 1) 打包成功
     $packRun = Invoke-ChildProcess -FilePath 'powershell' -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $pack, '-OutputDir', $outDir)
-    Assert-Equal 0 $packRun.Code ("pack.ps1 应 exit 0；输出：" + $packRun.Output.Trim())
+    Assert-Equal $packRun.Code 0 ("pack.ps1 应 exit 0；输出：" + $packRun.Output.Trim())
 
     # 2) 两个 zip 均存在
     $zipPlain = Join-Path $outDir 'h3c-batch-osdeploy.zip'
@@ -73,7 +73,7 @@ exit 0
 '@ | Set-Content -LiteralPath $probe -Encoding UTF8
     $probeRun = Invoke-ChildProcess -FilePath 'powershell' -Arguments @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $probe)
-    Assert-Equal 0 $probeRun.Code ("解压后的 vendor 应可加载；输出：" + $probeRun.Output.Trim())
+    Assert-Equal $probeRun.Code 0 ("解压后的 vendor 应可加载；输出：" + $probeRun.Output.Trim())
 
     Write-Output 'test-pack: PASS'
 } finally {

@@ -186,6 +186,7 @@ function Get-BatStorageInventory {
         $driveLinks = Get-BatResourceLinks -Doc $storage -Name 'Drives' -FallbackDocs $controllerDocs
         $controllers += [pscustomobject]@{
             Id      = [string]$id
+            Path    = $storagePath
             Volumes = @(Get-BatLinkedObjects -Paths $volumeLinks)
             Drives  = @(Get-BatLinkedObjects -Paths $driveLinks)
         }

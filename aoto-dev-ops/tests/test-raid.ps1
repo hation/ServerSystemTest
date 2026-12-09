@@ -12,6 +12,7 @@ $script:RaidPostError = ''
 $script:RaidGetResponse = $null
 $script:RaidGetThrows = 0
 $script:RaidGetCalls = 0
+$script:RaidGetPath = ''
 
 function Post-Rf {
     param([string]$Path, [string]$Json = '')
@@ -23,6 +24,7 @@ function Post-Rf {
 
 function Get-Rf {
     param([string]$Path)
+    $script:RaidGetPath = $Path
     $script:RaidGetCalls++
     if ($script:RaidGetThrows -gt 0) {
         $script:RaidGetThrows--
@@ -186,5 +188,52 @@ $script:RaidPostError = 'boom'
 $createMsg = ''
 try { $null = Invoke-BatRaidPrepare $noVol @{ level = 'RAID1'; createIfAbsent = $true } 0 } catch { $createMsg = $_.Exception.Message }
 Assert-True ($createMsg -like 'RAID_CREATE_FAILED: *boom*') '建卷异常应包装为 RAID_CREATE_FAILED'
+
+# 11) Storages 路径：决策/建卷/等待均使用控制器 Path；无 StoragePath 时回退旧路径
+$storagesInv = [pscustomobject]@{ Controllers = @([pscustomobject]@{
+            Id      = '1'
+            Path    = '/redfish/v1/Systems/1/Storages/1'
+            Volumes = @()
+            Drives  = @([pscustomobject]@{ Id = 'A' }, [pscustomobject]@{ Id = 'B' })
+        }) }
+$storagesDecision = Resolve-BatRaidAction $storagesInv @{ level = 'RAID1'; createIfAbsent = $true } 0
+Assert-Equal $storagesDecision.StoragePath '/redfish/v1/Systems/1/Storages/1' '决策应带控制器 Path'
+
+$script:RaidPostError = ''
+$script:RaidPostResponse = [pscustomobject]@{ Id = '7' }
+$null = New-BatRaidVolume -ControllerId '1' -Level 'RAID1' -DriveIds @('A', 'B') -StoragePath '/redfish/v1/Systems/1/Storages/1'
+Assert-Equal $script:RaidPostPath '/redfish/v1/Systems/1/Storages/1/Volumes' '建卷 POST 应使用 Storages 路径'
+
+$script:RaidGetResponse = [pscustomobject]@{ Status = 'OK' }
+$script:RaidGetCalls = 0
+Assert-True (Wait-BatRaidVolume '1' '7' 1 -StoragePath '/redfish/v1/Systems/1/Storages/1') 'Storages 路径应轮询到就绪'
+Assert-Equal $script:RaidGetPath '/redfish/v1/Systems/1/Storages/1/Volumes/7' '等待 GET 应使用 Storages 路径'
+
+$script:RaidPostResponse = [pscustomobject]@{ Id = '7' }
+$null = New-BatRaidVolume -ControllerId '1' -Level 'RAID1' -DriveIds @('A', 'B')
+Assert-Equal $script:RaidPostPath '/redfish/v1/Systems/1/Storage/1/Volumes' '无 StoragePath 时应回退旧路径'
+$script:RaidGetCalls = 0
+$null = Wait-BatRaidVolume '1' '7' 1
+Assert-Equal $script:RaidGetPath '/redfish/v1/Systems/1/Storage/1/Volumes/7' '无 StoragePath 时等待应回退旧路径'
+
+# 12) createIfAbsent 字符串容错：'true' 允许、'false' 阻断
+Assert-Equal (Resolve-BatRaidAction $multi @{ level = 'JBOD'; createIfAbsent = 'true' } 0).Action 'Create' 'createIfAbsent 字符串 true 应允许创建'
+Assert-Equal (Resolve-BatRaidAction $multi @{ level = 'JBOD'; createIfAbsent = 'false' } 0).Action 'Blocked' 'createIfAbsent 字符串 false 应阻断'
+
+# 13) 单盘报文仍为 JSON 数组（JBOD 多盘只选一块）
+$script:RaidPostResponse = [pscustomobject]@{ Id = '5' }
+$null = New-BatRaidVolume -ControllerId '1' -Level 'JBOD' -DriveIds @('A')
+$body1 = $script:RaidPostJson | ConvertFrom-Json
+Assert-True ($script:RaidPostJson -match '"Drives":\[\{') '单盘报文 Drives 应为 JSON 数组'
+Assert-Equal @($body1.Drives).Count 1 '单盘报文 Drives 应含一块盘'
+
+# 14) SerialNumber 兜底：无 Id/@odata.id 时取序列号
+$serialInv = [pscustomobject]@{ Controllers = @([pscustomobject]@{
+            Id      = '1'
+            Volumes = @()
+            Drives  = @([pscustomobject]@{ SerialNumber = 'SN1' }, [pscustomobject]@{ SerialNumber = 'SN2' })
+        }) }
+$serialDecision = Resolve-BatRaidAction $serialInv @{ level = 'RAID1'; createIfAbsent = $true } 0
+Assert-Equal $serialDecision.DriveIds[0] 'SN1' '无 Id/@odata.id 时应回退 SerialNumber'
 
 Write-Output 'test-raid: PASS'

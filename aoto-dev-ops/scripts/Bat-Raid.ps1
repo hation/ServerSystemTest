@@ -58,7 +58,8 @@ function New-BatRaidDecision {
         [string]$ControllerId,
         [string]$Level,
         $DriveIds,
-        [string]$Reason = ''
+        [string]$Reason = '',
+        [string]$StoragePath = ''
     )
     $ids = @()
     foreach ($id in @($DriveIds)) {
@@ -70,6 +71,7 @@ function New-BatRaidDecision {
         Level        = $Level
         DriveIds     = [string[]]$ids
         Reason       = $Reason
+        StoragePath  = $StoragePath
     }
 }
 
@@ -84,7 +86,14 @@ function Resolve-BatRaidAction {
     $level = [string](Get-BatRaidProperty -Object $Config -Name 'level' -Default 'RAID1')
     if ([string]::IsNullOrWhiteSpace($level)) { $level = 'RAID1' }
     $level = $level.ToUpperInvariant()
-    $createIfAbsent = Get-BatRaidProperty -Object $Config -Name 'createIfAbsent' -Default $true
+
+    # 仅显式假值（$false/'false'/'0'/'no'/''）视为不自动建卷，其余（含 'true'/'1'/'yes'）视为允许。
+    $createRaw = Get-BatRaidProperty -Object $Config -Name 'createIfAbsent' -Default $true
+    $createIfAbsent = $true
+    if ($null -ne $createRaw) {
+        $createText = ([string]$createRaw).Trim().ToLowerInvariant()
+        if ($createText -in @('false', '0', 'no', '')) { $createIfAbsent = $false }
+    }
 
     $controllers = @(Get-BatRaidList -Value (Get-BatRaidProperty -Object $Inventory -Name 'Controllers'))
 
@@ -94,7 +103,8 @@ function Resolve-BatRaidAction {
         foreach ($volume in $volumes) {
             if (Test-BatRaidVolumeReady -Volume $volume) {
                 $controllerId = [string](Get-BatRaidProperty -Object $controller -Name 'Id' -Default '')
-                return New-BatRaidDecision -Action 'UseExisting' -ControllerId $controllerId -Level $level -DriveIds @()
+                $controllerPath = [string](Get-BatRaidProperty -Object $controller -Name 'Path' -Default '')
+                return New-BatRaidDecision -Action 'UseExisting' -ControllerId $controllerId -Level $level -DriveIds @() -StoragePath $controllerPath
             }
         }
     }
@@ -110,10 +120,12 @@ function Resolve-BatRaidAction {
     }
 
     $targetId = [string](Get-BatRaidProperty -Object $target -Name 'Id' -Default '')
+    $targetPath = [string](Get-BatRaidProperty -Object $target -Name 'Path' -Default '')
     $targetDrives = @(Get-BatRaidList -Value (Get-BatRaidProperty -Object $target -Name 'Drives'))
     $driveIds = @($targetDrives | ForEach-Object { Get-BatRaidDriveId -Drive $_ })
 
-    # 5) 无控制器（Id 为空）的多盘场景：按 diskIndex 直装
+    # 5) 无控制器（Id 为空）的多盘场景：按 diskIndex 直装。
+    # 注：Get-BatStorageInventory 不会产出空 Id；此分支仅适用于显式构造的空 Id 输入，按 brief 保留。
     if ([string]::IsNullOrWhiteSpace($targetId) -and $driveIds.Count -gt 1) {
         if ($DiskIndex -lt 0 -or $DiskIndex -ge $driveIds.Count) {
             return New-BatRaidDecision -Action 'Blocked' -ControllerId '' -Level $level -DriveIds @() -Reason 'diskIndex 越界'
@@ -123,12 +135,12 @@ function Resolve-BatRaidAction {
 
     # 3) 单盘 → 直装（含 HBA 直通）
     if ($driveIds.Count -eq 1) {
-        return New-BatRaidDecision -Action 'DirectInstall' -ControllerId $targetId -Level $level -DriveIds @($driveIds[0])
+        return New-BatRaidDecision -Action 'DirectInstall' -ControllerId $targetId -Level $level -DriveIds @($driveIds[0]) -StoragePath $targetPath
     }
 
     # 4) 多盘：是否允许自动建卷
     if ($createIfAbsent -ne $true) {
-        return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason '无可用卷且未允许自动创建'
+        return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason '无可用卷且未允许自动创建' -StoragePath $targetPath
     }
 
     $required = 0
@@ -137,16 +149,16 @@ function Resolve-BatRaidAction {
         'RAID5' { $required = 3 }
         'JBOD' { $required = 1 }
         default {
-            return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason ("不支持的 RAID 级别: {0}" -f $level)
+            return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason ("不支持的 RAID 级别: {0}" -f $level) -StoragePath $targetPath
         }
     }
     if ($driveIds.Count -lt $required) {
-        return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason ("盘数不足以创建 {0}" -f $level)
+        return New-BatRaidDecision -Action 'Blocked' -ControllerId $targetId -Level $level -DriveIds @() -Reason ("盘数不足以创建 {0}" -f $level) -StoragePath $targetPath
     }
 
     $selected = @()
     for ($i = 0; $i -lt $required; $i++) { $selected += $driveIds[$i] }
-    return New-BatRaidDecision -Action 'Create' -ControllerId $targetId -Level $level -DriveIds $selected
+    return New-BatRaidDecision -Action 'Create' -ControllerId $targetId -Level $level -DriveIds $selected -StoragePath $targetPath
 }
 
 # 创建卷：POST 后返回卷 Id（响应 Id 或 @odata.id 末段）。
@@ -154,7 +166,8 @@ function New-BatRaidVolume {
     param(
         [Parameter(Mandatory = $true)][string]$ControllerId,
         [Parameter(Mandatory = $true)][string]$Level,
-        [Parameter(Mandatory = $true)][string[]]$DriveIds
+        [Parameter(Mandatory = $true)][string[]]$DriveIds,
+        [string]$StoragePath = ''
     )
 
     $levelText = $Level.ToUpperInvariant()
@@ -172,7 +185,8 @@ function New-BatRaidVolume {
         Drives   = @($driveLinks)
     }
     $json = $body | ConvertTo-Json -Depth 6 -Compress
-    $path = "/redfish/v1/Systems/1/Storage/$ControllerId/Volumes"
+    $basePath = if (-not [string]::IsNullOrWhiteSpace($StoragePath)) { $StoragePath.TrimEnd('/') } else { "/redfish/v1/Systems/1/Storage/$ControllerId" }
+    $path = $basePath + '/Volumes'
 
     $response = Post-Rf -Path $path -Json $json
 
@@ -194,7 +208,8 @@ function Wait-BatRaidVolume {
     param(
         [Parameter(Mandatory = $true)][string]$ControllerId,
         [Parameter(Mandatory = $true)][string]$VolumeId,
-        [int]$TimeoutSec = 900
+        [int]$TimeoutSec = 900,
+        [string]$StoragePath = ''
     )
 
     $interval = 3
@@ -204,7 +219,8 @@ function Wait-BatRaidVolume {
         if ([int]::TryParse($envInterval, [ref]$parsed) -and $parsed -ge 0) { $interval = $parsed }
     }
 
-    $path = "/redfish/v1/Systems/1/Storage/$ControllerId/Volumes/$VolumeId"
+    $basePath = if (-not [string]::IsNullOrWhiteSpace($StoragePath)) { $StoragePath.TrimEnd('/') } else { "/redfish/v1/Systems/1/Storage/$ControllerId" }
+    $path = "$basePath/Volumes/$VolumeId"
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
 
     while ($true) {
@@ -240,11 +256,11 @@ function Invoke-BatRaidPrepare {
     $volumeId = ''
     if ($decision.Action -eq 'Create') {
         try {
-            $volumeId = New-BatRaidVolume -ControllerId $decision.ControllerId -Level $decision.Level -DriveIds $decision.DriveIds
+            $volumeId = New-BatRaidVolume -ControllerId $decision.ControllerId -Level $decision.Level -DriveIds $decision.DriveIds -StoragePath $decision.StoragePath
         } catch {
             throw ("RAID_CREATE_FAILED: {0}" -f $_.Exception.Message)
         }
-        if (-not (Wait-BatRaidVolume -ControllerId $decision.ControllerId -VolumeId $volumeId)) {
+        if (-not (Wait-BatRaidVolume -ControllerId $decision.ControllerId -VolumeId $volumeId -StoragePath $decision.StoragePath)) {
             throw 'RAID_CREATE_FAILED: 建卷超时'
         }
     }
@@ -255,6 +271,7 @@ function Invoke-BatRaidPrepare {
         Level        = $decision.Level
         DriveIds     = $decision.DriveIds
         VolumeId     = [string]$volumeId
+        StoragePath  = [string]$decision.StoragePath
         Reason       = $decision.Reason
     }
 }

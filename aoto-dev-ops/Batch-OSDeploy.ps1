@@ -7,7 +7,12 @@ param(
 )
 
 $root = Split-Path -Parent $PSCommandPath
-. (Join-Path $root 'scripts/Bat-Common.ps1')
+$common = Join-Path $root 'scripts/Bat-Common.ps1'
+if (-not (Test-Path -LiteralPath $common -PathType Leaf)) {
+    [Console]::Error.WriteLine("缺少脚本库：$common")
+    exit 1
+}
+. $common
 Import-BatCommon -Root $root
 
 $validCommands = @('help', 'discover', 'prepare', 'install', 'status', 'retry', 'cleanup', 'bmc-account')

@@ -59,9 +59,9 @@ public static class JsonResultParser
     }
 
     /// <summary>
-    /// 提取 stdout 末尾的 JSON 对象：末尾非空白字符必须是 <c>}</c>，配对出的候选 <c>{</c> 必须位于行首，
-    /// 再从末尾做括号配对（忽略字符串内的括号）。截断、配对失败或不在行首时直接报错，
-    /// 不向前回退到日志里的 <c>{}</c>、也不接受嵌套对象被当成本体。
+    /// 提取 stdout 末尾的 JSON 对象：末尾非空白字符必须是 <c>}</c>，配对出的候选 <c>{</c> 必须位于第 0 列，
+    /// 再从末尾做括号配对（忽略字符串内的括号）。截断、配对失败或不在第 0 列时直接报错，
+    /// 不向前回退到日志里的 <c>{}</c>、也不接受缩进的嵌套对象被当成本体。
     /// </summary>
     public static string FindLastJsonObject(string? text)
     {
@@ -78,9 +78,9 @@ public static class JsonResultParser
             throw new CliResultParseException(source, "输出末尾的 JSON 括号不配对（可能被截断）。");
         }
 
-        if (!StartsAtLineStart(source, open))
+        if (!StartsAtColumnZero(source, open))
         {
-            throw new CliResultParseException(source, "输出末尾的 JSON 不是独立行对象（可能被截断）。");
+            throw new CliResultParseException(source, "输出末尾的 JSON 不是第 0 列的顶层对象（可能被截断）。");
         }
 
         var candidate = source.Substring(open, close - open + 1);
@@ -92,25 +92,24 @@ public static class JsonResultParser
         return candidate;
     }
 
-    /// <summary>候选 <c>{</c> 必须是字符串开头或本行首个非空白字符，否则很可能是被截断的嵌套对象。</summary>
-    private static bool StartsAtLineStart(string text, int openIndex)
+    /// <summary>
+    /// 候选 <c>{</c> 必须是字符串开头（允许开头有一个 BOM）或紧跟在换行之后，即位于第 0 列。
+    /// 真实 CLI 的 <c>ConvertTo-Json</c> 输出是缩进多行，内层对象的 <c>{</c> 带前导空格；
+    /// 这类候选一律视为被截断的嵌套对象。
+    /// </summary>
+    private static bool StartsAtColumnZero(string text, int openIndex)
     {
-        for (var i = openIndex - 1; i >= 0; i--)
+        if (openIndex == 0)
         {
-            if (char.IsWhiteSpace(text[i]))
-            {
-                if (text[i] is '\n' or '\r')
-                {
-                    return true;
-                }
-            }
-            else
-            {
-                return false;
-            }
+            return true;
         }
 
-        return true;
+        if (openIndex == 1 && text[0] == '\uFEFF')
+        {
+            return true;
+        }
+
+        return text[openIndex - 1] is '\n' or '\r';
     }
 
     private static int LastNonWhitespaceIndex(string text)

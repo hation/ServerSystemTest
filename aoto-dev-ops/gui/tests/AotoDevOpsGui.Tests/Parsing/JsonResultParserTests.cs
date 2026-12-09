@@ -228,6 +228,27 @@ public sealed class JsonResultParserTests
     }
 
     [Fact]
+    public void ThrowsWhenIndentedTruncationStopsAtNestedObjectClose()
+    {
+        var fixture = ReadFixture("discover.json");
+        var sourceIndex = fixture.IndexOf("\"source\"", StringComparison.Ordinal);
+        var closeIndex = fixture.IndexOf('}', sourceIndex);
+        var truncated = fixture[..(closeIndex + 1)];
+
+        Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(truncated));
+    }
+
+    [Fact]
+    public void ParsesBomPrefixedTopLevelJsonWithoutLogLines()
+    {
+        var stdout = "\uFEFF" + ReadFixture("discover.json");
+
+        var result = JsonResultParser.Parse<DiscoverResult>(stdout);
+
+        Assert.Equal(2, result.Candidates.Count);
+    }
+
+    [Fact]
     public void ParsesTrailingResultEvenIfEarlierLogHasBraces()
     {
         const string stdout = "[INFO] cfg={}\n{\"command\":\"discover\",\"candidates\":[]}";

@@ -218,33 +218,37 @@ function New-BatFatImage {
         Remove-Item -LiteralPath $attachScript, $detachScript -Force -ErrorAction SilentlyContinue
     }
 
-    $detachLines = @("select vdisk file=`"$vhd`"", 'detach vdisk', 'exit')
-    $detachResult = Invoke-BatAnswerDiskpart -Lines $detachLines -ScriptPath $detachScript
-    if ($detachResult.ExitCode -ne 0) {
-        Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
-        throw ("卸载应答盘 VHD 失败（exit={0}）" -f $detachResult.ExitCode)
-    }
-
-    $gone = $false
-    for ($i = 0; $i -lt 40; $i++) {
-        if (-not (Test-Path -LiteralPath "${letter}:\")) { $gone = $true; break }
-        Start-Sleep -Milliseconds 250
-    }
-    if (-not $gone) {
-        Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
-        throw "应答盘符未卸载：$drive"
-    }
-
-    # 截掉固定 VHD 尾部 512 字节 footer，得到裸 FAT 镜像。
-    $stream = [System.IO.File]::Open($vhd, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
     try {
-        $length = $stream.Length
-        if ($length -le 512) { throw 'VHD 大小异常，无法截断 footer' }
-        $stream.SetLength($length - 512)
+        $detachLines = @("select vdisk file=`"$vhd`"", 'detach vdisk', 'exit')
+        $detachResult = Invoke-BatAnswerDiskpart -Lines $detachLines -ScriptPath $detachScript
+        if ($detachResult.ExitCode -ne 0) {
+            throw ("卸载应答盘 VHD 失败（exit={0}）" -f $detachResult.ExitCode)
+        }
+
+        $gone = $false
+        for ($i = 0; $i -lt 40; $i++) {
+            if (-not (Test-Path -LiteralPath "${letter}:\")) { $gone = $true; break }
+            Start-Sleep -Milliseconds 250
+        }
+        if (-not $gone) { throw "应答盘符未卸载：$drive" }
+
+        # 截掉固定 VHD 尾部 512 字节 footer，得到裸 FAT 镜像。
+        $stream = [System.IO.File]::Open($vhd, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite)
+        try {
+            $length = $stream.Length
+            if ($length -le 512) { throw 'VHD 大小异常，无法截断 footer' }
+            $stream.SetLength($length - 512)
+        } finally {
+            $stream.Dispose()
+        }
+        Move-Item -LiteralPath $vhd -Destination $Path -Force
+    } catch {
+        Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue
+        throw
     } finally {
-        $stream.Dispose()
+        Remove-Item -LiteralPath $detachScript -Force -ErrorAction SilentlyContinue
     }
-    Move-Item -LiteralPath $vhd -Destination $Path -Force
+
     Write-BatAnswerLog -Message ("应答盘镜像已生成：{0}" -f $Path)
 }
 

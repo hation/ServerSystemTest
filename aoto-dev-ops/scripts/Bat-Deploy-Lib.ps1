@@ -337,9 +337,10 @@ function Invoke-BatHostPipeline {
         Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'PRECHECK' -Reason '' -Attempt 1
         $precheck = Invoke-BatPrecheck -HostEntry $HostEntry -Credential $bmcCredential -FirmwareConfig $Plan.firmware
         if (-not $precheck.Ok) {
-            $reasonText = [string]$precheck.Reason
-            $code = $reasonText
-            $detail = [string]$precheck.Evidence
+            # 先脱敏再解析 code，避免异常/预检文本把口令带进状态与汇总。
+            $reasonText = ConvertTo-BatRedactedMessage ([string]$precheck.Reason)
+            $code = 'PRECHECK_FAILED'
+            $detail = $reasonText
             if ($reasonText -match '^([A-Z][A-Z0-9_]+):\s*(.*)$') {
                 $code = $Matches[1]
                 $detail = $Matches[2]
@@ -376,7 +377,20 @@ function Invoke-BatHostPipeline {
         }
         $shareUser = [string](Get-BatDeployProperty -Object $shareCred -Name 'user' -Default '')
         $sharePass = [string](Get-BatDeployProperty -Object $shareCred -Name 'pass' -Default '')
-        $null = Initialize-BatShare -Path $sharePath -ShareName $shareName -User $shareUser -Password $sharePass -ServerIp $serverIp
+        # Initialize-BatShare 返回的 UNC 才反映真实共享主机；share.unc 为空时用它兜底，
+        # 仍解析不出主机则回退本机默认地址，最后仍为空才判 SHARE_NOT_CONFIGURED。
+        $resolvedUnc = [string](Initialize-BatShare -Path $sharePath -ShareName $shareName -User $shareUser -Password $sharePass -ServerIp $serverIp)
+        if (-not [string]::IsNullOrWhiteSpace($resolvedUnc)) { $unc = $resolvedUnc }
+        $shareName = Get-BatShareNameFromUnc -Unc $unc
+        $serverIp = Get-BatShareServerFromUnc -Unc $unc
+        if ([string]::IsNullOrWhiteSpace($serverIp)) {
+            if (Get-Command Get-BatShareServerAddress -ErrorAction SilentlyContinue) {
+                $serverIp = [string](Get-BatShareServerAddress)
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($serverIp)) {
+            return New-BatFailedResult -Ip $ip -Code 'SHARE_NOT_CONFIGURED' -Reason '无法确定共享主机地址' -StartedAt $started
+        }
 
         $cdName = Split-Path -Leaf ([string]$Plan.iso)
         $cdUri = New-BatCifsUri -User $shareUser -Password $sharePass -Server $serverIp -Share $shareName -FileName $cdName
@@ -447,7 +461,68 @@ function ConvertTo-BatRunnerResult {
             -StartedAt $StartedAt -FinishedAt ((Get-Date).ToString('o')) `
             -Evidence (Get-BatDeployProperty -Object $candidate -Name 'Evidence' -Default $null) -Attempts 1
     }
-    return New-BatHostResult -Ip $Ip -State 'DONE_UNVERIFIED' -StartedAt $StartedAt -FinishedAt ((Get-Date).ToString('o')) -Attempts 1
+    return New-BatHostResult -Ip $Ip -State 'FAILED(NO_RESULT)' -Reason '执行器未返回结果' -StartedAt $StartedAt -FinishedAt ((Get-Date).ToString('o')) -Attempts 1
+}
+
+# 单台 worker：runspace 与测试都调用它，保证 -Yes 等参数原样转发。
+function Invoke-BatHostWorker {
+    param(
+        [Parameter(Mandatory = $true)]$Plan,
+        [Parameter(Mandatory = $true)]$HostEntry,
+        [string]$PlanDir = '',
+        [switch]$Yes,
+        [int]$InstallTimeoutSec = 3600
+    )
+    return Invoke-BatHostPipeline -Plan $Plan -HostEntry $HostEntry -PlanDir $PlanDir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec
+}
+
+# 并行辅助：Items 逐项交给 WorkerScript，当前项作为最后一个参数传入，
+# 结果保持与 Items 相同的顺序；Concurrency <= 1 时退化为顺序执行。
+function Invoke-BatParallelWork {
+    param(
+        [AllowNull()][object[]]$Items,
+        [Parameter(Mandatory = $true)][scriptblock]$WorkerScript,
+        [object[]]$WorkerArgs = @(),
+        [int]$Concurrency = 8
+    )
+
+    $list = @(@($Items) | Where-Object { $null -ne $_ })
+    if ($list.Count -eq 0) { return @() }
+    if ($Concurrency -le 1 -or $list.Count -eq 1) {
+        $sequential = foreach ($item in $list) { & $WorkerScript @(@($WorkerArgs) + @($item)) }
+        return @($sequential)
+    }
+
+    $pool = $null
+    $jobs = New-Object System.Collections.Generic.List[object]
+    try {
+        $pool = [runspacefactory]::CreateRunspacePool(1, $Concurrency)
+        $pool.Open()
+        foreach ($item in $list) {
+            $ps = [powershell]::Create()
+            $ps.RunspacePool = $pool
+            $null = $ps.AddScript([string]$WorkerScript)
+            foreach ($arg in @(@($WorkerArgs) + @($item))) { $null = $ps.AddArgument($arg) }
+            $handle = $ps.BeginInvoke()
+            $jobs.Add([pscustomobject]@{ PowerShell = $ps; Handle = $handle; Index = $jobs.Count })
+        }
+
+        $ordered = New-Object 'object[]' $list.Count
+        foreach ($job in $jobs) {
+            try {
+                $output = @($job.PowerShell.EndInvoke($job.Handle))
+                $ordered[$job.Index] = if ($output.Count -eq 1) { $output[0] } else { $output }
+            } finally {
+                $job.PowerShell.Dispose()
+            }
+        }
+        return $ordered
+    } finally {
+        if ($null -ne $pool) {
+            try { $pool.Close() } catch { }
+            try { $pool.Dispose() } catch { }
+        }
+    }
 }
 
 function Invoke-BatInstall {
@@ -471,45 +546,48 @@ function Invoke-BatInstall {
     $results = New-Object System.Collections.Generic.List[object]
     $resumed = 0
 
-    $runOne = {
+    $newGateResult = {
         param($HostEntry)
-        $ip = [string](Get-BatDeployProperty -Object $HostEntry -Name 'ip' -Default '')
-        $started = (Get-Date).ToString('o')
-        if (-not (Test-BatAllowReinstall -HostEntry $HostEntry) -and -not $Yes) {
-            return (New-BatFailedResult -Ip $ip -Code 'NEEDS_CONFIRMATION' -Reason '主机标记为不可重装，需显式 -Yes' -StartedAt $started)
-        }
-        try {
-            if ($null -ne $HostRunner) {
-                $output = @(& $HostRunner $HostEntry)
-                return (ConvertTo-BatRunnerResult -Output $output -Ip $ip -StartedAt $started)
-            }
-            return (Invoke-BatHostPipeline -Plan $Plan -HostEntry $HostEntry -PlanDir $dir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec)
-        } catch {
-            return (New-BatFailedResult -Ip $ip -Code '' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt $started)
-        }
+        New-BatFailedResult -Ip ([string](Get-BatDeployProperty -Object $HostEntry -Name 'ip' -Default '')) -Code 'NEEDS_CONFIRMATION' -Reason '主机标记为不可重装，需显式 -Yes' -StartedAt ((Get-Date).ToString('o'))
     }
 
     if ($null -ne $HostRunner -or $Concurrency -le 1 -or $StopOnError) {
         $stop = $false
         foreach ($hostEntry in $selected) {
             if ($stop) { break }
-            $result = & $runOne $hostEntry
-            if ($null -eq $result) {
-                $result = New-BatFailedResult -Ip ([string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')) -Code '' -Reason '执行器未返回结果'
+            $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
+            $started = (Get-Date).ToString('o')
+
+            if (-not (Test-BatAllowReinstall -HostEntry $hostEntry) -and -not $Yes) {
+                # 闸门拒绝不进入执行，也不计入 Resumed。
+                $result = & $newGateResult $hostEntry
+            } else {
+                $resumed++
+                try {
+                    if ($null -ne $HostRunner) {
+                        $output = @(& $HostRunner $hostEntry)
+                        $result = ConvertTo-BatRunnerResult -Output $output -Ip $ip -StartedAt $started
+                    } else {
+                        $result = Invoke-BatHostWorker -Plan $Plan -HostEntry $hostEntry -PlanDir $dir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec
+                    }
+                } catch {
+                    $result = New-BatFailedResult -Ip $ip -Code '' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt $started
+                }
             }
-            $resumed++
+            if ($null -eq $result) {
+                $result = New-BatFailedResult -Ip $ip -Code 'NO_RESULT' -Reason '执行器未返回结果' -StartedAt $started
+            }
             Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
             $results.Add($result)
             if ($StopOnError -and ([string]$result.State -like 'FAILED*')) { $stop = $true }
         }
     } else {
-        # 并发：runspace 只执行流水线并返回结果；状态统一回主线程落库。
+        # 并发：runspace 只执行 worker 并返回结果；状态统一回主线程落库。
         $gated = New-Object System.Collections.Generic.List[object]
         $toRun = New-Object System.Collections.Generic.List[object]
         foreach ($hostEntry in $selected) {
-            $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
             if (-not (Test-BatAllowReinstall -HostEntry $hostEntry) -and -not $Yes) {
-                $gated.Add((New-BatFailedResult -Ip $ip -Code 'NEEDS_CONFIRMATION' -Reason '主机标记为不可重装，需显式 -Yes' -StartedAt ((Get-Date).ToString('o'))))
+                $gated.Add((& $newGateResult $hostEntry))
             } else {
                 $toRun.Add($hostEntry)
             }
@@ -518,48 +596,40 @@ function Invoke-BatInstall {
         if ($toRun.Count -gt 0) {
             $projectRoot = $script:BatDeployProjectRoot
             $worker = {
-                param($ProjectRoot, $PlanObject, $HostObject, $PlanDirectory, $TimeoutSec)
+                param($ProjectRoot, $PlanObject, $PlanDirectory, $YesFlag, $TimeoutSec, $HostObject)
                 . (Join-Path $ProjectRoot 'scripts/Bat-Common.ps1')
                 Import-BatCommon -Root $ProjectRoot | Out-Null
                 if (Get-Command Import-BatVendorLib -ErrorAction SilentlyContinue) {
                     try { Import-BatVendorLib -Root $ProjectRoot | Out-Null } catch { }
                 }
-                Invoke-BatHostPipeline -Plan $PlanObject -HostEntry $HostObject -PlanDir $PlanDirectory -InstallTimeoutSec $TimeoutSec
+                Invoke-BatHostWorker -Plan $PlanObject -HostEntry $HostObject -PlanDir $PlanDirectory -Yes:$YesFlag -InstallTimeoutSec $TimeoutSec
             }
 
-            $pool = [runspacefactory]::CreateRunspacePool(1, $Concurrency)
-            $pool.Open()
-            $jobs = New-Object System.Collections.Generic.List[object]
+            $outputs = @()
+            $parallelError = ''
             try {
-                foreach ($hostEntry in $toRun) {
-                    $ps = [powershell]::Create()
-                    $ps.RunspacePool = $pool
-                    $null = $ps.AddScript($worker.ToString()).AddArgument($projectRoot).AddArgument($Plan).AddArgument($hostEntry).AddArgument($dir).AddArgument($InstallTimeoutSec)
-                    $handle = $ps.BeginInvoke()
-                    $jobs.Add([pscustomobject]@{ PowerShell = $ps; Handle = $handle; HostEntry = $hostEntry })
+                $outputs = @(Invoke-BatParallelWork -Items $toRun.ToArray() -WorkerScript $worker -WorkerArgs @($projectRoot, $Plan, $dir, [bool]$Yes, $InstallTimeoutSec) -Concurrency $Concurrency)
+            } catch {
+                $parallelError = ConvertTo-BatRedactedMessage $_.Exception.Message
+            }
+
+            for ($i = 0; $i -lt $toRun.Count; $i++) {
+                $hostEntry = $toRun[$i]
+                $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
+                if ($i -lt $outputs.Count) {
+                    $result = ConvertTo-BatRunnerResult -Output @($outputs[$i]) -Ip $ip -StartedAt ((Get-Date).ToString('o'))
+                } else {
+                    $reason = '并发执行未返回结果'
+                    if (-not [string]::IsNullOrWhiteSpace($parallelError)) { $reason = $parallelError }
+                    $result = New-BatFailedResult -Ip $ip -Code 'PARALLEL_FAILED' -Reason $reason -StartedAt ((Get-Date).ToString('o'))
                 }
-                foreach ($job in $jobs) {
-                    $ip = [string](Get-BatDeployProperty -Object $job.HostEntry -Name 'ip' -Default '')
-                    try {
-                        $output = @($job.PowerShell.EndInvoke($job.Handle))
-                        $result = ConvertTo-BatRunnerResult -Output $output -Ip $ip -StartedAt ((Get-Date).ToString('o'))
-                    } catch {
-                        $result = New-BatFailedResult -Ip $ip -Code '' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt ((Get-Date).ToString('o'))
-                    } finally {
-                        $job.PowerShell.Dispose()
-                    }
-                    $resumed++
-                    Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
-                    $results.Add($result)
-                }
-            } finally {
-                $pool.Close()
-                $pool.Dispose()
+                $resumed++
+                Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
+                $results.Add($result)
             }
         }
 
         foreach ($result in $gated) {
-            $resumed++
             Apply-BatHostResult -Plan $Plan -Result $result -PlanDir $dir
             $results.Add($result)
         }
@@ -576,6 +646,23 @@ function Invoke-BatInstall {
     }
 }
 
+# 断开 BMC 会话：vendor 提供 Disconnect-HDM 时优先使用，否则清空会话状态，
+# 避免清理循环中下一台主机复用上一台凭据。
+function Disconnect-BatSession {
+    if (Get-Command Disconnect-HDM -ErrorAction SilentlyContinue) {
+        try {
+            Disconnect-HDM
+            return
+        } catch {
+            Write-BatLog -Level 'WARN' -Message ('断开 BMC 会话失败：{0}' -f (ConvertTo-BatRedactedMessage $_.Exception.Message))
+            return
+        }
+    }
+    foreach ($name in @('Token', 'AuthMode', 'BaseUrl')) {
+        try { Set-Variable -Name ('script:' + $name) -Value $null -ErrorAction Stop } catch { }
+    }
+}
+
 function Invoke-BatCleanup {
     [CmdletBinding()]
     param(
@@ -588,25 +675,78 @@ function Invoke-BatCleanup {
     $results = New-Object System.Collections.Generic.List[object]
     $cleaned = 0
     $failed = 0
+    $dir = Get-BatPlanDirectory -Plan $Plan
+
+    $share = Get-BatDeployProperty -Object $Plan -Name 'share' -Default $null
+    $sharePath = [string](Get-BatDeployProperty -Object $share -Name 'path' -Default '')
+    $planId = [string](Get-BatDeployProperty -Object $Plan -Name 'planId' -Default 'plan')
+
+    # 凭据只读取一次；读取失败仍然逐台记录失败，而不是整批崩溃。
+    $credentials = $null
+    $credentialsError = ''
+    if ($null -eq $HostRunner) {
+        $credPath = [string](Get-BatDeployProperty -Object $Plan -Name 'credentialsFile' -Default '')
+        try {
+            $credentials = Read-BatCredentials -Path $credPath
+        } catch {
+            $credentialsError = ConvertTo-BatRedactedMessage $_.Exception.Message
+        }
+    }
 
     foreach ($hostEntry in $hosts) {
         $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
+        $attempt = Add-BatHostAttempt -HostEntry $hostEntry
+
+        # 应答盘含系统口令：无论 BMC 清理成败都尽力删除；失败仅告警。ISO 不在此处删除。
+        if (-not [string]::IsNullOrWhiteSpace($sharePath)) {
+            $answerPath = Join-Path $sharePath ('answer-{0}-{1}.img' -f $planId, $ip)
+            if (Test-Path -LiteralPath $answerPath -PathType Leaf) {
+                try {
+                    Remove-Item -LiteralPath $answerPath -Force
+                } catch {
+                    Write-BatLog -Level 'WARN' -Message ("删除应答盘失败：{0}（{1}）" -f $answerPath, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                }
+            }
+        }
+
         try {
             if ($null -ne $HostRunner) {
                 & $HostRunner $hostEntry | Out-Null
             } else {
-                Dismount-BatVirtualMedia -Slot 'CD'
-                Dismount-BatVirtualMedia -Slot 'HD'
-                $null = Invoke-BatBootOverrideReset
+                if ($null -eq $credentials) {
+                    throw ('CREDENTIAL_MISSING: 无法读取凭据文件：{0}' -f $credentialsError)
+                }
+                $ref = [string](Get-BatDeployProperty -Object $hostEntry -Name 'bmcCredRef' -Default '')
+                if ([string]::IsNullOrWhiteSpace($ref)) { $ref = $ip }
+                if (-not $credentials.ContainsKey($ref)) {
+                    throw ('CREDENTIAL_MISSING: 凭据文件缺少条目 {0}' -f $ref)
+                }
+                $cred = $credentials[$ref]
+                $user = [string](Get-BatDeployProperty -Object $cred -Name 'user' -Default '')
+                $pass = [string](Get-BatDeployProperty -Object $cred -Name 'pass' -Default '')
+                try {
+                    Connect-HDM -Base $ip -User $user -Pass $pass -NoSessionCache -NonInteractive -Quiet
+                    Dismount-BatVirtualMedia -Slot 'CD'
+                    Dismount-BatVirtualMedia -Slot 'HD'
+                    $null = Invoke-BatBootOverrideReset
+                } finally {
+                    Disconnect-BatSession
+                }
             }
             $cleaned++
-            $results.Add([pscustomobject]@{ Ip = $ip; Ok = $true; Reason = '' })
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'CLEANED' -Reason '' -Attempt $attempt
+            $results.Add([pscustomobject]@{ Ip = $ip; Ok = $true; State = 'CLEANED'; Reason = '' })
         } catch {
             $failed++
+            $reason = ConvertTo-BatRedactedMessage $_.Exception.Message
+            $state = 'FAILED(CLEANUP_FAILED)'
+            if ($reason -match '^([A-Z][A-Z0-9_]+):') { $state = 'FAILED({0})' -f $Matches[1] }
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State $state -Reason $reason -Attempt $attempt
             $results.Add([pscustomobject]@{
                     Ip     = $ip
                     Ok     = $false
-                    Reason = (ConvertTo-BatRedactedMessage $_.Exception.Message)
+                    State  = $state
+                    Reason = $reason
                 })
         }
     }

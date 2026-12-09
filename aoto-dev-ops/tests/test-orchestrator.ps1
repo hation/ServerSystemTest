@@ -6,8 +6,13 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Bat-TestHelpers.ps1"
 . "$PSScriptRoot/../scripts/Bat-Common.ps1"
 . "$PSScriptRoot/../scripts/Bat-Monitor.ps1"
+. "$PSScriptRoot/../scripts/Bat-Media.ps1"
 . "$PSScriptRoot/../scripts/Bat-Deploy-Lib.ps1"
 . "$PSScriptRoot/../scripts/Bat-Report.ps1"
+
+$tmp = Join-Path $env:TEMP ('batorch-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+$script:testTmp = $tmp
 
 function New-TestHost {
     param(
@@ -30,8 +35,10 @@ function New-TestHost {
     }
 }
 
+# 每份计划使用独立目录：journal 相互隔离，且不会写到仓库/当前工作目录。
 function New-TestPlan {
     param([object[]]$Hosts, [string]$CredentialsFile = '')
+    $planDir = Join-Path $script:testTmp ('plan-' + [guid]::NewGuid().ToString('N'))
     return [pscustomobject]@{
         planId          = 'test-plan'
         os              = 'kylin'
@@ -40,12 +47,10 @@ function New-TestPlan {
         share           = [pscustomobject]@{ path = ''; unc = '' }
         raid            = [pscustomobject]@{ level = 'RAID1' }
         firmware        = [pscustomobject]@{ minHdm = '3.31'; onUnsupported = 'gate' }
+        path            = (Join-Path $planDir 'plan.json')
         hosts           = @($Hosts)
     }
 }
-
-$tmp = Join-Path $env:TEMP ('batorch-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
 try {
     # ===== 1) 白名单、失败隔离、状态落库、异常脱敏 =====
@@ -59,15 +64,16 @@ try {
         param($h)
         [void]$script:calls.Add([string]$h.ip)
         if ([string]$h.ip -eq '10.0.0.1') { throw 'BMC 异常 password=TopSecret!' }
+        return [pscustomobject]@{ State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
     }
     $r = Invoke-BatInstall -Plan $plan -Concurrency 1 -HostRunner $runner
 
-    Assert-Equal 2 $script:calls.Count '只调用 allowed=true 的主机'
+    Assert-Equal $script:calls.Count 2 '只调用 allowed=true 的主机'
     Assert-True (-not $script:calls.Contains('10.0.0.2')) 'allowed=false 主机不得被调用'
-    Assert-Equal 'DISCOVERED' (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.2' })[0].state) 'allowed=false 主机状态保持不变'
+    Assert-Equal (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.2' })[0].state) 'DISCOVERED' 'allowed=false 主机状态保持不变'
     Assert-True ((@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.1' })[0].state) -like 'FAILED*') '单台异常应标记 FAILED*'
-    Assert-Equal 'DONE_UNVERIFIED' (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.3' })[0].state) '其他主机应继续执行'
-    Assert-Equal 1 (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.1' })[0].attempts) '主线程应累加 attempts'
+    Assert-Equal (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.3' })[0].state) 'DONE_UNVERIFIED' '其他主机应继续执行'
+    Assert-Equal (@($plan.hosts | Where-Object { $_.ip -eq '10.0.0.1' })[0].attempts) 1 '主线程应累加 attempts'
     $failedResult = @($r.Results | Where-Object { $_.Ip -eq '10.0.0.1' })[0]
     Assert-True ($failedResult.Reason -notmatch 'TopSecret') '异常消息不得包含明文口令'
     Assert-True ($failedResult.Reason -match '\*\*\*') '异常消息中口令应被脱敏'
@@ -78,12 +84,16 @@ try {
         (New-TestHost '10.0.0.12' $true 'DISCOVERED')
     )
     $script:calls2 = New-Object System.Collections.Generic.List[string]
-    $runner2 = { param($h) [void]$script:calls2.Add([string]$h.ip) }
+    $runner2 = {
+        param($h)
+        [void]$script:calls2.Add([string]$h.ip)
+        return [pscustomobject]@{ State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
+    }
     $r2 = Invoke-BatInstall -Plan $plan2 -OnlyFailed -Concurrency 1 -HostRunner $runner2
-    Assert-Equal 1 $script:calls2.Count '-OnlyFailed 只调用失败主机'
-    Assert-Equal '10.0.0.11' $script:calls2[0] '-OnlyFailed 命中失败主机'
-    Assert-Equal 1 $r2.Resumed 'Resumed 应等于本次实际执行数'
-    Assert-Equal 'DISCOVERED' (@($plan2.hosts | Where-Object { $_.ip -eq '10.0.0.12' })[0].state) '非失败项不重跑'
+    Assert-Equal $script:calls2.Count 1 '-OnlyFailed 只调用失败主机'
+    Assert-Equal $script:calls2[0] '10.0.0.11' '-OnlyFailed 命中失败主机'
+    Assert-Equal $r2.Resumed 1 'Resumed 应等于本次实际执行数'
+    Assert-Equal (@($plan2.hosts | Where-Object { $_.ip -eq '10.0.0.12' })[0].state) 'DISCOVERED' '非失败项不重跑'
 
     # ===== 3) -StopOnError：首个失败后不启动后续主机 =====
     $plan3 = New-TestPlan -Hosts @(
@@ -96,34 +106,40 @@ try {
         param($h)
         [void]$script:calls3.Add([string]$h.ip)
         if ([string]$h.ip -eq '10.0.0.21') { throw 'boom' }
+        return [pscustomobject]@{ State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
     }
     $r3 = Invoke-BatInstall -Plan $plan3 -StopOnError -Concurrency 1 -HostRunner $runner3
-    Assert-Equal 1 $script:calls3.Count 'StopOnError 后不再启动后续主机'
-    Assert-Equal 1 $r3.Resumed 'StopOnError 时 Resumed 为实际执行数'
-    Assert-Equal 'DISCOVERED' (@($plan3.hosts | Where-Object { $_.ip -eq '10.0.0.22' })[0].state) '未执行主机状态不变'
+    Assert-Equal $script:calls3.Count 1 'StopOnError 后不再启动后续主机'
+    Assert-Equal $r3.Resumed 1 'StopOnError 时 Resumed 为实际执行数'
+    Assert-Equal (@($plan3.hosts | Where-Object { $_.ip -eq '10.0.0.22' })[0].state) 'DISCOVERED' '未执行主机状态不变'
 
     # ===== 4) allowReinstall=false 的 -Yes 闸门 =====
     $plan4 = New-TestPlan -Hosts @((New-TestHost '10.0.0.31' $true 'DISCOVERED' $false))
     $script:calls4 = New-Object System.Collections.Generic.List[string]
-    $runner4 = { param($h) [void]$script:calls4.Add([string]$h.ip) }
+    $runner4 = {
+        param($h)
+        [void]$script:calls4.Add([string]$h.ip)
+        return [pscustomobject]@{ State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
+    }
 
     $r4a = Invoke-BatInstall -Plan $plan4 -Concurrency 1 -HostRunner $runner4
-    Assert-Equal 0 $script:calls4.Count '未加 -Yes 时不得执行不可重装主机'
-    Assert-Equal 'FAILED(NEEDS_CONFIRMATION)' (@($plan4.hosts | Where-Object { $_.ip -eq '10.0.0.31' })[0].state) '未确认时应标记 FAILED(NEEDS_CONFIRMATION)'
-    Assert-Equal 1 @($r4a.Results).Count '闸门失败也应产生结果'
+    Assert-Equal $script:calls4.Count 0 '未加 -Yes 时不得执行不可重装主机'
+    Assert-Equal (@($plan4.hosts | Where-Object { $_.ip -eq '10.0.0.31' })[0].state) 'FAILED(NEEDS_CONFIRMATION)' '未确认时应标记 FAILED(NEEDS_CONFIRMATION)'
+    Assert-Equal @($r4a.Results).Count 1 '闸门失败也应产生结果'
+    Assert-Equal $r4a.Resumed 0 '闸门拒绝不得计入 Resumed'
 
-    $r4b = Invoke-BatInstall -Plan $plan4 -Concurrency 1 -HostRunner $runner4 -Yes -PlanDir $tmp
-    Assert-Equal 1 $script:calls4.Count '加 -Yes 后应执行'
-    Assert-Equal 'DONE_UNVERIFIED' (@($plan4.hosts | Where-Object { $_.ip -eq '10.0.0.31' })[0].state) '加 -Yes 后应完成'
-    Assert-Equal 1 $r4b.Resumed '-Yes 重跑时 Resumed=1'
+    $r4b = Invoke-BatInstall -Plan $plan4 -Concurrency 1 -HostRunner $runner4 -Yes -PlanDir $script:testTmp
+    Assert-Equal $script:calls4.Count 1 '加 -Yes 后应执行'
+    Assert-Equal (@($plan4.hosts | Where-Object { $_.ip -eq '10.0.0.31' })[0].state) 'DONE_UNVERIFIED' '加 -Yes 后应完成'
+    Assert-Equal $r4b.Resumed 1 '-Yes 重跑时 Resumed=1'
 
     # ===== 5) journal.jsonl 记录 ip/state/attempt =====
-    $journalPath = Join-Path $tmp 'journal.jsonl'
+    $journalPath = Join-Path (Split-Path -Parent $plan4.path) 'journal.jsonl'
     Assert-True (Test-Path -LiteralPath $journalPath -PathType Leaf) '应写入 journal.jsonl'
     $journalLines = @(Get-Content -LiteralPath $journalPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
     Assert-True ($journalLines.Count -ge 1) 'journal 至少一条记录'
     $record = $journalLines[0] | ConvertFrom-Json
-    Assert-Equal '10.0.0.31' $record.ip 'journal 记录 ip'
+    Assert-Equal $record.ip '10.0.0.31' 'journal 记录 ip'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$record.state)) 'journal 记录 state'
     Assert-True ($null -ne $record.attempt) 'journal 记录 attempt'
 
@@ -135,12 +151,12 @@ try {
         (New-TestHost '10.0.0.44' $true 'DISCOVERED')
     )
     $status = Get-BatBatchStatus -Plan $plan5
-    Assert-Equal 3 $status.Total 'Total 只统计 allowed 主机'
-    Assert-Equal 1 $status.Done 'Done 统计 DONE_UNVERIFIED'
-    Assert-Equal 1 $status.Failed 'Failed 统计 FAILED*'
-    Assert-Equal 1 $status.Skipped 'Skipped 为剩余 allowed 主机'
+    Assert-Equal $status.Total 3 'Total 只统计 allowed 主机'
+    Assert-Equal $status.Done 1 'Done 统计 DONE_UNVERIFIED'
+    Assert-Equal $status.Failed 1 'Failed 统计 FAILED*'
+    Assert-Equal $status.Skipped 1 'Skipped 为剩余 allowed 主机'
 
-    # ===== 7) 汇总 CSV/Markdown：表头、转义、脱敏、DONE_UNVERIFIED 与 DHCP 提示 =====
+    # ===== 7) 汇总契约：summary.csv / summary.md、返回顺序、表头、转义、脱敏 =====
     $secret = 'S3cret!Passw0rd'
     $credFile = Join-Path $tmp 'creds.json'
     [pscustomobject]@{
@@ -155,25 +171,31 @@ try {
     $plan6.hosts[0] | Add-Member -MemberType NoteProperty -Name 'startedAt' -Value '2026-12-09T10:00:00+08:00' -Force
     $plan6.hosts[0] | Add-Member -MemberType NoteProperty -Name 'finishedAt' -Value '2026-12-09T10:10:00+08:00' -Force
     $plan6.hosts[0] | Add-Member -MemberType NoteProperty -Name 'evidence' -Value ([pscustomobject]@{ NewIp = '10.0.1.61' }) -Force
-    $plan6.hosts[1].reason = '等待安装完成超时'
+    $plan6.hosts[1].reason = "等待安装完成超时|需现场确认`n第二行"
 
     $outDir = Join-Path $tmp 'out'
-    $paths = Write-BatSummary -Plan $plan6 -OutputDir $outDir
-    Assert-True (Test-Path -LiteralPath $paths.CsvPath -PathType Leaf) '应生成 hosts.csv'
-    Assert-True (Test-Path -LiteralPath $paths.MdPath -PathType Leaf) '应生成 summary.md'
+    $paths = @(Write-BatSummary -Plan $plan6 -OutputDir $outDir)
+    Assert-Equal $paths.Count 2 'Write-BatSummary 应返回 2 个路径'
+    $csvPath = [string]$paths[0]
+    $mdPath = [string]$paths[1]
+    Assert-Equal (Split-Path -Leaf $csvPath) 'summary.csv' '返回数组第 1 项应为 summary.csv'
+    Assert-Equal (Split-Path -Leaf $mdPath) 'summary.md' '返回数组第 2 项应为 summary.md'
+    Assert-True (Test-Path -LiteralPath $csvPath -PathType Leaf) '应生成 summary.csv'
+    Assert-True (Test-Path -LiteralPath $mdPath -PathType Leaf) '应生成 summary.md'
 
-    $csvLines = @(Get-Content -LiteralPath $paths.CsvPath -Encoding UTF8)
-    Assert-Equal 'ip,brand,hostname,state,reason,startedAt,finishedAt,evidence' $csvLines[0] 'CSV 表头逐字匹配'
-    $csvRaw = Get-Content -LiteralPath $paths.CsvPath -Raw -Encoding UTF8
+    $csvLines = @(Get-Content -LiteralPath $csvPath -Encoding UTF8)
+    Assert-Equal $csvLines[0] 'ip,brand,hostname,state,reason,startedAt,finishedAt,evidence' 'CSV 表头逐字匹配'
+    $csvRaw = Get-Content -LiteralPath $csvPath -Raw -Encoding UTF8
     Assert-True ($csvRaw -match '"node,061"') '含逗号字段应被引号转义'
     Assert-True ($csvRaw -notmatch [regex]::Escape($secret)) 'CSV 不得包含口令'
 
-    $mdRaw = Get-Content -LiteralPath $paths.MdPath -Raw -Encoding UTF8
+    $mdRaw = Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8
     Assert-True ($mdRaw -match 'DONE_UNVERIFIED') 'summary.md 应提到 DONE_UNVERIFIED'
     Assert-True ($mdRaw -match 'DHCP') 'summary.md 应提示到 DHCP/交换机查询新 IP'
+    Assert-True ($mdRaw.Contains('等待安装完成超时\|需现场确认<br>第二行')) 'MD 表格应转义竖线并把换行转为 <br>'
     Assert-True ($mdRaw -notmatch [regex]::Escape($secret)) 'summary.md 不得包含口令'
 
-    # ===== 8) 清理：只触达 allowed 主机；单台失败不阻断 =====
+    # ===== 8) 清理（HostRunner 分支）：只触达 allowed 主机；单台失败不阻断 =====
     $plan7 = New-TestPlan -Hosts @(
         (New-TestHost '10.0.0.71' $true 'DONE_UNVERIFIED'),
         (New-TestHost '10.0.0.72' $false 'DONE_UNVERIFIED'),
@@ -192,19 +214,25 @@ try {
         [void]$script:cleanupLog.Add('reset')
         return $true
     }
-    $cleanup = Invoke-BatCleanup -Plan $plan7 -Yes
-    Assert-Equal 1 $cleanup.Cleaned '成功清理 1 台'
-    Assert-Equal 1 $cleanup.Failed '失败清理 1 台'
-    Assert-Equal 2 @($cleanup.Results).Count '只返回 allowed 主机结果'
+    $cleanupRunner = {
+        param($h)
+        Dismount-BatVirtualMedia -Slot 'CD'
+        Dismount-BatVirtualMedia -Slot 'HD'
+        $null = Invoke-BatBootOverrideReset
+    }
+    $cleanup = Invoke-BatCleanup -Plan $plan7 -Yes -HostRunner $cleanupRunner
+    Assert-Equal $cleanup.Cleaned 1 '成功清理 1 台'
+    Assert-Equal $cleanup.Failed 1 '失败清理 1 台'
+    Assert-Equal @($cleanup.Results).Count 2 '只返回 allowed 主机结果'
     Assert-True (-not (@($cleanup.Results) | Where-Object { $_.Ip -eq '10.0.0.72' })) 'allowed=false 主机不清理'
     Assert-Equal $script:cleanupLog.ToArray() @('CD', 'HD', 'reset', 'CD', 'HD') '清理顺序：卸载 CD/HD、回落引导，失败不阻断下一台'
     $failedCleanup = @($cleanup.Results | Where-Object { -not $_.Ok })[0]
     Assert-True ($failedCleanup.Reason -notmatch 'CleanSecret') '清理异常消息不得包含明文口令'
 
-    # ===== 9) Read-BatSystemSecrets：必填校验与脱敏 =====
+    # ===== 9) Read-BatSystemSecrets：必填校验、脱敏与 DPAPI 解密 =====
     $secrets = Read-BatSystemSecrets -Path $credFile
-    Assert-Equal 'root' $secrets.sysUser '读取 system.sysUser'
-    Assert-Equal $secret $secrets.sysPassword '读取 system.sysPassword'
+    Assert-Equal $secrets.sysUser 'root' '读取 system.sysUser'
+    Assert-Equal $secrets.sysPassword $secret '读取 system.sysPassword'
     $badSecrets = Join-Path $tmp 'bad-secrets.json'
     ('{"system":{"sysUser":"root","sysPassword":""}}') | Set-Content -LiteralPath $badSecrets -Encoding UTF8
     $threw = $false
@@ -215,6 +243,198 @@ try {
         Assert-True ($_.Exception.Message -match 'CREDENTIAL_MISSING') '缺少系统口令应报 CREDENTIAL_MISSING'
     }
     Assert-True $threw '缺少系统口令应抛错'
+
+    Add-Type -AssemblyName System.Security
+    $dpapiPlain = 'Dpapi!Secret#42'
+    $dpapiCipher = [System.Security.Cryptography.ProtectedData]::Protect(
+        [System.Text.Encoding]::UTF8.GetBytes($dpapiPlain), $null,
+        [System.Security.Cryptography.DataProtectionScope]::CurrentUser)
+    $dpapiFile = Join-Path $tmp 'dpapi-secrets.json'
+    [pscustomobject]@{
+        system = [pscustomobject]@{
+            sysUser      = 'root'
+            sysPassword  = ('dpapi:' + [Convert]::ToBase64String($dpapiCipher))
+            rootPassword = 'plain-root-pass'
+        }
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $dpapiFile -Encoding UTF8
+    $dpapiSecrets = Read-BatSystemSecrets -Path $dpapiFile
+    Assert-Equal $dpapiSecrets.sysPassword $dpapiPlain 'DPAPI 密文应被解密'
+    Assert-Equal $dpapiSecrets.rootPassword 'plain-root-pass' '非 dpapi 口令应原样返回'
+
+    # ===== 10) 清理（默认路径）：按 bmcCredRef 逐台建连、失败隔离、删除应答盘 =====
+    $plan8 = New-TestPlan -Hosts @(
+        (New-TestHost '10.0.0.81' $true 'FAILED(TIMEOUT)'),
+        (New-TestHost '10.0.0.82' $true 'FAILED(TIMEOUT)')
+    )
+    $plan8.planId = 'cleanup-plan'
+    $plan8.share.path = $tmp
+    $plan8.hosts[0].bmcCredRef = 'cred81'
+    $plan8.hosts[1].bmcCredRef = 'cred82'
+    $answer81 = Join-Path $tmp 'answer-cleanup-plan-10.0.0.81.img'
+    $answer82 = Join-Path $tmp 'answer-cleanup-plan-10.0.0.82.img'
+    'dummy' | Set-Content -LiteralPath $answer81 -Encoding UTF8
+    'dummy' | Set-Content -LiteralPath $answer82 -Encoding UTF8
+
+    function Read-BatCredentials {
+        param([string]$Path)
+        return @{
+            'cred81' = @{ user = 'u81'; pass = 'p81' }
+            'cred82' = @{ user = 'u82'; pass = 'p82' }
+        }
+    }
+    $script:connectLog = New-Object System.Collections.Generic.List[string]
+    $script:disconnectCount = 0
+    function Connect-HDM {
+        param([string]$Base, [string]$User, [string]$Pass, [switch]$NoSessionCache, [switch]$NonInteractive, [switch]$Quiet)
+        [void]$script:connectLog.Add($Base)
+        if ($Base -eq '10.0.0.82') { throw 'connect 失败 password=CleanSecret2' }
+    }
+    function Disconnect-HDM { $script:disconnectCount++ }
+    $script:dismountCount = 0
+    function Dismount-BatVirtualMedia {
+        param([string]$Slot)
+        $script:dismountCount++
+        return $null
+    }
+    function Invoke-BatBootOverrideReset {
+        param([string]$SystemPath = '/redfish/v1/Systems/1')
+        return $true
+    }
+
+    $cleanup2 = Invoke-BatCleanup -Plan $plan8
+    Assert-Equal $cleanup2.Cleaned 1 '默认路径应清理成功 1 台'
+    Assert-Equal $cleanup2.Failed 1 '默认路径单台失败应计入 Failed'
+    Assert-Equal $script:connectLog.ToArray() @('10.0.0.81', '10.0.0.82') '应按每台主机地址建连'
+    Assert-Equal $script:disconnectCount 2 '每台主机都应在 finally 中断开会话'
+    Assert-True (-not (Test-Path -LiteralPath $answer81)) '成功主机应答盘应被删除'
+    Assert-True (-not (Test-Path -LiteralPath $answer82)) '失败主机应答盘也应尽力删除'
+    Assert-True ($script:connectLog[0] -eq '10.0.0.81') '建连地址应来自主机 IP'
+    $failed82 = @($cleanup2.Results | Where-Object { $_.Ip -eq '10.0.0.82' })[0]
+    Assert-Equal $failed82.State 'FAILED(CLEANUP_FAILED)' '默认路径失败状态应为 FAILED(CLEANUP_FAILED)'
+    Assert-True ($failed82.Reason -notmatch 'CleanSecret2') '默认路径失败原因不得包含明文口令'
+    $plan8Journal = Join-Path (Split-Path -Parent $plan8.path) 'journal.jsonl'
+    $plan8Records = @(Get-Content -LiteralPath $plan8Journal -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.ip -eq '10.0.0.82' })
+    Assert-True ($plan8Records.Count -ge 1) '失败主机应写入 journal'
+    Assert-True ([string]$plan8Records[-1].state -like 'FAILED*') '失败主机 journal 状态应为 FAILED*'
+
+    # ===== 11) 执行器无输出：FAILED(NO_RESULT) =====
+    $plan9 = New-TestPlan -Hosts @((New-TestHost '10.0.0.91'))
+    $r9 = Invoke-BatInstall -Plan $plan9 -Concurrency 1 -HostRunner { param($h) return $null }
+    $result9 = @($r9.Results)[0]
+    Assert-Equal $result9.State 'FAILED(NO_RESULT)' '执行器无输出应标记 FAILED(NO_RESULT)'
+
+    # ===== 12) 预检失败：先脱敏再解析 code；无 code 前缀则 FAILED(PRECHECK_FAILED) =====
+    function Read-BatCredentials {
+        param([string]$Path)
+        return @{ '10.0.0.101' = @{ user = 'bu'; pass = 'TopSecret!' } }
+    }
+    $script:precheckMode = 'plain'
+    function Invoke-BatPrecheck {
+        param($HostEntry, $Credential, $FirmwareConfig)
+        $reason = 'BMC 认证失败 password=TopSecret!'
+        if ($script:precheckMode -eq 'coded') { $reason = 'FIRMWARE_TOO_OLD: 版本过低 password=TopSecret!' }
+        return [pscustomobject]@{
+            Ok      = $false
+            Reason  = $reason
+            Firmware = ''
+            Slots   = @()
+            Storage = [pscustomobject]@{ Controllers = @() }
+        }
+    }
+    $plan10 = New-TestPlan -Hosts @((New-TestHost '10.0.0.101'))
+    $r10a = Invoke-BatHostPipeline -Plan $plan10 -HostEntry $plan10.hosts[0] -PlanDir $tmp
+    Assert-Equal $r10a.State 'FAILED(PRECHECK_FAILED)' '无 code 前缀时应标记 FAILED(PRECHECK_FAILED)'
+    Assert-True ($r10a.Reason -notmatch 'TopSecret') '预检失败原因不得包含明文口令'
+    Assert-True ($r10a.Reason -match '\*\*\*') '预检失败原因中口令应被替换为 ***'
+
+    $script:precheckMode = 'coded'
+    $r10b = Invoke-BatHostPipeline -Plan $plan10 -HostEntry $plan10.hosts[0] -PlanDir $tmp
+    Assert-Equal $r10b.State 'FAILED(FIRMWARE_TOO_OLD)' '带 code 前缀时应用该 code'
+    Assert-True ($r10b.Reason -notmatch 'TopSecret') '带 code 的失败原因不得包含明文口令'
+    Assert-True ($r10b.Reason -match '\*\*\*') '带 code 的失败原因中口令应被替换为 ***'
+
+    # ===== 13) share.unc 为空：用 Initialize-BatShare 返回的 UNC；再回退本机地址；最后 SHARE_NOT_CONFIGURED =====
+    $plan11 = New-TestPlan -Hosts @((New-TestHost '10.0.0.111'))
+    $plan11.planId = 'unc-plan'
+    $plan11.share.path = $tmp
+    $plan11.share.unc = ''
+    function Read-BatCredentials {
+        param([string]$Path)
+        return @{
+            '10.0.0.111' = @{ user = 'bu'; pass = 'bp' }
+            'share'      = @{ user = 'su'; pass = 'sp' }
+        }
+    }
+    function Invoke-BatPrecheck {
+        param($HostEntry, $Credential, $FirmwareConfig)
+        return [pscustomobject]@{
+            Ok      = $true
+            Reason  = ''
+            Firmware = ''
+            Slots   = @()
+            Storage = [pscustomobject]@{ Controllers = @() }
+        }
+    }
+    function Invoke-BatRaidPrepare { param($Inventory, $Config, [int]$DiskIndex = 0) return $null }
+    function Read-BatSystemSecrets { param([string]$Path) return [pscustomobject]@{ sysUser = 'root'; sysPassword = 'x'; rootPassword = 'x'; sshPublicKey = '' } }
+    function New-BatAnswerImage { param($Os, $Path, $HostConfig, $Secrets) return $null }
+    $script:mediaUris = New-Object System.Collections.Generic.List[string]
+    function Mount-BatVirtualMedia {
+        param([string]$Slot, [string]$ImageUri)
+        [void]$script:mediaUris.Add($ImageUri)
+        throw '媒体挂载中止'
+    }
+
+    $script:shareInitUnc = '\\10.9.9.9\SHR'
+    function Initialize-BatShare {
+        param($Path, $ShareName, $User, $Password, $ServerIp)
+        return $script:shareInitUnc
+    }
+    $script:shareServerMode = 'ip'
+    function Get-BatShareServerAddress {
+        if ($script:shareServerMode -eq 'empty') { return '' }
+        return '10.8.8.8'
+    }
+
+    $r11a = Invoke-BatHostPipeline -Plan $plan11 -HostEntry $plan11.hosts[0] -PlanDir $tmp
+    Assert-Equal $r11a.State 'FAILED(MEDIA_MOUNT_FAILED)' '介质挂载失败应标记 FAILED(MEDIA_MOUNT_FAILED)'
+    Assert-True ($script:mediaUris.Count -ge 1) '应尝试生成 cifs URI'
+    Assert-True ($script:mediaUris[0].Contains('@10.9.9.9/SHR/')) 'share.unc 为空时应使用 Initialize-BatShare 返回的 UNC 主机段'
+
+    $script:shareInitUnc = ''
+    $script:shareServerMode = 'ip'
+    $r11b = Invoke-BatHostPipeline -Plan $plan11 -HostEntry $plan11.hosts[0] -PlanDir $tmp
+    Assert-Equal $r11b.State 'FAILED(MEDIA_MOUNT_FAILED)' '回退地址后仍应进入介质挂载'
+    Assert-True ($script:mediaUris[-1].Contains('@10.8.8.8/OSDEPLOY/')) '解析不出 UNC 主机时应回退本机默认地址'
+
+    $script:shareServerMode = 'empty'
+    $r11c = Invoke-BatHostPipeline -Plan $plan11 -HostEntry $plan11.hosts[0] -PlanDir $tmp
+    Assert-Equal $r11c.State 'FAILED(SHARE_NOT_CONFIGURED)' 'UNC 与本机地址都为空时应标记 FAILED(SHARE_NOT_CONFIGURED)'
+
+    # ===== 14) worker 转发 -Yes；并行辅助保持顺序且确实并发 =====
+    $script:workerYes = $null
+    function Invoke-BatHostPipeline {
+        param($Plan, $HostEntry, $PlanDir, [switch]$Yes, [int]$InstallTimeoutSec = 3600)
+        $script:workerYes = [bool]$Yes
+        return [pscustomobject]@{ Ip = [string]$HostEntry.ip; State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
+    }
+    $workerHost = New-TestHost '10.0.0.121'
+    $workerPlan = New-TestPlan -Hosts @($workerHost)
+    $null = Invoke-BatHostWorker -Plan $workerPlan -HostEntry $workerHost -Yes
+    Assert-Equal $script:workerYes $true 'worker 必须把 -Yes 传给 Invoke-BatHostPipeline'
+    $null = Invoke-BatHostWorker -Plan $workerPlan -HostEntry $workerHost
+    Assert-Equal $script:workerYes $false '未传 -Yes 时 worker 不得伪造确认'
+
+    $workerBlock = {
+        param($Prefix, $Item)
+        Start-Sleep -Milliseconds 300
+        return ('{0}:{1}' -f $Prefix, $Item)
+    }
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $parallel = @(Invoke-BatParallelWork -Items @(1, 2, 3, 4) -WorkerScript $workerBlock -WorkerArgs @('p') -Concurrency 4)
+    $sw.Stop()
+    Assert-Equal $parallel @('p:1', 'p:2', 'p:3', 'p:4') '并行结果顺序应与输入一致'
+    Assert-True ($sw.ElapsedMilliseconds -lt 1000) ('并发执行应快于顺序执行（实际 {0}ms）' -f $sw.ElapsedMilliseconds)
 
     Write-Output 'test-orchestrator: PASS'
 } finally {

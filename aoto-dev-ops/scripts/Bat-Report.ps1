@@ -1,5 +1,6 @@
-﻿# 批量部署结果汇总：写 hosts.csv 与 summary.md（脱敏，不含任何口令）。
-# hosts.csv 仅包含计划内主机；summary.md 给出计数、失败建议与 DONE_UNVERIFIED 抽查提示。
+﻿# 批量部署结果汇总：写 summary.csv 与 summary.md（脱敏，不含任何口令）。
+# summary.csv 仅包含计划内主机；summary.md 给出计数、失败建议与 DONE_UNVERIFIED 抽查提示。
+# Write-BatSummary 返回字符串数组，固定顺序为 @($csvPath, $mdPath)。
 
 function ConvertTo-BatCsvField {
     param([AllowNull()][string]$Value)
@@ -8,6 +9,15 @@ function ConvertTo-BatCsvField {
         return '"' + ($Value -replace '"', '""') + '"'
     }
     return $Value
+}
+
+# Markdown 表格单元格：统一处理空值、竖线与换行，避免破坏表结构。
+function ConvertTo-BatMarkdownCell {
+    param([AllowNull()][string]$Value)
+    if ($null -eq $Value) { return '' }
+    $text = $Value -replace '\|', '\|'
+    $text = $text -replace '\r?\n', '<br>'
+    return $text
 }
 
 function Format-BatEvidenceText {
@@ -59,7 +69,7 @@ function Write-BatSummary {
         New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
     }
     $fullDir = (Resolve-Path -LiteralPath $OutputDir).Path
-    $csvPath = Join-Path $fullDir 'hosts.csv'
+    $csvPath = Join-Path $fullDir 'summary.csv'
     $mdPath = Join-Path $fullDir 'summary.md'
 
     $hosts = @($Plan.hosts)
@@ -111,8 +121,12 @@ function Write-BatSummary {
     $md.Add('| IP | 品牌 | 主机名 | 状态 | 原因 |')
     $md.Add('| --- | --- | --- | --- | --- |')
     foreach ($h in $hosts) {
-        $reason = ([string]$h.reason) -replace '\|', '\|'
-        $md.Add(('| {0} | {1} | {2} | {3} | {4} |' -f $h.ip, $h.brand, $h.hostname, $h.state, $reason))
+        $md.Add(('| {0} | {1} | {2} | {3} | {4} |' -f `
+                    (ConvertTo-BatMarkdownCell ([string]$h.ip)), `
+                    (ConvertTo-BatMarkdownCell ([string]$h.brand)), `
+                    (ConvertTo-BatMarkdownCell ([string]$h.hostname)), `
+                    (ConvertTo-BatMarkdownCell ([string]$h.state)), `
+                    (ConvertTo-BatMarkdownCell ([string]$h.reason))))
     }
     $md.Add('')
     $md.Add('## 失败项与建议动作')
@@ -131,8 +145,5 @@ function Write-BatSummary {
 
     [System.IO.File]::WriteAllText($mdPath, (($md -join "`r`n") + "`r`n"), $encoding)
 
-    return [pscustomobject]@{
-        CsvPath = $csvPath
-        MdPath  = $mdPath
-    }
+    return @($csvPath, $mdPath)
 }

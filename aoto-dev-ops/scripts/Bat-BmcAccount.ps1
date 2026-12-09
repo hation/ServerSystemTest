@@ -84,7 +84,13 @@ function Ensure-BatOpsAccount {
             $msg = "账号创建失败：HTTP {0} {1}" -f $resp.Status, $detail
             throw (Protect-BatBmcMessage -Message $msg -Password $Password)
         }
+        # 标准 Redfish 补建路径：本函数完成的是新建动作。
+        return 'created'
     }
+
+    # vendor 在品牌能力可用时返回 created/reset；原样上报，便于调用方区分动作。
+    if ([string]::IsNullOrWhiteSpace([string]$result)) { return 'unknown' }
+    return [string]$result
 }
 
 function Invoke-BatBmcAccount {
@@ -95,13 +101,17 @@ function Invoke-BatBmcAccount {
         [Parameter(Mandatory = $true)][string]$User,
         [Parameter(Mandatory = $true)][string]$Password,
         [string]$Role = 'Administrator',
-        [int]$Concurrency = 8,
+        [int]$Concurrency = 1,
         [switch]$StopOnError,
         [switch]$Yes
     )
 
     if (-not $Yes) {
         throw '批量 BMC 账号变更需要显式 -Yes 确认'
+    }
+    # 账号变更不并发：显式拒绝其他值，避免参数被静默忽略。
+    if ($Concurrency -ne 1) {
+        throw ("批量 BMC 账号变更当前仅支持顺序执行，-Concurrency 必须为 1（收到 {0}）" -f $Concurrency)
     }
     if ($Action -ne 'EnsureOps') {
         throw ("不支持的 BMC 账号动作：{0}" -f $Action)
@@ -118,6 +128,7 @@ function Invoke-BatBmcAccount {
         $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
         $reason = ''
         $success = $false
+        $actionDone = ''
         $credRef = [string](Get-BatDeployProperty -Object $hostEntry -Name 'bmcCredRef' -Default '')
         try {
             if ([string]::IsNullOrWhiteSpace($credRef)) { throw 'CREDENTIAL_MISSING: bmcCredRef 为空' }
@@ -125,7 +136,7 @@ function Invoke-BatBmcAccount {
             $credential = $null
             if ($credentials -is [System.Collections.IDictionary]) { $credential = $credentials[$credRef] }
             if ($null -eq $credential) { throw ("CREDENTIAL_MISSING: 凭据条目不存在：{0}" -f $credRef) }
-            Ensure-BatOpsAccount -HostEntry $hostEntry -Credential $credential -Username $User -Password $Password -Role $Role
+            $actionDone = [string](Ensure-BatOpsAccount -HostEntry $hostEntry -Credential $credential -Username $User -Password $Password -Role $Role)
             $success = $true
             $ok++
         } catch {
@@ -136,6 +147,7 @@ function Invoke-BatBmcAccount {
         $results.Add([pscustomobject]@{
                 Ip     = $ip
                 Ok     = $success
+                Action = $actionDone
                 Reason = $reason
             })
     }

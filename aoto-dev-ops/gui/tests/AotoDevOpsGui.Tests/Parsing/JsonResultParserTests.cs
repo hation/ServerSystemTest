@@ -191,15 +191,40 @@ public sealed class JsonResultParserTests
         Assert.DoesNotContain(new string('x', 4097), ex.Message);
     }
 
+    [Fact]
+    public void TruncatesRawOutputByUtf8BytesWithoutSplittingCharacters()
+    {
+        var raw = new string('中', 2000) + "tail";
+
+        var ex = Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(raw));
+
+        Assert.Equal(4096 / 3, ex.RawOutput.Length);
+        Assert.All(ex.RawOutput, c => Assert.Equal('中', c));
+        Assert.DoesNotContain("\uFFFD", ex.RawOutput);
+    }
+
+    [Fact]
+    public void ThrowsWhenTrailingResultIsTruncatedEvenIfEarlierLogHasBraces()
+    {
+        const string stdout = "[INFO] cfg={}\n{\"command\":\"discover\",\"candidates\":[";
+
+        Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(stdout));
+    }
+
+    [Fact]
+    public void ParsesTrailingResultEvenIfEarlierLogHasBraces()
+    {
+        const string stdout = "[INFO] cfg={}\n{\"command\":\"discover\",\"candidates\":[]}";
+
+        var result = JsonResultParser.Parse<DiscoverResult>(stdout);
+
+        Assert.Empty(result.Candidates);
+    }
+
     private static string ReadFixture(string name)
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "Fixtures")))
-        {
-            dir = dir.Parent;
-        }
-
-        Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir!.FullName, "Fixtures", name));
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
+        Assert.True(File.Exists(path), $"缺少金样：{path}");
+        return File.ReadAllText(path);
     }
 }

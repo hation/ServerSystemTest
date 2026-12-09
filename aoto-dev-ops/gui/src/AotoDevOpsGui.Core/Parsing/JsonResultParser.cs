@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -58,29 +59,44 @@ public static class JsonResultParser
     }
 
     /// <summary>
-    /// 从末尾向前做括号配对（忽略字符串内的括号），返回最后一个可解析的 JSON 对象。
+    /// 提取 stdout 末尾的 JSON 对象：末尾非空白字符必须是 <c>}</c>，再从末尾做括号配对（忽略字符串内的括号）。
+    /// 末尾被截断或配对失败时直接报错，不向前回退到日志里的 <c>{}</c>。
     /// </summary>
     public static string FindLastJsonObject(string? text)
     {
         var source = text ?? string.Empty;
-        var close = source.LastIndexOf('}');
-
-        while (close >= 0)
+        var close = LastNonWhitespaceIndex(source);
+        if (close < 0 || source[close] != '}')
         {
-            var open = FindMatchingOpen(source, close);
-            if (open >= 0)
-            {
-                var candidate = source.Substring(open, close - open + 1);
-                if (IsValidJsonObject(candidate))
-                {
-                    return candidate;
-                }
-            }
-
-            close = source.LastIndexOf('}', close - 1);
+            throw new CliResultParseException(source, "输出末尾没有完整的 JSON 对象（可能被截断）。");
         }
 
-        throw new CliResultParseException(source, "未找到完整的 JSON 对象。");
+        var open = FindMatchingOpen(source, close);
+        if (open < 0)
+        {
+            throw new CliResultParseException(source, "输出末尾的 JSON 括号不配对（可能被截断）。");
+        }
+
+        var candidate = source.Substring(open, close - open + 1);
+        if (!IsValidJsonObject(candidate))
+        {
+            throw new CliResultParseException(source, "输出末尾的 JSON 内容无效（可能被截断）。");
+        }
+
+        return candidate;
+    }
+
+    private static int LastNonWhitespaceIndex(string text)
+    {
+        for (var i = text.Length - 1; i >= 0; i--)
+        {
+            if (!char.IsWhiteSpace(text[i]))
+            {
+                return i;
+            }
+        }
+
+        return -1;
     }
 
     private static int FindMatchingOpen(string text, int closeIndex)
@@ -218,7 +234,7 @@ public static class JsonResultParser
     }
 }
 
-/// <summary>CLI 输出无法解析为 JSON；<see cref="RawOutput"/> 保留前 4KB 供 UI 展示。</summary>
+/// <summary>CLI 输出无法解析为 JSON；<see cref="RawOutput"/> 保留前 4KB（UTF-8 字节）供 UI 展示。</summary>
 public sealed class CliResultParseException : Exception
 {
     public CliResultParseException(string rawOutput, string detail, Exception? innerException = null)
@@ -227,15 +243,36 @@ public sealed class CliResultParseException : Exception
         RawOutput = Truncate(rawOutput ?? string.Empty);
     }
 
-    /// <summary>原始输出的前 <see cref="JsonResultParser.RawOutputLimit"/> 个字符。</summary>
+    /// <summary>原始输出按 UTF-8 截取前 <see cref="JsonResultParser.RawOutputLimit"/> 字节（不切坏多字节字符）。</summary>
     public string RawOutput { get; }
 
     private static string BuildMessage(string rawOutput, string detail)
     {
         var preview = Truncate(rawOutput ?? string.Empty);
-        return $"无法解析 CLI JSON 输出：{detail}{Environment.NewLine}原始输出（最多 {JsonResultParser.RawOutputLimit} 字符）：{preview}";
+        return $"无法解析 CLI JSON 输出：{detail}{Environment.NewLine}原始输出（最多 {JsonResultParser.RawOutputLimit} 字节）：{preview}";
     }
 
     private static string Truncate(string value)
-        => value.Length <= JsonResultParser.RawOutputLimit ? value : value[..JsonResultParser.RawOutputLimit];
+    {
+        if (value.Length == 0 || Encoding.UTF8.GetByteCount(value) <= JsonResultParser.RawOutputLimit)
+        {
+            return value;
+        }
+
+        var bytes = 0;
+        var index = 0;
+        while (index < value.Length)
+        {
+            var rune = Rune.GetRuneAt(value, index);
+            if (bytes + rune.Utf8SequenceLength > JsonResultParser.RawOutputLimit)
+            {
+                break;
+            }
+
+            bytes += rune.Utf8SequenceLength;
+            index += rune.Utf16SequenceLength;
+        }
+
+        return value[..index];
+    }
 }

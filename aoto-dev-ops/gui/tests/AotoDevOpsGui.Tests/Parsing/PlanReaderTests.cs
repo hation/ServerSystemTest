@@ -113,13 +113,8 @@ public sealed class PlanReaderTests
 
     private static string FixturePath(string name)
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "Fixtures")))
-        {
-            dir = dir.Parent;
-        }
-
-        Assert.NotNull(dir);
-        return Path.Combine(dir!.FullName, "Fixtures", name);
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", name);
+        Assert.True(File.Exists(path), $"缺少金样：{path}");
+        return path;
     }
 }

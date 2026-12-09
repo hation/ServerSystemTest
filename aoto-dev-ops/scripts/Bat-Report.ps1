@@ -5,10 +5,13 @@
 function ConvertTo-BatCsvField {
     param([AllowNull()][string]$Value)
     if ($null -eq $Value) { return '' }
-    if ($Value -match '[",\r\n]') {
-        return '"' + ($Value -replace '"', '""') + '"'
+    $text = $Value
+    # Excel 公式注入防护：以 = + - @ 开头的值前置单引号，使其按文本展示。
+    if ($text -match '^[=+@\-]') { $text = "'" + $text }
+    if ($text -match '[",\r\n]') {
+        return '"' + ($text -replace '"', '""') + '"'
     }
-    return $Value
+    return $text
 }
 
 # Markdown 表格单元格：统一处理空值、竖线与换行，避免破坏表结构。
@@ -137,7 +140,11 @@ function Write-BatSummary {
     } else {
         foreach ($h in $failedHosts) {
             $action = Get-BatFailureAction -State ([string]$h.state)
-            $md.Add(('- {0}：{1} {2} 建议：{3}' -f $h.ip, $h.state, ([string]$h.reason), $action))
+            $md.Add(('- {0}：{1} {2} 建议：{3}' -f `
+                        (ConvertTo-BatMarkdownCell ([string]$h.ip)), `
+                        (ConvertTo-BatMarkdownCell ([string]$h.state)), `
+                        (ConvertTo-BatMarkdownCell ([string]$h.reason)), `
+                        (ConvertTo-BatMarkdownCell ([string]$action))))
         }
     }
     $md.Add('')

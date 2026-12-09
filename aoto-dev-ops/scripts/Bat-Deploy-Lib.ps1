@@ -73,11 +73,14 @@ function Write-BatDeployJournal {
         [int]$Attempt = 0
     )
     if (-not (Get-Command Add-BatJournal -ErrorAction SilentlyContinue)) { return }
+    # 统一二次脱敏：即使调用方传入未脱敏文本，journal 也不落地明文口令。
+    $safeState = ConvertTo-BatRedactedMessage ([string]$State)
+    $safeReason = ConvertTo-BatRedactedMessage ([string]$Reason)
     $record = [pscustomobject]@{
         ts      = (Get-Date).ToString('o')
         ip      = $Ip
-        state   = $State
-        reason  = $Reason
+        state   = $safeState
+        reason  = $safeReason
         attempt = $Attempt
     }
     try {
@@ -165,9 +168,12 @@ function Apply-BatHostResult {
     $entry = @($Plan.hosts) | Where-Object { [string](Get-BatDeployProperty -Object $_ -Name 'ip' -Default '') -eq [string]$Result.Ip } | Select-Object -First 1
     if ($null -eq $entry) { return }
 
-    Set-BatPlanHostState -HostEntry $entry -State ([string]$Result.State) -Reason ([string]$Result.Reason)
+    # 写入计划与 journal 前统一脱敏，避免上游漏脱敏时把口令带到落盘文件。
+    $safeState = ConvertTo-BatRedactedMessage ([string]$Result.State)
+    $safeReason = ConvertTo-BatRedactedMessage ([string]$Result.Reason)
+    Set-BatPlanHostState -HostEntry $entry -State $safeState -Reason $safeReason
     $attempt = Add-BatHostAttempt -HostEntry $entry
-    Write-BatDeployJournal -PlanDir $PlanDir -Ip ([string]$Result.Ip) -State ([string]$Result.State) -Reason ([string]$Result.Reason) -Attempt $attempt
+    Write-BatDeployJournal -PlanDir $PlanDir -Ip ([string]$Result.Ip) -State $safeState -Reason $safeReason -Attempt $attempt
 }
 
 function Get-BatBatchStatus {
@@ -476,8 +482,30 @@ function Invoke-BatHostWorker {
     return Invoke-BatHostPipeline -Plan $Plan -HostEntry $HostEntry -PlanDir $PlanDir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec
 }
 
+# 空输出槽位的哨兵：worker 未返回任何对象时仍占位，保证结果长度等于输入长度。
+function New-BatEmptyWorkResult {
+    return [pscustomobject]@{ State = 'FAILED'; Reason = 'NO_RESULT' }
+}
+
+# 单台 worker 异常的占位结果：保持索引，避免整批丢弃已成功结果。
+function New-BatWorkerErrorResult {
+    param(
+        [int]$Index,
+        [AllowEmptyString()][string]$Message = ''
+    )
+    $safe = ConvertTo-BatRedactedMessage $Message
+    if ([string]::IsNullOrWhiteSpace($safe)) { $safe = 'worker 执行失败' }
+    return [pscustomobject]@{
+        Ip     = [string]$Index
+        State  = 'FAILED'
+        Reason = ('WORKER_ERROR: {0}' -f $safe)
+    }
+}
+
 # 并行辅助：Items 逐项交给 WorkerScript，当前项作为最后一个参数传入，
 # 结果保持与 Items 相同的顺序；Concurrency <= 1 时退化为顺序执行。
+# 每个槽位独立隔离：单台异常写入 WORKER_ERROR 占位、空输出写入 NO_RESULT 哨兵，
+# 都不影响其他槽位，且异常路径同样 Dispose 该 job。
 function Invoke-BatParallelWork {
     param(
         [AllowNull()][object[]]$Items,
@@ -489,8 +517,22 @@ function Invoke-BatParallelWork {
     $list = @(@($Items) | Where-Object { $null -ne $_ })
     if ($list.Count -eq 0) { return @() }
     if ($Concurrency -le 1 -or $list.Count -eq 1) {
-        $sequential = foreach ($item in $list) { & $WorkerScript @(@($WorkerArgs) + @($item)) }
-        return @($sequential)
+        $ordered = New-Object 'object[]' $list.Count
+        for ($i = 0; $i -lt $list.Count; $i++) {
+            try {
+                $output = @(& $WorkerScript @(@($WorkerArgs) + @($list[$i])))
+                if ($output.Count -eq 0) {
+                    $ordered[$i] = New-BatEmptyWorkResult
+                } elseif ($output.Count -eq 1) {
+                    $ordered[$i] = $output[0]
+                } else {
+                    $ordered[$i] = $output
+                }
+            } catch {
+                $ordered[$i] = New-BatWorkerErrorResult -Index $i -Message $_.Exception.Message
+            }
+        }
+        return $ordered
     }
 
     $pool = $null
@@ -509,11 +551,22 @@ function Invoke-BatParallelWork {
 
         $ordered = New-Object 'object[]' $list.Count
         foreach ($job in $jobs) {
+            # 每个 job 单独 try/catch：单台异常只影响自己的槽位，其他结果照常返回。
             try {
                 $output = @($job.PowerShell.EndInvoke($job.Handle))
-                $ordered[$job.Index] = if ($output.Count -eq 1) { $output[0] } else { $output }
+                if ($output.Count -eq 0) {
+                    $ordered[$job.Index] = New-BatEmptyWorkResult
+                } elseif ($output.Count -eq 1) {
+                    $ordered[$job.Index] = $output[0]
+                } else {
+                    $ordered[$job.Index] = $output
+                }
+            } catch {
+                $ordered[$job.Index] = New-BatWorkerErrorResult -Index $job.Index -Message $_.Exception.Message
             } finally {
-                $job.PowerShell.Dispose()
+                if ($null -ne $job.PowerShell) {
+                    try { $job.PowerShell.Dispose() } catch { }
+                }
             }
         }
         return $ordered
@@ -646,8 +699,8 @@ function Invoke-BatInstall {
     }
 }
 
-# 断开 BMC 会话：vendor 提供 Disconnect-HDM 时优先使用，否则清空会话状态，
-# 避免清理循环中下一台主机复用上一台凭据。
+# 断开 BMC 会话：vendor 未提供 Disconnect-HDM，因此清空与 Connect-HDM 一致的
+# 会话状态变量（Base/BaseUser/BasePass/RfRes/Token/AuthMode），避免下一台复用上一台凭据。
 function Disconnect-BatSession {
     if (Get-Command Disconnect-HDM -ErrorAction SilentlyContinue) {
         try {
@@ -658,7 +711,7 @@ function Disconnect-BatSession {
             return
         }
     }
-    foreach ($name in @('Token', 'AuthMode', 'BaseUrl')) {
+    foreach ($name in @('Base', 'BaseUser', 'BasePass', 'RfRes', 'Token', 'AuthMode')) {
         try { Set-Variable -Name ('script:' + $name) -Value $null -ErrorAction Stop } catch { }
     }
 }

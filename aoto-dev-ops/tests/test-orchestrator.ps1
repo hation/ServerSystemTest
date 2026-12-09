@@ -172,6 +172,7 @@ try {
     $plan6.hosts[0] | Add-Member -MemberType NoteProperty -Name 'finishedAt' -Value '2026-12-09T10:10:00+08:00' -Force
     $plan6.hosts[0] | Add-Member -MemberType NoteProperty -Name 'evidence' -Value ([pscustomobject]@{ NewIp = '10.0.1.61' }) -Force
     $plan6.hosts[1].reason = "等待安装完成超时|需现场确认`n第二行"
+    $plan6.hosts[1].hostname = '=1+1'
 
     $outDir = Join-Path $tmp 'out'
     $paths = @(Write-BatSummary -Plan $plan6 -OutputDir $outDir)
@@ -187,7 +188,15 @@ try {
     Assert-Equal $csvLines[0] 'ip,brand,hostname,state,reason,startedAt,finishedAt,evidence' 'CSV 表头逐字匹配'
     $csvRaw = Get-Content -LiteralPath $csvPath -Raw -Encoding UTF8
     Assert-True ($csvRaw -match '"node,061"') '含逗号字段应被引号转义'
+    Assert-True ($csvRaw.Contains("'=1+1")) 'CSV 应以 = 开头的值前置单引号防公式注入'
     Assert-True ($csvRaw -notmatch [regex]::Escape($secret)) 'CSV 不得包含口令'
+
+    # CSV 公式注入：= + - @ 前置单引号；普通文本不变。
+    Assert-Equal (ConvertTo-BatCsvField '=1+1') "'=1+1" '= 开头应前置单引号'
+    Assert-Equal (ConvertTo-BatCsvField '+1') "'+1" '+ 开头应前置单引号'
+    Assert-Equal (ConvertTo-BatCsvField '-1') "'-1" '- 开头应前置单引号'
+    Assert-Equal (ConvertTo-BatCsvField '@x') "'@x" '@ 开头应前置单引号'
+    Assert-Equal (ConvertTo-BatCsvField 'normal') 'normal' '普通文本不应被改写'
 
     $mdRaw = Get-Content -LiteralPath $mdPath -Raw -Encoding UTF8
     Assert-True ($mdRaw -match 'DONE_UNVERIFIED') 'summary.md 应提到 DONE_UNVERIFIED'
@@ -225,7 +234,7 @@ try {
     Assert-Equal $cleanup.Failed 1 '失败清理 1 台'
     Assert-Equal @($cleanup.Results).Count 2 '只返回 allowed 主机结果'
     Assert-True (-not (@($cleanup.Results) | Where-Object { $_.Ip -eq '10.0.0.72' })) 'allowed=false 主机不清理'
-    Assert-Equal $script:cleanupLog.ToArray() @('CD', 'HD', 'reset', 'CD', 'HD') '清理顺序：卸载 CD/HD、回落引导，失败不阻断下一台'
+    Assert-Equal ($script:cleanupLog -join ',') 'CD,HD,reset,CD,HD' '清理顺序：卸载 CD/HD、回落引导，失败不阻断下一台'
     $failedCleanup = @($cleanup.Results | Where-Object { -not $_.Ok })[0]
     Assert-True ($failedCleanup.Reason -notmatch 'CleanSecret') '清理异常消息不得包含明文口令'
 
@@ -304,7 +313,7 @@ try {
     $cleanup2 = Invoke-BatCleanup -Plan $plan8
     Assert-Equal $cleanup2.Cleaned 1 '默认路径应清理成功 1 台'
     Assert-Equal $cleanup2.Failed 1 '默认路径单台失败应计入 Failed'
-    Assert-Equal $script:connectLog.ToArray() @('10.0.0.81', '10.0.0.82') '应按每台主机地址建连'
+    Assert-Equal ($script:connectLog -join ',') '10.0.0.81,10.0.0.82' '应按每台主机地址建连'
     Assert-Equal $script:disconnectCount 2 '每台主机都应在 finally 中断开会话'
     Assert-True (-not (Test-Path -LiteralPath $answer81)) '成功主机应答盘应被删除'
     Assert-True (-not (Test-Path -LiteralPath $answer82)) '失败主机应答盘也应尽力删除'
@@ -433,8 +442,73 @@ try {
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
     $parallel = @(Invoke-BatParallelWork -Items @(1, 2, 3, 4) -WorkerScript $workerBlock -WorkerArgs @('p') -Concurrency 4)
     $sw.Stop()
-    Assert-Equal $parallel @('p:1', 'p:2', 'p:3', 'p:4') '并行结果顺序应与输入一致'
+    Assert-Equal ($parallel -join ',') 'p:1,p:2,p:3,p:4' '并行结果顺序应与输入一致'
     Assert-True ($sw.ElapsedMilliseconds -lt 1000) ('并发执行应快于顺序执行（实际 {0}ms）' -f $sw.ElapsedMilliseconds)
+
+    # ===== 15) 并行 helper 单机异常隔离：一个 job 抛错不影响其他槽位，异常消息脱敏 =====
+    $faultBlock = {
+        param($Prefix, $Item)
+        if ($Item -eq 2) { throw 'worker boom password=ParSecret' }
+        return ('{0}:{1}' -f $Prefix, $Item)
+    }
+    $fault = @(Invoke-BatParallelWork -Items @(1, 2, 3, 4) -WorkerScript $faultBlock -WorkerArgs @('p') -Concurrency 4)
+    Assert-Equal $fault.Count 4 '单台异常不得丢失槽位'
+    Assert-Equal ([string]$fault[0]) 'p:1' '异常前的结果应保留'
+    Assert-Equal ([string]$fault[2]) 'p:3' '异常后的结果应继续返回'
+    Assert-Equal ([string]$fault[3]) 'p:4' '异常后的结果应继续返回'
+    Assert-Equal ([string]$fault[1].State) 'FAILED' '异常槽位状态应为 FAILED'
+    Assert-True ([string]$fault[1].Reason -match 'WORKER_ERROR') '异常槽位原因应带 WORKER_ERROR 前缀'
+    Assert-True ([string]$fault[1].Reason -notmatch 'ParSecret') '异常槽位原因不得包含明文口令'
+    Assert-True ([string]$fault[1].Reason -match '\*\*\*') '异常槽位原因中口令应被脱敏'
+
+    # ===== 16) 空输出哨兵：worker 返回 0 个对象时仍占位，长度等于输入长度 =====
+    $emptyBlock = {
+        param($Prefix, $Item)
+        if ($Item -eq 2) { return }
+        return ('x:{0}' -f $Item)
+    }
+    $empty = @(Invoke-BatParallelWork -Items @(1, 2, 3) -WorkerScript $emptyBlock -WorkerArgs @('e') -Concurrency 3)
+    Assert-Equal $empty.Count 3 '空输出不得丢失槽位'
+    Assert-Equal ([string]$empty[0]) 'x:1' '空输出前的槽位应保留'
+    Assert-Equal ([string]$empty[1].Reason) 'NO_RESULT' '空输出槽位应写入 NO_RESULT 哨兵'
+    Assert-Equal ([string]$empty[2]) 'x:3' '空输出后的槽位应保留'
+
+    # ===== 17) journal 二次脱敏：调用方未脱敏时落盘仍无口令 =====
+    $plan12 = New-TestPlan -Hosts @((New-TestHost '10.0.0.131'))
+    $leakyResult = [pscustomobject]@{
+        Ip         = '10.0.0.131'
+        State      = 'FAILED(TIMEOUT)'
+        Reason     = '登录失败 password=JournalSecret'
+        StartedAt  = (Get-Date).ToString('o')
+        FinishedAt = (Get-Date).ToString('o')
+        Evidence   = $null
+        Attempts   = 1
+    }
+    Apply-BatHostResult -Plan $plan12 -Result $leakyResult -PlanDir $tmp
+    $leakyHost = @($plan12.hosts | Where-Object { $_.ip -eq '10.0.0.131' })[0]
+    Assert-True ([string]$leakyHost.reason -notmatch 'JournalSecret') '写入计划的原因应被二次脱敏'
+    Assert-True ([string]$leakyHost.reason -match '\*\*\*') '写入计划的原因应出现 ***'
+    $tmpJournal = Join-Path $tmp 'journal.jsonl'
+    $tmpRecords = @(Get-Content -LiteralPath $tmpJournal -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.ip -eq '10.0.0.131' })
+    Assert-True ($tmpRecords.Count -ge 1) '应写入 journal 记录'
+    Assert-True ([string]$tmpRecords[-1].reason -notmatch 'JournalSecret') 'journal 原因不得包含明文口令'
+    Assert-True ([string]$tmpRecords[-1].reason -match '\*\*\*') 'journal 原因应出现 ***'
+
+    # ===== 18) Invoke-BatInstall -Concurrency 2：runspace 逐台返回独立结果，单台失败不整批中断 =====
+    # 两台都在进入网络前失败（一个 bmcCredRef 为空、一个凭据缺失），用于验证 runspace 结果按主机返回。
+    $plan13 = New-TestPlan -CredentialsFile $credFile -Hosts @(
+        (New-TestHost '10.0.0.141'),
+        (New-TestHost '10.0.0.142')
+    )
+    $plan13.hosts[0].bmcCredRef = ''
+    $plan13.hosts[1].bmcCredRef = 'not-exists'
+    $r13 = Invoke-BatInstall -Plan $plan13 -Concurrency 2
+    Assert-Equal @($r13.Results).Count 2 'runspace 并发下两台都应返回结果'
+    Assert-Equal $r13.Resumed 2 '两台都应计入实际执行数'
+    $ips13 = @($r13.Results | ForEach-Object { [string]$_.Ip }) -join ','
+    Assert-Equal $ips13 '10.0.0.141,10.0.0.142' '并发结果顺序应与计划一致'
+    Assert-True ([string](@($plan13.hosts | Where-Object { $_.ip -eq '10.0.0.141' })[0].state) -like 'FAILED*') '失败主机 1 应落库 FAILED*'
+    Assert-True ([string](@($plan13.hosts | Where-Object { $_.ip -eq '10.0.0.142' })[0].state) -like 'FAILED*') '失败主机 2 应落库 FAILED*'
 
     Write-Output 'test-orchestrator: PASS'
 } finally {

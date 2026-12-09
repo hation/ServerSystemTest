@@ -212,6 +212,22 @@ public sealed class JsonResultParserTests
     }
 
     [Fact]
+    public void ThrowsWhenTruncationStopsAtNestedObjectClose()
+    {
+        const string stdout = "{\"command\":\"discover\",\"candidates\":[{\"ip\":\"1\"}";
+
+        Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(stdout));
+    }
+
+    [Fact]
+    public void ThrowsWhenCandidateDoesNotStartAtLineStart()
+    {
+        const string stdout = "[INFO] cfg={\"ip\":\"1\"}";
+
+        Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(stdout));
+    }
+
+    [Fact]
     public void ParsesTrailingResultEvenIfEarlierLogHasBraces()
     {
         const string stdout = "[INFO] cfg={}\n{\"command\":\"discover\",\"candidates\":[]}";
@@ -219,6 +235,26 @@ public sealed class JsonResultParserTests
         var result = JsonResultParser.Parse<DiscoverResult>(stdout);
 
         Assert.Empty(result.Candidates);
+    }
+
+    [Fact]
+    public void ParsesGoldenSampleAfterLogLines()
+    {
+        var stdout = "[INFO] started\n" + ReadFixture("discover.json");
+
+        var result = JsonResultParser.Parse<DiscoverResult>(stdout);
+
+        Assert.Equal(2, result.Candidates.Count);
+    }
+
+    [Fact]
+    public void TruncateToleratesLoneSurrogate()
+    {
+        var raw = new string('中', 2000) + "\uD800tail";
+
+        var ex = Assert.Throws<CliResultParseException>(() => JsonResultParser.Parse<DiscoverResult>(raw));
+
+        Assert.Equal(1365, ex.RawOutput.Length);
     }
 
     private static string ReadFixture(string name)

@@ -59,8 +59,9 @@ public static class JsonResultParser
     }
 
     /// <summary>
-    /// 提取 stdout 末尾的 JSON 对象：末尾非空白字符必须是 <c>}</c>，再从末尾做括号配对（忽略字符串内的括号）。
-    /// 末尾被截断或配对失败时直接报错，不向前回退到日志里的 <c>{}</c>。
+    /// 提取 stdout 末尾的 JSON 对象：末尾非空白字符必须是 <c>}</c>，配对出的候选 <c>{</c> 必须位于行首，
+    /// 再从末尾做括号配对（忽略字符串内的括号）。截断、配对失败或不在行首时直接报错，
+    /// 不向前回退到日志里的 <c>{}</c>、也不接受嵌套对象被当成本体。
     /// </summary>
     public static string FindLastJsonObject(string? text)
     {
@@ -77,6 +78,11 @@ public static class JsonResultParser
             throw new CliResultParseException(source, "输出末尾的 JSON 括号不配对（可能被截断）。");
         }
 
+        if (!StartsAtLineStart(source, open))
+        {
+            throw new CliResultParseException(source, "输出末尾的 JSON 不是独立行对象（可能被截断）。");
+        }
+
         var candidate = source.Substring(open, close - open + 1);
         if (!IsValidJsonObject(candidate))
         {
@@ -84,6 +90,27 @@ public static class JsonResultParser
         }
 
         return candidate;
+    }
+
+    /// <summary>候选 <c>{</c> 必须是字符串开头或本行首个非空白字符，否则很可能是被截断的嵌套对象。</summary>
+    private static bool StartsAtLineStart(string text, int openIndex)
+    {
+        for (var i = openIndex - 1; i >= 0; i--)
+        {
+            if (char.IsWhiteSpace(text[i]))
+            {
+                if (text[i] is '\n' or '\r')
+                {
+                    return true;
+                }
+            }
+            else
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static int LastNonWhitespaceIndex(string text)
@@ -259,20 +286,21 @@ public sealed class CliResultParseException : Exception
             return value;
         }
 
-        var bytes = 0;
-        var index = 0;
-        while (index < value.Length)
-        {
-            var rune = Rune.GetRuneAt(value, index);
-            if (bytes + rune.Utf8SequenceLength > JsonResultParser.RawOutputLimit)
-            {
-                break;
-            }
+        // 用 Encoder 按字节推进；对孤立代理项走替换回退，不会抛异常。
+        var chars = value.ToCharArray();
+        var buffer = new byte[JsonResultParser.RawOutputLimit];
+        Encoding.UTF8.GetEncoder().Convert(
+            chars,
+            0,
+            chars.Length,
+            buffer,
+            0,
+            buffer.Length,
+            flush: false,
+            out var charsUsed,
+            out _,
+            out _);
 
-            bytes += rune.Utf8SequenceLength;
-            index += rune.Utf16SequenceLength;
-        }
-
-        return value[..index];
+        return value[..charsUsed];
     }
 }

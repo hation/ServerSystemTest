@@ -380,14 +380,14 @@ public partial class ConfigWindow : HandyControl.Controls.Window
         if (dialog.ShowDialog(this) != true) { return; }
 
         var confirm = MessageBox.Show(this,
-            "还原会覆盖设备当前的 BIOS/网络配置（账号是否还原在下一步选择），且不可逆。" + Environment.NewLine +
+            "还原会回写设备当前的 BIOS/Settings 差异（网络来源与协议不在本次还原范围；账号是否还原在下一步选择），且不可逆。" + Environment.NewLine +
             "执行前会先创建当前快照作为兜底。是否继续？",
             "还原确认", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes) { return; }
 
         var includeAccounts = MessageBox.Show(this,
             "是否同时还原账号角色与启用状态（会改动账号权限）？" + Environment.NewLine + Environment.NewLine +
-            "选择「否」= 仅按 BIOS/网络/协议差异还原，不触碰账号。",
+            "选择「否」= 仅还原 BIOS/Settings 差异，不触碰账号。",
             "还原账号选项", MessageBoxButton.YesNo, MessageBoxImage.Question,
             MessageBoxResult.No) == MessageBoxResult.Yes;
         if (includeAccounts)

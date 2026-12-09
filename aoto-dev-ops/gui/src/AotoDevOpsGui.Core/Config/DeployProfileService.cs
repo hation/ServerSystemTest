@@ -50,13 +50,34 @@ public sealed class DeployProfileService
         var windows = EnsureObject(root, "windows");
         windows["imageName"] = profile.WindowsImageName;
 
-        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        var fullPath = Path.GetFullPath(path);
+        var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
         {
             Directory.CreateDirectory(directory);
         }
 
-        File.WriteAllText(path, root.ToJsonString(WriteOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        var tempPath = fullPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        try
+        {
+            File.WriteAllText(tempPath, root.ToJsonString(WriteOptions), new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+
+            if (File.Exists(fullPath))
+            {
+                File.Replace(tempPath, fullPath, fullPath + ".bak");
+            }
+            else
+            {
+                File.Move(tempPath, fullPath);
+            }
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
     }
 
     public IReadOnlyList<string> Validate(DeployProfile profile, string os, string iso)
@@ -65,6 +86,7 @@ public sealed class DeployProfileService
 
         var errors = new List<string>();
         var sharePath = profile.SharePath?.Trim() ?? string.Empty;
+        string? shareFull = null;
         if (sharePath.Length == 0)
         {
             errors.Add("share.path 不能为空。");
@@ -73,14 +95,24 @@ public sealed class DeployProfileService
         {
             errors.Add("share.path 必须是绝对路径。");
         }
+        else
+        {
+            try
+            {
+                shareFull = Path.GetFullPath(sharePath).TrimEnd('\\', '/');
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+            {
+                errors.Add($"share.path 路径非法：{sharePath}");
+            }
+        }
 
-        if (!string.IsNullOrWhiteSpace(iso) && sharePath.Length > 0)
+        if (!string.IsNullOrWhiteSpace(iso) && shareFull is not null)
         {
             try
             {
                 var isoFull = Path.GetFullPath(iso);
                 var isoDirectory = (Path.GetDirectoryName(isoFull) ?? string.Empty).TrimEnd('\\', '/');
-                var shareFull = Path.GetFullPath(sharePath).TrimEnd('\\', '/');
                 if (!string.Equals(isoDirectory, shareFull, StringComparison.OrdinalIgnoreCase))
                 {
                     errors.Add($"ISO 的父目录必须与 share.path 完全一致（ISO 父目录：{isoDirectory}；share.path：{shareFull}）。");
@@ -88,7 +120,7 @@ public sealed class DeployProfileService
             }
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
             {
-                errors.Add("ISO 路径非法。");
+                errors.Add($"ISO 路径非法：{iso}");
             }
         }
 
@@ -103,6 +135,11 @@ public sealed class DeployProfileService
 
     internal static DeployProfile Parse(string json)
     {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidDataException("deploy.json 内容为空。");
+        }
+
         var root = JsonNode.Parse(
             json,
             documentOptions: new JsonDocumentOptions

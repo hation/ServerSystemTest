@@ -134,6 +134,94 @@ public sealed class HostsCsvServiceTests
     }
 
     [Fact]
+    public void LoadKeepsIllegalDiskIndexRawAndValidateReportsIt()
+    {
+        using var temp = new TempDirectory();
+        const string csv =
+            "ip,brand,hostname,diskIndex,allowReinstall,note\r\n" +
+            "10.0.0.1,H3C,n1,1O,true,\r\n" +
+            "10.0.0.2,H3C,n2,-1,true,\r\n" +
+            "10.0.0.3,H3C,n3,,true,\r\n" +
+            "10.0.0.4,H3C,n4,2,true,\r\n";
+        var path = temp.WriteText("hosts.csv", csv, Utf8WithBom);
+
+        var service = new HostsCsvService();
+        var hosts = service.Load(path);
+        var errors = service.Validate(hosts);
+
+        Assert.Equal("1O", hosts[0].DiskIndexRaw);
+        Assert.Equal("-1", hosts[1].DiskIndexRaw);
+        Assert.Equal(string.Empty, hosts[2].DiskIndexRaw);
+        Assert.Equal(0, hosts[2].DiskIndex);
+        Assert.Equal(2, hosts[3].DiskIndex);
+
+        Assert.Equal(2, errors.Count);
+        Assert.Contains(errors, e => e.Contains("diskIndex", StringComparison.OrdinalIgnoreCase)
+            && e.Contains("1O", StringComparison.Ordinal)
+            && e.Contains("10.0.0.1", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("diskIndex", StringComparison.OrdinalIgnoreCase)
+            && e.Contains("-1", StringComparison.Ordinal)
+            && e.Contains("10.0.0.2", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void SaveKeepsIllegalDiskIndexUnchanged()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "source.csv",
+            "ip,brand,hostname,diskIndex,allowReinstall,note\n10.0.0.1,H3C,n1,1O,true,\n",
+            Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+
+        var service = new HostsCsvService();
+        service.Save(target, service.Load(source));
+
+        Assert.Contains("10.0.0.1,H3C,n1,1O,true", File.ReadAllText(target, Encoding.UTF8));
+        Assert.Equal("1O", Assert.Single(service.Load(target)).DiskIndexRaw);
+    }
+
+    [Fact]
+    public void SaveWritesNewDiskIndexWhenUserChangesIt()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "source.csv",
+            "ip,brand,hostname,diskIndex,allowReinstall,note\n10.0.0.1,H3C,n1,1O,true,\n",
+            Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+
+        var service = new HostsCsvService();
+        var hosts = service.Load(source).ToList();
+        hosts[0].DiskIndex = 3;
+        service.Save(target, hosts);
+
+        Assert.Equal("3", Assert.Single(service.Load(target)).DiskIndexRaw);
+        Assert.Contains("10.0.0.1,H3C,n1,3,true", File.ReadAllText(target, Encoding.UTF8));
+    }
+
+    [Fact]
+    public void SaveRoundTripsEscapedQuotesAndEmbeddedNewlines()
+    {
+        using var temp = new TempDirectory();
+        const string csv =
+            "ip,brand,hostname,diskIndex,allowReinstall,note\r\n" +
+            "10.0.0.1,H3C,n1,0,true,\"第一行\r\n第二行 \"\"引用\"\" 文本\"\r\n";
+        var source = temp.WriteText("source.csv", csv, Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+
+        var service = new HostsCsvService();
+        var loaded = service.Load(source);
+        Assert.Equal("第一行\r\n第二行 \"引用\" 文本", Assert.Single(loaded).Note);
+
+        service.Save(target, loaded);
+
+        Assert.Equal(
+            "第一行\r\n第二行 \"引用\" 文本",
+            Assert.Single(service.Load(target)).Note);
+    }
+
+    [Fact]
     public void LoadMissingFileThrows()
     {
         using var temp = new TempDirectory();

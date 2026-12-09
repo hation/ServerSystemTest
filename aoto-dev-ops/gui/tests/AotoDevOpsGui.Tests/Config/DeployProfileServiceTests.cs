@@ -151,6 +151,59 @@ public sealed class DeployProfileServiceTests
     }
 
     [Fact]
+    public void SaveReplacesAtomicallyAndKeepsBackup()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", """{ "callback": "old-hook" }""");
+        var service = new DeployProfileService();
+
+        service.Save(path, new DeployProfile { SharePath = @"D:\share" });
+
+        var backup = path + ".bak";
+        Assert.True(File.Exists(backup));
+        Assert.Contains("old-hook", File.ReadAllText(backup));
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Equal(@"D:\share", root["share"]!["path"]!.GetValue<string>());
+        Assert.Empty(Directory.GetFiles(temp.Path, "*.tmp-*"));
+    }
+
+    [Fact]
+    public void LoadThrowsOnEmptyFile()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", "   \r\n");
+
+        Assert.Throws<InvalidDataException>(() => new DeployProfileService().Load(path));
+    }
+
+    [Fact]
+    public void LoadThrowsWhenRootIsNotJsonObject()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", "[1, 2, 3]");
+
+        Assert.Throws<InvalidDataException>(() => new DeployProfileService().Load(path));
+    }
+
+    [Fact]
+    public void ValidateReportsSharePathAndIsoPathErrorsSeparately()
+    {
+        var service = new DeployProfileService();
+        var shareErrors = service.Validate(
+            new DeployProfile { SharePath = "C:\\bad\0path" },
+            "kylin",
+            @"C:\share\image.iso");
+        var isoErrors = service.Validate(
+            new DeployProfile { SharePath = @"C:\share" },
+            "kylin",
+            "\0bad.iso");
+
+        Assert.Contains(shareErrors, e => e.Contains("share.path", StringComparison.Ordinal));
+        Assert.DoesNotContain(shareErrors, e => e.Contains("ISO 路径非法", StringComparison.Ordinal));
+        Assert.Contains(isoErrors, e => e.Contains("ISO 路径非法", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ValidateWindowsRequiresImageName()
     {
         using var temp = new TempDirectory();

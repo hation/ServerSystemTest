@@ -17,8 +17,6 @@ public sealed class HostsCsvService
         "note",
     };
 
-    private const string HeaderLine = "ip,brand,hostname,diskIndex,allowReinstall,note";
-
     public IReadOnlyList<HostEntry> Load(string path)
     {
         if (string.IsNullOrWhiteSpace(path))
@@ -109,6 +107,12 @@ public sealed class HostsCsvService
             {
                 errors.Add($"第 {index} 条主机：重复 IP：{ip}");
             }
+
+            var diskRaw = host.DiskIndexRaw?.Trim() ?? string.Empty;
+            if (diskRaw.Length > 0 && (!int.TryParse(diskRaw, out var diskIndex) || diskIndex < 0))
+            {
+                errors.Add($"第 {index} 条主机（{ip}）：非法 diskIndex：{diskRaw}");
+            }
         }
 
         return errors;
@@ -161,7 +165,6 @@ public sealed class HostsCsvService
 
         var header = rows[0];
         var columnIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        var extraNames = new List<string>();
         for (var i = 0; i < header.Count; i++)
         {
             var name = header[i].Trim().Trim('\uFEFF');
@@ -173,10 +176,6 @@ public sealed class HostsCsvService
             if (KnownColumns.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
                 columnIndex.TryAdd(name, i);
-            }
-            else
-            {
-                extraNames.Add(name);
             }
         }
 
@@ -194,7 +193,7 @@ public sealed class HostsCsvService
                 Ip = GetCell(row, columnIndex, "ip").Trim(),
                 Brand = GetCell(row, columnIndex, "brand").Trim(),
                 Hostname = GetCell(row, columnIndex, "hostname").Trim(),
-                DiskIndex = ParseDiskIndex(GetCell(row, columnIndex, "diskIndex")),
+                DiskIndexRaw = GetCell(row, columnIndex, "diskIndex").Trim(),
                 AllowReinstall = ParseBool(GetCell(row, columnIndex, "allowReinstall")),
                 Note = GetCell(row, columnIndex, "note").Trim(),
             };
@@ -239,7 +238,7 @@ public sealed class HostsCsvService
             entry.Ip ?? string.Empty,
             entry.Brand ?? string.Empty,
             entry.Hostname ?? string.Empty,
-            entry.DiskIndex.ToString(),
+            entry.DiskIndexRaw ?? string.Empty,
             entry.AllowReinstall ? "true" : "false",
             entry.Note ?? string.Empty,
         };
@@ -270,12 +269,6 @@ public sealed class HostsCsvService
     private static string GetCell(IReadOnlyList<string> row, IReadOnlyDictionary<string, int> index, string name)
     {
         return index.TryGetValue(name, out var i) && i < row.Count ? row[i] : string.Empty;
-    }
-
-    private static int ParseDiskIndex(string raw)
-    {
-        var value = raw.Trim();
-        return value.Length > 0 && int.TryParse(value, out var parsed) ? parsed : 0;
     }
 
     private static bool ParseBool(string raw)

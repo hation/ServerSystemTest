@@ -4,6 +4,13 @@
 
 $script:BatScriptsDir = $PSScriptRoot
 $script:BatRoot = Split-Path -Parent $PSScriptRoot
+# 全局日志静默开关：-Json 模式下把 INFO 也改走 stderr，避免污染 stdout 的 JSON。
+$script:BatLogQuiet = $false
+
+function Set-BatLogQuiet {
+    param([bool]$Quiet = $true)
+    $script:BatLogQuiet = $Quiet
+}
 
 function Resolve-BatRoot {
     if (-not [string]::IsNullOrWhiteSpace($script:BatRoot)) { return $script:BatRoot }
@@ -36,6 +43,9 @@ function Write-BatLog {
     $ipPart = if ([string]::IsNullOrWhiteSpace($HostIp)) { '' } else { " [$HostIp]" }
     $text = "[$lvl]$ipPart $Message"
     if ($lvl -eq 'WARN' -or $lvl -eq 'WARNING' -or $lvl -eq 'ERROR') {
+        [Console]::Error.WriteLine($text)
+    } elseif ($script:BatLogQuiet) {
+        # -Json 模式下 stdout 只能有 JSON，所有日志统一走 stderr。
         [Console]::Error.WriteLine($text)
     } else {
         Write-Host $text
@@ -114,11 +124,87 @@ function Show-BatHelp {
     Write-Output ''
     Write-Output '子命令:'
     Write-Output '  help         显示本帮助'
-    Write-Output '  discover     发现 BMC 与主机'
-    Write-Output '  prepare      生成安装计划与应答盘'
+    Write-Output '  discover     发现 BMC 与主机（只输出候选，不生成计划）'
+    Write-Output '  prepare      校验输入并生成安装计划（不生成应答盘、不创建共享）'
     Write-Output '  install      执行无人值守安装'
-    Write-Output '  status       查询安装状态'
-    Write-Output '  retry        重试失败主机'
-    Write-Output '  cleanup      清理介质与临时共享'
+    Write-Output '  status       查询安装状态（读取计划与 journal.jsonl）'
+    Write-Output '  retry        只重试失败主机（等价 install -OnlyFailed）'
+    Write-Output '  cleanup      卸载虚拟介质并删除临时应答盘'
     Write-Output '  bmc-account  BMC 账号批量管理'
+    Write-Output ''
+    Write-Output '常用参数:'
+    Write-Output '  discover    [-User <账号>] [-Pass <口令>] [-Brands h3c,sugon] [-Json]'
+    Write-Output '  prepare     -Os <kylin|windows> -Iso <ISO路径> -Hosts <hosts.csv> -OutputDir <目录>'
+    Write-Output '              [-Profile <deploy.json>] [-CredentialsFile <credentials.json>] [-Json]'
+    Write-Output '  install     -Plan <plan-*.json> [-Concurrency 8] [-InstallTimeoutSec 3600]'
+    Write-Output '              [-Yes] [-OnlyFailed] [-StopOnError] [-Json]'
+    Write-Output '  status      -Plan <plan-*.json> [-Json]'
+    Write-Output '  retry       -Plan <plan-*.json> [-Concurrency 8] [-Yes] [-StopOnError] [-Json]'
+    Write-Output '  cleanup     -Plan <plan-*.json> [-Yes] [-Json]'
+    Write-Output '  bmc-account -Plan <plan-*.json> -Action EnsureOps -User <账号> -NewPass <新口令>'
+    Write-Output '              [-Role Administrator] [-Concurrency 1] [-StopOnError] [-Yes] [-Json]'
+    Write-Output ''
+    Write-Output '退出码: 0 成功；1 有主机失败；2 用法/参数/前置条件错误'
+    Write-Output '测试开关: -Mock / -MockRuntime 仅供自动化测试，生产环境禁止使用'
+}
+
+# 解析 -Name value 形式的 CLI 参数（大小写不敏感）。
+# 返回哈希表：键为规范参数名，开关类参数值为 $true，数值类参数值为 [int]。
+# 未知参数、缺值、非法数值均抛出"未知参数/缺少参数"错误，由入口转换为退出码 2。
+function ConvertFrom-BatCliArgs {
+    param([AllowNull()]$Arguments)
+
+    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands')
+    $numberNames = @('Concurrency', 'InstallTimeoutSec')
+    $switchNames = @('Yes', 'Json', 'Mock', 'MockRuntime', 'OnlyFailed', 'StopOnError')
+
+    $known = @{}
+    foreach ($name in @($stringNames + $numberNames + $switchNames)) {
+        $known[$name.ToLowerInvariant()] = $name
+    }
+
+    $list = @()
+    foreach ($item in @($Arguments)) {
+        if ($null -eq $item) { continue }
+        $list += [string]$item
+    }
+
+    $result = @{}
+    $index = 0
+    while ($index -lt $list.Count) {
+        $token = $list[$index]
+        if ([string]::IsNullOrWhiteSpace($token)) { $index++; continue }
+        if (-not $token.StartsWith('-')) {
+            throw ("未知参数：{0}" -f $token)
+        }
+        $body = $token.Substring(1)
+        if ([string]::IsNullOrWhiteSpace($body) -or $body.Contains('=')) {
+            throw ("未知参数：{0}" -f $token)
+        }
+        $key = $body.ToLowerInvariant()
+        if (-not $known.ContainsKey($key)) {
+            throw ("未知参数：{0}" -f $token)
+        }
+        $name = $known[$key]
+        if ($switchNames -contains $name) {
+            $result[$name] = $true
+            $index++
+            continue
+        }
+        if ($index + 1 -ge $list.Count) {
+            throw ("缺少参数：{0} 需要值" -f $token)
+        }
+        $value = $list[$index + 1]
+        if ($numberNames -contains $name) {
+            $parsed = 0
+            if (-not [int]::TryParse([string]$value, [ref]$parsed)) {
+                throw ("参数 {0} 需要整数：{1}" -f $token, $value)
+            }
+            $result[$name] = $parsed
+        } else {
+            $result[$name] = [string]$value
+        }
+        $index += 2
+    }
+    return $result
 }

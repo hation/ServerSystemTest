@@ -1,5 +1,5 @@
 ﻿# Batch-OSDeploy.ps1
-# 单入口：只做参数解析与分发，函数体放在 scripts/。
+# 单入口：只做参数解析与分发，业务逻辑放在 scripts/。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Command,
@@ -22,7 +22,430 @@ if ($validCommands -notcontains $Command) {
     exit 2
 }
 
-switch ($Command) {
-    'help' { Show-BatHelp; exit 0 }
-    default { Write-BatLog "命令 $Command 尚未实现" 'ERROR'; exit 2 }
+try {
+    $cli = ConvertFrom-BatCliArgs -Arguments $Rest
+} catch {
+    [Console]::Error.WriteLine(("用法错误：{0}" -f $_.Exception.Message))
+    exit 2
 }
+
+$script:CliExitCode = 0
+
+function Test-CliSwitch {
+    param($Map, [string]$Name)
+    return ($Map.ContainsKey($Name) -and $Map[$Name] -eq $true)
+}
+
+function Get-CliValue {
+    param($Map, [string]$Name)
+    if ($Map.ContainsKey($Name)) { return [string]$Map[$Name] }
+    return ''
+}
+
+function Require-CliValue {
+    param($Map, [string]$Name)
+    $value = Get-CliValue -Map $Map -Name $Name
+    if ([string]::IsNullOrWhiteSpace($value)) {
+        throw ("缺少参数：-{0}" -f $Name)
+    }
+    return $value
+}
+
+function Get-IntCliValue {
+    param($Map, [string]$Name, [int]$Default)
+    if ($Map.ContainsKey($Name)) { return [int]$Map[$Name] }
+    return $Default
+}
+
+function Import-BatVendorForRealRun {
+    Import-BatVendorLib -Root $root
+}
+
+function Read-CliPlan {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw ("缺少参数：-Plan 指向的计划文件不存在：{0}" -f $Path)
+    }
+    return (Get-BatPlan -Path $Path)
+}
+
+function Get-CliPlanDir {
+    param([string]$Path)
+    return (Split-Path -Parent (Resolve-Path -LiteralPath $Path).Path)
+}
+
+function Get-CliHostRows {
+    param($Plan)
+    return @($Plan.hosts | Where-Object { Test-BatAllowedHost $_ } | ForEach-Object {
+        [pscustomobject]@{
+            ip       = [string](Get-BatDeployProperty -Object $_ -Name 'ip' -Default '')
+            hostname = [string](Get-BatDeployProperty -Object $_ -Name 'hostname' -Default '')
+            state    = [string](Get-BatDeployProperty -Object $_ -Name 'state' -Default '')
+            reason   = [string](Get-BatDeployProperty -Object $_ -Name 'reason' -Default '')
+            attempts = [int](Get-BatDeployProperty -Object $_ -Name 'attempts' -Default 0)
+        }
+    })
+}
+
+function Write-CliJson {
+    param($Object)
+    Write-Output ($Object | ConvertTo-Json -Depth 10)
+}
+
+function Invoke-DiscoverCommand {
+    param($Map, [bool]$Json, [bool]$Mock)
+
+    $brands = @()
+    $brandsRaw = Get-CliValue -Map $Map -Name 'Brands'
+    if (-not [string]::IsNullOrWhiteSpace($brandsRaw)) {
+        $brands = @($brandsRaw -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    }
+
+    if ($Mock) {
+        $candidates = @(
+            [pscustomobject]@{ ip = '192.0.2.11'; port = 443; brand = 'H3C'; base = 'https://192.0.2.11'; source = 'mock' },
+            [pscustomobject]@{ ip = '192.0.2.12'; port = 443; brand = 'H3C'; base = 'https://192.0.2.12'; source = 'mock' }
+        )
+    } else {
+        $hasCandidates = Get-Command Find-HdmCandidates -ErrorAction SilentlyContinue
+        $hasScan = Get-Command Find-HdmScan -ErrorAction SilentlyContinue
+        if (-not $hasCandidates -and -not $hasScan) {
+            throw '前置条件不满足：vendor 未提供 Find-HdmCandidates/Find-HdmScan'
+        }
+        $user = Require-CliValue -Map $Map -Name 'User'
+        $pass = Get-CliValue -Map $Map -Name 'Pass'
+        $raw = @()
+        if ($hasScan) {
+            $scan = Find-HdmScan -User $user -Pass $pass
+            $raw = @($scan.Candidates)
+        } else {
+            $raw = @(Find-HdmCandidates -User $user -Pass $pass)
+        }
+        $candidates = @($raw | ForEach-Object {
+            $ip = [string](Get-BatDeployProperty -Object $_ -Name 'Ip' -Default '')
+            [pscustomobject]@{
+                ip     = $ip
+                port   = [int](Get-BatDeployProperty -Object $_ -Name 'Port' -Default 443)
+                brand  = [string](Get-BatDeployProperty -Object $_ -Name 'Vendor' -Default '')
+                base   = [string](Get-BatDeployProperty -Object $_ -Name 'Base' -Default ('https://' + $ip))
+                source = [string](Get-BatDeployProperty -Object $_ -Name 'Source' -Default '')
+            }
+        })
+    }
+
+    if ($brands.Count -gt 0) {
+        $candidates = @($candidates | Where-Object {
+            $brand = [string]$_.brand
+            $matched = $false
+            foreach ($want in $brands) {
+                if ($brand -like ('*' + $want + '*')) { $matched = $true; break }
+            }
+            $matched
+        })
+    }
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{ command = 'discover'; candidates = @($candidates) })
+    } else {
+        Write-Output ("发现候选 BMC：{0} 台" -f $candidates.Count)
+        foreach ($candidate in $candidates) {
+            Write-Output ("  {0}  {1}  {2}" -f $candidate.ip, $candidate.brand, $candidate.base)
+        }
+    }
+    if ($candidates.Count -eq 0) {
+        Write-BatLog '未发现任何候选 BMC，请检查管理网连通性、扫描范围与凭据' 'ERROR'
+        $script:CliExitCode = 1
+    } else {
+        $script:CliExitCode = 0
+    }
+}
+
+function Invoke-PrepareCommand {
+    param($Map, [bool]$Json, [bool]$Mock)
+
+    $os = Require-CliValue -Map $Map -Name 'Os'
+    $iso = Require-CliValue -Map $Map -Name 'Iso'
+    $hostsCsv = Require-CliValue -Map $Map -Name 'Hosts'
+    $outputDir = Require-CliValue -Map $Map -Name 'OutputDir'
+    $profile = Get-CliValue -Map $Map -Name 'Profile'
+    $credentialsFile = Get-CliValue -Map $Map -Name 'CredentialsFile'
+
+    if (-not $Mock) {
+        if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) {
+            throw ("前置条件不满足：ISO 不存在：{0}" -f $iso)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($profile) -and -not (Test-Path -LiteralPath $profile -PathType Leaf)) {
+            throw ("前置条件不满足：profile 不存在：{0}" -f $profile)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($credentialsFile) -and -not (Test-Path -LiteralPath $credentialsFile -PathType Leaf)) {
+            throw ("前置条件不满足：凭据文件不存在：{0}" -f $credentialsFile)
+        }
+    }
+
+    $plan = New-BatPlan -Os $os -Iso $iso -HostsCsv $hostsCsv -Profile $profile -CredentialsFile $credentialsFile -OutputDir $outputDir
+    $planDir = (Resolve-Path -LiteralPath $outputDir).Path
+    $planPath = Join-Path $planDir ("plan-{0}.json" -f $plan.planId)
+    $status = Get-BatBatchStatus -Plan $plan
+    $hostCount = @($plan.hosts).Count
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{
+            command  = 'prepare'
+            planId   = [string]$plan.planId
+            planPath = $planPath
+            hosts    = $hostCount
+            allowed  = $status.Total
+        })
+    } else {
+        Write-Output ("安装计划已生成：{0}" -f $planPath)
+        Write-Output ("主机数：{0}（allowed {1}）" -f $hostCount, $status.Total)
+        Write-Output '本命令只生成计划，不会生成应答盘或创建共享；install 阶段再按计划执行。'
+    }
+    $script:CliExitCode = 0
+}
+
+function Invoke-InstallCommand {
+    param($Map, [bool]$Json, [bool]$MockRuntime, [string]$CommandName = 'install', [bool]$ForceOnlyFailed = $false)
+
+    $planPath = Require-CliValue -Map $Map -Name 'Plan'
+    $plan = Read-CliPlan -Path $planPath
+    $planDir = Get-CliPlanDir -Path $planPath
+    $concurrency = Get-IntCliValue -Map $Map -Name 'Concurrency' -Default 8
+    if ($concurrency -lt 1) { throw '参数 -Concurrency 必须大于等于 1' }
+    $timeoutSec = Get-IntCliValue -Map $Map -Name 'InstallTimeoutSec' -Default 3600
+    if ($timeoutSec -lt 60) { throw '参数 -InstallTimeoutSec 不能小于 60' }
+    $yes = [bool](Test-CliSwitch -Map $Map -Name 'Yes')
+    $stopOnError = [bool](Test-CliSwitch -Map $Map -Name 'StopOnError')
+    $onlyFailed = $ForceOnlyFailed -or [bool](Test-CliSwitch -Map $Map -Name 'OnlyFailed')
+
+    $runner = $null
+    if ($MockRuntime) {
+        $runner = {
+            param($HostEntry)
+            $ip = [string](Get-BatDeployProperty -Object $HostEntry -Name 'ip' -Default '')
+            $now = (Get-Date).ToString('o')
+            return [pscustomobject]@{
+                Ip         = $ip
+                Ok         = $true
+                State      = 'DONE_UNVERIFIED'
+                Reason     = ''
+                Evidence   = 'MOCK_RUNTIME: 模拟安装完成，未触达 BMC（需现场抽查）'
+                StartedAt  = $now
+                FinishedAt = $now
+            }
+        }
+    } else {
+        Import-BatVendorForRealRun
+    }
+
+    $result = Invoke-BatInstall -Plan $plan -Concurrency $concurrency -OnlyFailed:$onlyFailed -StopOnError:$stopOnError -Yes:$yes -InstallTimeoutSec $timeoutSec -PlanDir $planDir -HostRunner $runner
+    Save-BatPlan -Plan $plan -Path $planPath
+    $summaryPaths = @(Write-BatSummary -Plan $plan -OutputDir $planDir)
+    $status = Get-BatBatchStatus -Plan $plan
+    $resumed = @($result.Results).Count
+
+    if ($Json) {
+        $rows = @($result.Results | ForEach-Object {
+            $state = [string]$_.State
+            [pscustomobject]@{
+                ip     = [string]$_.Ip
+                state  = $state
+                reason = [string]$_.Reason
+                ok     = ($state -eq 'DONE_UNVERIFIED')
+            }
+        })
+        Write-CliJson ([pscustomobject]@{
+            command    = $CommandName
+            planId     = [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default '')
+            planPath   = $planPath
+            total      = $status.Total
+            done       = $status.Done
+            failed     = $status.Failed
+            skipped    = $status.Skipped
+            resumed    = $resumed
+            results    = $rows
+            summaryCsv = [string]$summaryPaths[0]
+            summaryMd  = [string]$summaryPaths[1]
+        })
+    } else {
+        Write-Output ("{0} 结束：total={1} done={2} failed={3} skipped={4} resumed={5}" -f $CommandName, $status.Total, $status.Done, $status.Failed, $status.Skipped, $resumed)
+        Write-Output ("汇总：{0}" -f $summaryPaths[0])
+        Write-Output ("      {0}" -f $summaryPaths[1])
+    }
+    $script:CliExitCode = if ($status.Failed -gt 0) { 1 } else { 0 }
+}
+
+function Invoke-StatusCommand {
+    param($Map, [bool]$Json)
+
+    $planPath = Require-CliValue -Map $Map -Name 'Plan'
+    $plan = Read-CliPlan -Path $planPath
+    $planDir = Get-CliPlanDir -Path $planPath
+    $status = Get-BatBatchStatus -Plan $plan
+    $journalCount = 0
+    try {
+        # Read-BatJournal 用一元逗号返回数组，先赋值再计数，避免 @(调用) 把整个数组当成单个元素。
+        $journalRecords = Read-BatJournal -PlanDir $planDir
+        $journalCount = @($journalRecords).Count
+    } catch {
+        $journalCount = 0
+    }
+    $hosts = @(Get-CliHostRows -Plan $plan)
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{
+            command      = 'status'
+            planId       = [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default '')
+            planPath     = $planPath
+            total        = $status.Total
+            done         = $status.Done
+            failed       = $status.Failed
+            skipped      = $status.Skipped
+            journalCount = $journalCount
+            hosts        = $hosts
+        })
+    } else {
+        Write-Output ("计划 {0}：total={1} done={2} failed={3} skipped={4} journal={5}" -f `
+            [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default ''), $status.Total, $status.Done, $status.Failed, $status.Skipped, $journalCount)
+        foreach ($hostRow in $hosts) {
+            Write-Output ("  {0}  {1}  {2}" -f $hostRow.ip, $hostRow.state, $hostRow.reason)
+        }
+    }
+    $script:CliExitCode = if ($status.Failed -gt 0) { 1 } else { 0 }
+}
+
+function Invoke-CleanupCommand {
+    param($Map, [bool]$Json, [bool]$Mock)
+
+    $planPath = Require-CliValue -Map $Map -Name 'Plan'
+    $plan = Read-CliPlan -Path $planPath
+    $planDir = Get-CliPlanDir -Path $planPath
+
+    if ($Mock) {
+        $planId = [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default '')
+        $sharePath = [string](Get-BatDeployProperty -Object $plan.share -Name 'path' -Default '')
+        $results = New-Object System.Collections.Generic.List[object]
+        $cleaned = 0
+        $failed = 0
+        foreach ($hostEntry in @($plan.hosts | Where-Object { Test-BatAllowedHost $_ })) {
+            $ip = [string](Get-BatDeployProperty -Object $hostEntry -Name 'ip' -Default '')
+            $ok = $true
+            $reason = ''
+            if (-not [string]::IsNullOrWhiteSpace($sharePath)) {
+                $answerPath = Join-Path $sharePath ("answer-{0}-{1}.img" -f $planId, $ip)
+                if (Test-Path -LiteralPath $answerPath -PathType Leaf) {
+                    try {
+                        Remove-Item -LiteralPath $answerPath -Force -ErrorAction Stop
+                    } catch {
+                        $ok = $false
+                        $reason = $_.Exception.Message
+                    }
+                }
+            }
+            $state = if ($ok) { 'CLEANED' } else { 'FAILED(CLEANUP_FAILED)' }
+            if ($ok) { $cleaned++ } else { $failed++ }
+            Write-BatDeployJournal -PlanDir $planDir -Ip $ip -State $state -Reason $reason -Attempt 0
+            $results.Add([pscustomobject]@{ Ip = $ip; Ok = $ok; State = $state; Reason = $reason })
+        }
+        $result = [pscustomobject]@{ Cleaned = $cleaned; Failed = $failed; Results = $results.ToArray() }
+    } else {
+        Import-BatVendorForRealRun
+        $yes = [bool](Test-CliSwitch -Map $Map -Name 'Yes')
+        $result = Invoke-BatCleanup -Plan $plan -Yes:$yes
+    }
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{
+            command = 'cleanup'
+            planId  = [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default '')
+            cleaned = [int]$result.Cleaned
+            failed  = [int]$result.Failed
+            results = @($result.Results)
+        })
+    } else {
+        Write-Output ("清理结束：cleaned={0} failed={1}" -f [int]$result.Cleaned, [int]$result.Failed)
+        foreach ($row in @($result.Results)) {
+            Write-Output ("  {0}  {1}  {2}" -f [string]$row.Ip, [string]$row.State, [string]$row.Reason)
+        }
+    }
+    $script:CliExitCode = if ([int]$result.Failed -gt 0) { 1 } else { 0 }
+}
+
+function Invoke-BmcAccountCommand {
+    param($Map, [bool]$Json, [bool]$Mock)
+
+    $planPath = Require-CliValue -Map $Map -Name 'Plan'
+    $plan = Read-CliPlan -Path $planPath
+    $action = Require-CliValue -Map $Map -Name 'Action'
+    $user = Require-CliValue -Map $Map -Name 'User'
+    $newPass = Require-CliValue -Map $Map -Name 'NewPass'
+    $role = Get-CliValue -Map $Map -Name 'Role'
+    if ([string]::IsNullOrWhiteSpace($role)) { $role = 'Administrator' }
+    $concurrency = Get-IntCliValue -Map $Map -Name 'Concurrency' -Default 1
+    if ($concurrency -lt 1) { throw '参数 -Concurrency 必须大于等于 1' }
+    $stopOnError = [bool](Test-CliSwitch -Map $Map -Name 'StopOnError')
+    $yes = [bool](Test-CliSwitch -Map $Map -Name 'Yes')
+
+    if ($action -ne 'EnsureOps') {
+        throw ("不支持的 BMC 账号动作：{0}（当前仅支持 EnsureOps）" -f $action)
+    }
+    if (-not $yes) {
+        throw '批量 BMC 账号变更需要显式 -Yes 确认'
+    }
+
+    if ($Mock) {
+        $rows = @($plan.hosts | Where-Object { Test-BatAllowedHost $_ } | ForEach-Object {
+            [pscustomobject]@{
+                Ip     = [string](Get-BatDeployProperty -Object $_ -Name 'ip' -Default '')
+                Ok     = $true
+                Action = 'created'
+                Reason = ''
+            }
+        })
+        $result = [pscustomobject]@{ Total = $rows.Count; Ok = $rows.Count; Failed = 0; Results = $rows }
+    } else {
+        Import-BatVendorForRealRun
+        $result = Invoke-BatBmcAccount -Plan $plan -Action $action -User $user -Password $newPass -Role $role -Concurrency $concurrency -StopOnError:$stopOnError -Yes:$true
+    }
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{
+            command = 'bmc-account'
+            planId  = [string](Get-BatDeployProperty -Object $plan -Name 'planId' -Default '')
+            action  = $action
+            role    = $role
+            total   = [int]$result.Total
+            ok      = [int]$result.Ok
+            failed  = [int]$result.Failed
+            results = @($result.Results)
+        })
+    } else {
+        Write-Output ("BMC 账号 {0} 结束：total={1} ok={2} failed={3}" -f $action, [int]$result.Total, [int]$result.Ok, [int]$result.Failed)
+        foreach ($row in @($result.Results)) {
+            Write-Output ("  {0}  {1}  {2}" -f [string]$row.Ip, [string]$row.Action, [string]$row.Reason)
+        }
+    }
+    $script:CliExitCode = if ([int]$result.Failed -gt 0) { 1 } else { 0 }
+}
+
+$jsonMode = [bool](Test-CliSwitch -Map $cli -Name 'Json')
+if ($jsonMode) { Set-BatLogQuiet -Quiet $true }
+$mockMode = [bool](Test-CliSwitch -Map $cli -Name 'Mock')
+$mockRuntimeMode = [bool](Test-CliSwitch -Map $cli -Name 'MockRuntime') -or $mockMode
+
+try {
+    switch ($Command) {
+        'help' { Show-BatHelp; $script:CliExitCode = 0 }
+        'discover' { Invoke-DiscoverCommand -Map $cli -Json $jsonMode -Mock $mockMode }
+        'prepare' { Invoke-PrepareCommand -Map $cli -Json $jsonMode -Mock $mockMode }
+        'install' { Invoke-InstallCommand -Map $cli -Json $jsonMode -MockRuntime $mockRuntimeMode -CommandName 'install' }
+        'status' { Invoke-StatusCommand -Map $cli -Json $jsonMode }
+        'retry' { Invoke-InstallCommand -Map $cli -Json $jsonMode -MockRuntime $mockRuntimeMode -CommandName 'retry' -ForceOnlyFailed $true }
+        'cleanup' { Invoke-CleanupCommand -Map $cli -Json $jsonMode -Mock $mockRuntimeMode }
+        'bmc-account' { Invoke-BmcAccountCommand -Map $cli -Json $jsonMode -Mock $mockRuntimeMode }
+    }
+} catch {
+    Write-BatLog ("{0} 失败：{1}" -f $Command, $_.Exception.Message) 'ERROR'
+    $script:CliExitCode = 2
+}
+exit $script:CliExitCode

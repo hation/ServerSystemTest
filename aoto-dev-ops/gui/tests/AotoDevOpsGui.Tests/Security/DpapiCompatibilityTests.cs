@@ -17,7 +17,7 @@ public sealed class DpapiCompatibilityTests : IDisposable
     {
         _tempDir = Path.Combine(Path.GetTempPath(), "AotoDevOpsGuiDpapiTests", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(_tempDir);
-        _cliRoot = FindCliRoot();
+        _cliRoot = CliTestEnvironment.FindCliRoot()!;
     }
 
     public void Dispose()
@@ -25,7 +25,7 @@ public sealed class DpapiCompatibilityTests : IDisposable
         try { Directory.Delete(_tempDir, recursive: true); } catch { /* 测试清理失败不掩盖断言结果 */ }
     }
 
-    [WindowsFact]
+    [CliFact]
     public async Task CliCanDecryptGuiEncryptedHostCredential()
     {
         var path = WriteGuiCredentialFile();
@@ -44,7 +44,7 @@ public sealed class DpapiCompatibilityTests : IDisposable
         Assert.Contains(HostSecret, result.StdOut, StringComparison.Ordinal);
     }
 
-    [WindowsFact]
+    [CliFact]
     public async Task CliCanDecryptGuiEncryptedSystemCredential()
     {
         var path = WriteGuiCredentialFile();
@@ -63,7 +63,7 @@ public sealed class DpapiCompatibilityTests : IDisposable
         Assert.Contains(SysSecret, result.StdOut, StringComparison.Ordinal);
     }
 
-    [WindowsFact]
+    [CliFact]
     public async Task GuiCanDecryptPowerShellEncryptedSecret()
     {
         var script = $"""
@@ -109,15 +109,19 @@ public sealed class DpapiCompatibilityTests : IDisposable
         File.WriteAllText(scriptPath, script, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
         return await ProcessRunner.RunAsync(
-            "powershell.exe",
+            CliTestEnvironment.PowerShellPath,
             new[] { "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath },
             new ProcessRunnerOptions { Timeout = TimeSpan.FromSeconds(60) },
             CancellationToken.None);
     }
 
     private static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
+}
 
-    private static string FindCliRoot()
+/// <summary>CLI 兼容测试的环境探测：失败时跳过而非报错（例如仅拷贝测试产物时）。</summary>
+internal static class CliTestEnvironment
+{
+    public static string? FindCliRoot()
     {
         foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
         {
@@ -134,7 +138,43 @@ public sealed class DpapiCompatibilityTests : IDisposable
             }
         }
 
-        throw new DirectoryNotFoundException("未找到 aoto-dev-ops 目录，无法执行 CLI 兼容性测试。");
+        return null;
+    }
+
+    /// <summary>优先使用系统内置的 Windows PowerShell，避免依赖 PATH 顺序。</summary>
+    public static string PowerShellPath { get; } = ResolvePowerShell();
+
+    private static string ResolvePowerShell()
+    {
+        var systemRoot = Environment.GetEnvironmentVariable("SystemRoot");
+        if (!string.IsNullOrEmpty(systemRoot))
+        {
+            var bundled = Path.Combine(systemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+            if (File.Exists(bundled))
+            {
+                return bundled;
+            }
+        }
+
+        return "powershell.exe";
+    }
+}
+
+/// <summary>DPAPI 仅 Windows 可用；CLI 根目录缺失时显式跳过，而非静默通过。</summary>
+internal sealed class CliFactAttribute : FactAttribute
+{
+    public CliFactAttribute()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Skip = "DPAPI（ProtectedData CurrentUser）仅在 Windows 上可用。";
+            return;
+        }
+
+        if (CliTestEnvironment.FindCliRoot() is null)
+        {
+            Skip = "未找到 aoto-dev-ops 目录，跳过 CLI 解密兼容性测试。";
+        }
     }
 }
 

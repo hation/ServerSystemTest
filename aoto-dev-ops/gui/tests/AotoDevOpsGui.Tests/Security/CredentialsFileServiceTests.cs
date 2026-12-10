@@ -287,6 +287,159 @@ public sealed class CredentialsFileServiceTests : IDisposable
         Assert.Contains(errors, e => e.Contains("凭据文件", StringComparison.Ordinal));
     }
 
+    [WindowsFact]
+    public void LoadIgnoresNonCredentialRootKeysAndSaveKeepsThem()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "note": "keep-root",
+              "meta": { "owner": "ops" },
+              "10.0.0.1": { "user": "u", "pass": "plain-pass" }
+            }
+            """);
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+
+        Assert.Equal(new[] { "10.0.0.1" }, document.Hosts.Keys.ToArray());
+        Assert.Equal("u", document.Hosts["10.0.0.1"].User);
+        Assert.True(document.Hosts["10.0.0.1"].HasPass);
+
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Equal("keep-root", root["note"]!.GetValue<string>());
+        Assert.Equal("ops", root["meta"]!["owner"]!.GetValue<string>());
+        Assert.Equal("u", root["10.0.0.1"]!["user"]!.GetValue<string>());
+        Assert.StartsWith("dpapi:", root["10.0.0.1"]!["pass"]!.GetValue<string>(), StringComparison.Ordinal);
+    }
+
+    [WindowsFact]
+    public void LoadAndSaveReadCredentialKeysCaseInsensitively()
+    {
+        var path = FilePath();
+        File.WriteAllText(path, """{ "10.0.0.5": { "User": "admin", "Pass": "dpapi:AAAA" }, "SYSTEM": { "SysUser": "root", "SysPassword": "dpapi:BBBB" } }""");
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+
+        Assert.Equal("admin", document.Hosts["10.0.0.5"].User);
+        Assert.True(document.Hosts["10.0.0.5"].HasPass);
+        Assert.Equal("root", document.System!.SysUser);
+        Assert.True(document.System.HasSysPassword);
+
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Single(root["10.0.0.5"]!.AsObject(), p => string.Equals(p.Key, "user", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("admin", root["10.0.0.5"]!["User"]!.GetValue<string>());
+        Assert.Equal("root", root["SYSTEM"]!["SysUser"]!.GetValue<string>());
+    }
+
+    [WindowsFact]
+    public void LoadReportsWhetherStoredPasswordsAreEncrypted()
+    {
+        var path = FilePath();
+        var service = new CredentialsFileService();
+        service.Save(path, BuildDocument());
+
+        var encrypted = service.Load(path);
+        Assert.True(encrypted.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.True(encrypted.Share!.PassIsEncrypted);
+        Assert.True(encrypted.System!.SysPasswordIsEncrypted);
+        Assert.True(encrypted.System.RootPasswordIsEncrypted);
+
+        var plainPath = FilePath("plain");
+        File.WriteAllText(
+            plainPath,
+            """
+            {
+              "10.0.0.1": { "user": "u", "pass": "plain-pass" },
+              "share": { "user": "s", "pass": "plain-pass" },
+              "system": { "sysUser": "root", "sysPassword": "plain-pass" }
+            }
+            """);
+
+        var plain = service.Load(plainPath);
+        Assert.False(plain.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.False(plain.Share!.PassIsEncrypted);
+        Assert.False(plain.System!.SysPasswordIsEncrypted);
+
+        service.Save(plainPath, plain);
+        Assert.True(plain.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.True(plain.Share.PassIsEncrypted);
+        Assert.True(plain.System.SysPasswordIsEncrypted);
+    }
+
+    [WindowsFact]
+    public void SaveCreatesDistinctBackupsOnRapidSuccessiveSaves()
+    {
+        var path = FilePath();
+        var service = new CredentialsFileService();
+
+        service.Save(path, BuildDocument());
+        service.Save(path, BuildDocument());
+        service.Save(path, BuildDocument());
+
+        var backups = Directory.GetFiles(_tempDir, "*.bak-*");
+        Assert.Equal(2, backups.Length);
+        Assert.Equal(backups.Length, backups.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+    }
+
+    [Fact]
+    public void ValidateForBmcAccountOnlyRequiresHostCredentials()
+    {
+        var credentialsPath = FilePath("bmc-account");
+        File.WriteAllText(credentialsPath, """{ "10.0.0.1": { "user": "admin", "pass": "dpapi:CCCC" } }""");
+        var plan = new PlanFile
+        {
+            Os = "windows",
+            CredentialsFile = credentialsPath,
+            Hosts = new[] { new PlanHost { Ip = "10.0.0.1", BmcCredRef = "10.0.0.1", Allowed = true } },
+        };
+
+        var errors = new CredentialsFileService().ValidateForBmcAccount(plan);
+
+        Assert.Empty(errors);
+        Assert.NotEmpty(new CredentialsFileService().ValidateForInstall(plan));
+    }
+
+    [Fact]
+    public void ValidateForBmcAccountListsHostsMissingCredential()
+    {
+        var credentialsPath = FilePath("bmc-account-missing");
+        File.WriteAllText(credentialsPath, """{ "10.0.0.1": { "user": "admin", "pass": "dpapi:CCCC" } }""");
+        var plan = new PlanFile
+        {
+            Os = "windows",
+            CredentialsFile = credentialsPath,
+            Hosts = new[]
+            {
+                new PlanHost { Ip = "10.0.0.1", BmcCredRef = "10.0.0.1", Allowed = true },
+                new PlanHost { Ip = "10.0.0.2", BmcCredRef = "10.0.0.2", Allowed = true },
+                new PlanHost { Ip = "10.0.0.3", Allowed = false },
+            },
+        };
+
+        var errors = new CredentialsFileService().ValidateForBmcAccount(plan);
+
+        Assert.Contains(errors, e => e.Contains("10.0.0.2", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, e => e.Contains("10.0.0.3", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidateForBmcAccountReportsMissingCredentialsFile()
+    {
+        var plan = new PlanFile { Os = "windows", CredentialsFile = FilePath("no-file") };
+
+        var errors = new CredentialsFileService().ValidateForBmcAccount(plan);
+
+        Assert.Contains(errors, e => e.Contains("凭据文件", StringComparison.Ordinal));
+    }
+
     private static CredentialsDocument BuildDocument()
     {
         var document = new CredentialsDocument

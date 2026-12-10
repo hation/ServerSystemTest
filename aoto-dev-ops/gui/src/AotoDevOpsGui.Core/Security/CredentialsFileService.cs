@@ -17,9 +17,6 @@ public sealed class CredentialsDocument
 
     /// <summary>保留键 <c>system</c>。</summary>
     public SystemCredential? System { get; set; }
-
-    /// <summary>原始 JSON 节点，保留 CLI 或人工维护的未知键。</summary>
-    public JsonObject? Raw { get; init; }
 }
 
 /// <summary>单条 <c>{user, pass}</c> 凭据；<see cref="Pass"/> 为空表示“不修改”。</summary>
@@ -29,8 +26,11 @@ public sealed class CredentialEntry
 
     public string Pass { get; set; } = string.Empty;
 
-    /// <summary>文件中是否已存在口令（<see cref="Load"/> 填充；不暴露密文）。</summary>
+    /// <summary>文件中是否已存在口令（<see cref="CredentialsFileService.Load"/> 填充；不暴露密文）。</summary>
     public bool HasPass { get; set; }
+
+    /// <summary>已存口令是否已加密（<c>dpapi:</c>），供 UI 提示明文并一键加密。</summary>
+    public bool PassIsEncrypted { get; set; }
 }
 
 /// <summary><c>system</c> 段凭据；口令为空表示“不修改”。</summary>
@@ -49,16 +49,24 @@ public sealed class SystemCredential
 
     /// <summary>文件中是否已存在 <c>rootPassword</c>（不暴露密文）。</summary>
     public bool HasRootPassword { get; set; }
+
+    /// <summary>已存 <c>sysPassword</c> 是否已加密，供 UI 提示明文并一键加密。</summary>
+    public bool SysPasswordIsEncrypted { get; set; }
+
+    /// <summary>已存 <c>rootPassword</c> 是否已加密，供 UI 提示明文并一键加密。</summary>
+    public bool RootPasswordIsEncrypted { get; set; }
 }
 
 /// <summary>
-/// 读写 <c>credentials.json</c>：<see cref="JsonNode"/> 保留未知键，明文口令经 DPAPI 加密后
-/// 以 <c>dpapi:</c> 前缀落盘；写入前备份、写 <c>.tmp</c> 后原子替换。
+/// 读写 <c>credentials.json</c>：只识别凭据形状的根键，其余根键与条目内未知键原样保留；
+/// 明文口令经 DPAPI 加密后以 <c>dpapi:</c> 前缀落盘；写入前备份、写 <c>.tmp</c> 后原子替换。
 /// </summary>
 public sealed class CredentialsFileService
 {
     private const string SystemKey = "system";
     private const string ShareKey = "share";
+    private const string UserKey = "user";
+    private const string PassKey = "pass";
 
     private static readonly JsonSerializerOptions WriteOptions = new()
     {
@@ -78,24 +86,22 @@ public sealed class CredentialsFileService
         }
 
         var root = ParseRoot(File.ReadAllText(path, Encoding.UTF8));
-        var document = new CredentialsDocument { Raw = root };
+        var document = new CredentialsDocument();
 
         foreach (var property in root)
         {
             if (string.Equals(property.Key, SystemKey, StringComparison.OrdinalIgnoreCase))
             {
                 document.System = ParseSystem(property.Value as JsonObject);
-                continue;
             }
-
-            var entry = ParseEntry(property.Value as JsonObject);
-            if (string.Equals(property.Key, ShareKey, StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(property.Key, ShareKey, StringComparison.OrdinalIgnoreCase))
             {
-                document.Share = entry;
+                document.Share = ParseEntry(property.Value as JsonObject);
             }
-            else
+            else if (property.Value is JsonObject entry && HasCredentialShape(entry))
             {
-                document.Hosts[property.Key] = entry;
+                // 只把凭据形状的对象识别为主机；note/metadata 等未知根键不参与 Load/Save 往返。
+                document.Hosts[property.Key] = ParseEntry(entry);
             }
         }
 
@@ -195,25 +201,56 @@ public sealed class CredentialsFileService
         ArgumentNullException.ThrowIfNull(plan);
 
         var errors = new List<string>();
-        if (string.IsNullOrWhiteSpace(plan.CredentialsFile) || !File.Exists(plan.CredentialsFile))
+        if (!TryLoadPlanCredentials(plan, errors, out var document))
         {
-            errors.Add("计划引用的凭据文件不存在。");
-            return errors;
-        }
-
-        CredentialsDocument document;
-        try
-        {
-            document = Load(plan.CredentialsFile);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
-        {
-            errors.Add($"凭据文件无法读取：{ex.Message}");
             return errors;
         }
 
         errors.AddRange(ValidateForPrepare(document, plan.Os));
+        errors.AddRange(CollectMissingHostCredentials(plan, document));
+        return errors;
+    }
 
+    /// <summary>
+    /// bmc-account 模式的预校验：只要求计划与各 allowed 主机凭据齐全，不要求 <c>share</c>/<c>system</c>。
+    /// </summary>
+    public IReadOnlyList<string> ValidateForBmcAccount(PlanFile plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+
+        var errors = new List<string>();
+        if (!TryLoadPlanCredentials(plan, errors, out var document))
+        {
+            return errors;
+        }
+
+        errors.AddRange(CollectMissingHostCredentials(plan, document));
+        return errors;
+    }
+
+    private bool TryLoadPlanCredentials(PlanFile plan, List<string> errors, out CredentialsDocument document)
+    {
+        document = null!;
+        if (string.IsNullOrWhiteSpace(plan.CredentialsFile) || !File.Exists(plan.CredentialsFile))
+        {
+            errors.Add("计划引用的凭据文件不存在。");
+            return false;
+        }
+
+        try
+        {
+            document = Load(plan.CredentialsFile);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            errors.Add($"凭据文件无法读取：{ex.Message}");
+            return false;
+        }
+    }
+
+    private static IReadOnlyList<string> CollectMissingHostCredentials(PlanFile plan, CredentialsDocument document)
+    {
         var missing = new List<string>();
         foreach (var host in plan.Hosts)
         {
@@ -231,12 +268,9 @@ public sealed class CredentialsFileService
             }
         }
 
-        if (missing.Count > 0)
-        {
-            errors.Add($"以下主机缺少凭据：{string.Join(", ", missing)}");
-        }
-
-        return errors;
+        return missing.Count == 0
+            ? Array.Empty<string>()
+            : new[] { $"以下主机缺少凭据：{string.Join(", ", missing)}" };
     }
 
     private static JsonObject ParseRoot(string text)
@@ -265,60 +299,70 @@ public sealed class CredentialsFileService
 
     private static CredentialEntry ParseEntry(JsonObject? obj)
     {
+        var storedPass = GetString(obj, PassKey);
         return new CredentialEntry
         {
-            User = GetString(obj, "user"),
+            User = GetString(obj, UserKey),
             Pass = string.Empty,
-            HasPass = !string.IsNullOrEmpty(GetString(obj, "pass")),
+            HasPass = !string.IsNullOrEmpty(storedPass),
+            PassIsEncrypted = IsEncrypted(storedPass),
         };
     }
 
     private static SystemCredential ParseSystem(JsonObject? obj)
     {
+        var sysPassword = GetString(obj, "sysPassword");
+        var rootPassword = GetString(obj, "rootPassword");
         return new SystemCredential
         {
             SysUser = GetString(obj, "sysUser"),
             SysPassword = string.Empty,
             RootPassword = string.Empty,
             SshPublicKey = GetString(obj, "sshPublicKey"),
-            HasSysPassword = !string.IsNullOrEmpty(GetString(obj, "sysPassword")),
-            HasRootPassword = !string.IsNullOrEmpty(GetString(obj, "rootPassword")),
+            HasSysPassword = !string.IsNullOrEmpty(sysPassword),
+            HasRootPassword = !string.IsNullOrEmpty(rootPassword),
+            SysPasswordIsEncrypted = IsEncrypted(sysPassword),
+            RootPasswordIsEncrypted = IsEncrypted(rootPassword),
         };
     }
 
     [SupportedOSPlatform("windows")]
     private static void ApplyEntry(JsonObject root, string key, CredentialEntry entry)
     {
-        var target = root[key] as JsonObject ?? new JsonObject();
-        target["user"] = entry.User ?? string.Empty;
+        var target = GetOrCreateObject(root, key, out var actualKey);
+        SetString(target, UserKey, entry.User ?? string.Empty);
 
-        var storedPass = GetString(target, "pass");
+        var storedPass = GetString(target, PassKey);
         if (!string.IsNullOrEmpty(entry.Pass))
         {
-            target["pass"] = DpapiProtector.Protect(entry.Pass);
+            SetString(target, PassKey, DpapiProtector.Protect(entry.Pass));
+            entry.PassIsEncrypted = true;
         }
-        else if (string.IsNullOrEmpty(storedPass))
+        else
         {
-            target["pass"] = string.Empty;
+            EnsureEncrypted(target, PassKey, storedPass);
+            entry.PassIsEncrypted = IsEncrypted(GetString(target, PassKey));
         }
 
-        root[key] = target;
+        root[actualKey] = target;
     }
 
     [SupportedOSPlatform("windows")]
     private static void ApplySystem(JsonObject root, SystemCredential system)
     {
-        var target = root[SystemKey] as JsonObject ?? new JsonObject();
-        target["sysUser"] = system.SysUser ?? string.Empty;
+        var target = GetOrCreateObject(root, SystemKey, out var actualKey);
+        SetString(target, "sysUser", system.SysUser ?? string.Empty);
         ApplySecret(target, "sysPassword", system.SysPassword);
         ApplySecret(target, "rootPassword", system.RootPassword);
 
-        if (!string.IsNullOrEmpty(system.SshPublicKey) || target["sshPublicKey"] is null)
+        if (!string.IsNullOrEmpty(system.SshPublicKey) || FindKey(target, "sshPublicKey") is null)
         {
-            target["sshPublicKey"] = system.SshPublicKey ?? string.Empty;
+            SetString(target, "sshPublicKey", system.SshPublicKey ?? string.Empty);
         }
 
-        root[SystemKey] = target;
+        system.SysPasswordIsEncrypted = IsEncrypted(GetString(target, "sysPassword"));
+        system.RootPasswordIsEncrypted = IsEncrypted(GetString(target, "rootPassword"));
+        root[actualKey] = target;
     }
 
     [SupportedOSPlatform("windows")]
@@ -326,20 +370,52 @@ public sealed class CredentialsFileService
     {
         if (!string.IsNullOrEmpty(plain))
         {
-            target[name] = DpapiProtector.Protect(plain);
+            SetString(target, name, DpapiProtector.Protect(plain));
+            return;
         }
-        else if (string.IsNullOrEmpty(GetString(target, name)))
+
+        EnsureEncrypted(target, name, GetString(target, name));
+    }
+
+    /// <summary>保留既有口令；若它仍是明文（CLI 或人工写入），保存时顺带改为 <c>dpapi:</c> 密文。</summary>
+    [SupportedOSPlatform("windows")]
+    private static void EnsureEncrypted(JsonObject target, string name, string stored)
+    {
+        if (string.IsNullOrEmpty(stored))
         {
-            target[name] = string.Empty;
+            SetString(target, name, string.Empty);
         }
+        else if (!IsEncrypted(stored))
+        {
+            SetString(target, name, DpapiProtector.Protect(stored));
+        }
+    }
+
+    private static JsonObject GetOrCreateObject(JsonObject root, string key, out string actualKey)
+    {
+        actualKey = FindKey(root, key) ?? key;
+        if (root[actualKey] is JsonObject existing)
+        {
+            return existing;
+        }
+
+        var created = new JsonObject();
+        root[actualKey] = created;
+        return created;
     }
 
     private static string CreateBackupPath(string fullPath)
     {
-        var backup = fullPath + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
-        return File.Exists(backup)
-            ? fullPath + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff")
-            : backup;
+        var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+        var backup = $"{fullPath}.bak-{stamp}";
+        var index = 1;
+        while (File.Exists(backup))
+        {
+            // 同一秒内多次保存时追加递增后缀，避免备份冲突导致覆盖失败。
+            backup = $"{fullPath}.bak-{stamp}-{index++}";
+        }
+
+        return backup;
     }
 
     private static void ValidateSystem(SystemCredential? system, string os, List<string> errors)
@@ -371,13 +447,43 @@ public sealed class CredentialsFileService
     private static bool IsPassSet(CredentialEntry entry)
         => entry.HasPass || !string.IsNullOrEmpty(entry.Pass);
 
+    private static bool HasCredentialShape(JsonObject obj)
+        => FindKey(obj, UserKey) is not null || FindKey(obj, PassKey) is not null;
+
+    private static bool IsEncrypted(string value)
+        => value.StartsWith(DpapiProtector.Prefix, StringComparison.OrdinalIgnoreCase);
+
+    private static string? FindKey(JsonObject obj, string name)
+    {
+        foreach (var property in obj)
+        {
+            if (string.Equals(property.Key, name, StringComparison.OrdinalIgnoreCase))
+            {
+                return property.Key;
+            }
+        }
+
+        return null;
+    }
+
     private static string GetString(JsonObject? obj, string name)
     {
-        if (obj?[name] is not JsonValue value)
+        if (obj is null)
+        {
+            return string.Empty;
+        }
+
+        var key = FindKey(obj, name);
+        if (key is null || obj[key] is not JsonValue value)
         {
             return string.Empty;
         }
 
         return value.TryGetValue<string>(out var text) ? text : string.Empty;
+    }
+
+    private static void SetString(JsonObject obj, string name, string value)
+    {
+        obj[FindKey(obj, name) ?? name] = value;
     }
 }

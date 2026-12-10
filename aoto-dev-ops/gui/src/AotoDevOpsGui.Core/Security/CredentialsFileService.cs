@@ -6,7 +6,7 @@ using AotoDevOpsGui.Core.Models;
 
 namespace AotoDevOpsGui.Core.Security;
 
-/// <summary>凭据文件内容（明文口令只存在于内存，落盘前统一加密）。</summary>
+/// <summary>凭据文件内容（明文口令只进内存；新输入口令落盘前加密，既有明文需显式加密）。</summary>
 public sealed class CredentialsDocument
 {
     /// <summary>主机条目，键为 <c>bmcCredRef</c>（默认等于主机 IP）。</summary>
@@ -24,6 +24,7 @@ public sealed class CredentialEntry
 {
     public string User { get; set; } = string.Empty;
 
+    /// <summary>新口令（明文）；为空表示“不修改”。已是 <c>dpapi:</c> 密文时按密文写入。</summary>
     public string Pass { get; set; } = string.Empty;
 
     /// <summary>文件中是否已存在口令（<see cref="CredentialsFileService.Load"/> 填充；不暴露密文）。</summary>
@@ -31,6 +32,12 @@ public sealed class CredentialEntry
 
     /// <summary>已存口令是否已加密（<c>dpapi:</c>），供 UI 提示明文并一键加密。</summary>
     public bool PassIsEncrypted { get; set; }
+
+    /// <summary>文件中已存口令原值（明文或密文），供“不修改”时原样写回；不公开。</summary>
+    internal string StoredPass { get; set; } = string.Empty;
+
+    /// <summary>文件中已存口令是否为字符串；非字符串（数字、null）保存时原样保留。</summary>
+    internal bool StoredPassIsText { get; set; } = true;
 }
 
 /// <summary><c>system</c> 段凭据；口令为空表示“不修改”。</summary>
@@ -55,11 +62,21 @@ public sealed class SystemCredential
 
     /// <summary>已存 <c>rootPassword</c> 是否已加密，供 UI 提示明文并一键加密。</summary>
     public bool RootPasswordIsEncrypted { get; set; }
+
+    internal string StoredSysPassword { get; set; } = string.Empty;
+
+    internal bool StoredSysPasswordIsText { get; set; } = true;
+
+    internal string StoredRootPassword { get; set; } = string.Empty;
+
+    internal bool StoredRootPasswordIsText { get; set; } = true;
 }
 
 /// <summary>
 /// 读写 <c>credentials.json</c>：只识别凭据形状的根键，其余根键与条目内未知键原样保留；
-/// 明文口令经 DPAPI 加密后以 <c>dpapi:</c> 前缀落盘；写入前备份、写 <c>.tmp</c> 后原子替换。
+/// 新输入口令经 DPAPI 加密后以 <c>dpapi:</c> 前缀落盘；既有明文口令在保存时原样保留，
+/// 需显式调用 <see cref="EncryptAllPlaintext"/>（UI 确认“一键加密”）才会加密；
+/// 写入前备份、写 <c>.tmp</c> 后原子替换。
 /// </summary>
 public sealed class CredentialsFileService
 {
@@ -173,6 +190,75 @@ public sealed class CredentialsFileService
                 File.Delete(tempPath);
             }
         }
+    }
+
+    /// <summary>
+    /// 显式加密：把内存中仍为明文的已存口令改为 <c>dpapi:</c> 密文，供 UI 在黄色警告后由用户确认“一键加密”。
+    /// 保存不会自动升级既有明文，必须调用本方法。
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public void EncryptAllPlaintext(CredentialsDocument document)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+
+        foreach (var entry in document.Hosts.Values)
+        {
+            EncryptEntry(entry);
+        }
+
+        if (document.Share is not null)
+        {
+            EncryptEntry(document.Share);
+        }
+
+        if (document.System is not null)
+        {
+            EncryptSystemSecrets(document.System);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EncryptEntry(CredentialEntry entry)
+    {
+        if (!string.IsNullOrEmpty(entry.Pass))
+        {
+            entry.Pass = EncodeSecret(entry.Pass);
+            entry.PassIsEncrypted = true;
+            return;
+        }
+
+        if (entry.StoredPassIsText && !string.IsNullOrEmpty(entry.StoredPass))
+        {
+            entry.StoredPass = EncodeSecret(entry.StoredPass);
+            entry.PassIsEncrypted = true;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static void EncryptSystemSecrets(SystemCredential system)
+    {
+        if (!string.IsNullOrEmpty(system.SysPassword))
+        {
+            system.SysPassword = EncodeSecret(system.SysPassword);
+        }
+        else if (system.StoredSysPasswordIsText && !string.IsNullOrEmpty(system.StoredSysPassword))
+        {
+            system.StoredSysPassword = EncodeSecret(system.StoredSysPassword);
+        }
+
+        if (!string.IsNullOrEmpty(system.RootPassword))
+        {
+            system.RootPassword = EncodeSecret(system.RootPassword);
+        }
+        else if (system.StoredRootPasswordIsText && !string.IsNullOrEmpty(system.StoredRootPassword))
+        {
+            system.StoredRootPassword = EncodeSecret(system.StoredRootPassword);
+        }
+
+        system.SysPasswordIsEncrypted = IsEncrypted(
+            !string.IsNullOrEmpty(system.SysPassword) ? system.SysPassword : system.StoredSysPassword);
+        system.RootPasswordIsEncrypted = IsEncrypted(
+            !string.IsNullOrEmpty(system.RootPassword) ? system.RootPassword : system.StoredRootPassword);
     }
 
     /// <summary>prepare 预校验：<c>share</c> 与 <c>system</c> 必填；Kylin 额外要求 <c>rootPassword</c>。</summary>
@@ -299,30 +385,36 @@ public sealed class CredentialsFileService
 
     private static CredentialEntry ParseEntry(JsonObject? obj)
     {
-        var storedPass = GetString(obj, PassKey);
+        var storedPass = ReadStoredString(obj, PassKey);
         return new CredentialEntry
         {
             User = GetString(obj, UserKey),
             Pass = string.Empty,
-            HasPass = !string.IsNullOrEmpty(storedPass),
-            PassIsEncrypted = IsEncrypted(storedPass),
+            HasPass = storedPass.Exists,
+            PassIsEncrypted = storedPass.IsText && IsEncrypted(storedPass.Text),
+            StoredPass = storedPass.Text,
+            StoredPassIsText = storedPass.IsText,
         };
     }
 
     private static SystemCredential ParseSystem(JsonObject? obj)
     {
-        var sysPassword = GetString(obj, "sysPassword");
-        var rootPassword = GetString(obj, "rootPassword");
+        var sysPassword = ReadStoredString(obj, "sysPassword");
+        var rootPassword = ReadStoredString(obj, "rootPassword");
         return new SystemCredential
         {
             SysUser = GetString(obj, "sysUser"),
             SysPassword = string.Empty,
             RootPassword = string.Empty,
             SshPublicKey = GetString(obj, "sshPublicKey"),
-            HasSysPassword = !string.IsNullOrEmpty(sysPassword),
-            HasRootPassword = !string.IsNullOrEmpty(rootPassword),
-            SysPasswordIsEncrypted = IsEncrypted(sysPassword),
-            RootPasswordIsEncrypted = IsEncrypted(rootPassword),
+            HasSysPassword = sysPassword.Exists,
+            HasRootPassword = rootPassword.Exists,
+            SysPasswordIsEncrypted = sysPassword.IsText && IsEncrypted(sysPassword.Text),
+            RootPasswordIsEncrypted = rootPassword.IsText && IsEncrypted(rootPassword.Text),
+            StoredSysPassword = sysPassword.Text,
+            StoredSysPasswordIsText = sysPassword.IsText,
+            StoredRootPassword = rootPassword.Text,
+            StoredRootPasswordIsText = rootPassword.IsText,
         };
     }
 
@@ -330,19 +422,20 @@ public sealed class CredentialsFileService
     private static void ApplyEntry(JsonObject root, string key, CredentialEntry entry)
     {
         var target = GetOrCreateObject(root, key, out var actualKey);
-        SetString(target, UserKey, entry.User ?? string.Empty);
+        SetTextUnlessStoredValueIsNotText(target, UserKey, entry.User ?? string.Empty);
 
-        var storedPass = GetString(target, PassKey);
         if (!string.IsNullOrEmpty(entry.Pass))
         {
-            SetString(target, PassKey, DpapiProtector.Protect(entry.Pass));
+            SetString(target, PassKey, EncodeSecret(entry.Pass));
             entry.PassIsEncrypted = true;
         }
-        else
+        else if (entry.StoredPassIsText)
         {
-            EnsureEncrypted(target, PassKey, storedPass);
+            // 空口令=不修改：按内存中的已存值原样写回（明文仍是明文，密文仍是密文），不自动加密。
+            SetString(target, PassKey, entry.StoredPass ?? string.Empty);
             entry.PassIsEncrypted = IsEncrypted(GetString(target, PassKey));
         }
+        // 非字符串原值（数字、null）：不改写，保留文件中的值。
 
         root[actualKey] = target;
     }
@@ -351,9 +444,10 @@ public sealed class CredentialsFileService
     private static void ApplySystem(JsonObject root, SystemCredential system)
     {
         var target = GetOrCreateObject(root, SystemKey, out var actualKey);
-        SetString(target, "sysUser", system.SysUser ?? string.Empty);
-        ApplySecret(target, "sysPassword", system.SysPassword);
-        ApplySecret(target, "rootPassword", system.RootPassword);
+        SetTextUnlessStoredValueIsNotText(target, "sysUser", system.SysUser ?? string.Empty);
+
+        ApplySystemSecret(target, "sysPassword", system.SysPassword, system.StoredSysPassword, system.StoredSysPasswordIsText);
+        ApplySystemSecret(target, "rootPassword", system.RootPassword, system.StoredRootPassword, system.StoredRootPasswordIsText);
 
         if (!string.IsNullOrEmpty(system.SshPublicKey) || FindKey(target, "sshPublicKey") is null)
         {
@@ -366,28 +460,16 @@ public sealed class CredentialsFileService
     }
 
     [SupportedOSPlatform("windows")]
-    private static void ApplySecret(JsonObject target, string name, string plain)
+    private static void ApplySystemSecret(JsonObject target, string name, string plain, string stored, bool storedIsText)
     {
         if (!string.IsNullOrEmpty(plain))
         {
-            SetString(target, name, DpapiProtector.Protect(plain));
-            return;
+            SetString(target, name, EncodeSecret(plain));
         }
-
-        EnsureEncrypted(target, name, GetString(target, name));
-    }
-
-    /// <summary>保留既有口令；若它仍是明文（CLI 或人工写入），保存时顺带改为 <c>dpapi:</c> 密文。</summary>
-    [SupportedOSPlatform("windows")]
-    private static void EnsureEncrypted(JsonObject target, string name, string stored)
-    {
-        if (string.IsNullOrEmpty(stored))
+        else if (storedIsText)
         {
-            SetString(target, name, string.Empty);
-        }
-        else if (!IsEncrypted(stored))
-        {
-            SetString(target, name, DpapiProtector.Protect(stored));
+            // 空口令=不修改：原样写回已存值，不自动加密。
+            SetString(target, name, stored ?? string.Empty);
         }
     }
 
@@ -449,6 +531,45 @@ public sealed class CredentialsFileService
 
     private static bool HasCredentialShape(JsonObject obj)
         => FindKey(obj, UserKey) is not null || FindKey(obj, PassKey) is not null;
+
+    /// <summary>读取已存字符串值；非字符串（数字、null）标记 <c>IsText=false</c>，保存时原样保留。</summary>
+    private static (string Text, bool IsText, bool Exists) ReadStoredString(JsonObject? obj, string name)
+    {
+        if (obj is null)
+        {
+            return (string.Empty, true, false);
+        }
+
+        var key = FindKey(obj, name);
+        if (key is null)
+        {
+            return (string.Empty, true, false);
+        }
+
+        if (obj[key] is JsonValue value && value.TryGetValue<string>(out var text))
+        {
+            return (text, true, true);
+        }
+
+        return (string.Empty, false, true);
+    }
+
+    /// <summary>明文加密；已是 <c>dpapi:</c> 密文时原样返回，避免重复加密。</summary>
+    [SupportedOSPlatform("windows")]
+    private static string EncodeSecret(string value)
+        => IsEncrypted(value) ? value : DpapiProtector.Protect(value);
+
+    /// <summary>只改写字符串或缺失的值；非字符串原值保持不动，不静默改写为空串。</summary>
+    private static void SetTextUnlessStoredValueIsNotText(JsonObject obj, string name, string value)
+    {
+        var key = FindKey(obj, name);
+        if (key is not null && !(obj[key] is JsonValue existing && existing.TryGetValue<string>(out _)))
+        {
+            return;
+        }
+
+        SetString(obj, name, value);
+    }
 
     private static bool IsEncrypted(string value)
         => value.StartsWith(DpapiProtector.Prefix, StringComparison.OrdinalIgnoreCase);

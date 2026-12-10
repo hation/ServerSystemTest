@@ -314,7 +314,9 @@ public sealed class CredentialsFileServiceTests : IDisposable
         Assert.Equal("keep-root", root["note"]!.GetValue<string>());
         Assert.Equal("ops", root["meta"]!["owner"]!.GetValue<string>());
         Assert.Equal("u", root["10.0.0.1"]!["user"]!.GetValue<string>());
-        Assert.StartsWith("dpapi:", root["10.0.0.1"]!["pass"]!.GetValue<string>(), StringComparison.Ordinal);
+        // 既有明文口令保存时原样保留，不被自动加密。
+        Assert.Equal("plain-pass", root["10.0.0.1"]!["pass"]!.GetValue<string>());
+        Assert.False(document.Hosts["10.0.0.1"].PassIsEncrypted);
     }
 
     [WindowsFact]
@@ -368,10 +370,105 @@ public sealed class CredentialsFileServiceTests : IDisposable
         Assert.False(plain.Share!.PassIsEncrypted);
         Assert.False(plain.System!.SysPasswordIsEncrypted);
 
+        // 保存不会自动加密既有明文，需显式调用 EncryptAllPlaintext。
         service.Save(plainPath, plain);
+        Assert.False(plain.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.False(plain.Share.PassIsEncrypted);
+        Assert.False(plain.System.SysPasswordIsEncrypted);
+        var savedRoot = JsonNode.Parse(File.ReadAllText(plainPath))!.AsObject();
+        Assert.Equal("plain-pass", savedRoot["10.0.0.1"]!["pass"]!.GetValue<string>());
+
+        service.EncryptAllPlaintext(plain);
         Assert.True(plain.Hosts["10.0.0.1"].PassIsEncrypted);
         Assert.True(plain.Share.PassIsEncrypted);
         Assert.True(plain.System.SysPasswordIsEncrypted);
+    }
+
+    [WindowsFact]
+    public void SavePreservesExistingPlaintextPasswordWithoutEncrypting()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "10.0.0.1": { "user": "u", "pass": "plain-pass" },
+              "share": { "user": "s", "pass": "plain-share" },
+              "system": { "sysUser": "root", "sysPassword": "plain-sys", "rootPassword": "plain-root" }
+            }
+            """);
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Equal("plain-pass", root["10.0.0.1"]!["pass"]!.GetValue<string>());
+        Assert.Equal("plain-share", root["share"]!["pass"]!.GetValue<string>());
+        Assert.Equal("plain-sys", root["system"]!["sysPassword"]!.GetValue<string>());
+        Assert.Equal("plain-root", root["system"]!["rootPassword"]!.GetValue<string>());
+        Assert.False(document.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.False(document.Share!.PassIsEncrypted);
+        Assert.False(document.System!.SysPasswordIsEncrypted);
+        Assert.False(document.System.RootPasswordIsEncrypted);
+    }
+
+    [WindowsFact]
+    public void EncryptAllPlaintextEncryptsStoredPlaintextOnExplicitCall()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "10.0.0.1": { "user": "u", "pass": "plain-pass" },
+              "share": { "user": "s", "pass": "plain-share" },
+              "system": { "sysUser": "root", "sysPassword": "plain-sys", "rootPassword": "plain-root" }
+            }
+            """);
+        var service = new CredentialsFileService();
+        var document = service.Load(path);
+
+        service.EncryptAllPlaintext(document);
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Equal("plain-pass", DpapiProtector.Unprotect(root["10.0.0.1"]!["pass"]!.GetValue<string>()));
+        Assert.Equal("plain-share", DpapiProtector.Unprotect(root["share"]!["pass"]!.GetValue<string>()));
+        Assert.Equal("plain-sys", DpapiProtector.Unprotect(root["system"]!["sysPassword"]!.GetValue<string>()));
+        Assert.Equal("plain-root", DpapiProtector.Unprotect(root["system"]!["rootPassword"]!.GetValue<string>()));
+        Assert.True(document.Hosts["10.0.0.1"].PassIsEncrypted);
+        Assert.True(document.Share!.PassIsEncrypted);
+        Assert.True(document.System!.SysPasswordIsEncrypted);
+        Assert.True(document.System.RootPasswordIsEncrypted);
+    }
+
+    [WindowsFact]
+    public void SavePreservesNonStringCredentialValues()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "10.0.0.1": { "user": 42, "pass": 123, "note": "keep" },
+              "10.0.0.2": { "user": "u", "pass": null },
+              "system": { "sysUser": "root", "sysPassword": 7 }
+            }
+            """);
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.Equal(42, root["10.0.0.1"]!["user"]!.GetValue<int>());
+        Assert.Equal(123, root["10.0.0.1"]!["pass"]!.GetValue<int>());
+        Assert.Equal("keep", root["10.0.0.1"]!["note"]!.GetValue<string>());
+        Assert.True(root["10.0.0.2"]!.AsObject().ContainsKey("pass"));
+        Assert.Null(root["10.0.0.2"]!["pass"]);
+        Assert.Equal("u", root["10.0.0.2"]!["user"]!.GetValue<string>());
+        Assert.Equal(7, root["system"]!["sysPassword"]!.GetValue<int>());
     }
 
     [WindowsFact]

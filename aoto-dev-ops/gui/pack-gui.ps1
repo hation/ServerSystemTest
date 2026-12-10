@@ -204,6 +204,15 @@ try {
             Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $vendorDest $_.Name) -Force
         }
 
+        $vendorBrandsSource = Join-Path $vendorSource 'brands'
+        if (Test-Path -LiteralPath $vendorBrandsSource -PathType Container) {
+            $vendorBrandsDest = Join-Path $vendorDest 'brands'
+            New-Item -ItemType Directory -Path $vendorBrandsDest -Force | Out-Null
+            Get-ChildItem -LiteralPath $vendorBrandsSource -File |
+                Where-Object { ($_.Name -like '*.brand.json' -or $_.Name -like '*.brand.ps1') -and $_.Name -notlike '_template.*' } |
+                ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $vendorBrandsDest $_.Name) -Force }
+        }
+
         $brandsSource = Join-Path $guiRoot 'brands'
         if (-not (Test-Path -LiteralPath $brandsSource -PathType Container)) {
             throw "Missing brands directory: $brandsSource"
@@ -234,6 +243,9 @@ try {
             'config/hosts.sample.csv',
             'vendor/H3C-Redfish-Lib.ps1',
             'vendor/H3C-Brand-Lib.ps1',
+            'vendor/brands/h3c.brand.json',
+            'vendor/brands/_default.brand.json',
+            'vendor/brands/dell.brand.ps1',
             'gui/brands/h3c.brand.json'
         )
         foreach ($requiredEntry in $required) {

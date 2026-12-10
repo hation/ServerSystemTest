@@ -50,9 +50,13 @@ try {
             'README.md',
             'docs/operation-manual.md',
             'vendor/H3C-Redfish-Lib.ps1',
-            'vendor/H3C-Brand-Lib.ps1')) {
+            'vendor/H3C-Brand-Lib.ps1',
+            'vendor/brands/h3c.brand.json',
+            'vendor/brands/_default.brand.json')) {
         Assert-True (@($entries | Where-Object { $_ -eq $required }).Count -eq 1) ("包内应包含 " + $required)
     }
+    Assert-True (@($entries | Where-Object { $_ -match '^vendor/brands/.+\.brand\.json$' }).Count -ge 8) '包内应包含品牌 profile'
+    Assert-True (@($entries | Where-Object { $_ -match '_template\.' }).Count -eq 0) '包内不得包含 _template 文件'
     Assert-True (@($entries | Where-Object { $_ -match '^scripts/.+\.ps1$' }).Count -gt 0) '包内应包含 scripts/ 脚本'
     Assert-True (@($entries | Where-Object { $_ -match '^templates/.+' }).Count -gt 0) '包内应包含 templates/'
     Assert-True (@($entries | Where-Object { $_ -match '^tests/' }).Count -eq 0) '包内不得包含 tests/'

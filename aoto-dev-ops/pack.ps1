@@ -147,6 +147,22 @@ try {
         }
     }
 
+    # 品牌 profile（vendor/brands/ 下除 _template.* 外的全部文件）
+    $brandSource = Join-Path $vendorRoot 'brands'
+    if (Test-Path -LiteralPath $brandSource -PathType Container) {
+        $brandDest = Join-Path $staging 'vendor/brands'
+        New-Item -ItemType Directory -Path $brandDest -Force | Out-Null
+        Get-ChildItem -LiteralPath $brandSource -File | Where-Object { $_.Name -notlike '_template.*' } |
+            ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $brandDest $_.Name) -Force }
+    }
+
+    # 打包前必需条目校验
+    foreach ($required in @('vendor/H3C-Redfish-Lib.ps1', 'vendor/H3C-Brand-Lib.ps1', 'vendor/brands/h3c.brand.json', 'vendor/brands/_default.brand.json')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $staging $required) -PathType Leaf)) {
+            throw "发布包缺少必需文件：$required"
+        }
+    }
+
     $zipNames = @(
         'h3c-batch-osdeploy.zip',
         ("h3c-batch-osdeploy-v{0}.zip" -f $version)

@@ -13,8 +13,12 @@ public static class LogRedactor
 {
     private const string Mask = "***";
 
-    /// <summary>口令取值：单引号（含 '' 转义）、双引号、无引号（含 $env: 变量名）。</summary>
-    private const string Value = "(?:'[^']*(?:''[^']*)*'|\"[^\"]*\"|\\S+)";
+    /// <summary>
+    /// 口令取值：单引号（含 '' 转义）、双引号、无引号。
+    /// 无引号分支用负向先行断言排除 <c>$env:</c> 等 PowerShell 变量引用（aoto 契约：原样保留变量名，
+    /// 不落明文），其余无引号取值仍<b>完整</b>打码、不留 <c>$</c> 之后的明文尾巴。
+    /// </summary>
+    private const string Value = "(?:'[^']*(?:''[^']*)*'|\"[^\"]*\"|(?!\\$env:)\\S+)";
 
     /// <summary>(正则, 替换模板)：开关型保留开关名（<c>${1}***</c>），其余整体打码。</summary>
     private static readonly (Regex Pattern, string Replacement)[] Patterns =

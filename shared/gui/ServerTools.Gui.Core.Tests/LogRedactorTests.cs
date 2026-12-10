@@ -53,6 +53,30 @@ public class LogRedactorTests
         Assert.DoesNotContain("JsonPw", result);
     }
 
+    // aoto 契约：无引号 PowerShell 变量引用（$env:）原样保留，供日志保留"用了哪个变量"的可见性。
+    [Theory]
+    [InlineData("-Pass $env:VAR")]
+    [InlineData("-NewPass $env:VAR")]
+    [InlineData("-IpmiPass $env:VAR")]
+    public void RedactLine_KeepsPowerShellEnvReferenceUntouched(string line)
+        => Assert.Equal(line, LogRedactor.RedactLine(line));
+
+    // 含 $ 的真实口令仍须完整打码、不留明文残片（不得在 $ 处截断留尾巴）。
+    [Theory]
+    [InlineData("-Pass a$b", "-Pass ***")]
+    [InlineData("-NewPass a$b", "-NewPass ***")]
+    [InlineData("-Pass p@ss$word", "-Pass ***")]
+    public void RedactLine_DollarEmbeddedSecretFullyMasked(string line, string expected)
+        => Assert.Equal(expected, LogRedactor.RedactLine(line));
+
+    // 抄录 aoto 的 KeepsPowerShellEnvReferenceUntouched 以固化跨实现契约。
+    [Fact]
+    public void KeepsPowerShellEnvReferenceUntouched()
+    {
+        const string text = "-Pass $env:AOTO_GUI_SECRET";
+        Assert.Equal(text, LogRedactor.Redact(text));
+    }
+
     [Fact]
     public void RedactLine_LeavesPasswordFreeLineUnchanged()
     {

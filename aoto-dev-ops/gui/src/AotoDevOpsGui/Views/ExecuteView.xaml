@@ -4,11 +4,15 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              mc:Ignorable="d"
-             d:DesignHeight="600" d:DesignWidth="1000">
+             d:DesignHeight="650" d:DesignWidth="1200">
   <Grid Margin="{StaticResource Spacing.M}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="2*"/>
+      <RowDefinition Height="1*"/>
     </Grid.RowDefinitions>
 
     <Border x:Name="StaleBanner"
@@ -25,8 +29,105 @@
                  TextWrapping="Wrap"/>
     </Border>
 
-    <TextBlock Grid.Row="1"
-               Text="执行：install / retry / status / cleanup 与实时进度（待实现）"
-               Foreground="{DynamicResource SecondaryTextBrush}"/>
+    <StackPanel Grid.Row="1">
+      <TextBlock Text="执行"
+                 FontSize="{StaticResource FontSize.Subtitle}"
+                 FontWeight="SemiBold"/>
+      <TextBlock Text="install / retry / status / cleanup；安装与重试期间实时读取 journal.jsonl。"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="{StaticResource Spacing.XS}"
+                 TextWrapping="Wrap"/>
+      <TextBlock x:Name="PlanPathText"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="0,4,0,0"
+                 TextWrapping="Wrap"/>
+      <TextBlock x:Name="StatusText"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="0,4,0,0"
+                 TextWrapping="Wrap"/>
+    </StackPanel>
+
+    <WrapPanel Grid.Row="2" Margin="0,8,0,0">
+      <TextBlock Text="并发数" VerticalAlignment="Center" Margin="0,0,6,0"/>
+      <TextBox x:Name="ConcurrencyBox" Text="4" Width="60" VerticalContentAlignment="Center" Margin="0,0,16,0"/>
+      <TextBlock Text="安装超时（秒）" VerticalAlignment="Center" Margin="0,0,6,0"/>
+      <TextBox x:Name="TimeoutBox" Text="3600" Width="90" VerticalContentAlignment="Center" Margin="0,0,16,0"/>
+      <CheckBox x:Name="StopOnErrorBox" Content="遇错停止（StopOnError）"
+                VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <TextBlock x:Name="UnverifiedText" Foreground="#AD6800" VerticalAlignment="Center" FontSize="{StaticResource FontSize.Caption}"/>
+    </WrapPanel>
+
+    <WrapPanel Grid.Row="3" Margin="0,8,0,0">
+      <Button x:Name="InstallButton" Content="开始安装" Padding="18,5" Margin="0,0,8,0"
+              Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Click="OnInstallClick"/>
+      <Button x:Name="RetryButton" Content="重试失败" Padding="18,5" Margin="0,0,8,0"
+              Click="OnRetryClick"/>
+      <Button x:Name="StatusButton" Content="刷新状态" Padding="18,5" Margin="0,0,8,0"
+              Click="OnStatusClick"/>
+      <Button x:Name="CleanupButton" Content="清理收尾" Padding="18,5" Margin="0,0,8,0"
+              Style="{StaticResource ButtonDanger}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Click="OnCleanupClick"/>
+      <Button x:Name="StopButton" Content="停止" Padding="18,5" IsEnabled="False"
+              Click="OnStopClick"/>
+    </WrapPanel>
+
+    <DataGrid Grid.Row="4"
+              x:Name="ResultsGrid"
+              Margin="0,10,0,0"
+              AutoGenerateColumns="False"
+              CanUserAddRows="False"
+              IsReadOnly="True"
+              HeadersVisibility="Column"
+              SelectionMode="Single"
+              HorizontalScrollBarVisibility="Auto"
+              VerticalScrollBarVisibility="Auto">
+      <DataGrid.RowStyle>
+        <Style TargetType="DataGridRow">
+          <Style.Triggers>
+            <DataTrigger Binding="{Binding IsFailed}" Value="True">
+              <Setter Property="Background" Value="#FFF1F0"/>
+            </DataTrigger>
+            <DataTrigger Binding="{Binding IsUnverified}" Value="True">
+              <Setter Property="Background" Value="#FFF7E6"/>
+            </DataTrigger>
+          </Style.Triggers>
+        </Style>
+      </DataGrid.RowStyle>
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="IP" Binding="{Binding Ip}" Width="120"/>
+        <DataGridTextColumn Header="主机名" Binding="{Binding Hostname}" Width="120"/>
+        <DataGridTextColumn Header="状态" Binding="{Binding StateText}" Width="110"/>
+        <DataGridTextColumn Header="尝试" Binding="{Binding Attempts}" Width="60"/>
+        <DataGridTextColumn Header="开始" Binding="{Binding StartedAt}" Width="150"/>
+        <DataGridTextColumn Header="结束" Binding="{Binding FinishedAt}" Width="150"/>
+        <DataGridTextColumn Header="证据" Binding="{Binding Evidence}" Width="200"/>
+        <DataGridTextColumn Header="原因" Binding="{Binding Reason}" Width="*"/>
+      </DataGrid.Columns>
+    </DataGrid>
+
+    <Grid Grid.Row="5" Margin="0,8,0,0">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+      <TextBlock Text="实时输出（已脱敏；安装与重试时每 0.5 秒读取 journal）"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource SecondaryTextBrush}"/>
+      <TextBox x:Name="LiveLogBox"
+               Grid.Row="1"
+               Margin="0,4,0,0"
+               IsReadOnly="True"
+               TextWrapping="Wrap"
+               VerticalScrollBarVisibility="Auto"
+               HorizontalScrollBarVisibility="Auto"
+               FontFamily="Consolas"
+               FontSize="{StaticResource FontSize.Caption}"/>
+    </Grid>
   </Grid>
 </UserControl>

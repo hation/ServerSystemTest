@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using AotoDevOpsGui.Core.Brands;
@@ -43,6 +44,8 @@ public partial class MainWindow : Window
         DiscoverTab.Initialize(_state);
         PlanTab.Initialize(_state);
         ExecuteTab.Initialize(_state);
+        BmcAccountTab.Initialize(_state);
+        LogTab.Initialize(_state);
 
         PlanTab.PlanGenerated += OnPlanGenerated;
     }
@@ -55,9 +58,47 @@ public partial class MainWindow : Window
 
     private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (ReferenceEquals(e.Source, MainTabs))
+        if (!ReferenceEquals(e.Source, MainTabs) || MainTabs is null)
         {
-            ExecuteTab.Refresh();
+            return;
         }
+
+        switch (MainTabs.SelectedIndex)
+        {
+            case 2:
+                PlanTab?.Refresh();
+                break;
+            case 3:
+                ExecuteTab?.Refresh();
+                break;
+            case 4:
+                BmcAccountTab?.Refresh();
+                break;
+            case 5:
+                LogTab?.Refresh();
+                break;
+        }
+    }
+
+    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    {
+        if (!ExecuteTab.HasRunningTask)
+        {
+            return;
+        }
+
+        var result = HandyControl.Controls.MessageBox.Show(
+            "执行仍在进行中。关闭窗口将停止当前任务并终止进程树，是否继续？",
+            "确认退出",
+            MessageBoxButton.YesNo,
+            MessageBoxImage.Warning);
+
+        if (result != MessageBoxResult.Yes)
+        {
+            e.Cancel = true;
+            return;
+        }
+
+        ExecuteTab.CancelRunning();
     }
 }

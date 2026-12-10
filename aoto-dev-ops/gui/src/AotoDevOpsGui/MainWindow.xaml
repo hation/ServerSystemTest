@@ -7,7 +7,8 @@
         MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterScreen"
         FontSize="{StaticResource FontSize.Body}"
-        Background="{DynamicResource BackgroundBrush}">
+        Background="{DynamicResource BackgroundBrush}"
+        Closing="OnWindowClosing">
   <Grid Margin="{StaticResource Spacing.M}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
@@ -38,10 +39,10 @@
         <views:ExecuteView x:Name="ExecuteTab"/>
       </TabItem>
       <TabItem Header="账号">
-        <views:AccountView/>
+        <views:BmcAccountView x:Name="BmcAccountTab"/>
       </TabItem>
       <TabItem Header="日志">
-        <views:LogView/>
+        <views:LogView x:Name="LogTab"/>
       </TabItem>
     </TabControl>
   </Grid>

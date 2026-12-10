@@ -5,7 +5,38 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              mc:Ignorable="d"
              d:DesignHeight="600" d:DesignWidth="1000">
-  <TextBlock Text="日志：GUI 操作日志、CLI 输出与 journal 事件（待实现）"
-             Margin="{StaticResource Spacing.M}"
-             Foreground="{DynamicResource SecondaryTextBrush}"/>
+  <Grid Margin="{StaticResource Spacing.M}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+
+    <WrapPanel>
+      <TextBlock Text="日志" FontSize="{StaticResource FontSize.Subtitle}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,16,0"/>
+      <TextBlock Text="级别" VerticalAlignment="Center" Margin="0,0,6,0"/>
+      <ComboBox x:Name="LevelCombo" Width="100" IsEditable="False" Margin="0,0,16,0"
+                SelectionChanged="OnFilterChanged"/>
+      <TextBlock Text="搜索" VerticalAlignment="Center" Margin="0,0,6,0"/>
+      <TextBox x:Name="SearchBox" Width="240" VerticalContentAlignment="Center" Margin="0,0,16,0"
+               TextChanged="OnFilterChanged"/>
+      <Button Content="复制" Padding="16,4" Margin="0,0,8,0" Click="OnCopyClick"/>
+      <Button Content="打开日志目录" Padding="16,4" Click="OnOpenDirectoryClick"/>
+    </WrapPanel>
+
+    <TextBlock x:Name="StatusText"
+               Grid.Row="1"
+               Margin="0,8,0,0"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               FontSize="{StaticResource FontSize.Caption}"
+               TextWrapping="Wrap"/>
+
+    <ListBox x:Name="LogList"
+             Grid.Row="2"
+             Margin="0,8,0,0"
+             FontFamily="Consolas"
+             FontSize="{StaticResource FontSize.Caption}"
+             ScrollViewer.HorizontalScrollBarVisibility="Auto"
+             ScrollViewer.VerticalScrollBarVisibility="Auto"/>
+  </Grid>
 </UserControl>

@@ -253,6 +253,36 @@ public sealed class CredentialsFileServiceTests : IDisposable
     }
 
     [Fact]
+    public void ValidateForInstallResolvesBmcCredRefAndReportsHostIps()
+    {
+        var credentialsPath = FilePath("install-credref");
+        File.WriteAllText(
+            credentialsPath,
+            """
+            {
+              "share": { "user": "smb-user", "pass": "dpapi:AAAA" },
+              "system": { "sysUser": "Administrator", "sysPassword": "dpapi:BBBB" },
+              "bmc-01": { "user": "admin", "pass": "dpapi:CCCC" }
+            }
+            """);
+        var plan = new PlanFile
+        {
+            Os = "windows",
+            CredentialsFile = credentialsPath,
+            Hosts = new[]
+            {
+                new PlanHost { Ip = "10.0.0.1", BmcCredRef = "bmc-01", Allowed = true },
+                new PlanHost { Ip = "10.0.0.2", BmcCredRef = "bmc-02", Allowed = true },
+            },
+        };
+
+        var errors = new CredentialsFileService().ValidateForInstall(plan);
+
+        Assert.Contains(errors, e => e.Contains("10.0.0.2", StringComparison.Ordinal));
+        Assert.DoesNotContain(errors, e => e.Contains("10.0.0.1", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void ValidateForInstallPassesWhenAllCredentialsPresent()
     {
         var credentialsPath = FilePath("install-ok");

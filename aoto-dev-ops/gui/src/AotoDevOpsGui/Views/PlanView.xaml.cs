@@ -56,6 +56,28 @@ public partial class PlanView : UserControl
         OsCombo.SelectionChanged += OnOsSelectionChanged;
     }
 
+    /// <summary>切换到本页时刷新设置与计划状态；用户未保存的编辑不会被覆盖。</summary>
+    internal void Refresh()
+    {
+        if (_state is null)
+        {
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            OutputDirBox.Text = _state.Settings.OutputDirectory;
+            StatusText.Text = string.IsNullOrWhiteSpace(_state.PlanPath)
+                ? "尚未生成计划。"
+                : $"当前计划：{_state.PlanPath}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
     private void LoadHosts()
     {
         if (_state is null)

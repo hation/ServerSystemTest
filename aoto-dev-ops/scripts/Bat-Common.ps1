@@ -133,7 +133,7 @@ function Show-BatHelp {
     Write-Output '  bmc-account  BMC 账号批量管理'
     Write-Output ''
     Write-Output '常用参数:'
-    Write-Output '  discover    [-User <账号>] [-Pass <口令>] [-Brands h3c,sugon] [-Json]'
+    Write-Output '  discover    [-User <账号>] [-Pass <口令>] [-Brands h3c,sugon] [-Subnets <范围>] [-Ports 443,80] [-TimeoutSec <秒>] [-Json]'
     Write-Output '  prepare     -Os <kylin|windows> -Iso <ISO路径> -Hosts <hosts.csv> -OutputDir <目录>'
     Write-Output '              [-Profile <deploy.json>] [-CredentialsFile <credentials.json>] [-Json]'
     Write-Output '  install     -Plan <plan-*.json> [-Concurrency 8] [-InstallTimeoutSec 3600]'
@@ -157,8 +157,8 @@ function Show-BatHelp {
 function ConvertFrom-BatCliArgs {
     param([AllowNull()]$Arguments)
 
-    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands')
-    $numberNames = @('Concurrency', 'InstallTimeoutSec')
+    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands', 'Subnets', 'Ports')
+    $numberNames = @('Concurrency', 'InstallTimeoutSec', 'TimeoutSec')
     $switchNames = @('Yes', 'Json', 'Mock', 'MockRuntime', 'OnlyFailed', 'StopOnError')
 
     $known = @{}

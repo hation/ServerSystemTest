@@ -95,71 +95,174 @@ function Write-CliJson {
 function Invoke-DiscoverCommand {
     param($Map, [bool]$Json, [bool]$Mock)
 
-    $brands = @()
+    # -Brands 仅在显式传入时原样透传给组件（组件自行拆分并做大小写不敏感过滤）。
     $brandsRaw = Get-CliValue -Map $Map -Name 'Brands'
-    if (-not [string]::IsNullOrWhiteSpace($brandsRaw)) {
-        $brands = @($brandsRaw -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    $subnetsRaw = Get-CliValue -Map $Map -Name 'Subnets'
+    $portsRaw = Get-CliValue -Map $Map -Name 'Ports'
+    $timeoutSec = Get-IntCliValue -Map $Map -Name 'TimeoutSec' -Default 0
+
+    $ports = @(443, 80)
+    if (-not [string]::IsNullOrWhiteSpace($portsRaw)) {
+        $parsedPorts = New-Object System.Collections.ArrayList
+        foreach ($token in @($portsRaw -split '[,;\s]+')) {
+            if ([string]::IsNullOrWhiteSpace($token)) { continue }
+            $port = 0
+            if (-not [int]::TryParse($token.Trim(), [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+                throw ("参数 -Ports 需要 1-65535 的端口：{0}" -f $token)
+            }
+            [void]$parsedPorts.Add($port)
+        }
+        if ($parsedPorts.Count -eq 0) { throw '参数 -Ports 不能为空' }
+        $ports = @($parsedPorts.ToArray())
     }
 
     if ($Mock) {
         $candidates = @(
-            [pscustomobject]@{ ip = '192.0.2.11'; port = 443; brand = 'H3C'; base = 'https://192.0.2.11'; source = 'mock' },
-            [pscustomobject]@{ ip = '192.0.2.12'; port = 443; brand = 'H3C'; base = 'https://192.0.2.12'; source = 'mock' }
+            [pscustomobject]@{ ip = '192.0.2.11'; port = 443; brand = 'H3C'; base = 'https://192.0.2.11'; source = 'mock'; authRequired = $false },
+            [pscustomobject]@{ ip = '192.0.2.12'; port = 443; brand = 'H3C'; base = 'https://192.0.2.12'; source = 'mock'; authRequired = $false }
         )
-    } else {
-        # 与 install/cleanup/bmc-account 一致：真实发现前先加载 vendor，缺失时 fail-fast。
-        Import-BatVendorForRealRun
-        $hasCandidates = Get-Command Find-HdmCandidates -ErrorAction SilentlyContinue
-        $hasScan = Get-Command Find-HdmScan -ErrorAction SilentlyContinue
-        if (-not $hasCandidates -and -not $hasScan) {
-            throw '前置条件不满足：vendor 未提供 Find-HdmCandidates/Find-HdmScan'
-        }
-        $user = Require-CliValue -Map $Map -Name 'User'
-        $pass = Get-CliValue -Map $Map -Name 'Pass'
-        $raw = @()
-        if ($hasScan) {
-            $scan = Find-HdmScan -User $user -Pass $pass
-            $raw = @($scan.Candidates)
-        } else {
-            $raw = @(Find-HdmCandidates -User $user -Pass $pass)
-        }
-        $candidates = @($raw | ForEach-Object {
-            $ip = [string](Get-BatDeployProperty -Object $_ -Name 'Ip' -Default '')
+        $scanned = @($candidates | ForEach-Object {
             [pscustomobject]@{
-                ip     = $ip
-                port   = [int](Get-BatDeployProperty -Object $_ -Name 'Port' -Default 443)
-                brand  = [string](Get-BatDeployProperty -Object $_ -Name 'Vendor' -Default '')
-                base   = [string](Get-BatDeployProperty -Object $_ -Name 'Base' -Default ('https://' + $ip))
-                source = [string](Get-BatDeployProperty -Object $_ -Name 'Source' -Default '')
+                target = ("{0}:{1}" -f $_.ip, $_.port)
+                ip     = $_.ip
+                port   = $_.port
+                state  = 'open'
+                brand  = $_.brand
+                reason = ''
             }
         })
+        $hosts = @($scanned | ForEach-Object { [string]$_.ip } | Sort-Object -Unique).Count
+        $openCount = @($scanned | Where-Object { $_.state -eq 'open' }).Count
+        $result = [pscustomobject][ordered]@{
+            command    = 'discover'
+            ranges     = @()
+            candidates = @($candidates)
+            scanned    = @($scanned)
+            summary    = [ordered]@{
+                hosts      = $hosts
+                targets    = $scanned.Count
+                open       = $openCount
+                candidates = $candidates.Count
+                elapsedSec = 0
+            }
+        }
+        if ($Json) {
+            Write-CliJson $result
+        } else {
+            Write-Output ("发现候选 BMC：{0} 台" -f $candidates.Count)
+            foreach ($candidate in $candidates) {
+                Write-Output ("  {0}  {1}  {2}" -f $candidate.ip, $candidate.brand, $candidate.base)
+            }
+            Write-Output ("扫描目标 {0} 个（{1} 个 IP），端口开放 {2} 个。" -f $scanned.Count, $hosts, $openCount)
+        }
+        $script:CliExitCode = if ($candidates.Count -eq 0) { 1 } else { 0 }
+        return
     }
 
-    if ($brands.Count -gt 0) {
-        $candidates = @($candidates | Where-Object {
-            $brand = [string]$_.brand
-            $matched = $false
-            foreach ($want in $brands) {
-                if ($brand -like ('*' + $want + '*')) { $matched = $true; break }
-            }
-            $matched
-        })
+    # 与 install/cleanup/bmc-account 一致：真实发现前先加载 vendor，缺失时 fail-fast（退出码 2）。
+    Import-BatVendorForRealRun
+    $component = Join-Path $root 'components/HdmDiscovery/Invoke-HdmDiscovery.ps1'
+    if (-not (Test-Path -LiteralPath $component -PathType Leaf)) {
+        throw '前置条件不满足：缺少 HDM 发现组件'
+    }
+    $user = Require-CliValue -Map $Map -Name 'User'
+    $pass = Get-CliValue -Map $Map -Name 'Pass'
+
+    # 组件的 Ranges/Ports 是数组参数，在 -File 子进程里无法用逗号串正确绑定（"443,80" 会被解析成 44380）；
+    # 这里写一次性 runner，在子进程内以数组方式调用组件，避免改动组件契约。
+    $tmpDir = Join-Path $env:TEMP ('aoto-hdm-cli-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $tmpDir -Force | Out-Null
+    $runnerPath = Join-Path $tmpDir 'runner.ps1'
+    $configPath = Join-Path $tmpDir 'config.json'
+    $stdoutPath = Join-Path $tmpDir 'stdout.txt'
+    $stderrPath = Join-Path $tmpDir 'stderr.txt'
+    $previousPass = [Environment]::GetEnvironmentVariable('AOTO_HDM_PASS', 'Process')
+    $code = 2
+    $stdout = ''
+    $stderr = ''
+    try {
+        $runner = @'
+param([string]$ConfigPath)
+$config = Get-Content -LiteralPath $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+$scanArgs = @{
+    User    = [string]$config.user
+    PassEnv = [string]$config.passEnv
+    Json    = $true
+}
+$ranges = @(([string]$config.rangesCsv) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($ranges.Count -gt 0) { $scanArgs['Ranges'] = $ranges }
+$ports = @()
+foreach ($token in @(([string]$config.portsCsv) -split '[,;]')) {
+    $text = $token.Trim()
+    if ($text -eq '') { continue }
+    $ports += [int]$text
+}
+if ($ports.Count -gt 0) { $scanArgs['Ports'] = $ports }
+$brands = @(([string]$config.brandsCsv) -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+if ($brands.Count -gt 0) { $scanArgs['Brands'] = $brands }
+$timeout = 0
+if ([int]::TryParse([string]$config.timeoutSec, [ref]$timeout) -and $timeout -gt 0) { $scanArgs['TimeoutSec'] = $timeout }
+& ([string]$config.component) @scanArgs
+exit $LASTEXITCODE
+'@
+        [System.IO.File]::WriteAllText($runnerPath, $runner, (New-Object System.Text.UTF8Encoding($true)))
+        $config = [ordered]@{
+            component  = $component
+            rangesCsv  = $subnetsRaw
+            portsCsv   = ($ports -join ',')
+            brandsCsv  = $brandsRaw
+            user       = $user
+            passEnv    = 'AOTO_HDM_PASS'
+            timeoutSec = $timeoutSec
+        }
+        [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($true)))
+
+        # 口令只经环境变量进入子进程，绝不出现在 runner 参数或落盘配置中。
+        $env:AOTO_HDM_PASS = $pass
+        $argumentText = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', ('"{0}"' -f $runnerPath),
+            '-ConfigPath', ('"{0}"' -f $configPath)
+        ) -join ' '
+        $proc = Start-Process -FilePath 'powershell.exe' -ArgumentList $argumentText -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
+        $code = [int]$proc.ExitCode
+        if (Test-Path -LiteralPath $stdoutPath) { $stdout = [System.IO.File]::ReadAllText($stdoutPath) }
+        if (Test-Path -LiteralPath $stderrPath) { $stderr = [System.IO.File]::ReadAllText($stderrPath) }
+    } finally {
+        if ($null -ne $previousPass) { $env:AOTO_HDM_PASS = $previousPass } else { Remove-Item -Path 'Env:AOTO_HDM_PASS' -ErrorAction SilentlyContinue }
+        Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($code -eq 2) {
+        # 组件参数/前置错误：stderr 原样回显（不含口令），退出码 2。
+        if (-not [string]::IsNullOrEmpty($stderr)) { [Console]::Error.Write($stderr) }
+        $script:CliExitCode = 2
+        return
     }
 
     if ($Json) {
-        Write-CliJson ([pscustomobject]@{ command = 'discover'; candidates = @($candidates) })
-    } else {
-        Write-Output ("发现候选 BMC：{0} 台" -f $candidates.Count)
+        Write-Output $stdout.TrimEnd()
+        $script:CliExitCode = $code
+        return
+    }
+
+    $jsonStart = $stdout.IndexOf('{')
+    if ($jsonStart -lt 0) { throw '发现组件未返回 JSON' }
+    $result = $stdout.Substring($jsonStart) | ConvertFrom-Json
+    $candidates = @($result.candidates)
+    if ($candidates.Count -gt 0) {
+        Write-Output '发现候选：'
         foreach ($candidate in $candidates) {
-            Write-Output ("  {0}  {1}  {2}" -f $candidate.ip, $candidate.brand, $candidate.base)
+            $authText = if ($candidate.authRequired) { '需登录' } else { '免登录' }
+            Write-Output ("  {0}:{1}  {2}  {3}  {4}" -f $candidate.ip, $candidate.port, $candidate.brand, $candidate.source, $authText)
         }
-    }
-    if ($candidates.Count -eq 0) {
-        Write-BatLog '未发现任何候选 BMC，请检查管理网连通性、扫描范围与凭据' 'ERROR'
-        $script:CliExitCode = 1
     } else {
-        $script:CliExitCode = 0
+        Write-Output '未发现 BMC 候选。'
     }
+    Write-Output ("扫描目标 {0} 个（{1} 个 IP），端口开放 {2} 个，耗时 {3} 秒。" -f [int]$result.summary.targets, [int]$result.summary.hosts, [int]$result.summary.open, $result.summary.elapsedSec)
+    if ($code -eq 1) {
+        Write-BatLog '未发现任何候选 BMC，请检查管理网连通性、扫描范围与凭据' 'ERROR'
+    }
+    $script:CliExitCode = $code
 }
 
 function Invoke-PrepareCommand {

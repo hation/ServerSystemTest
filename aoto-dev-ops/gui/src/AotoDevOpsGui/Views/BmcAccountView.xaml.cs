@@ -183,22 +183,22 @@ public partial class BmcAccountView : UserControl
             return;
         }
 
-        _running = true;
-        _rows.Clear();
-        UpdateButtons();
-        StatusText.Text = "BMC 账号操作进行中…（关闭窗口会取消并终止进程树）";
-        AppLogger.Info($"BMC 账号操作开始：{action}，角色 {role}，计划 {planPath}");
-        _cts = new CancellationTokenSource();
-        var cts = _cts;
-
-        var options = new ProcessRunnerOptions
-        {
-            OnStdOut = line => AppLogger.Info(LogRedactor.Redact(line)),
-            OnStdErr = line => AppLogger.Warn(LogRedactor.Redact(line)),
-        };
-
         try
         {
+            _running = true;
+            _rows.Clear();
+            UpdateButtons();
+            StatusText.Text = "BMC 账号操作进行中…（关闭窗口会取消并终止进程树）";
+            AppLogger.Info($"BMC 账号操作开始：{action}，角色 {role}，计划 {planPath}");
+            _cts = new CancellationTokenSource();
+            var cts = _cts;
+
+            var options = new ProcessRunnerOptions
+            {
+                OnStdOut = line => AppLogger.Info(LogRedactor.Redact(line)),
+                OnStdErr = line => AppLogger.Warn(LogRedactor.Redact(line)),
+            };
+
             var result = await client.BmcAccountAsync(
                 planPath,
                 action,

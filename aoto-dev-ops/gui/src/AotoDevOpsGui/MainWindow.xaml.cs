@@ -106,11 +106,18 @@ public partial class MainWindow : Window
     }
 
     private bool _closeConfirmed;
+    private bool _closing;
 
     private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
         if (_closeConfirmed)
         {
+            return;
+        }
+
+        if (_closing)
+        {
+            e.Cancel = true;
             return;
         }
 
@@ -123,45 +130,53 @@ public partial class MainWindow : Window
             return;
         }
 
-        var result = HandyControl.Controls.MessageBox.Show(
-            "发现 / 计划生成 / 执行或 BMC 账号操作仍在进行中。关闭窗口将取消当前任务并终止进程树，是否继续？",
-            "确认退出",
-            MessageBoxButton.YesNo,
-            MessageBoxImage.Warning);
-
-        if (result != MessageBoxResult.Yes)
+        _closing = true;
+        try
         {
-            e.Cancel = true;
-            return;
-        }
-
-        // 先阻止关闭，等取消后的进程树真正退出，再自动关闭。
-        e.Cancel = true;
-        DiscoverTab.CancelRunning();
-        PlanTab.CancelRunning();
-        ExecuteTab.CancelRunning();
-        BmcAccountTab.CancelRunning();
-
-        var deadline = Environment.TickCount64 + 15_000;
-        while ((DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
-                || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
-               && Environment.TickCount64 < deadline)
-        {
-            await Task.Delay(200);
-        }
-
-        if (DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
-            || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
-        {
-            HandyControl.Controls.MessageBox.Show(
-                "仍有任务未退出，已取消关闭。请稍后重试。",
-                "无法退出",
-                MessageBoxButton.OK,
+            var result = HandyControl.Controls.MessageBox.Show(
+                "发现 / 计划生成 / 执行或 BMC 账号操作仍在进行中。关闭窗口将取消当前任务并终止进程树，是否继续？",
+                "确认退出",
+                MessageBoxButton.YesNo,
                 MessageBoxImage.Warning);
-            return;
-        }
 
-        _closeConfirmed = true;
-        Close();
+            if (result != MessageBoxResult.Yes)
+            {
+                e.Cancel = true;
+                return;
+            }
+
+            // 先阻止关闭，等取消后的进程树真正退出，再自动关闭。
+            e.Cancel = true;
+            DiscoverTab.CancelRunning();
+            PlanTab.CancelRunning();
+            ExecuteTab.CancelRunning();
+            BmcAccountTab.CancelRunning();
+
+            var deadline = Environment.TickCount64 + 15_000;
+            while ((DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
+                    || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
+                   && Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(200);
+            }
+
+            if (DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
+                || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
+            {
+                HandyControl.Controls.MessageBox.Show(
+                    "仍有任务未退出，已取消关闭。请稍后重试。",
+                    "无法退出",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            _closeConfirmed = true;
+            Close();
+        }
+        finally
+        {
+            _closing = false;
+        }
     }
 }

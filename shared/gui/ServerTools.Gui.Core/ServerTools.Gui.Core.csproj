@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>ServerTools.Gui.Core</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- 测试工程可访问 internal 成员（如 ProcessRunner.BuildStartInfo），避免反射黑盒 -->
+    <InternalsVisibleTo Include="ServerTools.Gui.Core.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Windows DPAPI（ProtectedData，CurrentUser）用于本地密码加密落盘（后续存储/凭据件复用） -->
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
+  </ItemGroup>
+
+</Project>

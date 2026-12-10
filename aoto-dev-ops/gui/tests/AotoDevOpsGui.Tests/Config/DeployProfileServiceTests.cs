@@ -275,6 +275,74 @@ public sealed class DeployProfileServiceTests
         Assert.True(root?["custom"]?["keep"]?.GetValue<bool>());
     }
 
+    [Fact]
+    public void LoadLeavesCallbackEmptyWhenMissing()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", """{ "share": { "path": "D:\\share" } }""");
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.True(string.IsNullOrEmpty(profile.CallbackJson));
+    }
+
+    [Fact]
+    public void SaveThenLoadRoundTripsEditedCallback()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText("deploy.json", """{ "callback": { "url": "https://old.test/hook" } }""");
+        var target = Path.Combine(temp.Path, "saved.json");
+        var service = new DeployProfileService();
+        var profile = service.Load(source);
+        Assert.Equal("https://old.test/hook", JsonNode.Parse(profile.CallbackJson!)!["url"]!.GetValue<string>());
+
+        profile.SharePath = @"D:\share";
+        profile.CallbackJson = """{ "url": "https://new.test/hook", "retries": 3 }""";
+        service.Save(target, profile);
+
+        var root = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
+        Assert.Equal("https://new.test/hook", root["callback"]!["url"]!.GetValue<string>());
+        Assert.Equal(3, root["callback"]!["retries"]!.GetValue<int>());
+
+        var loaded = service.Load(target);
+        Assert.True(JsonNode.DeepEquals(
+            JsonNode.Parse(profile.CallbackJson),
+            JsonNode.Parse(loaded.CallbackJson!)));
+    }
+
+    [Fact]
+    public void SaveRemovesCallbackWhenCleared()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "deploy.json",
+            """{ "share": { "path": "D:\\share" }, "callback": { "url": "https://old.test/hook" } }""");
+        var target = Path.Combine(temp.Path, "saved.json");
+        var service = new DeployProfileService();
+        var profile = service.Load(source);
+
+        profile.CallbackJson = "   ";
+        service.Save(target, profile);
+
+        var root = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
+        Assert.False(root.ContainsKey("callback"));
+    }
+
+    [Theory]
+    [InlineData("{ not json")]
+    [InlineData("null")]
+    public void ValidateRejectsInvalidCallbackJson(string callbackJson)
+    {
+        using var temp = new TempDirectory();
+        var share = Path.Combine(temp.Path, "share");
+        Directory.CreateDirectory(share);
+        var profile = new DeployProfile { SharePath = share, CallbackJson = callbackJson };
+
+        var errors = new DeployProfileService().Validate(profile, "kylin", string.Empty);
+
+        Assert.Contains(errors, e => e.Contains("callback", StringComparison.Ordinal));
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()

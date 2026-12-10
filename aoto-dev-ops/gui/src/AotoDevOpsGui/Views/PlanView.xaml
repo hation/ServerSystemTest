@@ -154,9 +154,9 @@
                      Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
           <TextBox x:Name="WindowsImageBox" VerticalContentAlignment="Center"/>
 
-          <TextBlock Text="callback（只读，保存时原样保留）" FontSize="{StaticResource FontSize.Caption}"
+          <TextBlock Text="callback（JSON 对象/数组；留空表示不写入）" FontSize="{StaticResource FontSize.Caption}"
                      Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,8,0,2"/>
-          <TextBox x:Name="CallbackBox" IsReadOnly="True" Height="70"
+          <TextBox x:Name="CallbackBox" Height="70"
                    TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
                    FontFamily="Consolas" FontSize="{StaticResource FontSize.Caption}"/>
         </StackPanel>

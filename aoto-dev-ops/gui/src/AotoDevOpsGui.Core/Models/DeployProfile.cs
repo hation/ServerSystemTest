@@ -23,6 +23,12 @@ public sealed class DeployProfile
 
     public string WindowsImageName { get; set; } = "Windows Server 2022 SERVERSTANDARD";
 
+    /// <summary>
+    /// 根级 <c>callback</c> 的 JSON 文本（可为对象、数组或字符串）。
+    /// <c>null</c> 表示未编辑、按 <see cref="Raw"/> 原样保留；空白表示删除该键（CLI 不写入）。
+    /// </summary>
+    public string? CallbackJson { get; set; }
+
     /// <summary>加载时的原始 JSON 对象；保存时作为模板保留未知字段。</summary>
     public JsonObject? Raw { get; set; }
 }

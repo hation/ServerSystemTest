@@ -181,6 +181,23 @@ public partial class CredentialsDialog : Window
             return;
         }
 
+        ApplyInputsToDocument();
+        if (!ValidateDocument())
+        {
+            return;
+        }
+
+        PersistDocument("已加密保存。", "凭据已加密保存。");
+    }
+
+    /// <summary>把当前表单输入合并进文档；口令框留空表示不修改。</summary>
+    private void ApplyInputsToDocument()
+    {
+        if (_document is null)
+        {
+            return;
+        }
+
         foreach (var row in _rows)
         {
             var ip = row.Ip.Trim();
@@ -226,12 +243,31 @@ public partial class CredentialsDialog : Window
         }
 
         system.SshPublicKey = SshKeyBox.Text.Trim();
+    }
+
+    private bool ValidateDocument()
+    {
+        if (_document is null)
+        {
+            return false;
+        }
 
         var errors = _service.ValidateForPrepare(_document, _os);
-        if (errors.Count > 0)
+        if (errors.Count == 0)
         {
-            SetStatus("凭据校验未通过：" + string.Join("；", errors), isError: true);
-            AppLogger.Warn("凭据校验未通过：" + string.Join("；", errors));
+            return true;
+        }
+
+        SetStatus("凭据校验未通过：" + string.Join("；", errors), isError: true);
+        AppLogger.Warn("凭据校验未通过：" + string.Join("；", errors));
+        return false;
+    }
+
+    /// <summary>保存并回读；成功后清空口令框并提示“已加密保存”。</summary>
+    private void PersistDocument(string status, string logMessage)
+    {
+        if (_document is null)
+        {
             return;
         }
 
@@ -242,8 +278,8 @@ public partial class CredentialsDialog : Window
             PersistCredentialPath(path);
             _document = _service.Load(path);
             RefreshInputs();
-            SetStatus("已加密保存。", isError: false);
-            AppLogger.Info("凭据已加密保存。");
+            SetStatus(status, isError: false);
+            AppLogger.Info(logMessage);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -259,28 +295,44 @@ public partial class CredentialsDialog : Window
             return;
         }
 
-        if (!HasPlaintext())
+        // 先合并表单输入（含新口令），再统一加密落盘，避免用户刚输入的口令被静默丢弃。
+        ApplyInputsToDocument();
+        if (!ValidateDocument())
+        {
+            return;
+        }
+
+        if (!HasPlaintext() && !HasPendingSecrets())
         {
             SetStatus("没有需要加密的明文口令。", isError: false);
             return;
         }
 
-        var path = PathBox.Text.Trim();
         try
         {
             _service.EncryptAllPlaintext(_document);
-            _service.Save(path, _document);
-            PersistCredentialPath(path);
-            _document = _service.Load(path);
-            RefreshInputs();
-            SetStatus("已加密保存。", isError: false);
-            AppLogger.Info("凭据明文口令已加密保存。");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             SetStatus("加密保存失败，详情见日志。", isError: true);
             AppLogger.Warn($"加密已存口令失败：{LogRedactor.Redact(ex.Message)}");
+            return;
         }
+
+        PersistDocument("已加密保存。", "凭据明文口令已加密保存。");
+    }
+
+    private bool HasPendingSecrets()
+    {
+        if (_document is null)
+        {
+            return false;
+        }
+
+        return !string.IsNullOrEmpty(_document.Share?.Pass)
+            || !string.IsNullOrEmpty(_document.System?.SysPassword)
+            || !string.IsNullOrEmpty(_document.System?.RootPassword)
+            || _document.Hosts.Values.Any(entry => !string.IsNullOrEmpty(entry.Pass));
     }
 
     private void PersistCredentialPath(string path)

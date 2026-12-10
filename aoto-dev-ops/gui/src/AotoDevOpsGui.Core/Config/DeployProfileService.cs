@@ -50,6 +50,19 @@ public sealed class DeployProfileService
         var windows = EnsureObject(root, "windows");
         windows["imageName"] = profile.WindowsImageName;
 
+        if (profile.CallbackJson is not null)
+        {
+            if (string.IsNullOrWhiteSpace(profile.CallbackJson))
+            {
+                // CLI 仅在 deploy.json 含非 null 的 callback 时才写入计划，因此留空即删除该键。
+                root.Remove("callback");
+            }
+            else
+            {
+                root["callback"] = ParseCallback(profile.CallbackJson);
+            }
+        }
+
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(directory))
@@ -130,6 +143,21 @@ public sealed class DeployProfileService
             errors.Add("Windows 安装时 windows.imageName 不能为空。");
         }
 
+        if (!string.IsNullOrWhiteSpace(profile.CallbackJson))
+        {
+            try
+            {
+                if (JsonNode.Parse(profile.CallbackJson) is null)
+                {
+                    errors.Add("callback 不能是 JSON null；留空即可删除该键。");
+                }
+            }
+            catch (JsonException)
+            {
+                errors.Add("callback 不是合法 JSON。");
+            }
+        }
+
         return errors;
     }
 
@@ -165,8 +193,22 @@ public sealed class DeployProfileService
             FirmwareMinHdm = GetString(firmware, "minHdm", "3.31"),
             FirmwareOnUnsupported = GetString(firmware, "onUnsupported", "gate"),
             WindowsImageName = GetString(windows, "imageName", "Windows Server 2022 SERVERSTANDARD"),
+            CallbackJson = root["callback"]?.ToJsonString(WriteOptions),
             Raw = root,
         };
+    }
+
+    private static JsonNode ParseCallback(string json)
+    {
+        try
+        {
+            return JsonNode.Parse(json)
+                ?? throw new InvalidDataException("callback 不能是 JSON null。");
+        }
+        catch (JsonException)
+        {
+            throw new InvalidDataException("callback 不是合法 JSON。");
+        }
     }
 
     private static JsonObject EnsureObject(JsonObject root, string name)

@@ -8,7 +8,6 @@ using AotoDevOpsGui.Core.Config;
 using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
 using AotoDevOpsGui.Core.Parsing;
-using AotoDevOpsGui.Core.Security;
 using AotoDevOpsGui.Dialogs;
 using HandyControl.Controls;
 using Microsoft.Win32;
@@ -21,7 +20,6 @@ public partial class PlanView : UserControl
 {
     private readonly ObservableCollection<HostEntry> _hosts = new();
     private readonly DeployProfileService _profileService = new();
-    private readonly CredentialsFileService _credentialsService = new();
     private AppState? _state;
     private DeployProfile? _profile;
     private CancellationTokenSource? _cts;
@@ -111,7 +109,6 @@ public partial class PlanView : UserControl
         }
 
         ApplyProfileToForm(_profile);
-        UpdateCallbackText();
     }
 
     private void ApplyProfileToForm(DeployProfile profile)
@@ -125,6 +122,7 @@ public partial class PlanView : UserControl
         FirmwareMinBox.Text = profile.FirmwareMinHdm;
         FirmwareUnsupportedBox.Text = profile.FirmwareOnUnsupported;
         WindowsImageBox.Text = profile.WindowsImageName;
+        CallbackBox.Text = profile.CallbackJson ?? string.Empty;
     }
 
     private DeployProfile CollectProfile()
@@ -139,15 +137,8 @@ public partial class PlanView : UserControl
         profile.FirmwareMinHdm = FirmwareMinBox.Text.Trim();
         profile.FirmwareOnUnsupported = FirmwareUnsupportedBox.Text.Trim();
         profile.WindowsImageName = WindowsImageBox.Text.Trim();
+        profile.CallbackJson = CallbackBox.Text.Trim();
         return profile;
-    }
-
-    private void UpdateCallbackText()
-    {
-        var callback = _profile?.Raw?["callback"];
-        CallbackBox.Text = callback is null
-            ? "（deploy.json 中没有 callback，保存时不会新增）"
-            : callback.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
     }
 
     private void OnConfigTextChanged(object sender, TextChangedEventArgs e) => MarkEdited();
@@ -360,7 +351,6 @@ public partial class PlanView : UserControl
         {
             _profileService.Save(_state.ResolveDeployProfilePath(), profile);
             _profile = profile;
-            UpdateCallbackText();
             StatusText.Text = "安装配置已保存。";
             Growl.Success("安装配置已保存。");
         }
@@ -555,7 +545,7 @@ public partial class PlanView : UserControl
         }
         catch (CliValidationException ex)
         {
-            StatusText.Text = $"prepare 参数校验失败：{ex.Message}";
+            StatusText.Text = $"prepare 参数校验失败：{LogRedactor.Redact(ex.Message)}";
             AppLogger.Warn(StatusText.Text);
             Growl.Error("prepare 参数校验失败，详情见日志。");
         }

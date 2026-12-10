@@ -24,6 +24,12 @@ public sealed class AppSettings
 
     public string BrandsDirectory { get; set; } = string.Empty;
 
+    /// <summary>最近一次成功生成的计划路径（只记录路径，不含口令）。</summary>
+    public string LastPlanPath { get; set; } = string.Empty;
+
+    /// <summary>最近一次生成计划使用的输出目录。</summary>
+    public string LastOutputDir { get; set; } = string.Empty;
+
     /// <summary>与规格一致的默认输出目录：%LOCALAPPDATA%\AotoDevOpsGui\outputs\run-&lt;时间戳&gt;。</summary>
     public static string CreateDefaultOutputDirectory()
     {

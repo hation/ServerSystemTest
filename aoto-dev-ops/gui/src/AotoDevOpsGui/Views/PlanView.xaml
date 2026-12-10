@@ -4,8 +4,188 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              mc:Ignorable="d"
-             d:DesignHeight="600" d:DesignWidth="1000">
-  <TextBlock Text="主机与计划：编辑 hosts.csv / deploy.json 并生成计划（待实现）"
-             Margin="{StaticResource Spacing.M}"
-             Foreground="{DynamicResource SecondaryTextBrush}"/>
+             d:DesignHeight="650" d:DesignWidth="1200">
+  <Grid Margin="{StaticResource Spacing.M}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Grid.ColumnDefinitions>
+      <ColumnDefinition Width="*"/>
+      <ColumnDefinition Width="460"/>
+    </Grid.ColumnDefinitions>
+
+    <StackPanel Grid.Row="0" Grid.ColumnSpan="2">
+      <TextBlock Text="主机与计划"
+                 FontSize="{StaticResource FontSize.Subtitle}"
+                 FontWeight="SemiBold"/>
+      <TextBlock Text="编辑 hosts.csv 与 deploy.json；保存前会全表校验，生成计划要求输出目录为空或不存在。"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="{StaticResource Spacing.XS}"
+                 TextWrapping="Wrap"/>
+      <ProgressBar x:Name="Progress" Height="3" IsIndeterminate="True" Visibility="Collapsed" Margin="0,6,0,0"/>
+      <TextBlock x:Name="StatusText"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="0,6,0,0"
+                 TextWrapping="Wrap"/>
+    </StackPanel>
+
+    <Grid Grid.Row="1" Grid.Column="0" Margin="0,8,12,0">
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="*"/>
+      </Grid.RowDefinitions>
+
+      <TextBlock Grid.Row="0" Text="主机清单（hosts.csv）" FontWeight="SemiBold" Margin="0,0,0,4"/>
+
+      <WrapPanel Grid.Row="1" x:Name="HostsButtons" Margin="0,0,0,8">
+        <Button Content="新增行" Padding="14,4" Margin="0,0,8,4" Click="OnAddHostClick"/>
+        <Button Content="删除选中" Padding="14,4" Margin="0,0,8,4" Click="OnRemoveHostClick"/>
+        <Button Content="从 CSV 导入…" Padding="14,4" Margin="0,0,8,4" Click="OnImportHostsClick"/>
+        <Button Content="导出 CSV…" Padding="14,4" Margin="0,0,8,4" Click="OnExportHostsClick"/>
+        <Button Content="保存主机" Padding="14,4" Margin="0,0,8,4" Click="OnSaveHostsClick"/>
+        <Button Content="导出模板…" Padding="14,4" Margin="0,0,0,4" Click="OnTemplateClick"/>
+      </WrapPanel>
+
+      <DataGrid Grid.Row="2"
+                x:Name="HostsGrid"
+                AutoGenerateColumns="False"
+                CanUserAddRows="False"
+                HeadersVisibility="Column"
+                SelectionMode="Extended"
+                RowEditEnding="OnHostRowEditEnding"
+                HorizontalScrollBarVisibility="Auto"
+                VerticalScrollBarVisibility="Auto">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="IP" Width="130"
+                              Binding="{Binding Ip, UpdateSourceTrigger=PropertyChanged, ValidatesOnDataErrors=True}"/>
+          <DataGridComboBoxColumn x:Name="BrandColumn" Header="品牌" Width="120"
+                                  DisplayMemberPath="DisplayName"
+                                  SelectedValuePath="Id"
+                                  SelectedValueBinding="{Binding Brand, UpdateSourceTrigger=PropertyChanged}"/>
+          <DataGridTextColumn Header="主机名" Width="120"
+                              Binding="{Binding Hostname, UpdateSourceTrigger=PropertyChanged}"/>
+          <DataGridTextColumn Header="磁盘序号" Width="80"
+                              Binding="{Binding DiskIndexRaw, UpdateSourceTrigger=PropertyChanged, ValidatesOnDataErrors=True}"/>
+          <DataGridCheckBoxColumn Header="允许重装" Width="80"
+                                  Binding="{Binding AllowReinstall, UpdateSourceTrigger=PropertyChanged}"/>
+          <DataGridTextColumn Header="备注" Width="*"
+                              Binding="{Binding Note, UpdateSourceTrigger=PropertyChanged}"/>
+        </DataGrid.Columns>
+      </DataGrid>
+    </Grid>
+
+    <ScrollViewer Grid.Row="1" Grid.Column="1" Margin="0,8,0,0" VerticalScrollBarVisibility="Auto">
+      <StackPanel>
+        <TextBlock Text="安装配置（deploy.json）" FontWeight="SemiBold" Margin="0,0,0,4"/>
+
+        <StackPanel x:Name="ConfigFields">
+          <TextBlock Text="操作系统" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <ComboBox x:Name="OsCombo" IsEditable="True" VerticalContentAlignment="Center">
+            <ComboBoxItem Content="kylin"/>
+            <ComboBoxItem Content="windows"/>
+          </ComboBox>
+
+          <TextBlock Text="ISO 路径" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <Grid>
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBox x:Name="IsoBox" VerticalContentAlignment="Center"/>
+            <Button Grid.Column="1" Content="浏览…" Margin="8,0,0,0" Padding="14,2" Click="OnBrowseIsoClick"/>
+          </Grid>
+
+          <TextBlock Text="share.path（SMB 共享根目录）" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <TextBox x:Name="SharePathBox" VerticalContentAlignment="Center"/>
+
+          <TextBlock Text="share.unc" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <TextBox x:Name="ShareUncBox" VerticalContentAlignment="Center"/>
+
+          <TextBlock Text="share.credentialRef" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <TextBox x:Name="ShareCredentialRefBox" VerticalContentAlignment="Center"/>
+
+          <Grid Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="12"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="raid.mode" FontSize="{StaticResource FontSize.Caption}"
+                         Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,2"/>
+              <TextBox x:Name="RaidModeBox" VerticalContentAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="raid.level" FontSize="{StaticResource FontSize.Caption}"
+                         Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,2"/>
+              <TextBox x:Name="RaidLevelBox" VerticalContentAlignment="Center"/>
+            </StackPanel>
+          </Grid>
+          <CheckBox x:Name="RaidCreateBox" Content="raid.createIfAbsent（缺失时自动创建）" Margin="0,6,0,0"/>
+
+          <Grid Margin="0,6,0,0">
+            <Grid.ColumnDefinitions>
+              <ColumnDefinition Width="*"/>
+              <ColumnDefinition Width="12"/>
+              <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <StackPanel Grid.Column="0">
+              <TextBlock Text="firmware.minHdm" FontSize="{StaticResource FontSize.Caption}"
+                         Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,2"/>
+              <TextBox x:Name="FirmwareMinBox" VerticalContentAlignment="Center"/>
+            </StackPanel>
+            <StackPanel Grid.Column="2">
+              <TextBlock Text="firmware.onUnsupported" FontSize="{StaticResource FontSize.Caption}"
+                         Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,2"/>
+              <TextBox x:Name="FirmwareUnsupportedBox" VerticalContentAlignment="Center"/>
+            </StackPanel>
+          </Grid>
+
+          <TextBlock Text="windows.imageName" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <TextBox x:Name="WindowsImageBox" VerticalContentAlignment="Center"/>
+
+          <TextBlock Text="callback（只读，保存时原样保留）" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,8,0,2"/>
+          <TextBox x:Name="CallbackBox" IsReadOnly="True" Height="70"
+                   TextWrapping="Wrap" VerticalScrollBarVisibility="Auto"
+                   FontFamily="Consolas" FontSize="{StaticResource FontSize.Caption}"/>
+        </StackPanel>
+
+        <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
+          <Button x:Name="SaveConfigButton" Content="保存安装配置" Padding="14,4" Click="OnSaveConfigClick"/>
+          <Button x:Name="CredentialsButton" Content="编辑凭据…" Margin="8,0,0,0" Padding="14,4"
+                  Click="OnCredentialsClick"/>
+        </StackPanel>
+
+        <TextBlock Text="输出目录（必须为空或不存在）" FontSize="{StaticResource FontSize.Caption}"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,10,0,2"/>
+        <Grid>
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBox x:Name="OutputDirBox" VerticalContentAlignment="Center"/>
+          <Button Grid.Column="1" x:Name="BrowseOutputButton" Content="浏览…" Margin="8,0,0,0"
+                  Padding="14,2" Click="OnBrowseOutputClick"/>
+        </Grid>
+
+        <Button x:Name="GenerateButton" Content="生成计划" Margin="0,12,0,0" Padding="20,6"
+                Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Click="OnGenerateClick"/>
+        <Button x:Name="CancelButton" Content="取消生成" Margin="0,6,0,0" Padding="20,4"
+                Visibility="Collapsed" Click="OnCancelClick"/>
+      </StackPanel>
+    </ScrollViewer>
+  </Grid>
 </UserControl>

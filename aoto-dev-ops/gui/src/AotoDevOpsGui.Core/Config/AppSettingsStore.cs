@@ -106,6 +106,8 @@ public sealed class AppSettingsStore
         loaded.BmcUserName = Clean(loaded.BmcUserName);
         loaded.LastSelectedBrand = Clean(loaded.LastSelectedBrand);
         loaded.BrandsDirectory = Clean(loaded.BrandsDirectory);
+        loaded.LastPlanPath = Clean(loaded.LastPlanPath);
+        loaded.LastOutputDir = Clean(loaded.LastOutputDir);
     }
 
     private static string Clean(string? value, string fallback = "") =>

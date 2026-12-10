@@ -21,6 +21,7 @@ internal sealed class AppState
         _settingsStore = settingsStore;
         Settings = settings;
         Brands = brands;
+        PlanPath = settings.LastPlanPath;
 
         foreach (var diagnostic in brands.Diagnostics)
         {
@@ -36,6 +37,26 @@ internal sealed class AppState
 
     /// <summary>BMC 口令；仅内存，来自连接页 PasswordBox。</summary>
     public string Secret { get; set; } = string.Empty;
+
+    /// <summary>最近一次成功生成的计划路径；空表示尚未生成。</summary>
+    public string PlanPath { get; set; } = string.Empty;
+
+    /// <summary>主机或安装配置在计划生成后被修改。</summary>
+    public bool IsPlanStale { get; private set; }
+
+    public void MarkPlanStale()
+    {
+        if (!string.IsNullOrWhiteSpace(PlanPath))
+        {
+            IsPlanStale = true;
+        }
+    }
+
+    public void MarkPlanFresh(string planPath)
+    {
+        PlanPath = planPath ?? string.Empty;
+        IsPlanStale = false;
+    }
 
     public void SaveSettings() => _settingsStore.Save(Settings);
 
@@ -66,5 +87,26 @@ internal sealed class AppState
         return string.IsNullOrWhiteSpace(cliRoot)
             ? Path.Combine(AppLogger.DirectoryPath, "hosts.csv")
             : Path.Combine(cliRoot, "config", "hosts.csv");
+    }
+
+    /// <summary>deploy.json 路径：与 hosts.csv 同目录。</summary>
+    public string ResolveDeployProfilePath() =>
+        Path.Combine(ResolveConfigDirectory(), "deploy.json");
+
+    /// <summary>凭据文件路径：用户显式设置优先，否则与 hosts.csv 同目录的 credentials.json。</summary>
+    public string ResolveCredentialsPath()
+    {
+        if (!string.IsNullOrWhiteSpace(Settings.CredentialsFile))
+        {
+            return Settings.CredentialsFile;
+        }
+
+        return Path.Combine(ResolveConfigDirectory(), "credentials.json");
+    }
+
+    private string ResolveConfigDirectory()
+    {
+        var directory = Path.GetDirectoryName(ResolveHostsCsvPath());
+        return string.IsNullOrWhiteSpace(directory) ? AppLogger.DirectoryPath : directory;
     }
 }

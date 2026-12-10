@@ -5,7 +5,28 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
              mc:Ignorable="d"
              d:DesignHeight="600" d:DesignWidth="1000">
-  <TextBlock Text="执行：install / retry / status / cleanup 与实时进度（待实现）"
-             Margin="{StaticResource Spacing.M}"
-             Foreground="{DynamicResource SecondaryTextBrush}"/>
+  <Grid Margin="{StaticResource Spacing.M}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+
+    <Border x:Name="StaleBanner"
+            Visibility="Collapsed"
+            Background="#FFF7E6"
+            BorderBrush="#FFD591"
+            BorderThickness="1"
+            CornerRadius="{StaticResource CornerRadius.Small}"
+            Padding="{StaticResource Spacing.S}"
+            Margin="0,0,0,8">
+      <TextBlock Text="主机或安装配置在生成计划后已被修改，当前计划可能已过期；建议回到“主机与计划”重新生成。"
+                 Foreground="#AD6800"
+                 FontWeight="SemiBold"
+                 TextWrapping="Wrap"/>
+    </Border>
+
+    <TextBlock Grid.Row="1"
+               Text="执行：install / retry / status / cleanup 与实时进度（待实现）"
+               Foreground="{DynamicResource SecondaryTextBrush}"/>
+  </Grid>
 </UserControl>

@@ -41,6 +41,8 @@ public sealed class AppSettingsStoreTests
             BmcUserName = "opsuser",
             LastSelectedBrand = "h3c",
             BrandsDirectory = @"C:\ops\gui\brands",
+            LastPlanPath = @"C:\ops\outputs\run-1\plan-20261210-120000.json",
+            LastOutputDir = @"C:\ops\outputs\run-1",
         };
 
         store.Save(settings);
@@ -54,6 +56,31 @@ public sealed class AppSettingsStoreTests
         Assert.Equal(settings.BmcUserName, loaded.BmcUserName);
         Assert.Equal(settings.LastSelectedBrand, loaded.LastSelectedBrand);
         Assert.Equal(settings.BrandsDirectory, loaded.BrandsDirectory);
+        Assert.Equal(settings.LastPlanPath, loaded.LastPlanPath);
+        Assert.Equal(settings.LastOutputDir, loaded.LastOutputDir);
+
+        var json = File.ReadAllText(store.SettingsPath);
+        Assert.Contains("\"lastPlanPath\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"lastOutputDir\"", json, StringComparison.Ordinal);
+        Assert.DoesNotContain("password", json, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void LoadTrimsRememberedPlanPathAndOutputDirectory()
+    {
+        using var temp = new TempDirectory();
+        var filePath = Path.Combine(temp.Path, "settings.json");
+        File.WriteAllText(
+            filePath,
+            """
+            { "lastPlanPath": "  C:\\ops\\plan.json  ", "lastOutputDir": "  C:\\ops\\out  " }
+            """);
+        var store = new AppSettingsStore(filePath);
+
+        var loaded = store.Load();
+
+        Assert.Equal(@"C:\ops\plan.json", loaded.LastPlanPath);
+        Assert.Equal(@"C:\ops\out", loaded.LastOutputDir);
     }
 
     [Fact]

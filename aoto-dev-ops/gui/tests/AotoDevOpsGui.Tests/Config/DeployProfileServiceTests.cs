@@ -231,6 +231,50 @@ public sealed class DeployProfileServiceTests
         Assert.Empty(errors);
     }
 
+    [Fact]
+    public void SaveThenLoadRoundTripsAllKnownFieldsAndKeepsCallback()
+    {
+        using var temp = new TempDirectory();
+        var path = Path.Combine(temp.Path, "deploy.json");
+        var service = new DeployProfileService();
+        var profile = new DeployProfile
+        {
+            SharePath = @"\\10.0.0.9\share",
+            ShareUnc = @"\\10.0.0.9\share",
+            ShareCredentialRef = "share",
+            RaidMode = "manual",
+            RaidLevel = "RAID5",
+            RaidCreateIfAbsent = false,
+            FirmwareMinHdm = "3.40",
+            FirmwareOnUnsupported = "skip",
+            WindowsImageName = "Windows Server 2022 DATACENTER",
+            Raw = JsonNode.Parse(
+                """
+                {
+                  "callback": { "url": "http://10.0.0.9/hook", "token": "abc" },
+                  "custom": { "keep": true }
+                }
+                """) as JsonObject,
+        };
+
+        service.Save(path, profile);
+        var loaded = service.Load(path);
+
+        Assert.Equal(profile.SharePath, loaded.SharePath);
+        Assert.Equal(profile.ShareUnc, loaded.ShareUnc);
+        Assert.Equal(profile.RaidMode, loaded.RaidMode);
+        Assert.Equal(profile.RaidLevel, loaded.RaidLevel);
+        Assert.False(loaded.RaidCreateIfAbsent);
+        Assert.Equal(profile.FirmwareMinHdm, loaded.FirmwareMinHdm);
+        Assert.Equal(profile.FirmwareOnUnsupported, loaded.FirmwareOnUnsupported);
+        Assert.Equal(profile.WindowsImageName, loaded.WindowsImageName);
+
+        var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+        Assert.Equal("http://10.0.0.9/hook", root?["callback"]?["url"]?.GetValue<string>());
+        Assert.Equal("abc", root?["callback"]?["token"]?.GetValue<string>());
+        Assert.True(root?["custom"]?["keep"]?.GetValue<bool>());
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()

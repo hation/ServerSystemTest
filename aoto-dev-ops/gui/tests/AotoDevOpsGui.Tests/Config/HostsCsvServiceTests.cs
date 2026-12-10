@@ -222,6 +222,38 @@ public sealed class HostsCsvServiceTests
     }
 
     [Fact]
+    public void SaveThenLoadRoundTripsEveryKnownAndUnknownColumn()
+    {
+        using var temp = new TempDirectory();
+        const string csv =
+            "ip,brand,hostname,diskIndex,allowReinstall,note,owner,ticket\r\n" +
+            "10.0.0.1,H3C,n1,0,true,\"含,逗号\",张三,T-1\r\n" +
+            "10.0.0.2,H3C,n2,1,false,备注2,,\r\n";
+        var source = temp.WriteText("source.csv", csv, Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+        var service = new HostsCsvService();
+
+        var loaded = service.Load(source);
+        service.Save(target, loaded);
+        var reloaded = service.Load(target);
+
+        Assert.Equal(2, reloaded.Count);
+        Assert.Equal("10.0.0.1", reloaded[0].Ip);
+        Assert.Equal("H3C", reloaded[0].Brand);
+        Assert.Equal("n1", reloaded[0].Hostname);
+        Assert.Equal("0", reloaded[0].DiskIndexRaw);
+        Assert.True(reloaded[0].AllowReinstall);
+        Assert.Equal("含,逗号", reloaded[0].Note);
+        Assert.Equal("张三", reloaded[0].Extra["owner"]);
+        Assert.Equal("T-1", reloaded[0].Extra["ticket"]);
+        Assert.Equal(string.Empty, reloaded[1].Extra["owner"]);
+        Assert.Equal(string.Empty, reloaded[1].Extra["ticket"]);
+        Assert.Equal(
+            new[] { "ip", "brand", "hostname", "diskIndex", "allowReinstall", "note", "owner", "ticket" },
+            File.ReadAllText(target, Encoding.UTF8).Split('\n')[0].Trim().Split(','));
+    }
+
+    [Fact]
     public void LoadMissingFileThrows()
     {
         using var temp = new TempDirectory();

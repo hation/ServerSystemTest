@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Controls;
 using AotoDevOpsGui.Core.Brands;
 using AotoDevOpsGui.Core.Config;
 using AotoDevOpsGui.Core.Runtime;
@@ -40,5 +41,23 @@ public partial class MainWindow : Window
 
         ConnectionTab.Initialize(_state);
         DiscoverTab.Initialize(_state);
+        PlanTab.Initialize(_state);
+        ExecuteTab.Initialize(_state);
+
+        PlanTab.PlanGenerated += OnPlanGenerated;
+    }
+
+    private void OnPlanGenerated(object? sender, EventArgs e)
+    {
+        ExecuteTab.Refresh();
+        MainTabs.SelectedIndex = 3;
+    }
+
+    private void OnTabSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (ReferenceEquals(e.Source, MainTabs))
+        {
+            ExecuteTab.Refresh();
+        }
     }
 }

@@ -23,7 +23,8 @@
                  Margin="{StaticResource Spacing.XS}"/>
     </StackPanel>
 
-    <TabControl Grid.Row="1" Margin="{StaticResource Spacing.XS}">
+    <TabControl x:Name="MainTabs" Grid.Row="1" Margin="{StaticResource Spacing.XS}"
+                SelectionChanged="OnTabSelectionChanged">
       <TabItem Header="连接">
         <views:ConnectionView x:Name="ConnectionTab"/>
       </TabItem>
@@ -31,10 +32,10 @@
         <views:DiscoverView x:Name="DiscoverTab"/>
       </TabItem>
       <TabItem Header="主机与计划">
-        <views:PlanView/>
+        <views:PlanView x:Name="PlanTab"/>
       </TabItem>
       <TabItem Header="执行">
-        <views:ExecuteView/>
+        <views:ExecuteView x:Name="ExecuteTab"/>
       </TabItem>
       <TabItem Header="账号">
         <views:AccountView/>

@@ -20,8 +20,8 @@ public static class LogRedactor
         new(@"-NewPass\s+""[^""]*""", RegexOptions.Compiled),
         new(@"""(?:pass|password|newPassword)""\s*:\s*""[^""]*""", RegexOptions.Compiled | RegexOptions.IgnoreCase),
         // 无引号形式；排除 $env: 变量引用（cmdlog 只记录变量名 + ***，不含明文）
-        new(@"-Pass\s+(?<!['""])[^\s'""$]+", RegexOptions.Compiled),
-        new(@"-NewPass\s+(?<!['""])[^\s'""$]+", RegexOptions.Compiled),
+        new(@"-Pass\s+[^\s'""$]+", RegexOptions.Compiled),
+        new(@"-NewPass\s+[^\s'""$]+", RegexOptions.Compiled),
     };
 
     /// <summary>返回脱敏后的新字符串；无口令时不改动原文本。</summary>

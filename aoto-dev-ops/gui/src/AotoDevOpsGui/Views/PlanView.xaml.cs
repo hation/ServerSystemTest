@@ -83,6 +83,10 @@ public partial class PlanView : UserControl
             {
                 StatusText.Text = $"当前计划：{_state.PlanPath}";
             }
+            else if (_hostsDirty)
+            {
+                StatusText.Text = "尚未生成计划。";
+            }
         }
         finally
         {

@@ -150,6 +150,17 @@ public partial class MainWindow : Window
             await Task.Delay(200);
         }
 
+        if (DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
+            || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
+        {
+            HandyControl.Controls.MessageBox.Show(
+                "仍有任务未退出，已取消关闭。请稍后重试。",
+                "无法退出",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+            return;
+        }
+
         _closeConfirmed = true;
         Close();
     }

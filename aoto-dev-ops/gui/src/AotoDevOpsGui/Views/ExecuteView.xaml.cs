@@ -415,31 +415,31 @@ public partial class ExecuteView : UserControl
             return;
         }
 
-        _running = true;
-        _status = null;
-        _journalLatest.Clear();
-        _log.Clear();
-        LiveLogBox.Clear();
-        RebuildRows();
-        _cts = new CancellationTokenSource();
-        if (guardSleep)
-        {
-            _sleepGuard = new SleepGuard();
-        }
-
-        UpdateButtons();
-        StatusText.Text = $"{label}进行中…（可点击“停止”；实时输出见下方）";
-        AppLogger.Info($"{label}开始：{_state?.PlanPath}");
-
-        var options = new ProcessRunnerOptions
-        {
-            OnStdOut = line => AppendLog(line),
-            OnStdErr = line => AppendLog("[stderr] " + line),
-        };
-
         var canceled = false;
         try
         {
+            _running = true;
+            _status = null;
+            _journalLatest.Clear();
+            _log.Clear();
+            LiveLogBox.Clear();
+            RebuildRows();
+            _cts = new CancellationTokenSource();
+            if (guardSleep)
+            {
+                _sleepGuard = new SleepGuard();
+            }
+
+            UpdateButtons();
+            StatusText.Text = $"{label}进行中…（可点击“停止”；实时输出见下方）";
+            AppLogger.Info($"{label}开始：{_state?.PlanPath}");
+
+            var options = new ProcessRunnerOptions
+            {
+                OnStdOut = line => AppendLog(line),
+                OnStdErr = line => AppendLog("[stderr] " + line),
+            };
+
             StartJournal();
             var result = await invoke(options, _cts.Token);
             if (result.Canceled)

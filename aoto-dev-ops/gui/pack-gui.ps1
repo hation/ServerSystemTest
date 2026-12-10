@@ -218,6 +218,9 @@ try {
             throw "Missing brands directory: $brandsSource"
         }
 
+        # Reusable HDM discovery component (CLI discover depends on it).
+        Copy-TreeFiles -Source (Join-Path $root 'components/HdmDiscovery') -Destination (Join-Path $packageDir 'components/HdmDiscovery')
+
         $brandsDest = Join-Path $packageDir 'gui/brands'
         New-Item -ItemType Directory -Path $brandsDest -Force | Out-Null
         Get-ChildItem -LiteralPath $brandsSource -File -Filter '*.brand.json' | ForEach-Object {
@@ -246,6 +249,7 @@ try {
             'vendor/brands/h3c.brand.json',
             'vendor/brands/_default.brand.json',
             'vendor/brands/dell.brand.ps1',
+            'components/HdmDiscovery/Invoke-HdmDiscovery.ps1',
             'gui/brands/h3c.brand.json'
         )
         foreach ($requiredEntry in $required) {

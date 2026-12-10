@@ -14,14 +14,19 @@ GUI 客户端（见第 14 节）按同样的阶段组织页签，调用同一个
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
-  -Command discover -User admin -Pass '<BMC口令>' [-Brands h3c,sugon] [-Json]
+  -Command discover -User admin [-Pass '<BMC口令>'] [-Subnets '10.20.30.0/24,192.168.1.2'] `
+  [-Ports '443,80'] [-TimeoutSec 90] [-Brands h3c] [-Json]
 ```
 
 预期输出：候选 IP、品牌与 Redfish Base URL 列表。
 
+- 默认扫描本机物理网段（每块物理网卡按 `/24` 推断）；`-Subnets` 可手动输入 CIDR 或单个 IP，逗号分隔多段；留空等于本机网段。
+- `-Ports` 默认 `443,80`，`-TimeoutSec` 默认 90 秒（显式给出 `-Subnets` 时）。
+- 默认不做品牌过滤，识别出的品牌仅用于展示与勾选；`-Brands` 仅在显式传入时过滤（大小写不敏感）。
 - 只输出候选，不生成计划，也不修改任何主机。
-- 没有候选时退出码为 `1`，先检查管理网路由、扫描范围、BMC 账号或防火墙。
-- `-Json` 可用于自动化采集，stdout 只有 JSON。
+- 没有候选时退出码为 `1`。排查顺序：确认 `-Subnets` 与实际 BMC 管理网段一致（跨网段需路由可达）；确认 BMC/HDM 管理口已启用并配置了 IP；确认控制机到目标的 443/80 未被防火墙拦截；确认 `-User`/`-Pass`（或环境变量口令）有效，口令缺失时仅做端口探测，不会返回认证通过的候选。
+- `-Json` 可用于自动化采集，stdout 只有 JSON（含 `candidates`、`scanned`、`summary`，0 候选时仍输出完整 JSON）。
+- 扫描逻辑封装在通用组件 `components/HdmDiscovery/`，入口 `Invoke-HdmDiscovery.ps1` 与 JSON 契约见 `components/HdmDiscovery/README.md`；其他 HDM 工具可拷贝 `vendor/`（两个库 + `brands/`）与本组件目录后直接复用。
 
 ## 2. 准备计划（prepare）
 
@@ -189,9 +194,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 ### 14.2 发现
 
-1. 在“发现”页填写扫描所需信息后点击“开始发现”。
-2. 结果表勾选候选主机，点击“加入 hosts.csv”纳入白名单。
-3. 没有候选时先检查管理网路由、扫描范围、BMC 账号与防火墙。
+1. 在“发现”页填写扫描范围（默认已回填本机物理网段，可改为 CIDR 或单个 IP、逗号分隔多段；留空=本机网段）、端口（默认 `443,80`）与超时（默认 90 秒）后点击“扫描”。
+2. 结果表按 `IP:端口` 展示探测状态；只有识别为 H3C 的候选默认勾选，其他品牌需手动勾选（当前安装链路仅支持 H3C）。
+3. 勾选候选主机后点击“加入 hosts.csv”纳入白名单。
+4. 没有候选时查看状态栏的 `scanned`/`summary`（探测目标数、开放端口数、耗时），并按第 1 节的排查建议检查网段、BMC 管理口、防火墙 443/80 与凭据。
 
 ### 14.3 主机与计划
 

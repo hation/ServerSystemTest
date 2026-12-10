@@ -156,8 +156,14 @@ try {
             ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $brandDest $_.Name) -Force }
     }
 
+    # 通用 HDM 发现组件（CLI discover 依赖其入口）
+    $componentSource = Join-Path $root 'components/HdmDiscovery'
+    if (Test-Path -LiteralPath $componentSource -PathType Container) {
+        Copy-IntoStaging -Source $componentSource -Destination (Join-Path $staging 'components/HdmDiscovery')
+    }
+
     # 打包前必需条目校验
-    foreach ($required in @('vendor/H3C-Redfish-Lib.ps1', 'vendor/H3C-Brand-Lib.ps1', 'vendor/brands/h3c.brand.json', 'vendor/brands/_default.brand.json')) {
+    foreach ($required in @('vendor/H3C-Redfish-Lib.ps1', 'vendor/H3C-Brand-Lib.ps1', 'vendor/brands/h3c.brand.json', 'vendor/brands/_default.brand.json', 'components/HdmDiscovery/Invoke-HdmDiscovery.ps1')) {
         if (-not (Test-Path -LiteralPath (Join-Path $staging $required) -PathType Leaf)) {
             throw "发布包缺少必需文件：$required"
         }

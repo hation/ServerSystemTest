@@ -7,7 +7,7 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.2.0）
+  VERSION                   # 版本号（1.2.1）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
@@ -34,9 +34,10 @@ aoto-dev-ops/
 ## 快速开始
 
 ```powershell
-# 1. 发现候选 BMC（只输出候选，不生成计划）
+# 1. 发现候选 BMC（只输出候选，不生成计划；默认扫描本机物理网段）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
-  -Command discover -User admin -Pass '<BMC口令>'
+  -Command discover -User admin -Pass '<BMC口令>' `
+  [-Subnets '10.20.30.0/24,192.168.1.2'] [-Ports '443,80'] [-TimeoutSec 90]
 
 # 2. 校验输入并生成安装计划（不生成应答盘、不创建共享）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
@@ -84,7 +85,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | 子命令 | 主要参数 | 说明 |
 | --- | --- | --- |
 | `help` | 无 | 显示帮助，退出码恒为 0 |
-| `discover` | `-User` `-Pass` `-Brands` `-Json` | 复用 vendor 发现函数，只输出候选，不写计划 |
+| `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用 vendor 发现组件扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，结果仅 H3C 默认勾选 |
 | `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；不生成应答盘、不创建共享 |
 | `install` | `-Plan` `-Concurrency` `-InstallTimeoutSec` `-Yes` `-OnlyFailed` `-StopOnError` `-Json` | 按计划安装；每台结果写入计划与 journal |
 | `status` | `-Plan` `-Json` | 读取计划与 `journal.jsonl` 汇总状态，不连 BMC |
@@ -146,7 +147,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1
 - `dist/aoto-dev-ops-gui.zip`
 - `dist/aoto-dev-ops-gui-v<version>.zip`
 
-zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/h3c.brand.json`。
+zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`（含 `brands/` 品牌 profile）、`components/HdmDiscovery/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/h3c.brand.json`。
 
 ## 安全说明
 

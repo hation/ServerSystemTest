@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using AotoDevOpsGui.Core.Brands;
@@ -18,6 +19,12 @@ public partial class MainWindow : Window
         var settingsStore = new AppSettingsStore();
         var settings = settingsStore.Load();
         var exeDir = AppContext.BaseDirectory;
+
+        var version = ReadVersion(exeDir);
+        if (version is not null)
+        {
+            Title = $"Aoto DevOps 批量装系统 v{version}";
+        }
 
         if (string.IsNullOrWhiteSpace(settings.CliPath))
         {
@@ -48,6 +55,24 @@ public partial class MainWindow : Window
         LogTab.Initialize(_state);
 
         PlanTab.PlanGenerated += OnPlanGenerated;
+    }
+
+    private static string? ReadVersion(string exeDir)
+    {
+        var directory = new DirectoryInfo(Path.GetFullPath(exeDir));
+        while (directory is not null)
+        {
+            var candidate = Path.Combine(directory.FullName, "VERSION");
+            if (File.Exists(candidate))
+            {
+                var text = File.ReadAllText(candidate).Trim();
+                return text.Length == 0 ? null : text;
+            }
+
+            directory = directory.Parent;
+        }
+
+        return null;
     }
 
     private void OnPlanGenerated(object? sender, EventArgs e)

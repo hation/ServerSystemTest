@@ -7,9 +7,10 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.1.0）
+  VERSION                   # 版本号（1.2.0）
   pack.ps1                  # 打包 dist/*.zip
   README.md
+  gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
   scripts/                  # 编排、预检、RAID、介质、应答盘、监控、汇总、BMC 账号
   templates/                # kylin-ks.template / windows-autounattend.template
   config/                   # deploy.sample.json / hosts.sample.csv
@@ -64,6 +65,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
   -Command bmc-account -Plan .\outputs\run-001\plan-<planId>.json `
   -Action EnsureOps -User opsadmin -NewPass '<新口令>' -Yes
 ```
+
+## GUI 客户端
+
+`gui/` 提供 WPF 图形界面（连接、发现、主机与计划、执行、账号、日志 6 个页签），最终仍调用同一个 `Batch-OSDeploy.ps1`；安装逻辑、白名单与安全约束全部保留在 CLI。
+
+- 获取：解压 `dist/aoto-dev-ops-gui-v<version>.zip`，以管理员身份运行 `Aoto-DevOps-Gui.exe`。exe 与 `Batch-OSDeploy.ps1` 同目录，品牌清单位于 `gui/brands/`。
+- 首次启动：自动向上探测 `Batch-OSDeploy.ps1` 与品牌目录；失败时在“连接”页手动选择脚本与 `powershell.exe`。
+- 环境检查：“连接”页的“环境检查”校验 PowerShell、CLI 脚本、输出目录写权限与 Windows/DPAPI 环境，未通过项以红色列出。
+- 配置：默认读取 CLI 根目录 `config/hosts.csv`、`deploy.json`、`credentials.json`；界面设置保存在 `%AppData%\AotoDevOpsGui\settings.json`，日志在 `%AppData%\AotoDevOpsGui\app.log`。
+- 凭据：`dpapi:` 口令与当前 Windows 用户和机器绑定，不能跨账号、跨机器复制；换机或换账号后需重新录入口令。
+- 打包：`powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1`，输出 `dist/aoto-dev-ops-gui.zip` 与 `dist/aoto-dev-ops-gui-v<version>.zip`。
+
+构建、测试、打包与发布包布局见 [gui/README.md](gui/README.md)；界面操作流程与收尾语义见 [docs/operation-manual.md](docs/operation-manual.md)。
 
 ## 子命令与主要参数
 
@@ -120,14 +134,19 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\run-tests.ps1
 
 # 打包（重复执行会覆盖）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\pack.ps1
+
+# GUI 打包（发布 win-x64 单文件并附带 CLI 运行时文件）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1
 ```
 
 打包产物：
 
 - `dist/h3c-batch-osdeploy.zip`
 - `dist/h3c-batch-osdeploy-v<version>.zip`
+- `dist/aoto-dev-ops-gui.zip`
+- `dist/aoto-dev-ops-gui-v<version>.zip`
 
-zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。
+zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/h3c.brand.json`。
 
 ## 安全说明
 

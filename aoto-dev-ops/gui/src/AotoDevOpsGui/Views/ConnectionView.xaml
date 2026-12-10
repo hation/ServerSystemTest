@@ -1,0 +1,114 @@
+<UserControl x:Class="AotoDevOpsGui.Views.ConnectionView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+             xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+             mc:Ignorable="d"
+             d:DesignHeight="600" d:DesignWidth="1000">
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="{StaticResource Spacing.M}">
+      <TextBlock Text="连接与环境"
+                 FontSize="{StaticResource FontSize.Subtitle}"
+                 FontWeight="SemiBold"/>
+      <TextBlock Text="配置 CLI、PowerShell、输出目录与 BMC 凭据。口令仅保存在内存中，不会写入设置或日志。"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="{StaticResource Spacing.XS}"/>
+
+      <Grid Margin="0,8,0,0">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="140"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <TextBlock Grid.Row="0" Grid.Column="0" Text="CLI 路径" VerticalAlignment="Center" Margin="0,6"/>
+        <TextBox Grid.Row="0" Grid.Column="1" x:Name="CliPathBox" Margin="0,6" VerticalContentAlignment="Center"
+                 TextChanged="OnSettingTextChanged"/>
+        <Button Grid.Row="0" Grid.Column="2" x:Name="BrowseCliButton" Content="浏览…" Margin="8,6,0,6"
+                Padding="16,4" Click="OnBrowseCliClick"/>
+        <Button Grid.Row="0" Grid.Column="3" x:Name="DetectCliButton" Content="自动探测" Margin="8,6,0,6"
+                Padding="16,4" Click="OnDetectCliClick"/>
+
+        <TextBlock Grid.Row="1" Grid.Column="0" Text="PowerShell 路径" VerticalAlignment="Center" Margin="0,6"/>
+        <TextBox Grid.Row="1" Grid.Column="1" x:Name="PowerShellBox" Margin="0,6" VerticalContentAlignment="Center"
+                 TextChanged="OnSettingTextChanged"/>
+        <Button Grid.Row="1" Grid.Column="2" x:Name="BrowsePowerShellButton" Content="浏览…" Margin="8,6,0,6"
+                Padding="16,4" Click="OnBrowsePowerShellClick"/>
+
+        <TextBlock Grid.Row="2" Grid.Column="0" Text="输出目录" VerticalAlignment="Center" Margin="0,6"/>
+        <TextBox Grid.Row="2" Grid.Column="1" x:Name="OutputDirBox" Margin="0,6" VerticalContentAlignment="Center"
+                 TextChanged="OnSettingTextChanged"/>
+        <Button Grid.Row="2" Grid.Column="2" x:Name="BrowseOutputButton" Content="浏览…" Margin="8,6,0,6"
+                Padding="16,4" Click="OnBrowseOutputClick"/>
+
+        <TextBlock Grid.Row="3" Grid.Column="0" Text="BMC 用户名" VerticalAlignment="Center" Margin="0,6"/>
+        <TextBox Grid.Row="3" Grid.Column="1" x:Name="UserNameBox" Margin="0,6" VerticalContentAlignment="Center"
+                 TextChanged="OnSettingTextChanged"/>
+
+        <TextBlock Grid.Row="4" Grid.Column="0" Text="BMC 口令" VerticalAlignment="Center" Margin="0,6"/>
+        <PasswordBox Grid.Row="4" Grid.Column="1" x:Name="SecretBox" Margin="0,6" VerticalContentAlignment="Center"
+                     PasswordChanged="OnSecretChanged"/>
+
+        <TextBlock Grid.Row="5" Grid.Column="0" Text="凭据文件" VerticalAlignment="Center" Margin="0,6"/>
+        <TextBox Grid.Row="5" Grid.Column="1" x:Name="CredentialsBox" Margin="0,6" VerticalContentAlignment="Center"
+                 TextChanged="OnSettingTextChanged"/>
+        <Button Grid.Row="5" Grid.Column="2" x:Name="BrowseCredentialsButton" Content="浏览…" Margin="8,6,0,6"
+                Padding="16,4" Click="OnBrowseCredentialsClick"/>
+
+        <TextBlock Grid.Row="6" Grid.Column="0" Text="品牌" VerticalAlignment="Center" Margin="0,6"/>
+        <ComboBox Grid.Row="6" Grid.Column="1" x:Name="BrandCombo" Margin="0,6"
+                  DisplayMemberPath="DisplayName" SelectedValuePath="Id"
+                  SelectionChanged="OnBrandSelectionChanged"/>
+      </Grid>
+
+      <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+        <Button x:Name="CheckButton" Content="环境检查" Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}" Padding="20,6" Click="OnCheckClick"/>
+        <Button x:Name="SaveButton" Content="保存设置" Margin="{StaticResource Spacing.S}" Padding="20,6"
+                Click="OnSaveClick"/>
+      </StackPanel>
+
+      <TextBlock Text="环境检查结果"
+                 FontWeight="SemiBold"
+                 Margin="0,16,0,4"/>
+      <ItemsControl x:Name="EnvironmentItems">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Border Margin="0,3" Padding="{StaticResource Spacing.S}"
+                    CornerRadius="{StaticResource CornerRadius.Small}"
+                    Background="{DynamicResource RegionBrush}">
+              <StackPanel>
+                <TextBlock Text="{Binding Name}" FontWeight="SemiBold">
+                  <TextBlock.Style>
+                    <Style TargetType="TextBlock">
+                      <Setter Property="Foreground" Value="#D03050"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding Ok}" Value="True">
+                          <Setter Property="Foreground" Value="#18A058"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </TextBlock.Style>
+                </TextBlock>
+                <TextBlock Text="{Binding Detail}" TextWrapping="Wrap"
+                           FontSize="{StaticResource FontSize.Caption}"
+                           Foreground="{DynamicResource SecondaryTextBrush}"/>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

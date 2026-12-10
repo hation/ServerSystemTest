@@ -1,0 +1,70 @@
+using System.IO;
+using AotoDevOpsGui.Core.Brands;
+using AotoDevOpsGui.Core.Cli;
+using AotoDevOpsGui.Core.Config;
+using AotoDevOpsGui.Core.Logging;
+using AotoDevOpsGui.Core.Runtime;
+
+namespace AotoDevOpsGui;
+
+/// <summary>
+/// 6 个 Tab 共享的运行时状态：设置、品牌、CLI 客户端与内存中的 BMC 口令。
+/// 口令只保存在内存，绝不写入设置、日志或界面文本。
+/// </summary>
+internal sealed class AppState
+{
+    private readonly AppSettingsStore _settingsStore;
+    private readonly HostsCsvService _hostsCsv = new();
+
+    public AppState(AppSettingsStore settingsStore, AppSettings settings, BrandRegistry brands)
+    {
+        _settingsStore = settingsStore;
+        Settings = settings;
+        Brands = brands;
+
+        foreach (var diagnostic in brands.Diagnostics)
+        {
+            AppLogger.Warn($"品牌清单：{diagnostic}");
+        }
+    }
+
+    public AppSettings Settings { get; }
+
+    public BrandRegistry Brands { get; }
+
+    public HostsCsvService HostsCsv => _hostsCsv;
+
+    /// <summary>BMC 口令；仅内存，来自连接页 PasswordBox。</summary>
+    public string Secret { get; set; } = string.Empty;
+
+    public void SaveSettings() => _settingsStore.Save(Settings);
+
+    /// <summary>按当前设置创建 CLI 客户端；未配置 CLI 或 PowerShell 路径返回 <c>null</c>。</summary>
+    public BatchCliClient? CreateCliClient()
+    {
+        if (string.IsNullOrWhiteSpace(Settings.CliPath) || !File.Exists(Settings.CliPath))
+        {
+            return null;
+        }
+
+        var invoker = new PowerShellInvoker(powershellPath: Settings.PowerShellPath);
+        return new BatchCliClient(Settings.CliPath, invoker);
+    }
+
+    /// <summary>hosts.csv 路径：用户显式设置优先，否则取 CLI 根目录下 config/hosts.csv。</summary>
+    public string ResolveHostsCsvPath()
+    {
+        if (!string.IsNullOrWhiteSpace(Settings.HostsCsvPath))
+        {
+            return Settings.HostsCsvPath;
+        }
+
+        var cliRoot = string.IsNullOrWhiteSpace(Settings.CliPath)
+            ? null
+            : Path.GetDirectoryName(Settings.CliPath);
+
+        return string.IsNullOrWhiteSpace(cliRoot)
+            ? Path.Combine(AppLogger.DirectoryPath, "hosts.csv")
+            : Path.Combine(cliRoot, "config", "hosts.csv");
+    }
+}

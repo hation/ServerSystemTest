@@ -58,6 +58,9 @@ public sealed class CliIntegrationTests
             new[] { HostA, HostB },
             discover.Candidates.Select(c => c.Ip).OrderBy(ip => ip, StringComparer.Ordinal).ToArray());
         Assert.All(discover.Candidates, c => Assert.Equal("H3C", c.Brand));
+        Assert.Equal(2, discover.Scanned.Count);
+        Assert.NotNull(discover.Summary);
+        Assert.Equal(2, discover.Summary!.Candidates);
     }
 
     [IntegrationFact]

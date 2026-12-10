@@ -1,0 +1,57 @@
+{
+    "command":  "discover",
+    "ranges":  [
+                   "10.9.9.0/24"
+               ],
+    "candidates":  [
+                       {
+                           "ip":  "10.9.9.21",
+                           "port":  443,
+                           "brand":  "H3C",
+                           "base":  "https://10.9.9.21",
+                           "source":  "subnet",
+                           "authRequired":  false
+                       },
+                       {
+                           "ip":  "10.9.9.22",
+                           "port":  443,
+                           "brand":  "Dell",
+                           "base":  "https://10.9.9.22",
+                           "source":  "subnet",
+                           "authRequired":  true
+                       }
+                   ],
+    "scanned":  [
+                    {
+                        "target":  "10.9.9.21:443",
+                        "ip":  "10.9.9.21",
+                        "port":  443,
+                        "state":  "open",
+                        "brand":  "H3C",
+                        "reason":  ""
+                    },
+                    {
+                        "target":  "10.9.9.22:443",
+                        "ip":  "10.9.9.22",
+                        "port":  443,
+                        "state":  "open",
+                        "brand":  "Dell",
+                        "reason":  ""
+                    },
+                    {
+                        "target":  "10.9.9.23:443",
+                        "ip":  "10.9.9.23",
+                        "port":  443,
+                        "state":  "closed",
+                        "brand":  "",
+                        "reason":  "连接超时"
+                    }
+                ],
+    "summary":  {
+                    "hosts":  3,
+                    "targets":  3,
+                    "open":  2,
+                    "candidates":  2,
+                    "elapsedSec":  1.5
+                }
+}

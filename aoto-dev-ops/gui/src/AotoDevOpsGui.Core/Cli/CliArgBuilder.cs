@@ -11,7 +11,12 @@ public sealed class CliArgBuilder
 {
     private const int MinInstallTimeoutSeconds = 60;
 
-    public IReadOnlyList<string> BuildDiscover(string user, IEnumerable<string>? brands)
+    public IReadOnlyList<string> BuildDiscover(
+        string user,
+        IEnumerable<string>? brands,
+        string? subnets = null,
+        string? ports = null,
+        int? timeoutSec = null)
     {
         if (string.IsNullOrWhiteSpace(user))
         {
@@ -19,6 +24,24 @@ public sealed class CliArgBuilder
         }
 
         var args = new List<string> { "-User", user };
+
+        if (!string.IsNullOrWhiteSpace(subnets))
+        {
+            args.Add("-Subnets");
+            args.Add(subnets.Trim());
+        }
+
+        if (!string.IsNullOrWhiteSpace(ports))
+        {
+            args.Add("-Ports");
+            args.Add(ports.Trim());
+        }
+
+        if (timeoutSec.HasValue)
+        {
+            args.Add("-TimeoutSec");
+            args.Add(timeoutSec.Value.ToString(CultureInfo.InvariantCulture));
+        }
 
         var brandValue = string.Join(
             ",",

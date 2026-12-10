@@ -28,6 +28,35 @@ public sealed class CliArgBuilderTests
     }
 
     [Fact]
+    public void BuildDiscover_IncludesRangesPortsTimeoutAndOmitsBrands()
+    {
+        var args = _builder.BuildDiscover("admin", brands: null, subnets: "10.9.9.0/24", ports: "443,80", timeoutSec: 90);
+
+        Assert.Contains("-Subnets", args);
+        Assert.Contains("10.9.9.0/24", args);
+        Assert.Contains("-Ports", args);
+        Assert.Contains("443,80", args);
+        Assert.Contains("-TimeoutSec", args);
+        Assert.Contains("90", args);
+        Assert.DoesNotContain("-Brands", args);
+        Assert.Equal("-Json", args[^1]);
+    }
+
+    [Fact]
+    public void BuildDiscover_OmitsOptionalArgsWhenNull()
+    {
+        var args = _builder.BuildDiscover("admin", brands: null);
+
+        Assert.Contains("-User", args);
+        Assert.Contains("admin", args);
+        Assert.DoesNotContain("-Subnets", args);
+        Assert.DoesNotContain("-Ports", args);
+        Assert.DoesNotContain("-TimeoutSec", args);
+        Assert.DoesNotContain("-Brands", args);
+        Assert.Equal("-Json", args[^1]);
+    }
+
+    [Fact]
     public void DiscoverRequiresUser()
     {
         Assert.Throws<CliValidationException>(() => _builder.BuildDiscover("  ", Array.Empty<string>()));

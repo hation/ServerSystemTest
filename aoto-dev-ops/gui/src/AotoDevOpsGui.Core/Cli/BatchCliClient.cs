@@ -37,10 +37,13 @@ public sealed class BatchCliClient
         IEnumerable<string>? brands,
         string? secret,
         ProcessRunnerOptions? options = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? subnets = null,
+        string? ports = null,
+        int? timeoutSec = null)
         => ExecuteAsync(
             "discover",
-            _argBuilder.BuildDiscover(user, brands),
+            _argBuilder.BuildDiscover(user, brands, subnets, ports, timeoutSec),
             secret,
             newSecret: null,
             options,

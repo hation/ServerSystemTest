@@ -24,6 +24,7 @@ public partial class PlanView : UserControl
     private DeployProfile? _profile;
     private CancellationTokenSource? _cts;
     private bool _loading;
+    private bool _hostsDirty;
 
     public PlanView()
     {
@@ -32,6 +33,10 @@ public partial class PlanView : UserControl
 
     /// <summary>计划生成成功后触发，供主窗口切换到执行页。</summary>
     public event EventHandler? PlanGenerated;
+
+    internal bool HasRunningTask => _cts is not null;
+
+    internal void CancelRunning() => _cts?.Cancel();
 
     internal void Initialize(AppState state)
     {
@@ -69,9 +74,15 @@ public partial class PlanView : UserControl
         try
         {
             OutputDirBox.Text = _state.Settings.OutputDirectory;
-            StatusText.Text = string.IsNullOrWhiteSpace(_state.PlanPath)
-                ? "尚未生成计划。"
-                : $"当前计划：{_state.PlanPath}";
+            if (!_hostsDirty)
+            {
+                LoadHosts();
+            }
+
+            if (!string.IsNullOrWhiteSpace(_state.PlanPath))
+            {
+                StatusText.Text = $"当前计划：{_state.PlanPath}";
+            }
         }
         finally
         {
@@ -184,6 +195,7 @@ public partial class PlanView : UserControl
     {
         if (e.EditAction == DataGridEditAction.Commit)
         {
+            _hostsDirty = true;
             Dispatcher.BeginInvoke(new Action(MarkEdited), System.Windows.Threading.DispatcherPriority.Background);
         }
     }
@@ -192,6 +204,7 @@ public partial class PlanView : UserControl
     {
         var entry = new HostEntry { DiskIndexRaw = "0" };
         _hosts.Add(entry);
+        _hostsDirty = true;
         MarkEdited();
         HostsGrid.SelectedItem = entry;
         HostsGrid.ScrollIntoView(entry);
@@ -211,6 +224,7 @@ public partial class PlanView : UserControl
             _hosts.Remove(entry);
         }
 
+        _hostsDirty = true;
         MarkEdited();
     }
 
@@ -243,6 +257,7 @@ public partial class PlanView : UserControl
 
             _state.Settings.HostsCsvPath = dialog.FileName;
             _state.SaveSettings();
+            _hostsDirty = false;
             MarkEdited();
             StatusText.Text = $"已导入 {_hosts.Count} 台主机：{dialog.FileName}";
             Growl.Success("已导入主机清单。");
@@ -310,6 +325,7 @@ public partial class PlanView : UserControl
         {
             var path = _state.ResolveHostsCsvPath();
             _state.HostsCsv.Save(path, hosts);
+            _hostsDirty = false;
             StatusText.Text = $"已保存 {hosts.Count} 台主机：{path}";
             Growl.Success("主机清单已保存。");
         }
@@ -494,6 +510,7 @@ public partial class PlanView : UserControl
         {
             _state.HostsCsv.Save(hostsPath, hosts);
             _profileService.Save(profilePath, profile);
+            _hostsDirty = false;
             _profile = profile;
             _state.Settings.OutputDirectory = outputDir;
             _state.Settings.LastOutputDir = outputDir;
@@ -513,11 +530,12 @@ public partial class PlanView : UserControl
             return;
         }
 
-        SetBusy(true);
-        _cts = new CancellationTokenSource();
-        StatusText.Text = "正在生成计划（Windows 镜像校验可能耗时数分钟）…";
         try
         {
+            SetBusy(true);
+            _cts = new CancellationTokenSource();
+            StatusText.Text = "正在生成计划（Windows 镜像校验可能耗时数分钟）…";
+
             var result = await client.PrepareAsync(
                 os,
                 iso,

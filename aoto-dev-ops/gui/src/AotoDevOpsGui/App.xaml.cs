@@ -1,18 +1,12 @@
 using System;
-using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using AotoDevOpsGui.Core.Logging;
 
 namespace AotoDevOpsGui;
 
 public partial class App : Application
 {
-    /// <summary>全局未捕获异常日志文件（%AppData%\AotoDevOpsGui\app.log）。</summary>
-    private static string LogDir =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "AotoDevOpsGui");
-
-    private static string LogFile => Path.Combine(LogDir, "app.log");
-
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -26,9 +20,7 @@ public partial class App : Application
     {
         try
         {
-            Directory.CreateDirectory(LogDir);
-            File.AppendAllText(LogFile,
-                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {e.Exception}{Environment.NewLine}");
+            AppLogger.Error("未处理异常", e.Exception);
         }
         catch { /* 日志写失败不再抛，避免二次异常 */ }
 

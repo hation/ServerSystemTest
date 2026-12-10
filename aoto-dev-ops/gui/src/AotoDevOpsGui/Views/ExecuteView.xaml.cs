@@ -33,6 +33,7 @@ public partial class ExecuteView : UserControl
     private DispatcherTimer? _timer;
     private SleepGuard? _sleepGuard;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _statusCts;
     private string _loadedPlanPath = string.Empty;
     private bool _running;
 
@@ -42,7 +43,7 @@ public partial class ExecuteView : UserControl
         ResultsGrid.ItemsSource = _rows;
     }
 
-    internal bool HasRunningTask => _running;
+    internal bool HasRunningTask => _running || _statusCts is not null;
 
     internal void Initialize(AppState state)
     {
@@ -53,7 +54,11 @@ public partial class ExecuteView : UserControl
 
     private void OnBusyChanged(object? sender, EventArgs e) => UpdateButtons();
 
-    internal void CancelRunning() => _cts?.Cancel();
+    internal void CancelRunning()
+    {
+        _cts?.Cancel();
+        _statusCts?.Cancel();
+    }
 
     internal void Refresh()
     {
@@ -147,7 +152,6 @@ public partial class ExecuteView : UserControl
         var busy = _running || _state?.IsBusy == true;
         InstallButton.IsEnabled = !busy;
         RetryButton.IsEnabled = !busy && _rows.Any(r => r.IsFailed);
-        StatusButton.IsEnabled = true;
         CleanupButton.IsEnabled = !busy;
         StopButton.IsEnabled = _running;
         ConcurrencyBox.IsEnabled = !busy;
@@ -261,8 +265,15 @@ public partial class ExecuteView : UserControl
             return;
         }
 
+        var cleanupText = "cleanup 会停止相关进程并清理本次运行的临时资源，是否继续？";
+        if (_state?.IsPlanStale == true)
+        {
+            cleanupText = "注意：主机清单或安装配置在计划生成后被修改，当前计划可能已过期。"
+                + Environment.NewLine + Environment.NewLine + cleanupText;
+        }
+
         var confirmed = HandyControl.Controls.MessageBox.Show(
-            "cleanup 会停止相关进程并清理本次运行的临时资源，是否继续？",
+            cleanupText,
             "确认清理收尾",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning) == MessageBoxResult.Yes;
@@ -357,6 +368,12 @@ public partial class ExecuteView : UserControl
     private bool ConfirmDanger(string title, string message, bool includeLockedHosts)
     {
         var text = message;
+        if (_state?.IsPlanStale == true)
+        {
+            text = "注意：主机清单或安装配置在计划生成后被修改，当前计划可能已过期。"
+                + Environment.NewLine + Environment.NewLine + text;
+        }
+
         if (includeLockedHosts && _plan is not null)
         {
             var locked = _plan.Hosts
@@ -410,7 +427,6 @@ public partial class ExecuteView : UserControl
             _sleepGuard = new SleepGuard();
         }
 
-        StartJournal();
         UpdateButtons();
         StatusText.Text = $"{label}进行中…（可点击“停止”；实时输出见下方）";
         AppLogger.Info($"{label}开始：{_state?.PlanPath}");
@@ -424,6 +440,7 @@ public partial class ExecuteView : UserControl
         var canceled = false;
         try
         {
+            StartJournal();
             var result = await invoke(options, _cts.Token);
             if (result.Canceled)
             {
@@ -529,6 +546,15 @@ public partial class ExecuteView : UserControl
             return;
         }
 
+        if (_statusCts is not null)
+        {
+            // 已有一次 status 刷新在进行中，跳过重复请求，避免覆盖取消令牌
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _statusCts = cts;
+
         try
         {
             var options = new ProcessRunnerOptions
@@ -536,7 +562,7 @@ public partial class ExecuteView : UserControl
                 OnStdOut = line => AppendLog(line),
                 OnStdErr = line => AppendLog("[stderr] " + line),
             };
-            var result = await client.StatusAsync(planPath, options, CancellationToken.None);
+            var result = await client.StatusAsync(planPath, options, cts.Token);
             if (result.ExitCode != 0)
             {
                 AppendLog($"status 失败（退出码 {result.ExitCode}）：{LogRedactor.Redact(result.StdErr).Trim()}");
@@ -551,10 +577,23 @@ public partial class ExecuteView : UserControl
                     $"状态：总计 {_status.Total}，完成 {_status.Done}，失败 {_status.Failed}，跳过 {_status.Skipped}，journal {_status.JournalCount} 条。";
             }
         }
+        catch (OperationCanceledException)
+        {
+            // 用户取消（如关窗）时静默，不提示 status 刷新失败
+        }
         catch (Exception ex)
         {
             AppendLog($"status 刷新失败：{LogRedactor.Redact(ex.Message)}");
             AppLogger.Warn($"status 刷新失败：{LogRedactor.Redact(ex.Message)}");
+        }
+        finally
+        {
+            if (ReferenceEquals(_statusCts, cts))
+            {
+                _statusCts = null;
+            }
+
+            cts.Dispose();
         }
     }
 
@@ -630,10 +669,14 @@ public partial class ExecuteView : UserControl
 
         var text = LogRedactor.Redact(line);
         AppLogger.Info(text);
+        AppendLogCore(text);
+    }
 
+    private void AppendLogCore(string text)
+    {
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.InvokeAsync(() => AppendLog(text));
+            Dispatcher.InvokeAsync(() => AppendLogCore(text));
             return;
         }
 

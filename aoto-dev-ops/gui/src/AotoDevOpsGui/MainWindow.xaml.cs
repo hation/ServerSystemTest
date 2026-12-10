@@ -114,15 +114,17 @@ public partial class MainWindow : Window
             return;
         }
 
+        var discoverRunning = DiscoverTab.HasRunningTask;
+        var planRunning = PlanTab.HasRunningTask;
         var executeRunning = ExecuteTab.HasRunningTask;
         var bmcRunning = BmcAccountTab.HasRunningTask;
-        if (!executeRunning && !bmcRunning)
+        if (!discoverRunning && !planRunning && !executeRunning && !bmcRunning)
         {
             return;
         }
 
         var result = HandyControl.Controls.MessageBox.Show(
-            "执行或 BMC 账号操作仍在进行中。关闭窗口将取消当前任务并终止进程树，是否继续？",
+            "发现 / 计划生成 / 执行或 BMC 账号操作仍在进行中。关闭窗口将取消当前任务并终止进程树，是否继续？",
             "确认退出",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -135,11 +137,14 @@ public partial class MainWindow : Window
 
         // 先阻止关闭，等取消后的进程树真正退出，再自动关闭。
         e.Cancel = true;
+        DiscoverTab.CancelRunning();
+        PlanTab.CancelRunning();
         ExecuteTab.CancelRunning();
         BmcAccountTab.CancelRunning();
 
         var deadline = Environment.TickCount64 + 15_000;
-        while ((ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
+        while ((DiscoverTab.HasRunningTask || PlanTab.HasRunningTask
+                || ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
                && Environment.TickCount64 < deadline)
         {
             await Task.Delay(200);

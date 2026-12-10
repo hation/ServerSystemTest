@@ -15,6 +15,12 @@ public partial class DiscoverView : UserControl
 {
     private readonly ObservableCollection<DiscoverCandidateRow> _rows = new();
     private AppState? _state;
+    private CancellationTokenSource? _cts;
+    private bool _running;
+
+    internal bool HasRunningTask => _running;
+
+    internal void CancelRunning() => _cts?.Cancel();
 
     public DiscoverView()
     {
@@ -24,12 +30,18 @@ public partial class DiscoverView : UserControl
     internal void Initialize(AppState state)
     {
         _state = state;
+        state.BusyChanged += OnBusyChanged;
         CandidatesGrid.ItemsSource = _rows;
     }
 
     private async void OnDiscoverClick(object sender, RoutedEventArgs e)
     {
         if (_state is null)
+        {
+            return;
+        }
+
+        if (_running)
         {
             return;
         }
@@ -54,15 +66,30 @@ public partial class DiscoverView : UserControl
             return;
         }
 
-        var brands = BuildBrandFilter();
-        _rows.Clear();
-        SetBusy(true);
-        StatusText.Text = "正在执行 discover…";
+        if (!_state.Busy.TryBegin())
+        {
+            Growl.Warning("其他任务正在进行（计划生成 / 执行 / 清理 / BMC 账号），请稍后再试。");
+            return;
+        }
 
         try
         {
+            var brands = BuildBrandFilter();
+            _running = true;
+            _cts = new CancellationTokenSource();
+            _rows.Clear();
+            SetBusy(true);
+            StatusText.Text = "正在执行 discover…";
+
             var options = new ProcessRunnerOptions { Timeout = TimeSpan.FromMinutes(10) };
-            var result = await client.DiscoverAsync(user, brands, _state.Secret, options);
+            var result = await client.DiscoverAsync(user, brands, _state.Secret, options, _cts.Token);
+
+            if (result.Canceled)
+            {
+                StatusText.Text = "已取消发现。";
+                AppLogger.Warn(StatusText.Text);
+                return;
+            }
 
             if (result.ExitCode == 0)
             {
@@ -97,7 +124,7 @@ public partial class DiscoverView : UserControl
         }
         catch (CliCommandException ex)
         {
-            var detail = $"发现失败（退出码 {ex.ExitCode}）：{ex.StdErr}";
+            var detail = LogRedactor.Redact($"发现失败（退出码 {ex.ExitCode}）：{ex.StdErr}");
             ShowFailure(detail);
             AppLogger.Error(detail, ex);
         }
@@ -106,6 +133,11 @@ public partial class DiscoverView : UserControl
             var detail = LogRedactor.Redact("无法解析 discover 的 JSON 输出：" + ex.Message);
             ShowFailure(detail);
             AppLogger.Error("发现结果解析失败", ex);
+        }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "已取消发现。";
+            AppLogger.Warn(StatusText.Text);
         }
         catch (Exception ex)
         {
@@ -116,6 +148,10 @@ public partial class DiscoverView : UserControl
         finally
         {
             SetBusy(false);
+            _running = false;
+            _cts?.Dispose();
+            _cts = null;
+            _state.Busy.End();
         }
     }
 
@@ -171,6 +207,7 @@ public partial class DiscoverView : UserControl
             if (added > 0)
             {
                 _state.HostsCsv.Save(hostsPath, existing);
+                _state.MarkPlanStale();
             }
 
             var message = $"已加入 {added} 台主机，跳过 {skipped} 台已存在的 IP。文件：{hostsPath}";
@@ -206,10 +243,12 @@ public partial class DiscoverView : UserControl
 
     private void SetBusy(bool busy)
     {
-        DiscoverButton.IsEnabled = !busy;
-        AddButton.IsEnabled = !busy;
+        DiscoverButton.IsEnabled = !busy && _state?.IsBusy != true;
+        AddButton.IsEnabled = !busy && _state?.IsBusy != true;
         Progress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
     }
+
+    private void OnBusyChanged(object? sender, EventArgs e) => SetBusy(_running);
 
     private void ShowFailure(string message)
     {

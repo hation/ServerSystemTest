@@ -471,6 +471,93 @@ public sealed class CredentialsFileServiceTests : IDisposable
         Assert.Equal(7, root["system"]!["sysPassword"]!.GetValue<int>());
     }
 
+    [Fact]
+    public void LoadTreatsEmptyNullOrNonStringPasswordsAsNotSet()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "10.0.0.1": { "user": "u", "pass": "" },
+              "10.0.0.2": { "user": "u", "pass": null },
+              "10.0.0.3": { "user": "u", "pass": 123 },
+              "share": { "user": "s", "pass": "" },
+              "system": { "sysUser": "root", "sysPassword": null, "rootPassword": 7 }
+            }
+            """);
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+
+        Assert.False(document.Hosts["10.0.0.1"].HasPass);
+        Assert.False(document.Hosts["10.0.0.2"].HasPass);
+        Assert.False(document.Hosts["10.0.0.3"].HasPass);
+        Assert.False(document.Share!.HasPass);
+        Assert.False(document.System!.HasSysPassword);
+        Assert.False(document.System.HasRootPassword);
+
+        var errors = service.ValidateForPrepare(document, "kylin");
+        Assert.Contains(errors, e => e.Contains("share", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(errors, e => e.Contains("sysPassword", StringComparison.Ordinal));
+        Assert.Contains(errors, e => e.Contains("rootPassword", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void ValidateForInstallTreatsEmptyPasswordAsMissing()
+    {
+        var credentialsPath = FilePath("install-empty-pass");
+        File.WriteAllText(
+            credentialsPath,
+            """
+            {
+              "share": { "user": "smb-user", "pass": "dpapi:AAAA" },
+              "system": { "sysUser": "Administrator", "sysPassword": "dpapi:BBBB" },
+              "10.0.0.1": { "user": "admin", "pass": "" }
+            }
+            """);
+        var plan = new PlanFile
+        {
+            Os = "windows",
+            CredentialsFile = credentialsPath,
+            Hosts = new[] { new PlanHost { Ip = "10.0.0.1", BmcCredRef = "10.0.0.1", Allowed = true } },
+        };
+
+        var errors = new CredentialsFileService().ValidateForInstall(plan);
+
+        Assert.Contains(errors, e => e.Contains("10.0.0.1", StringComparison.Ordinal));
+    }
+
+    [WindowsFact]
+    public void SaveKeepsMissingPasswordKeysMissing()
+    {
+        var path = FilePath();
+        File.WriteAllText(
+            path,
+            """
+            {
+              "10.0.0.1": { "user": "u" },
+              "share": { "user": "s" },
+              "system": { "sysUser": "root" }
+            }
+            """);
+        var service = new CredentialsFileService();
+
+        var document = service.Load(path);
+        Assert.False(document.Hosts["10.0.0.1"].HasPass);
+        Assert.False(document.Share!.HasPass);
+        Assert.False(document.System!.HasSysPassword);
+        Assert.False(document.System.HasRootPassword);
+
+        service.Save(path, document);
+
+        var root = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        Assert.False(root["10.0.0.1"]!.AsObject().ContainsKey("pass"));
+        Assert.False(root["share"]!.AsObject().ContainsKey("pass"));
+        Assert.False(root["system"]!.AsObject().ContainsKey("sysPassword"));
+        Assert.False(root["system"]!.AsObject().ContainsKey("rootPassword"));
+    }
+
     [WindowsFact]
     public void SaveCreatesDistinctBackupsOnRapidSuccessiveSaves()
     {

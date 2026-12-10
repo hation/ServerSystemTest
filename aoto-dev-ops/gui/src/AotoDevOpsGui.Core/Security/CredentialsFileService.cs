@@ -27,7 +27,7 @@ public sealed class CredentialEntry
     /// <summary>新口令（明文）；为空表示“不修改”。已是 <c>dpapi:</c> 密文时按密文写入。</summary>
     public string Pass { get; set; } = string.Empty;
 
-    /// <summary>文件中是否已存在口令（<see cref="CredentialsFileService.Load"/> 填充；不暴露密文）。</summary>
+    /// <summary>文件中是否已设置非空口令（<see cref="CredentialsFileService.Load"/> 填充；不暴露密文）。</summary>
     public bool HasPass { get; set; }
 
     /// <summary>已存口令是否已加密（<c>dpapi:</c>），供 UI 提示明文并一键加密。</summary>
@@ -51,10 +51,10 @@ public sealed class SystemCredential
 
     public string SshPublicKey { get; set; } = string.Empty;
 
-    /// <summary>文件中是否已存在 <c>sysPassword</c>（不暴露密文）。</summary>
+    /// <summary>文件中是否已设置非空 <c>sysPassword</c>（不暴露密文）。</summary>
     public bool HasSysPassword { get; set; }
 
-    /// <summary>文件中是否已存在 <c>rootPassword</c>（不暴露密文）。</summary>
+    /// <summary>文件中是否已设置非空 <c>rootPassword</c>（不暴露密文）。</summary>
     public bool HasRootPassword { get; set; }
 
     /// <summary>已存 <c>sysPassword</c> 是否已加密，供 UI 提示明文并一键加密。</summary>
@@ -390,7 +390,7 @@ public sealed class CredentialsFileService
         {
             User = GetString(obj, UserKey),
             Pass = string.Empty,
-            HasPass = storedPass.Exists,
+            HasPass = storedPass.IsText && !string.IsNullOrEmpty(storedPass.Text),
             PassIsEncrypted = storedPass.IsText && IsEncrypted(storedPass.Text),
             StoredPass = storedPass.Text,
             StoredPassIsText = storedPass.IsText,
@@ -407,8 +407,8 @@ public sealed class CredentialsFileService
             SysPassword = string.Empty,
             RootPassword = string.Empty,
             SshPublicKey = GetString(obj, "sshPublicKey"),
-            HasSysPassword = sysPassword.Exists,
-            HasRootPassword = rootPassword.Exists,
+            HasSysPassword = sysPassword.IsText && !string.IsNullOrEmpty(sysPassword.Text),
+            HasRootPassword = rootPassword.IsText && !string.IsNullOrEmpty(rootPassword.Text),
             SysPasswordIsEncrypted = sysPassword.IsText && IsEncrypted(sysPassword.Text),
             RootPasswordIsEncrypted = rootPassword.IsText && IsEncrypted(rootPassword.Text),
             StoredSysPassword = sysPassword.Text,
@@ -429,9 +429,10 @@ public sealed class CredentialsFileService
             SetString(target, PassKey, EncodeSecret(entry.Pass));
             entry.PassIsEncrypted = true;
         }
-        else if (entry.StoredPassIsText)
+        else if (entry.StoredPassIsText && FindKey(target, PassKey) is not null)
         {
             // 空口令=不修改：按内存中的已存值原样写回（明文仍是明文，密文仍是密文），不自动加密。
+            // 原本缺失 pass 键时保持缺失，不补空串。
             SetString(target, PassKey, entry.StoredPass ?? string.Empty);
             entry.PassIsEncrypted = IsEncrypted(GetString(target, PassKey));
         }
@@ -466,9 +467,9 @@ public sealed class CredentialsFileService
         {
             SetString(target, name, EncodeSecret(plain));
         }
-        else if (storedIsText)
+        else if (storedIsText && FindKey(target, name) is not null)
         {
-            // 空口令=不修改：原样写回已存值，不自动加密。
+            // 空口令=不修改：原样写回已存值，不自动加密；原本缺失则保持缺失，不补空串。
             SetString(target, name, stored ?? string.Empty);
         }
     }

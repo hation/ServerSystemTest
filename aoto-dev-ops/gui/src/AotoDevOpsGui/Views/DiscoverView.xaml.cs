@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Threading;
 using AotoDevOpsGui.Core.Cli;
 using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
+using AotoDevOpsGui.Core.Net;
 using AotoDevOpsGui.Core.Parsing;
 using AotoDevOpsGui.Core.Runtime;
 using HandyControl.Controls;
@@ -13,7 +16,14 @@ namespace AotoDevOpsGui.Views;
 
 public partial class DiscoverView : UserControl
 {
-    private readonly ObservableCollection<DiscoverCandidateRow> _rows = new();
+    private const string DefaultPorts = "443,80";
+
+    private const string NoCandidateHint =
+        "未发现候选 BMC。请检查：扫描范围是否正确、BMC 管理口是否在同网段、443/80 是否被防火墙拦截、BMC 凭据是否匹配。";
+
+    private readonly ObservableCollection<DiscoverRow> _rows = new();
+    private readonly DispatcherTimer _timer;
+    private readonly Stopwatch _stopwatch = new();
     private AppState? _state;
     private CancellationTokenSource? _cts;
     private bool _running;
@@ -25,6 +35,8 @@ public partial class DiscoverView : UserControl
     public DiscoverView()
     {
         InitializeComponent();
+        _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _timer.Tick += OnTimerTick;
     }
 
     internal void Initialize(AppState state)
@@ -32,6 +44,15 @@ public partial class DiscoverView : UserControl
         _state = state;
         state.BusyChanged += OnBusyChanged;
         CandidatesGrid.ItemsSource = _rows;
+
+        if (string.IsNullOrWhiteSpace(RangesBox.Text))
+        {
+            var subnets = LocalSubnetProvider.GetLocalSubnets();
+            if (subnets.Count > 0)
+            {
+                RangesBox.Text = string.Join(",", subnets);
+            }
+        }
     }
 
     private async void OnDiscoverClick(object sender, RoutedEventArgs e)
@@ -59,6 +80,18 @@ public partial class DiscoverView : UserControl
             return;
         }
 
+        if (!TryReadPorts(PortsBox.Text, out var ports, out var portError))
+        {
+            Growl.Warning(portError);
+            return;
+        }
+
+        if (!TryReadTimeout(TimeoutBox.Text, out var timeoutSec))
+        {
+            Growl.Warning("超时无效：请填写 5–600 之间的秒数，或留空使用默认值。");
+            return;
+        }
+
         var client = _state.CreateCliClient();
         if (client is null)
         {
@@ -74,15 +107,22 @@ public partial class DiscoverView : UserControl
 
         try
         {
-            var brands = BuildBrandFilter();
             _running = true;
             _cts = new CancellationTokenSource();
             _rows.Clear();
             SetBusy(true);
-            StatusText.Text = "正在执行 discover…";
+            StatusText.Text = "扫描中…";
 
             var options = new ProcessRunnerOptions { Timeout = TimeSpan.FromMinutes(10) };
-            var result = await client.DiscoverAsync(user, brands, _state.Secret, options, _cts.Token);
+            var result = await client.DiscoverAsync(
+                user,
+                brands: null,
+                _state.Secret,
+                options,
+                _cts.Token,
+                subnets: RangesBox.Text.Trim(),
+                ports: ports,
+                timeoutSec: timeoutSec);
 
             if (result.Canceled)
             {
@@ -91,33 +131,13 @@ public partial class DiscoverView : UserControl
                 return;
             }
 
-            if (result.ExitCode == 0)
+            if (result.ExitCode == 0 || result.ExitCode == 1)
             {
-                var parsed = JsonResultParser.Parse<DiscoverResult>(result.StdOut);
-                foreach (var candidate in parsed.Candidates)
-                {
-                    _rows.Add(DiscoverCandidateRow.From(candidate));
-                }
-
-                StatusText.Text = _rows.Count == 0
-                    ? "未发现候选主机。"
-                    : $"发现 {_rows.Count} 台候选主机，勾选后点击“加入 hosts.csv”。";
-                AppLogger.Info($"发现完成：候选 {_rows.Count} 台。");
+                ShowScanResult(result.StdOut);
                 return;
             }
 
             var stderr = LogRedactor.Redact(result.StdErr).Trim();
-            if (result.ExitCode == 1)
-            {
-                var notice = string.IsNullOrEmpty(stderr)
-                    ? "未发现候选主机。请检查管理网连通性、扫描范围与凭据。"
-                    : $"未发现候选主机：{stderr}{Environment.NewLine}请检查管理网连通性、扫描范围与凭据。";
-                StatusText.Text = notice;
-                AppLogger.Warn(notice);
-                Growl.Warning("未发现候选主机，详情见下方提示。");
-                return;
-            }
-
             var detail = $"发现失败（退出码 {result.ExitCode}）：{(stderr.Length == 0 ? "(无 stderr)" : stderr)}";
             ShowFailure(detail);
             AppLogger.Warn(detail);
@@ -155,6 +175,40 @@ public partial class DiscoverView : UserControl
         }
     }
 
+    private void ShowScanResult(string? stdout)
+    {
+        var parsed = DiscoverParser.Parse(stdout);
+        var rows = DiscoverRowBuilder.Build(parsed);
+
+        _rows.Clear();
+        foreach (var row in rows)
+        {
+            _rows.Add(row);
+        }
+
+        var candidateCount = parsed.Summary?.Candidates ?? rows.Count(row => row.IsCandidate);
+        var message = parsed.Summary is null
+            ? candidateCount == 0
+                ? string.Empty
+                : $"发现 {candidateCount} 台候选主机，勾选后点击“加入 hosts.csv”。"
+            : $"扫描 {parsed.Summary.Targets} 个目标（{parsed.Summary.Hosts} 个主机），" +
+              $"开放 {parsed.Summary.Open}，候选 {parsed.Summary.Candidates}，" +
+              $"用时 {parsed.Summary.ElapsedSec:F1} 秒。";
+
+        if (candidateCount == 0)
+        {
+            message = message.Length == 0 ? NoCandidateHint : message + Environment.NewLine + NoCandidateHint;
+            Growl.Warning("未发现候选 BMC，详情见下方提示与排查建议。");
+            AppLogger.Warn(message);
+        }
+        else
+        {
+            AppLogger.Info($"发现完成：扫描 {rows.Count} 个目标，候选 {candidateCount} 台。");
+        }
+
+        StatusText.Text = message;
+    }
+
     private void OnAddToHostsClick(object sender, RoutedEventArgs e)
     {
         if (_state is null)
@@ -163,7 +217,7 @@ public partial class DiscoverView : UserControl
         }
 
         var selected = _rows
-            .Where(row => row.IsSelected && !string.IsNullOrWhiteSpace(row.Ip))
+            .Where(row => row.IsSelected && row.CanSelect && !string.IsNullOrWhiteSpace(row.Ip))
             .ToList();
 
         if (selected.Count == 0)
@@ -231,21 +285,123 @@ public partial class DiscoverView : UserControl
         }
     }
 
-    private IReadOnlyList<string> BuildBrandFilter()
+    private void OnFillLocalClick(object sender, RoutedEventArgs e)
     {
-        if (_state is null || string.IsNullOrWhiteSpace(_state.Settings.LastSelectedBrand))
+        var subnets = LocalSubnetProvider.GetLocalSubnets()
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (subnets.Length == 0)
         {
-            return Array.Empty<string>();
+            Growl.Warning("未找到本机物理网段，请手动输入");
+            return;
         }
 
-        return new[] { _state.Settings.LastSelectedBrand };
+        RangesBox.Text = string.Join(",", subnets);
+    }
+
+    private void OnSelectAllClick(object sender, RoutedEventArgs e)
+    {
+        foreach (var row in _rows.Where(row => row.CanSelect))
+        {
+            row.IsSelected = true;
+        }
+    }
+
+    private void OnSelectNoneClick(object sender, RoutedEventArgs e)
+    {
+        foreach (var row in _rows.Where(row => row.CanSelect))
+        {
+            row.IsSelected = false;
+        }
+    }
+
+    private void OnCancelClick(object sender, RoutedEventArgs e)
+    {
+        _cts?.Cancel();
+        StatusText.Text = "正在取消…";
+    }
+
+    private void OnTimerTick(object? sender, EventArgs e)
+    {
+        if (!_running)
+        {
+            return;
+        }
+
+        TimerText.Text = $"已用时 {(int)_stopwatch.Elapsed.TotalSeconds} 秒";
+    }
+
+    private static bool TryReadPorts(string text, out string ports, out string error)
+    {
+        error = string.Empty;
+        var tokens = (text ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        if (tokens.Length == 0)
+        {
+            ports = DefaultPorts;
+            return true;
+        }
+
+        foreach (var token in tokens)
+        {
+            if (!int.TryParse(token, out var value) || value < 1 || value > 65535)
+            {
+                ports = DefaultPorts;
+                error = $"端口“{token}”无效：请填写 1–65535 之间的整数（逗号分隔）。";
+                return false;
+            }
+        }
+
+        ports = string.Join(",", tokens);
+        return true;
+    }
+
+    private static bool TryReadTimeout(string text, out int? timeoutSec)
+    {
+        timeoutSec = null;
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return true;
+        }
+
+        if (!int.TryParse(text.Trim(), out var value) || value < 5 || value > 600)
+        {
+            return false;
+        }
+
+        timeoutSec = value;
+        return true;
     }
 
     private void SetBusy(bool busy)
     {
-        DiscoverButton.IsEnabled = !busy && _state?.IsBusy != true;
-        AddButton.IsEnabled = !busy && _state?.IsBusy != true;
-        Progress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+        var enabled = !busy && _state?.IsBusy != true;
+        DiscoverButton.IsEnabled = enabled;
+        FillLocalButton.IsEnabled = enabled;
+        AddButton.IsEnabled = enabled;
+        RangesBox.IsEnabled = enabled;
+        PortsBox.IsEnabled = enabled;
+        TimeoutBox.IsEnabled = enabled;
+        SelectAllButton.IsEnabled = enabled;
+        SelectNoneButton.IsEnabled = enabled;
+        CancelButton.IsEnabled = busy;
+
+        if (busy)
+        {
+            if (!_stopwatch.IsRunning)
+            {
+                _stopwatch.Restart();
+                _timer.Start();
+            }
+        }
+        else
+        {
+            _timer.Stop();
+            _stopwatch.Reset();
+            TimerText.Text = string.Empty;
+        }
     }
 
     private void OnBusyChanged(object? sender, EventArgs e) => SetBusy(_running);
@@ -255,29 +411,4 @@ public partial class DiscoverView : UserControl
         StatusText.Text = message;
         Growl.Error("发现失败，详情见下方提示与日志。");
     }
-}
-
-/// <summary>DataGrid 行：候选主机 + 勾选状态（UI 专用）。</summary>
-public sealed class DiscoverCandidateRow
-{
-    public bool IsSelected { get; set; }
-
-    public string Ip { get; set; } = string.Empty;
-
-    public int Port { get; set; }
-
-    public string Brand { get; set; } = string.Empty;
-
-    public string Base { get; set; } = string.Empty;
-
-    public string Source { get; set; } = string.Empty;
-
-    public static DiscoverCandidateRow From(DiscoverCandidate candidate) => new()
-    {
-        Ip = candidate.Ip,
-        Port = candidate.Port,
-        Brand = candidate.Brand,
-        Base = candidate.Base,
-        Source = candidate.Source,
-    };
 }

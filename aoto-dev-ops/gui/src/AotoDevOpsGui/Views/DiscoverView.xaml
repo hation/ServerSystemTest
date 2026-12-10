@@ -16,42 +16,75 @@
       <TextBlock Text="发现"
                  FontSize="{StaticResource FontSize.Subtitle}"
                  FontWeight="SemiBold"/>
-      <TextBlock Text="使用连接页的用户名、口令与品牌执行 discover；勾选候选主机后可加入 hosts.csv。"
+      <TextBlock Text="输入扫描范围、端口与超时后执行 discover；勾选候选主机后可加入 hosts.csv。"
                  Foreground="{DynamicResource SecondaryTextBrush}"
                  FontSize="{StaticResource FontSize.Caption}"
-                 Margin="{StaticResource Spacing.XS}"/>
+                 Margin="{StaticResource Spacing.XS}"
+                 TextWrapping="Wrap"/>
     </StackPanel>
 
-    <StackPanel Grid.Row="1" Margin="0,8,0,0">
-      <StackPanel Orientation="Horizontal">
-        <Button x:Name="DiscoverButton" Content="开始发现" Style="{StaticResource ButtonPrimary}"
-                Foreground="{StaticResource ButtonTextBrush}" Padding="20,6" Click="OnDiscoverClick"/>
-        <Button x:Name="AddButton" Content="加入 hosts.csv" Margin="{StaticResource Spacing.S}"
-                Padding="20,6" Click="OnAddToHostsClick"/>
-      </StackPanel>
+    <WrapPanel Grid.Row="1" Margin="0,8,0,0">
+      <TextBlock Text="范围" VerticalAlignment="Center" Margin="0,0,6,6"/>
+      <TextBox x:Name="RangesBox" Width="320" Margin="0,0,12,6"
+               VerticalContentAlignment="Center"
+               ToolTip="CIDR 或 IPv4，逗号分隔；留空=本机网段"/>
 
-      <TextBlock x:Name="StatusText" Margin="0,8,0,0"
-                 TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"/>
+      <TextBlock Text="端口" VerticalAlignment="Center" Margin="0,0,6,6"/>
+      <TextBox x:Name="PortsBox" Text="443,80" Width="100" Margin="0,0,12,6"
+               VerticalContentAlignment="Center"
+               ToolTip="端口，逗号分隔；留空=443,80"/>
 
-      <ProgressBar x:Name="Progress" IsIndeterminate="True" Height="3" Margin="0,4,0,0"
-                   Visibility="Collapsed"/>
-    </StackPanel>
+      <TextBlock Text="超时（秒）" VerticalAlignment="Center" Margin="0,0,6,6"/>
+      <TextBox x:Name="TimeoutBox" Width="70" Margin="0,0,12,6"
+               VerticalContentAlignment="Center"
+               ToolTip="秒，留空=默认"/>
+
+      <Button x:Name="FillLocalButton" Content="填入本机网段" Padding="14,4" Margin="0,0,8,6"
+              Click="OnFillLocalClick"/>
+      <Button x:Name="DiscoverButton" Content="扫描" Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}" Padding="18,5" Margin="0,0,8,6"
+              Click="OnDiscoverClick"/>
+      <Button x:Name="CancelButton" Content="取消" Padding="18,5" Margin="0,0,16,6"
+              IsEnabled="False" Click="OnCancelClick"/>
+      <Button x:Name="SelectAllButton" Content="全选" Padding="14,4" Margin="0,0,8,6"
+              Click="OnSelectAllClick"/>
+      <Button x:Name="SelectNoneButton" Content="全不选" Padding="14,4" Margin="0,0,16,6"
+              Click="OnSelectNoneClick"/>
+      <Button x:Name="AddButton" Content="加入 hosts.csv" Padding="14,4" Margin="0,0,16,6"
+              Click="OnAddToHostsClick"/>
+
+      <TextBlock x:Name="StatusText" MaxWidth="640" VerticalAlignment="Center" Margin="0,0,12,6"
+                 TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"/>
+      <TextBlock x:Name="TimerText" VerticalAlignment="Center" Margin="0,0,0,6"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"/>
+    </WrapPanel>
 
     <DataGrid Grid.Row="2" x:Name="CandidatesGrid" Margin="0,12,0,0"
               AutoGenerateColumns="False"
               CanUserAddRows="False"
+              CanUserDeleteRows="False"
               HeadersVisibility="Column"
               GridLinesVisibility="Horizontal"
               SelectionMode="Extended">
       <DataGrid.Columns>
-        <DataGridCheckBoxColumn Header="选择"
-                                Binding="{Binding IsSelected, UpdateSourceTrigger=PropertyChanged}"
-                                Width="50"/>
-        <DataGridTextColumn Header="IP" Binding="{Binding Ip}" IsReadOnly="True" Width="150"/>
-        <DataGridTextColumn Header="端口" Binding="{Binding Port}" IsReadOnly="True" Width="70"/>
-        <DataGridTextColumn Header="品牌" Binding="{Binding Brand}" IsReadOnly="True" Width="100"/>
-        <DataGridTextColumn Header="Base" Binding="{Binding Base}" IsReadOnly="True" Width="*"/>
-        <DataGridTextColumn Header="来源" Binding="{Binding Source}" IsReadOnly="True" Width="140"/>
+        <DataGridTemplateColumn Header="选择" Width="50">
+          <DataGridTemplateColumn.CellTemplate>
+            <DataTemplate>
+              <CheckBox IsChecked="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                        IsEnabled="{Binding CanSelect}"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"/>
+            </DataTemplate>
+          </DataGridTemplateColumn.CellTemplate>
+        </DataGridTemplateColumn>
+        <DataGridTextColumn Header="IP" Binding="{Binding Ip}" IsReadOnly="True" Width="140"/>
+        <DataGridTextColumn Header="端口" Binding="{Binding Port}" IsReadOnly="True" Width="60"/>
+        <DataGridTextColumn Header="品牌" Binding="{Binding Brand}" IsReadOnly="True" Width="90"/>
+        <DataGridTextColumn Header="状态" Binding="{Binding StatusText}" IsReadOnly="True" Width="70"/>
+        <DataGridTextColumn Header="说明" Binding="{Binding Reason}" IsReadOnly="True" Width="*"/>
+        <DataGridTextColumn Header="来源" Binding="{Binding Source}" IsReadOnly="True" Width="120"/>
       </DataGrid.Columns>
     </DataGrid>
   </Grid>

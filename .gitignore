@@ -1,2 +1,14 @@
 # 仓库根临时工作区（历史测试脚本/构建日志/冒烟输出等，不入库；各子项目临时文件见各自 .gitignore）
 tmp/
+
+# shared 物化生成物（请勿手改，改 shared/ 后运行 build/Sync-Shared.ps1）
+h3c-bios-config/scripts/H3C-Redfish-Lib.ps1
+h3c-bios-config/scripts/H3C-Brand-Lib.ps1
+h3c-bios-config/scripts/brands/
+h3c-bios-config/scripts/discovery/
+aoto-dev-ops/vendor/H3C-Redfish-Lib.ps1
+aoto-dev-ops/vendor/H3C-Brand-Lib.ps1
+aoto-dev-ops/vendor/brands/
+aoto-dev-ops/components/HdmDiscovery/Invoke-HdmDiscovery.ps1
+aoto-dev-ops/components/HdmDiscovery/HdmDiscovery.contract.md
+aoto-dev-ops/gui/brands/h3c.brand.json

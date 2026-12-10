@@ -24,6 +24,35 @@ public class LogRedactorTests
         Assert.DoesNotContain("topsecret", result);
     }
 
+    // 并入的 aoto 模式（超集）：-NewPass 引号/无引号、-Pass/-IpmiPass 双引号、
+    // pass(?:word)?=、cifs://、JSON 口令字段。
+    [Theory]
+    [InlineData("-NewPass 'a b'", "-NewPass ***")]
+    [InlineData("-NewPass \"a b\"", "-NewPass ***")]
+    [InlineData("-NewPass raw", "-NewPass ***")]
+    [InlineData("-Pass \"quoted\"", "-Pass ***")]
+    [InlineData("-IpmiPass \"quoted\"", "-IpmiPass ***")]
+    [InlineData("password=secret123", "***")]
+    [InlineData("Password=secret123", "***")]
+    [InlineData("pass=p@ss!", "***")]
+    [InlineData("cifs://user:pw@10.0.0.5/share", "***10.0.0.5/share")]
+    [InlineData("{\"password\":\"p@ss!\"}", "{***}")]
+    [InlineData("{\"newPassword\":\"p@ss!\"}", "{***}")]
+    public void RedactLine_MasksMergedAotoPatterns(string line, string expected)
+        => Assert.Equal(expected, LogRedactor.RedactLine(line));
+
+    [Fact]
+    public void RedactLine_MergedPatterns_NoPlaintextResidue()
+    {
+        var result = LogRedactor.RedactLine(
+            "-NewPass 'OldPass1' password=NewPass2 cifs://u:s3cret@host {\"password\":\"JsonPw\"}");
+
+        Assert.DoesNotContain("OldPass1", result);
+        Assert.DoesNotContain("NewPass2", result);
+        Assert.DoesNotContain("s3cret", result);
+        Assert.DoesNotContain("JsonPw", result);
+    }
+
     [Fact]
     public void RedactLine_LeavesPasswordFreeLineUnchanged()
     {

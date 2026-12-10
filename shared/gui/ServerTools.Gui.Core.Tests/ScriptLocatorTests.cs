@@ -51,6 +51,65 @@ public sealed class ScriptLocatorTests
         Assert.Null(locator.Locate("DoesNotExist_" + Guid.NewGuid().ToString("N") + ".ps1", temp.Path));
     }
 
+    // 目录定位：searchUpwards=false 直接拼接（不校验存在性，与 h3c ScriptPaths 一致）。
+    [Fact]
+    public void LocateDirectory_WhenNotSearchUpwards_CombinesBaseDirectoryEvenIfMissing()
+    {
+        var locator = new ScriptLocator(searchUpwards: false);
+
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "out"), locator.LocateDirectory("out"));
+        Assert.Equal(Path.Combine(AppContext.BaseDirectory, "backups"), locator.LocateDirectory("backups"));
+    }
+
+    // 目录定位：searchUpwards=true 向上遍历命中父目录。
+    [Fact]
+    public void LocateDirectory_WhenSearchUpwards_FindsDirectoryInParent()
+    {
+        using var temp = new TempDirectory();
+        var start = Path.Combine(temp.Path, "bin", "Debug", "net8.0");
+        Directory.CreateDirectory(start);
+        var expected = Path.Combine(temp.Path, "scripts");
+        Directory.CreateDirectory(expected);
+
+        var locator = new ScriptLocator(searchUpwards: true);
+
+        Assert.Equal(expected, locator.LocateDirectory("scripts", start));
+    }
+
+    [Fact]
+    public void LocateDirectory_WhenSearchUpwardsMissing_ReturnsNull()
+    {
+        using var temp = new TempDirectory();
+        var locator = new ScriptLocator(searchUpwards: true);
+
+        Assert.Null(locator.LocateDirectory("MissingDir_" + Guid.NewGuid().ToString("N"), temp.Path));
+    }
+
+    // 多候选目录定位（对应 aoto FindBrandsDir：每层按顺序试 brands / gui/brands）。
+    [Fact]
+    public void LocateDirectory_WithMultipleCandidates_FindsFirstExistingPerLevel()
+    {
+        using var temp = new TempDirectory();
+        var start = Path.Combine(temp.Path, "bin", "net8.0");
+        Directory.CreateDirectory(start);
+        var expected = Path.Combine(temp.Path, "gui", "brands");
+        Directory.CreateDirectory(expected);
+
+        var locator = new ScriptLocator(searchUpwards: true);
+
+        Assert.Equal(expected, locator.LocateDirectory(new[] { "brands", "gui/brands" }, start));
+    }
+
+    [Fact]
+    public void LocateDirectory_WithMultipleCandidates_NotSearchUpwards_ReturnsFirstCandidate()
+    {
+        var locator = new ScriptLocator(searchUpwards: false);
+
+        Assert.Equal(
+            Path.Combine(AppContext.BaseDirectory, "out"),
+            locator.LocateDirectory(new[] { "out", "backups" }));
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()

@@ -36,6 +36,7 @@ public partial class PlanView : UserControl
     internal void Initialize(AppState state)
     {
         _state = state;
+        state.BusyChanged += OnBusyChanged;
         _loading = true;
         try
         {
@@ -506,6 +507,12 @@ public partial class PlanView : UserControl
             return;
         }
 
+        if (!_state.Busy.TryBegin())
+        {
+            Growl.Warning("其他任务正在进行（执行 / 清理 / BMC 账号），请稍后再试。");
+            return;
+        }
+
         SetBusy(true);
         _cts = new CancellationTokenSource();
         StatusText.Text = "正在生成计划（Windows 镜像校验可能耗时数分钟）…";
@@ -600,8 +607,12 @@ public partial class PlanView : UserControl
             SetBusy(false);
             _cts?.Dispose();
             _cts = null;
+            _state?.Busy.End();
         }
     }
+
+    private void OnBusyChanged(object? sender, EventArgs e) =>
+        GenerateButton.IsEnabled = _state?.IsBusy != true && Progress.Visibility != Visibility.Visible;
 
     private void OnCancelClick(object sender, RoutedEventArgs e)
     {

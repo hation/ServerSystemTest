@@ -80,15 +80,24 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnWindowClosing(object? sender, CancelEventArgs e)
+    private bool _closeConfirmed;
+
+    private async void OnWindowClosing(object? sender, CancelEventArgs e)
     {
-        if (!ExecuteTab.HasRunningTask)
+        if (_closeConfirmed)
+        {
+            return;
+        }
+
+        var executeRunning = ExecuteTab.HasRunningTask;
+        var bmcRunning = BmcAccountTab.HasRunningTask;
+        if (!executeRunning && !bmcRunning)
         {
             return;
         }
 
         var result = HandyControl.Controls.MessageBox.Show(
-            "执行仍在进行中。关闭窗口将停止当前任务并终止进程树，是否继续？",
+            "执行或 BMC 账号操作仍在进行中。关闭窗口将取消当前任务并终止进程树，是否继续？",
             "确认退出",
             MessageBoxButton.YesNo,
             MessageBoxImage.Warning);
@@ -99,6 +108,19 @@ public partial class MainWindow : Window
             return;
         }
 
+        // 先阻止关闭，等取消后的进程树真正退出，再自动关闭。
+        e.Cancel = true;
         ExecuteTab.CancelRunning();
+        BmcAccountTab.CancelRunning();
+
+        var deadline = Environment.TickCount64 + 15_000;
+        while ((ExecuteTab.HasRunningTask || BmcAccountTab.HasRunningTask)
+               && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(200);
+        }
+
+        _closeConfirmed = true;
+        Close();
     }
 }

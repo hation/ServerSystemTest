@@ -47,8 +47,11 @@ public partial class ExecuteView : UserControl
     internal void Initialize(AppState state)
     {
         _state = state;
+        state.BusyChanged += OnBusyChanged;
         Refresh();
     }
+
+    private void OnBusyChanged(object? sender, EventArgs e) => UpdateButtons();
 
     internal void CancelRunning() => _cts?.Cancel();
 
@@ -140,14 +143,16 @@ public partial class ExecuteView : UserControl
 
     private void UpdateButtons()
     {
-        InstallButton.IsEnabled = !_running;
-        RetryButton.IsEnabled = !_running && _rows.Any(r => r.IsFailed);
+        // 全局互斥：计划生成 / 安装 / 清理 / BMC 账号任一运行中，破坏性按钮一律禁用。
+        var busy = _running || _state?.IsBusy == true;
+        InstallButton.IsEnabled = !busy;
+        RetryButton.IsEnabled = !busy && _rows.Any(r => r.IsFailed);
         StatusButton.IsEnabled = true;
-        CleanupButton.IsEnabled = !_running;
+        CleanupButton.IsEnabled = !busy;
         StopButton.IsEnabled = _running;
-        ConcurrencyBox.IsEnabled = !_running;
-        TimeoutBox.IsEnabled = !_running;
-        StopOnErrorBox.IsEnabled = !_running;
+        ConcurrencyBox.IsEnabled = !busy;
+        TimeoutBox.IsEnabled = !busy;
+        StopOnErrorBox.IsEnabled = !busy;
     }
 
     private async void OnInstallClick(object sender, RoutedEventArgs e)
@@ -381,8 +386,15 @@ public partial class ExecuteView : UserControl
         Action<ProcessResult> onSuccess,
         bool guardSleep)
     {
-        if (_running)
+        if (_running || _state is null)
         {
+            return;
+        }
+
+        if (!_state.Busy.TryBegin())
+        {
+            StatusText.Text = "其他任务正在进行（计划生成 / 执行 / 清理 / BMC 账号），请稍后再试。";
+            AppLogger.Warn("执行任务被全局互斥阻止：已有任务在运行。");
             return;
         }
 
@@ -391,6 +403,7 @@ public partial class ExecuteView : UserControl
         _journalLatest.Clear();
         _log.Clear();
         LiveLogBox.Clear();
+        RebuildRows();
         _cts = new CancellationTokenSource();
         if (guardSleep)
         {
@@ -473,6 +486,7 @@ public partial class ExecuteView : UserControl
             _cts?.Dispose();
             _cts = null;
             _running = false;
+            _state?.Busy.End();
             UpdateButtons();
         }
 

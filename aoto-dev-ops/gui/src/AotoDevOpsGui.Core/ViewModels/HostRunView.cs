@@ -49,6 +49,8 @@ public sealed class HostRunView
                 : planHost?.Attempts ?? 0;
         var reason = LogRedactor.Redact(
             FirstNonEmpty(status?.Reason, journal?.Reason, planHost?.Reason));
+        var evidence = LogRedactor.Redact(
+            FirstNonEmpty(journal?.Evidence, planHost?.Evidence));
 
         return new HostRunView
         {
@@ -59,7 +61,7 @@ public sealed class HostRunView
             Attempts = attempts > 0 ? attempts.ToString() : Placeholder,
             StartedAt = FirstNonEmpty(journal?.StartedAt, planHost?.StartedAt, Placeholder),
             FinishedAt = FirstNonEmpty(journal?.FinishedAt, planHost?.FinishedAt, Placeholder),
-            Evidence = FirstNonEmpty(journal?.Evidence, planHost?.Evidence, Placeholder),
+            Evidence = evidence.Length == 0 ? Placeholder : evidence,
             Reason = reason.Length == 0 ? Placeholder : reason,
             IsFailed = state.StartsWith("FAILED", StringComparison.OrdinalIgnoreCase),
             IsUnverified = state.StartsWith("DONE_UNVERIFIED", StringComparison.OrdinalIgnoreCase),

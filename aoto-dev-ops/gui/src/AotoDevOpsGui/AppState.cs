@@ -35,6 +35,19 @@ internal sealed class AppState
 
     public HostsCsvService HostsCsv => _hostsCsv;
 
+    /// <summary>全局忙碌标记：计划生成、执行与 BMC 账号操作跨页互斥。</summary>
+    public BusyCoordinator Busy { get; } = new();
+
+    /// <summary>当前是否有破坏性任务在运行（status 与日志页不受限）。</summary>
+    public bool IsBusy => Busy.IsBusy;
+
+    /// <summary>忙碌状态变化通知，便于各页禁用互斥按钮。</summary>
+    public event EventHandler? BusyChanged
+    {
+        add => Busy.BusyChanged += value;
+        remove => Busy.BusyChanged -= value;
+    }
+
     /// <summary>BMC 口令；仅内存，来自连接页 PasswordBox。</summary>
     public string Secret { get; set; } = string.Empty;
 

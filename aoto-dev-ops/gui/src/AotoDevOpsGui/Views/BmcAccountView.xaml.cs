@@ -20,6 +20,7 @@ public partial class BmcAccountView : UserControl
     private AppState? _state;
     private PlanFile? _plan;
     private string _loadedPlanPath = string.Empty;
+    private CancellationTokenSource? _cts;
     private bool _running;
 
     public BmcAccountView()
@@ -30,15 +31,22 @@ public partial class BmcAccountView : UserControl
         ActionCombo.SelectedIndex = 0;
     }
 
+    internal bool HasRunningTask => _running;
+
+    internal void CancelRunning() => _cts?.Cancel();
+
     internal void Initialize(AppState state)
     {
         _state = state;
+        state.BusyChanged += OnBusyChanged;
         UserBox.Text = string.IsNullOrWhiteSpace(state.Settings.BmcUserName)
             ? "opsware"
             : state.Settings.BmcUserName;
         RoleBox.Text = "Administrator";
         Refresh();
     }
+
+    private void OnBusyChanged(object? sender, EventArgs e) => UpdateButtons();
 
     internal void Refresh()
     {
@@ -51,16 +59,15 @@ public partial class BmcAccountView : UserControl
         {
             _loadedPlanPath = planPath;
             _plan = TryLoadPlan(planPath, out var error);
-            if (error is not null)
-            {
-                StatusText.Text = error;
-            }
+            // 计划恢复有效时清掉上一轮的错误提示，避免旧文案长期停留。
+            StatusText.Text = error ?? string.Empty;
         }
 
         UpdateButtons();
     }
 
-    private void UpdateButtons() => RunButton.IsEnabled = !_running;
+    private void UpdateButtons() =>
+        RunButton.IsEnabled = !_running && _state?.IsBusy != true;
 
     private static PlanFile? TryLoadPlan(string path, out string? error)
     {
@@ -162,13 +169,27 @@ public partial class BmcAccountView : UserControl
             MessageBoxImage.Warning) == MessageBoxResult.Yes;
         if (!confirmed)
         {
+            // 用户取消：口令不留在内存与输入框。
+            newSecret = string.Empty;
+            PasswordBox.Clear();
+            return;
+        }
+
+        if (!_state.Busy.TryBegin())
+        {
+            newSecret = string.Empty;
+            StatusText.Text = "其他任务正在进行（计划生成 / 执行 / 清理 / BMC 账号），请稍后再试。";
+            AppLogger.Warn("BMC 账号操作被全局互斥阻止：已有任务在运行。");
             return;
         }
 
         _running = true;
+        _rows.Clear();
         UpdateButtons();
-        StatusText.Text = "BMC 账号操作进行中…";
+        StatusText.Text = "BMC 账号操作进行中…（关闭窗口会取消并终止进程树）";
         AppLogger.Info($"BMC 账号操作开始：{action}，角色 {role}，计划 {planPath}");
+        _cts = new CancellationTokenSource();
+        var cts = _cts;
 
         var options = new ProcessRunnerOptions
         {
@@ -186,7 +207,14 @@ public partial class BmcAccountView : UserControl
                 role,
                 yes: true,
                 options,
-                CancellationToken.None);
+                cts.Token);
+
+            if (result.Canceled)
+            {
+                StatusText.Text = "BMC 账号操作已取消，进程树已终止。";
+                AppLogger.Warn(StatusText.Text);
+                return;
+            }
 
             if (result.ExitCode != 0)
             {
@@ -208,6 +236,11 @@ public partial class BmcAccountView : UserControl
             StatusText.Text = "BMC 账号操作输出解析失败，详情见日志。";
             AppLogger.Warn($"BMC 账号操作输出解析失败：{LogRedactor.Redact(ex.Message)}");
         }
+        catch (OperationCanceledException)
+        {
+            StatusText.Text = "BMC 账号操作已取消，进程树已终止。";
+            AppLogger.Warn(StatusText.Text);
+        }
         catch (Exception ex)
         {
             StatusText.Text = "BMC 账号操作异常，详情见日志。";
@@ -216,9 +249,12 @@ public partial class BmcAccountView : UserControl
         finally
         {
             // 口令只在内存中存在；执行结束后立即清除。
+            _cts?.Dispose();
+            _cts = null;
             newSecret = string.Empty;
             PasswordBox.Clear();
             _running = false;
+            _state?.Busy.End();
             UpdateButtons();
         }
     }

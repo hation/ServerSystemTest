@@ -87,6 +87,23 @@ public sealed class HostRunViewTests
     }
 
     [Fact]
+    public void EvidenceIsRedacted()
+    {
+        var view = HostRunView.From(
+            new PlanHost { Ip = "10.0.0.10", Allowed = true },
+            status: null,
+            new JournalEntry
+            {
+                Ip = "10.0.0.10",
+                State = "FAILED",
+                Evidence = "setup -Pass 'SENTINEL-SECRET' --evidence out.txt",
+            });
+
+        Assert.DoesNotContain("SENTINEL-SECRET", view.Evidence, StringComparison.Ordinal);
+        Assert.Contains("***", view.Evidence, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void StatusTakesPrecedenceOverJournalAndPlan()
     {
         var view = HostRunView.From(

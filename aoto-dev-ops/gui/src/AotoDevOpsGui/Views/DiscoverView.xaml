@@ -21,6 +21,11 @@
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"
                  TextWrapping="Wrap"/>
+      <TextBlock Text="提示：当前安装链路仅支持 H3C，只有 H3C 候选默认勾选，其他品牌需手动勾选。"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="{StaticResource Spacing.XS}"
+                 TextWrapping="Wrap"/>
     </StackPanel>
 
     <WrapPanel Grid.Row="1" Margin="0,8,0,0">

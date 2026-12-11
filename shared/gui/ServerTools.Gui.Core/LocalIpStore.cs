@@ -20,7 +20,7 @@ public sealed record LocalIpBackup(
 public sealed class LocalIpState
 {
     /// <summary>预设列表（最新在前）。</summary>
-    public IReadOnlyList<LocalIpPreset> Presets { get; set; } = new List<LocalIpPreset>();
+    public List<LocalIpPreset> Presets { get; set; } = new();
 
     /// <summary>按 <see cref="LocalIpBackup.AdapterId"/> 索引的备份。</summary>
     public Dictionary<string, LocalIpBackup> Backups { get; set; } = new();

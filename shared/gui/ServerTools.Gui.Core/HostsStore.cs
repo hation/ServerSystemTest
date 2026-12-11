@@ -10,7 +10,6 @@ namespace ServerTools.Gui.Core;
 public class HostsStore
 {
     private readonly string _filePath;
-    private List<string>? _hosts;
 
     public HostsStore(string filePath)
     {
@@ -18,12 +17,23 @@ public class HostsStore
     }
 
     /// <summary>读取已记忆主机列表；文件缺失/空/非法 JSON → 空列表。</summary>
-    public IReadOnlyList<string> Load() => Hosts;
+    public IReadOnlyList<string> Load()
+    {
+        if (!File.Exists(_filePath)) { return Array.Empty<string>(); }
+        try
+        {
+            var text = File.ReadAllText(_filePath).TrimStart('\uFEFF');
+            if (string.IsNullOrWhiteSpace(text)) { return Array.Empty<string>(); }
+            var list = JsonSerializer.Deserialize<List<string>>(text) ?? new List<string>();
+            return Dedupe(list);
+        }
+        catch (JsonException) { return Array.Empty<string>(); }
+    }
 
-    /// <summary>追加主机（已存在则不重复添加），落盘并返回当前列表。</summary>
+    /// <summary>追加主机（已存在则不重复添加），落盘并返回新列表。</summary>
     public IReadOnlyList<string> Add(string host)
     {
-        var list = Hosts;
+        var list = Load().ToList();
         if (!list.Any(h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase)))
         {
             list.Add(host);
@@ -32,29 +42,12 @@ public class HostsStore
         return list;
     }
 
-    /// <summary>移除主机（不存在则无操作），落盘并返回当前列表。</summary>
+    /// <summary>移除主机（不存在则无操作），落盘并返回新列表。</summary>
     public IReadOnlyList<string> Remove(string host)
     {
-        var list = Hosts;
-        list.RemoveAll(h => string.Equals(h, host, StringComparison.OrdinalIgnoreCase));
+        var list = Load().Where(h => !string.Equals(h, host, StringComparison.OrdinalIgnoreCase)).ToList();
         Save(list);
         return list;
-    }
-
-    /// <summary>内存中的主机列表（惰性加载一次），返回的引用随后续 Add/Remove 同步更新。</summary>
-    private List<string> Hosts => _hosts ??= ReadFromFile();
-
-    private List<string> ReadFromFile()
-    {
-        if (!File.Exists(_filePath)) { return new List<string>(); }
-        try
-        {
-            var text = File.ReadAllText(_filePath).TrimStart('\uFEFF');
-            if (string.IsNullOrWhiteSpace(text)) { return new List<string>(); }
-            var list = JsonSerializer.Deserialize<List<string>>(text) ?? new List<string>();
-            return new List<string>(Dedupe(list));
-        }
-        catch (JsonException) { return new List<string>(); }
     }
 
     private static IReadOnlyList<string> Dedupe(List<string> list)

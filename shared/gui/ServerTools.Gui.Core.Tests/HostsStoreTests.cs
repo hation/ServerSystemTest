@@ -21,8 +21,8 @@ public sealed class HostsStoreTests
         var path = NewPath();
         var store = new HostsStore(path);
         store.Add("10.0.0.1");
-        var after = store.Add("10.0.0.1");
-        store.Add("Server2");
+        store.Add("10.0.0.1");
+        var after = store.Add("Server2");
 
         Assert.Equal(new[] { "10.0.0.1", "Server2" }, after);
         Assert.StartsWith("[", File.ReadAllText(path).Trim());

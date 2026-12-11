@@ -56,7 +56,7 @@ public sealed class LocalIpStoreTests
         var path = NewPath();
         var store = new LocalIpStore(path);
         var state = store.Load();
-        state.Presets = LocalIpStore.AddPreset(state.Presets, new LocalIpPreset("172.16.0.10", 24));
+        state.Presets = LocalIpStore.AddPreset(state.Presets, new LocalIpPreset("172.16.0.10", 24)).ToList();
         store.Save(state);
 
         var reloaded = new LocalIpStore(path).Load();

@@ -9,6 +9,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using H3CConfigGui.Core;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Wpf;
 
 namespace H3CConfigGui;
 
@@ -73,7 +74,17 @@ public partial class LoginWindow : HandyControl.Controls.Window
             initialRanges = ScanRangeParser.SplitRaw(hostText);
         }
 
-        var dlg = ScanRangeDialog.Show(this, UserBox.Text?.Trim() ?? "", PassBox.Password, initialRanges);
+        var dlg = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
+        {
+            User = UserBox.Text?.Trim() ?? "",
+            Password = null,                 // Config 不弹口令框：口令交由脚本侧会话缓存复用
+            Ranges = initialRanges,
+            ShowPasswordBox = false,
+            ShowTimeoutBox = false,
+            AllowCancelRunning = false,
+            ShowLoginButtonColumn = true,
+            Service = new ConfigDiscoverScanService(),
+        });
 
         // 无论是否选中候选/是否发现，都按用户原始输入记住扫描网段
         _scanRanges = ScanRangeParser.SplitRaw(dlg.RawRangesText);
@@ -97,7 +108,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
     private void LocalIp_Click(object sender, RoutedEventArgs e)
-        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
+        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir);
 
     // ---------------- 连接（Preview 校验） ----------------
 

@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\H3CFruGui.Core\H3CFruGui.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Wpf\ServerTools.Gui.Wpf.csproj" />
   </ItemGroup>
 
 </Project>

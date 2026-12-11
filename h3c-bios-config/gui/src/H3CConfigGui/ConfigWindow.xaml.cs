@@ -9,6 +9,7 @@ using System.Windows.Media;
 using H3CConfigGui.Core;
 using Microsoft.Win32;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Wpf;
 
 namespace H3CConfigGui;
 
@@ -451,9 +452,18 @@ public partial class ConfigWindow : HandyControl.Controls.Window
         if (_busy) { return; }
         if (!EnsureScript(ScriptPaths.DiscoverScript)) { return; }
 
-        // 带密码扫描：Discover 有鉴权时才会读取候选序列号（供序列号找回）。回填用户原始输入。
-        var dialog = ScanRangeDialog.Show(this, Context.User, Context.Pass,
-            _baseline.LastScanRanges ?? new List<string>());
+        // 扫描找回：账号取当前登录账号；口令交由脚本侧会话缓存复用（Config 不弹口令框）。回填用户原始输入。
+        var dialog = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
+        {
+            User = Context.User,
+            Password = null,
+            Ranges = _baseline.LastScanRanges ?? new List<string>(),
+            ShowPasswordBox = false,
+            ShowTimeoutBox = false,
+            AllowCancelRunning = false,
+            ShowLoginButtonColumn = true,
+            Service = new ConfigDiscoverScanService(),
+        });
         _baseline.LastScanRanges = ScanRangeParser.SplitRaw(dialog.RawRangesText).ToList();
 
         var candidates = dialog.Candidates ?? Array.Empty<DiscoverCandidate>();

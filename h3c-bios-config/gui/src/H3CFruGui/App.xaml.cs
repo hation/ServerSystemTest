@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Threading;
 using HandyControl.Controls;
+using ServerTools.Gui.Wpf;
 
 namespace H3CFruGui;
 
@@ -74,21 +75,12 @@ public partial class App : Application
                 break;
             }
 
-        // 2b) 深色颜色键覆盖：HC 3.5.1 的 Brush 键定义在 Theme.xaml（BackgroundBrush/SecondaryTextBrush
-        // 为固定死值，不随皮肤变；Region/Thirdly 等才 DynamicResource 引用皮肤 Color），且皮肤容器
-        // 位于顶层 index 0，容器内追加覆盖永远压不过 Theme.xaml。故覆盖字典必须挂在顶层合并字典
-        // 末尾（后合并的优先），dark 时添加、light 时移除。
-        const string overridesUri = "pack://application:,,,/H3C-FRU-Gui;component/Themes/ThemeOverrides.Dark.xaml";
-        var overrides = Resources.MergedDictionaries
-            .FirstOrDefault(d => (d.Source?.ToString() ?? "").EndsWith(overridesUri, StringComparison.Ordinal));
-        if (dark && overrides == null)
-        {
-            Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri(overridesUri, UriKind.Absolute) });
-        }
-        else if (!dark && overrides != null)
-        {
-            Resources.MergedDictionaries.Remove(overrides);
-        }
+        // 2b) 深色颜色键覆盖：委托共享 ThemeLoader（幂等挂在顶层合并字典末尾；浅色时移除）。
+        // HC 的 BackgroundBrush/SecondaryTextBrush 为 Theme.xaml 固定死值，必须在比 Theme.xaml
+        // 更优先的层级覆盖；皮肤容器位于顶层 index 0，容器内追加永远压不过 Theme.xaml。
+        const string overridesUri = "pack://application:,,,/ServerTools.Gui.Wpf;component/Themes/ThemeOverrides.Dark.xaml";
+        if (dark) { ThemeLoader.ApplyDarkOverride(overridesUri); }
+        else { ThemeLoader.RemoveDarkOverride(overridesUri); }
 
         // 3) 重建主窗口（新窗口按新皮肤+新Theme解析，即时生效；保留位置）
         if (MainWindow is MainWindow mw && mw.IsLoaded)

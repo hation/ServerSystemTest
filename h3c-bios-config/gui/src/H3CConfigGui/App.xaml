@@ -14,8 +14,8 @@
         </ResourceDictionary>
         <!-- HC 主题（index 1） -->
         <ResourceDictionary Source="pack://application:,,,/HandyControl;component/Themes/Theme.xaml"/>
-        <!-- 项目设计 token（间距/字号/圆角/全局隐式样式/按钮文字色） -->
-        <ResourceDictionary Source="Themes/DesignSystem.xaml"/>
+        <!-- 项目设计 token（间距/字号/圆角/全局隐式样式/按钮文字色）：改引共享库 ServerTools.Gui.Wpf -->
+        <ResourceDictionary Source="pack://application:,,,/ServerTools.Gui.Wpf;component/Themes/DesignSystem.xaml"/>
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </Application.Resources>

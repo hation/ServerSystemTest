@@ -13,6 +13,7 @@ using System.Windows.Threading;
 using H3CFruGui.Core;
 using HandyControl.Controls;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Wpf;
 
 namespace H3CFruGui;
 
@@ -483,7 +484,18 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var pass = PassBox.Password;
         if (string.IsNullOrEmpty(pass)) { pass = _credentials.Read(CredTarget(host))?.Pass ?? ""; }
 
-        var dlg = ScanRangeDialog.Show(this, user, pass, _scanRanges, 15);
+        var dlg = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
+        {
+            User = user,
+            Password = pass,
+            Ranges = _scanRanges,
+            TimeoutSec = 15,
+            ShowPasswordBox = true,
+            ShowTimeoutBox = true,
+            AllowCancelRunning = true,
+            ShowLoginButtonColumn = false,
+            Service = new FruDiscoverScanService(),
+        });
         _scanRanges = ScanRangeParser.SplitRaw(dlg.RawRangesText);
         ScanRangesStore.Save(ScriptPaths.ScanRangesPath, _scanRanges);
         if (dlg.SelectedBase is null) { return; }
@@ -501,7 +513,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
     private void LocalIp_Click(object sender, RoutedEventArgs e)
-        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
+        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir);
 
     /// <summary>清除登录状态：强确认（输入「确认清除」）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
     private void ClearSession_Click(object sender, RoutedEventArgs e)
@@ -1003,7 +1015,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>查看日志：弹窗实时展示会话日志 + 日志文件路径，支持复制。运行中也可打开。</summary>
     private void LogBtn_Click(object sender, RoutedEventArgs e)
     {
-        LogViewerDialog.Show(() => LogBox.Text, ScriptPaths.CmdLogPath);
+        LogViewerDialog.Show(this, () => LogBox.Text, ScriptPaths.CmdLogPath);
     }
 
     /// <summary>导出报告：Show 流程已把 fru-&lt;ts&gt;.json/.txt 写入 out\&lt;batch&gt;，此处直接打开 out 根目录。</summary>

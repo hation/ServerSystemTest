@@ -27,6 +27,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\AotoDevOpsGui.Core\AotoDevOpsGui.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Wpf\ServerTools.Gui.Wpf.csproj" />
   </ItemGroup>
 
 </Project>

@@ -9,7 +9,7 @@
         <!-- 合并顺序不可变：HandyControl 皮肤 → HC 主题 → 项目设计 token（后合并的优先查找） -->
         <ResourceDictionary Source="pack://application:,,,/HandyControl;component/Themes/SkinDefault.xaml"/>
         <ResourceDictionary Source="pack://application:,,,/HandyControl;component/Themes/Theme.xaml"/>
-        <ResourceDictionary Source="Themes/DesignSystem.xaml"/>
+        <ResourceDictionary Source="pack://application:,,,/ServerTools.Gui.Wpf;component/Themes/DesignSystem.xaml"/>
       </ResourceDictionary.MergedDictionaries>
     </ResourceDictionary>
   </Application.Resources>

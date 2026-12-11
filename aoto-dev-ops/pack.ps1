@@ -21,22 +21,22 @@ if ($version -notmatch '^\d+\.\d+\.\d+$') {
     throw "VERSION 格式非法：$version"
 }
 
-# vendor 单一事实来源：逐个补齐运行所需库（Redfish 库会 dot-source Brand 库）。
-# 仅当本地缺失且上游源存在时复制；否则沿用现有 vendor，不阻断打包。
-$vendorRoot = Join-Path $root 'vendor'
-$vendorUpstreamDir = Join-Path (Split-Path -Parent $root) 'h3c-bios-config/scripts'
-foreach ($vendorName in @('H3C-Redfish-Lib.ps1', 'H3C-Brand-Lib.ps1')) {
-    $vendorDest = Join-Path $vendorRoot $vendorName
-    if (-not (Test-Path -LiteralPath $vendorDest -PathType Leaf)) {
-        $vendorSource = Join-Path $vendorUpstreamDir $vendorName
-        if (Test-Path -LiteralPath $vendorSource -PathType Leaf) {
-            New-Item -ItemType Directory -Path $vendorRoot -Force | Out-Null
-            Copy-Item -LiteralPath $vendorSource -Destination $vendorDest -Force
-        } else {
-            Write-Warning "未找到 vendor 源文件与现有 vendor，打包继续进行（缺少 $vendorName）：$vendorDest"
-        }
-    }
+# ---- 共享层前置：先物化 shared/ 到各工具本地路径，再校验无漂移（失败即中止打包）----
+$gitRoot = Split-Path -Parent $root
+$syncScript = Join-Path $gitRoot 'build\Sync-Shared.ps1'
+$syncTest   = Join-Path $gitRoot 'build\Test-SharedSync.ps1'
+foreach ($s in @($syncScript, $syncTest)) {
+    if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { throw "缺少共享层脚本：$s" }
 }
+Write-Host '==> Sync-Shared（物化 shared/ 到各工具本地路径）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncScript
+if ($LASTEXITCODE -ne 0) { throw ("Sync-Shared 失败，退出码 {0}" -f $LASTEXITCODE) }
+Write-Host '==> Test-SharedSync（漂移校验）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncTest
+if ($LASTEXITCODE -ne 0) { throw ("Test-SharedSync 检测到 shared 漂移，退出码 {0}" -f $LASTEXITCODE) }
+
+# vendor 运行库根（其内容由 build/Sync-Shared.ps1 物化，禁止手改）
+$vendorRoot = Join-Path $root 'vendor'
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -103,6 +103,18 @@ try {
         throw "Invalid VERSION value: $version"
     }
 
+    # Materialize shared/ -> tool-local paths and verify no drift before packaging.
+    $gitRoot = Split-Path -Parent $root
+    $syncScript = Join-Path $gitRoot 'build\Sync-Shared.ps1'
+    $syncTest   = Join-Path $gitRoot 'build\Test-SharedSync.ps1'
+    foreach ($s in @($syncScript, $syncTest)) {
+        if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { throw "Missing shared script: $s" }
+    }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $syncScript
+    if ($LASTEXITCODE -ne 0) { throw "Sync-Shared failed with exit code $LASTEXITCODE" }
+    & powershell -NoProfile -ExecutionPolicy Bypass -File $syncTest
+    if ($LASTEXITCODE -ne 0) { throw "Test-SharedSync detected shared drift, exit code $LASTEXITCODE" }
+
     $csproj = Join-Path $guiRoot 'src/AotoDevOpsGui/AotoDevOpsGui.csproj'
     if (-not (Test-Path -LiteralPath $csproj -PathType Leaf)) {
         throw "Missing project file: $csproj"

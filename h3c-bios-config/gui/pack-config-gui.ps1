@@ -14,6 +14,7 @@ H3C 配置 GUI 发布打包脚本（PowerShell 5.1）
       dot-source，缺一不可）
     + scripts\brands\（品牌 profile 与钩子，H3C-Brand-Lib.ps1 按相对路径加载）
     + scripts\bios-profiles\（requirements / 品牌 BIOS 映射 / FRU 映射）
+    + scripts\discovery\（共享发现入口 Invoke-HdmDiscovery.ps1，H3C-Discover.ps1 薄包装运行时依赖）
     + scripts\bios-targets.json（H3C-Config.ps1 无条件读取的清单，缺失则 Preview/Apply 直接报错）；
   - 产出两个 zip（内容一致）：dist/h3c-config-gui.zip（使用版，无版本号，日常复制用）
                                 dist/h3c-config-gui-v<版本>.zip（备份版，带版本号，留档）
@@ -33,6 +34,20 @@ $repoRoot = Split-Path -Parent $root       # h3c-bios-config/
 if (-not $Version) { $Version = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION 格式非法：$Version（应为 x.y.z）" }
 Write-Host ("==> 版本：{0}" -f $Version)
+
+# ---- 共享层前置：先物化 shared/ 到各工具本地路径，再校验无漂移（失败即中止打包）----
+$gitRoot = Split-Path -Parent $repoRoot
+$syncScript = Join-Path $gitRoot 'build\Sync-Shared.ps1'
+$syncTest   = Join-Path $gitRoot 'build\Test-SharedSync.ps1'
+foreach ($s in @($syncScript, $syncTest)) {
+    if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { throw "缺少共享层脚本：$s" }
+}
+Write-Host '==> Sync-Shared（物化 shared/ 到各工具本地路径）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncScript
+if ($LASTEXITCODE -ne 0) { throw ("Sync-Shared 失败，退出码 {0}" -f $LASTEXITCODE) }
+Write-Host '==> Test-SharedSync（漂移校验）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncTest
+if ($LASTEXITCODE -ne 0) { throw ("Test-SharedSync 检测到 shared 漂移，退出码 {0}" -f $LASTEXITCODE) }
 
 # 2. exe 占用检查（被占用时 Copy/Compress 会失败，先提示用户关闭，不静默跳过）
 $proc = Get-Process -Name 'H3C-Config-Gui' -ErrorAction SilentlyContinue
@@ -72,7 +87,8 @@ foreach ($name in $scriptFiles) {
 }
 # brands/ 与 bios-profiles/：品牌适配层的数据文件，H3C-Brand-Lib.ps1 以 scripts 目录为基准按相对路径加载；
 # 缺失会导致多品牌识别/映射不可用，故整目录复制并在下方断言非空。
-foreach ($dirName in @('brands', 'bios-profiles')) {
+# scripts\discovery\：共享发现入口，H3C-Discover.ps1 薄包装运行时依赖；缺失会导致解压后「发现」不可用，故一并整目录复制。
+foreach ($dirName in @('brands', 'bios-profiles', 'discovery')) {
     $dirSrc = Join-Path $scriptsSrc $dirName
     if (-not (Test-Path $dirSrc)) { throw "缺少目录：$dirSrc" }
     Copy-Item $dirSrc -Destination (Join-Path $inner ("scripts\" + $dirName)) -Recurse -Force
@@ -82,7 +98,7 @@ $manifestName = 'bios-targets.json'
 $manifestSrc = Join-Path $scriptsSrc $manifestName
 if (-not (Test-Path $manifestSrc)) { throw "缺少脚本清单：$manifestSrc" }
 Copy-Item $manifestSrc -Destination (Join-Path $inner ("scripts\" + $manifestName)) -Force
-Write-Host '==> 组包完成（exe + VERSION + scripts/ 6 个 ps1 + brands/ + bios-profiles/ + bios-targets.json）'
+Write-Host '==> 组包完成（exe + VERSION + scripts/ 6 个 ps1 + brands/ + bios-profiles/ + discovery/ + bios-targets.json）'
 
 # 4.1 组包后断言：必需文件必须在 staging 内就位（防止清单漏拷）
 $brandsStaged = Join-Path $inner 'scripts\brands'
@@ -135,7 +151,8 @@ $required = @(
     'h3c-config-gui\scripts\H3C-Discover.ps1',
     'h3c-config-gui\scripts\H3C-SessionCache.ps1',
     'h3c-config-gui\scripts\H3C-Brand-Lib.ps1',
-    'h3c-config-gui\scripts\bios-targets.json'
+    'h3c-config-gui\scripts\bios-targets.json',
+    'h3c-config-gui\scripts\discovery\Invoke-HdmDiscovery.ps1'
 )
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
@@ -146,7 +163,7 @@ if (-not @($useEntries | Where-Object { $_ -match '^h3c-config-gui\\scripts\\bra
 if (-not @($useEntries | Where-Object { $_ -match '^h3c-config-gui\\scripts\\bios-profiles\\.*\.json$' })) {
     throw 'zip 内缺少 bios-profiles\*.json'
 }
-Write-Host '==> 校验通过：exe、VERSION、scripts/ 6 个 ps1、brands/、bios-profiles/ 齐全'
+Write-Host '==> 校验通过：exe、VERSION、scripts/ 6 个 ps1、brands/、bios-profiles/、discovery/ 齐全'
 
 # 6.1 包内 VERSION 与本次版本一致（解压后便于核对）
 $zip = [System.IO.Compression.ZipFile]::OpenRead($useZip)

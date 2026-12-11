@@ -22,6 +22,20 @@ $root = $PSScriptRoot
 if (-not $Version) { $Version = (Get-Content (Join-Path $root 'VERSION') -Raw).Trim() }
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "VERSION 格式非法：$Version（应为 x.y.z）" }
 
+# ---- 共享层前置：先物化 shared/ 到各工具本地路径，再校验无漂移（失败即中止打包）----
+$gitRoot = Split-Path -Parent $root
+$syncScript = Join-Path $gitRoot 'build\Sync-Shared.ps1'
+$syncTest   = Join-Path $gitRoot 'build\Test-SharedSync.ps1'
+foreach ($s in @($syncScript, $syncTest)) {
+    if (-not (Test-Path -LiteralPath $s -PathType Leaf)) { throw "缺少共享层脚本：$s" }
+}
+Write-Host '==> Sync-Shared（物化 shared/ 到各工具本地路径）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncScript
+if ($LASTEXITCODE -ne 0) { throw ("Sync-Shared 失败，退出码 {0}" -f $LASTEXITCODE) }
+Write-Host '==> Test-SharedSync（漂移校验）...'
+& powershell -NoProfile -ExecutionPolicy Bypass -File $syncTest
+if ($LASTEXITCODE -ne 0) { throw ("Test-SharedSync 检测到 shared 漂移，退出码 {0}" -f $LASTEXITCODE) }
+
 # 2. 暂存目录
 $stage = Join-Path $env:TEMP ('h3c-pkg-' + [guid]::NewGuid().ToString('N'))
 $inner = Join-Path $stage 'h3c-bios-config'

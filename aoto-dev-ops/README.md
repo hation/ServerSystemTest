@@ -1,13 +1,13 @@
 ﻿# aoto-dev-ops：H3C 服务器批量 OS 部署
 
-基于 Redfish/HDM 的批量无人值守安装工具。单入口 `Batch-OSDeploy.ps1` 负责参数解析与子命令分发，业务逻辑位于 `scripts/`；`vendor/H3C-Redfish-Lib.ps1` 来自 `h3c-bios-config`，本工具不修改它。
+基于 Redfish/HDM 的批量无人值守安装工具。单入口 `Batch-OSDeploy.ps1` 负责参数解析与子命令分发，业务逻辑位于 `scripts/`；`vendor/` 与 `components/HdmDiscovery/` 的库与发现组件均由仓库根 `shared/` 物化而来（生成物），本工具不直接修改。
 
 ## 目录结构
 
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.2.1）
+  VERSION                   # 版本号（1.2.2）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
@@ -85,7 +85,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | 子命令 | 主要参数 | 说明 |
 | --- | --- | --- |
 | `help` | 无 | 显示帮助，退出码恒为 0 |
-| `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用 vendor 发现组件扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，结果仅 H3C 默认勾选 |
+| `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用共享发现组件（由 `shared/` 物化到 `components/HdmDiscovery/`）扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，结果仅 H3C 默认勾选 |
 | `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；不生成应答盘、不创建共享 |
 | `install` | `-Plan` `-Concurrency` `-InstallTimeoutSec` `-Yes` `-OnlyFailed` `-StopOnError` `-Json` | 按计划安装；每台结果写入计划与 journal |
 | `status` | `-Plan` `-Json` | 读取计划与 `journal.jsonl` 汇总状态，不连 BMC |
@@ -148,6 +148,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1
 - `dist/aoto-dev-ops-gui-v<version>.zip`
 
 zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`（含 `brands/` 品牌 profile）、`components/HdmDiscovery/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/h3c.brand.json`。
+
+- `vendor/`、`components/HdmDiscovery/{Invoke-HdmDiscovery.ps1,HdmDiscovery.contract.md}` 与 `gui/brands/h3c.brand.json` 均为由 `build/Sync-Shared.ps1` 从仓库根 `shared/` 物化的**生成物**，请勿手工修改；如需改动请修改 `shared/` 后重新运行 `build/Sync-Shared.ps1` 物化。
 
 ## 安全说明
 

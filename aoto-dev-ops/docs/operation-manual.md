@@ -26,7 +26,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 - 只输出候选，不生成计划，也不修改任何主机。
 - 没有候选时退出码为 `1`。排查顺序：确认 `-Subnets` 与实际 BMC 管理网段一致（跨网段需路由可达）；确认 BMC/HDM 管理口已启用并配置了 IP；确认控制机到目标的 443/80 未被防火墙拦截；确认 `-User`/`-Pass`（或环境变量口令）有效，口令缺失时仅做端口探测，不会返回认证通过的候选。
 - `-Json` 可用于自动化采集，stdout 只有 JSON（含 `candidates`、`scanned`、`summary`，0 候选时仍输出完整 JSON）。
-- 扫描逻辑封装在通用组件 `components/HdmDiscovery/`，入口 `Invoke-HdmDiscovery.ps1` 与 JSON 契约见 `components/HdmDiscovery/README.md`；其他 HDM 工具可拷贝 `vendor/`（两个库 + `brands/`）与本组件目录后直接复用。
+- 扫描逻辑封装在通用发现组件 `components/HdmDiscovery/`；入口 `Invoke-HdmDiscovery.ps1` 与契约 `HdmDiscovery.contract.md` 由仓库根 `shared/` 经 `build/Sync-Shared.ps1` 物化，属**生成物**（请勿手工修改），说明见 `components/HdmDiscovery/README.md`；其他 HDM 工具可拷贝 `vendor/`（两个库 + `brands/`）与本组件目录后直接复用。
 
 ## 2. 准备计划（prepare）
 

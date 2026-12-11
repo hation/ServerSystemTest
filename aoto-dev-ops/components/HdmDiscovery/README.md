@@ -2,6 +2,8 @@
 
 通用 HDM/BMC 发现组件：加载 `vendor/` 的 Redfish/Brand 库，扫描指定网段的 BMC 端口并输出稳定 JSON 契约。契约细节见 `HdmDiscovery.contract.md`。
 
+> 注：本目录的 `Invoke-HdmDiscovery.ps1` 与 `HdmDiscovery.contract.md` 是由仓库根 `shared/powershell/discovery/` 经 `build/Sync-Shared.ps1` 物化的**生成物**，请勿手工修改；本 README 为手维护说明。
+
 - 参数：`-Ranges` / `-Ports` / `-TimeoutSec` / `-User` / `-PassEnv` / `-Brands` / `-SessionCachePath` / `-Json` / `-ProbeScript` / `-LibDir`。
 - 口令：只从环境变量读取（默认 `AOTO_GUI_SECRET`），命令行不接受明文口令。
 - 默认不做品牌过滤；会话缓存默认禁用。

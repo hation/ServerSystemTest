@@ -59,6 +59,11 @@ try {
     Assert-Equal $result.summary.hosts 3 'summary.hosts'
     Assert-Equal $result.summary.open 2 'summary.open'
     Assert-Equal $result.summary.candidates 2 'summary.candidates'
+    # 候选超集 11 个字段齐全且顺序固定（统一契约）
+    Assert-Equal ((@($result.candidates[0].PSObject.Properties.Name)) -join ',') `
+        'ip,port,brand,base,source,authRequired,scheme,user,product,serial,vendor' '候选字段应齐全且顺序固定'
+    # scanned 四枚举：open（已发现的 10.9.9.9）/ closed（10.9.9.11）/ filtered（品牌过滤后 10.9.9.10）
+    Assert-Equal (@($result.scanned | Where-Object { $_.ip -eq '10.9.9.9' })[0].state) 'open'
     Assert-Equal (@($result.scanned | Where-Object { $_.ip -eq '10.9.9.11' })[0].state) 'closed'
 
     $filtered = Invoke-Child -Arguments @('-Component', $component, '-Cache', $cachePath, '-Extra', '-Brands', 'h3c')

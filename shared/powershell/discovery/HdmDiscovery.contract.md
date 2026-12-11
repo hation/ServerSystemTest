@@ -2,7 +2,12 @@
 
 入口：`shared/powershell/discovery/Invoke-HdmDiscovery.ps1`（唯一契约实现）。通过 dot-source `H3C-Redfish-Lib.ps1` 复用扫描能力（该库末尾会加载同级 `H3C-Brand-Lib.ps1` 与 `brands/`）。
 
-物化到各工具后本地路径与库相对位置保持一致，入口可用默认 `-LibDir` 零参定位：例如 `h3c-bios-config/scripts/discovery/`（同级 `../` 为 `scripts/`，默认取 `../..\vendor`）与 `aoto-dev-ops/components/HdmDiscovery/`（同级 `../../` 为 `vendor/`）。`h3c-bios-config/scripts/H3C-Discover.ps1` 为兼容薄包装，内部调用本入口。
+入口默认以 `<入口目录>\..\..\vendor` 定位库（见 `-LibDir`）。各工具物化后的实际布局不同：
+
+- `aoto-dev-ops/components/HdmDiscovery/`：`../../` 即 `aoto-dev-ops/vendor/`，与默认一致，**可零参定位**。
+- `h3c-bios-config/scripts/discovery/`：库与 `brands/` 物化在 `h3c-bios-config/scripts/`（即入口的上一级），默认的 `../..\vendor`（=`h3c-bios-config/vendor`）**不存在**，故调用方**必须显式传** `-LibDir <h3c-bios-config/scripts>`。
+
+`h3c-bios-config/scripts/H3C-Discover.ps1` 为兼容薄包装，内部以 `-LibDir $PSScriptRoot`（即 `scripts/`）调用本入口。
 
 ## 参数
 
@@ -113,13 +118,22 @@
 
 ## 目录相对位置
 
-入口默认以 `<入口目录>\..\..\vendor` 定位库；物化到各工具后本地目录结构保持不变：
+入口默认以 `<入口目录>\..\..\vendor` 定位库。aoto 侧物化布局与该默认一致：
 
 ```
 <tool-root>/components/HdmDiscovery/Invoke-HdmDiscovery.ps1
 <tool-root>/vendor/H3C-Redfish-Lib.ps1
 <tool-root>/vendor/H3C-Brand-Lib.ps1
 <tool-root>/vendor/brands/*.brand.json
+```
+
+h3c 侧入口物化到 `h3c-bios-config/scripts/discovery/`，而库与 `brands/` 在 `h3c-bios-config/scripts/`，与默认不符，调用方须显式传 `-LibDir <h3c-bios-config/scripts>`：
+
+```
+h3c-bios-config/scripts/discovery/Invoke-HdmDiscovery.ps1
+h3c-bios-config/scripts/H3C-Redfish-Lib.ps1
+h3c-bios-config/scripts/H3C-Brand-Lib.ps1
+h3c-bios-config/scripts/brands/*.brand.json
 ```
 
 canonical 位于仓库根 `shared/powershell/discovery/Invoke-HdmDiscovery.ps1`，由 `build/Sync-Shared.ps1` 物化到各工具本地路径；本地副本为生成物，请勿手改。

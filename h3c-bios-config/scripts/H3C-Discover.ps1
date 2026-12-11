@@ -40,7 +40,8 @@ $ErrorActionPreference = 'Stop'
 # 定位共享统一入口（与其它 h3c 脚本一致：以 $PSScriptRoot 相对定位）。
 $entry = Join-Path $PSScriptRoot 'discovery\Invoke-HdmDiscovery.ps1'
 if (-not (Test-Path -LiteralPath $entry -PathType Leaf)) {
-    Write-Error ("未找到统一发现入口：{0}（请先运行 Sync-Shared.ps1 物化 scripts/discovery/）" -f $entry)
+    # 此处在 try 之外、$ErrorActionPreference 仍为 Stop，故显式 -ErrorAction Continue 以保证 exit 2 可达（否则 Write-Error 终止，退出码会变成 1）。
+    Write-Error ("未找到统一发现入口：{0}（请先运行 Sync-Shared.ps1 物化 scripts/discovery/）" -f $entry) -ErrorAction Continue
     exit 2
 }
 

@@ -56,6 +56,7 @@
       <DataGrid x:Name="CandidateGrid" IsReadOnly="True" AutoGenerateColumns="False"
                 HeadersVisibility="Column" GridLinesVisibility="None"
                 AlternationCount="2" SelectionMode="Single"
+                MouseDoubleClick="CandidateGrid_MouseDoubleClick"
                 Margin="{StaticResource Spacing.XS}">
         <DataGrid.Columns>
           <DataGridTextColumn Header="IP" Binding="{Binding Ip}" Width="1.0*"/>

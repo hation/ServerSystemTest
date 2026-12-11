@@ -6,6 +6,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Media;
 using ServerTools.Gui.Core;
 
@@ -171,6 +172,9 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         }
         SetStatus("请选择「已发现」或「需登录」的候选。", true);
     }
+
+    /// <summary>双击候选行：等价于点「选中该主机」，仅「已发现/需登录」行可回填。</summary>
+    private void CandidateGrid_MouseDoubleClick(object sender, MouseButtonEventArgs e) => PickSelected();
 
     /// <summary>行尾「登录」按钮：把该行登录地址回填并关闭弹窗。</summary>
     private void SelectScanned_Click(object sender, RoutedEventArgs e)

@@ -110,6 +110,25 @@ public sealed class ScriptLocatorTests
             locator.LocateDirectory(new[] { "out", "backups" }));
     }
 
+    // 谓词过滤：同层候选按顺序探测，跳过不满足谓词（缺 *.brand.json）的目录，命中含品牌清单者。
+    [Fact]
+    public void LocateDirectory_WithPredicate_SkipsDirectoriesMissingBrandJson()
+    {
+        using var temp = new TempDirectory();
+        var start = Path.Combine(temp.Path, "bin", "net8.0");
+        Directory.CreateDirectory(start);
+        Directory.CreateDirectory(Path.Combine(temp.Path, "brands"));
+        var expected = Path.Combine(temp.Path, "gui", "brands");
+        Directory.CreateDirectory(expected);
+        File.WriteAllText(Path.Combine(expected, "h3c.brand.json"), "{}");
+
+        var locator = new ScriptLocator(searchUpwards: true);
+
+        Assert.Equal(
+            expected,
+            locator.LocateDirectory(new[] { "brands", "gui/brands" }, start, dir => Directory.EnumerateFiles(dir, "*.brand.json").Any()));
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()

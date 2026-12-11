@@ -13,7 +13,7 @@ namespace ServerTools.Gui.Core;
 /// </summary>
 public static class JsonResultParser
 {
-    private static readonly JsonSerializerOptions Options = CreateOptions();
+    private static readonly JsonSerializerOptions Options = CreateTolerantOptions();
 
     private static readonly JsonDocumentOptions DocumentOptions = new()
     {
@@ -64,7 +64,8 @@ public static class JsonResultParser
         return IsValidJsonObject(candidate) ? candidate : null;
     }
 
-    private static JsonSerializerOptions CreateOptions()
+    /// <summary>构造容错反序列化选项：忽略大小写、允许字符串转数字、容忍尾逗号与注释，并注册三个值类型降级转换器。</summary>
+    public static JsonSerializerOptions CreateTolerantOptions()
     {
         var options = new JsonSerializerOptions
         {
@@ -79,7 +80,8 @@ public static class JsonResultParser
         return options;
     }
 
-    private static int LastNonWhitespaceIndex(string text)
+    /// <summary>返回文本中最后一个非空白字符的下标；全为空白或空串时返回 <c>-1</c>。</summary>
+    public static int LastNonWhitespaceIndex(string text)
     {
         for (var i = text.Length - 1; i >= 0; i--)
         {
@@ -92,7 +94,8 @@ public static class JsonResultParser
         return -1;
     }
 
-    private static int FindMatchingOpen(string text, int closeIndex)
+    /// <summary>从 <paramref name="closeIndex"/> 处的 <c>}</c> 向前做括号配对（忽略字符串内的括号），返回与之配对的 <c>{</c> 下标；无法配对时返回 <c>-1</c>。</summary>
+    public static int FindMatchingOpen(string text, int closeIndex)
     {
         var depth = 0;
         var inString = false;
@@ -129,7 +132,8 @@ public static class JsonResultParser
         return -1;
     }
 
-    private static bool IsEscaped(string text, int index)
+    /// <summary>判断 <paramref name="index"/> 处的字符是否被前置奇数个反斜杠转义（用于字符串内括号/引号识别）。</summary>
+    public static bool IsEscaped(string text, int index)
     {
         var backslashes = 0;
         for (var i = index - 1; i >= 0 && text[i] == '\\'; i--)
@@ -140,7 +144,8 @@ public static class JsonResultParser
         return backslashes % 2 == 1;
     }
 
-    private static bool IsValidJsonObject(string candidate)
+    /// <summary>判断 <paramref name="candidate"/> 是否为可解析的合法 JSON 对象（以 <c>{</c> 开头且根节点为对象）；否则返回 <c>false</c>。</summary>
+    public static bool IsValidJsonObject(string candidate)
     {
         if (candidate.Length == 0 || candidate[0] != '{')
         {

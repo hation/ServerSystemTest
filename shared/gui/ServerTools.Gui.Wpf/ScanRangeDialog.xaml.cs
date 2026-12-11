@@ -17,6 +17,8 @@ namespace ServerTools.Gui.Wpf;
 /// 经注入的 <see cref="IDiscoverScanService"/> 执行脚本并把统一 <see cref="DiscoverResult"/> 呈现为候选列表；
 /// 选中「已发现/需登录」行后把该行的 <c>LoginBase</c> 回填调用方。
 /// 两者（Config/Linux=口令框/超时框/「登录」列 的差异）由 <see cref="ScanRangeDialogOptions"/> 的开关控制。
+/// 有意收敛：统一契约的 scanned[] 无身份字段（vendor/product/serial/base），故行一律由 candidates 构建（Found=true），
+/// 不复现原版“优先展示 scanned 明细”的分支。
 /// </summary>
 public partial class ScanRangeDialog : HandyControl.Controls.Window
 {
@@ -94,7 +96,6 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         var timeout = int.TryParse((TimeoutBox.SelectedItem as FrameworkElement)?.Tag?.ToString(), out var t) ? t : 15;
         var request = new DiscoverScanRequest(_options.User, ScanPassword, ranges, timeout);
 
-        _cts?.Dispose();
         _cts = new CancellationTokenSource();
 
         SetBusy(true);
@@ -114,7 +115,7 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
                 return;
             }
 
-            // 行始终由候选构建：一律 Found=true，状态按是否需鉴权标记（与 h3c DiscoverScannedItem 行内推导一致）
+            // 有意收敛：统一契约的 scanned[] 无身份字段（vendor/product/serial/base），故行一律由 candidates 构建（Found=true），不复现原版“优先展示 scanned 明细”分支。
             var rows = result.Candidates
                 .Select(c => new ScanCandidateRow
                 {
@@ -134,9 +135,8 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
             Candidates = result.Candidates;
             CandidateGrid.ItemsSource = rows;
             EmptyHint.Visibility = Visibility.Collapsed;
-            var foundCount = rows.Count(r => r.Found);
             var authCount = rows.Count(r => r.Found && r.AuthRequired);
-            SetStatus($"扫描范围：{string.Join(", ", ranges)}；共 {rows.Count} 个 IP，发现 {foundCount} 台（需登录 {authCount} 台）。选择一行后点「选中该主机」。", false);
+            SetStatus($"扫描范围：{string.Join(", ", ranges)}；发现 {rows.Count} 台候选（需登录 {authCount} 台）。选择一行后点「选中该主机」。", false);
         }
         catch (Exception ex)
         {
@@ -145,6 +145,8 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         finally
         {
             SetBusy(false);
+            _cts?.Dispose();
+            _cts = null;
         }
     }
 

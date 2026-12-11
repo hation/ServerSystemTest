@@ -40,7 +40,14 @@ $ErrorActionPreference = 'Stop'
 
 # 仓库根 = 本脚本 build/ 的上一级
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$shared   = Join-Path $repoRoot 'shared\powershell'
+
+# 映射唯一事实来源（纯数据，无副作用）：供本脚本与 Test-SharedSync.ps1 共用
+. (Join-Path $PSScriptRoot 'SharedSync.Map.ps1')
+
+$shared           = Join-Path $repoRoot $SharedSync_SharedRel
+$singleFileMap    = $SharedSync_SingleFileMap
+$brandTargetDirs  = $SharedSync_BrandTargetDirs
+$brandSingleTarget = $SharedSync_BrandSingleTarget
 
 function New-Op {
     param([string]$Label, [string]$Source, [string]$TargetRel)
@@ -50,25 +57,6 @@ function New-Op {
         Target = (Join-Path $repoRoot $TargetRel)
     }
 }
-
-# 单文件 canonical -> 目标列表
-$singleFileMap = @(
-    @{ Name = 'H3C-Redfish-Lib.ps1'; Label = 'h3c-bios-config/scripts'; TargetRel = 'h3c-bios-config\scripts\H3C-Redfish-Lib.ps1' }
-    @{ Name = 'H3C-Redfish-Lib.ps1'; Label = 'aoto-dev-ops/vendor';    TargetRel = 'aoto-dev-ops\vendor\H3C-Redfish-Lib.ps1' }
-    @{ Name = 'H3C-Brand-Lib.ps1';   Label = 'h3c-bios-config/scripts'; TargetRel = 'h3c-bios-config\scripts\H3C-Brand-Lib.ps1' }
-    @{ Name = 'H3C-Brand-Lib.ps1';   Label = 'aoto-dev-ops/vendor';    TargetRel = 'aoto-dev-ops\vendor\H3C-Brand-Lib.ps1' }
-    @{ Name = 'discovery\Invoke-HdmDiscovery.ps1'; Label = 'h3c-bios-config/scripts/discovery'; TargetRel = 'h3c-bios-config\scripts\discovery\Invoke-HdmDiscovery.ps1' }
-    @{ Name = 'discovery\Invoke-HdmDiscovery.ps1'; Label = 'aoto-dev-ops/components/HdmDiscovery'; TargetRel = 'aoto-dev-ops\components\HdmDiscovery\Invoke-HdmDiscovery.ps1' }
-    @{ Name = 'discovery\HdmDiscovery.contract.md'; Label = 'h3c-bios-config/scripts/discovery'; TargetRel = 'h3c-bios-config\scripts\discovery\HdmDiscovery.contract.md' }
-    @{ Name = 'discovery\HdmDiscovery.contract.md'; Label = 'aoto-dev-ops/components/HdmDiscovery'; TargetRel = 'aoto-dev-ops\components\HdmDiscovery\HdmDiscovery.contract.md' }
-)
-
-# 品牌目录 canonical -> 整目录目标 / 单文件目标
-$brandTargetDirs = @(
-    @{ Label = 'h3c-bios-config/scripts/brands'; Rel = 'h3c-bios-config\scripts\brands' }
-    @{ Label = 'aoto-dev-ops/vendor/brands';     Rel = 'aoto-dev-ops\vendor\brands' }
-)
-$brandSingleTarget = @{ Label = 'aoto-dev-ops/gui/brands'; Rel = 'aoto-dev-ops\gui\brands\h3c.brand.json'; Only = 'h3c.brand.json' }
 
 # ---- 构建操作清单（并在构建时校验 canonical 源存在） ----
 $operations = New-Object System.Collections.ArrayList

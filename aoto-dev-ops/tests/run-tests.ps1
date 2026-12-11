@@ -15,6 +15,27 @@ $passed = 0
 $failed = 0
 $failedNames = New-Object System.Collections.Generic.List[string]
 
+# ---- 前置护栏：shared/ 漂移校验（物化生成物须与 canonical 一致；失败计入汇总） ----
+$repoRoot = Split-Path -Parent (Split-Path -Parent $testRoot)
+$sharedSyncScript = Join-Path $repoRoot 'build\Test-SharedSync.ps1'
+Write-Output '=== test-shared-sync ==='
+if (Test-Path -LiteralPath $sharedSyncScript -PathType Leaf) {
+    $syncOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $sharedSyncScript 2>&1 | Out-String
+    $syncCode = $LASTEXITCODE
+    if (-not [string]::IsNullOrWhiteSpace($syncOut)) { Write-Output $syncOut.TrimEnd() }
+    if ($syncCode -eq 0) {
+        $passed++
+        Write-Output 'PASS'
+    } else {
+        $failed++
+        [void]$failedNames.Add('test-shared-sync')
+        Write-Output ("FAIL (exit={0})" -f $syncCode)
+    }
+} else {
+    Write-Output ("WARNING: 未找到 {0}，跳过 shared 漂移校验" -f $sharedSyncScript)
+}
+Write-Output ''
+
 foreach ($file in $files) {
     Write-Output ("=== {0} ===" -f $file.Name)
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $file.FullName 2>&1 | Out-String

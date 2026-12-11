@@ -373,6 +373,25 @@ if ($orphanCleaned -gt 0) {
     Write-Output ("NOTE: 已清理 {0} 个上次遗留的孤儿 mock 进程" -f $orphanCleaned)
 }
 
+# ---- 前置护栏：shared/ 漂移校验（物化生成物须与 canonical 一致；失败计入失败汇总） ----
+$sharedSyncFailed = $false
+$sharedSyncScript = Join-Path (Split-Path -Parent $script:productRoot) 'build\Test-SharedSync.ps1'
+Write-Output '=== test-shared-sync（shared 漂移校验） ==='
+if (Test-Path -LiteralPath $sharedSyncScript -PathType Leaf) {
+    $syncOut = & powershell -NoProfile -ExecutionPolicy Bypass -File $sharedSyncScript 2>&1 | Out-String
+    $syncCode = $LASTEXITCODE
+    if (-not [string]::IsNullOrWhiteSpace($syncOut)) { Write-Output $syncOut.TrimEnd() }
+    if ($syncCode -eq 0) {
+        Write-Output 'PASS'
+    } else {
+        $sharedSyncFailed = $true
+        Write-Output ("FAIL (exit={0})" -f $syncCode)
+    }
+} else {
+    Write-Output ("WARNING: 未找到 {0}，跳过 shared 漂移校验" -f $sharedSyncScript)
+}
+Write-Output ''
+
 # ---- 端口分配：第 i 个（0 基）从 19100+i 起，向后扫描最多 200 个；保证互不相同 ----
 $assignedPorts = @{}
 $jobs = New-Object System.Collections.ArrayList
@@ -491,8 +510,12 @@ try {
     }
 
     $executed = $passed + $failed
-    if ($failed -gt 0) {
-        Write-Output ("FAILED: {0}/{1} 通过（失败：{2}）" -f $passed, $executed, ($failedNames -join ', '))
+    # 前置 shared 漂移校验失败也计入失败汇总（附在失败名单最前）
+    $allFailedNames = @()
+    if ($sharedSyncFailed) { $allFailedNames += 'test-shared-sync' }
+    $allFailedNames += $failedNames
+    if ($failed -gt 0 -or $sharedSyncFailed) {
+        Write-Output ("FAILED: {0}/{1} 通过（失败：{2}）" -f $passed, $executed, ($allFailedNames -join ', '))
         $exitCode = 1
     } elseif ($executed -eq 0) {
         # 全部 SKIP（或空选择）不算成功，避免假阳性

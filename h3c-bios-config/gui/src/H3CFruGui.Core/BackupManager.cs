@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -106,6 +107,140 @@ public class BackupManager
         var expectedSn = string.IsNullOrEmpty(sn) ? null : SnPart(sn);
         return string.Equals(parsed.Host, expectedSn, StringComparison.Ordinal) ||
                string.Equals(parsed.Host, ImageHostPart(host), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// 登录/查看成功后的快照备份：内容与最近一次字段备份相同则复用（Created = false），否则按 <c>&lt;ident&gt;-&lt;ts&gt;-backup.json</c> 写单行 JSON。
+    /// ident 为 SN（Trim）或规范化 host；JSON 附 <c>sn</c> 与规范化 <c>host</c>，可被脚本 <c>-Action Set -JsonFile</c> 直接恢复。
+    /// 同秒重复文件名已存在 → 不覆盖，返回 <c>(path, false)</c>；任何异常 → <c>(null, false)</c>。
+    /// </summary>
+    public (string? Path, bool Created) EnsureSnapshot(string host, string sn, FruResult result, DateTime? now = null)
+    {
+        try
+        {
+            var ident = string.IsNullOrWhiteSpace(sn) ? FruArgsBuilder.NormalizeHost(host) : sn.Trim();
+            var fields = SnapshotFields(result);
+
+            var latest = Latest(ident);
+            if (latest != null && AreSameFields(latest.Path, fields)) { return (latest.Path, false); }
+
+            var path = Path.Combine(_backupRoot,
+                FileName(ident, (now ?? DateTime.Now).ToString("yyyyMMddHHmmss"), BackupType.Field));
+            if (File.Exists(path)) { return (path, false); }
+
+            Directory.CreateDirectory(_backupRoot);
+            File.WriteAllText(path, BuildSnapshotJson(fields, sn?.Trim() ?? "", FruArgsBuilder.NormalizeHost(host)),
+                new UTF8Encoding(true));
+            return (path, true);
+        }
+        catch
+        {
+            return (null, false);
+        }
+    }
+
+    /// <summary>该设备最近一次字段备份（List 已按时间倒序）：按清洗后 ident 比对文件名 Host（Ordinal），忽略镜像。</summary>
+    public BackupEntry? Latest(string ident)
+    {
+        var key = SnPart(ident);
+        return List().FirstOrDefault(e => e.Type == BackupType.Field &&
+                                          string.Equals(e.Host, key, StringComparison.Ordinal));
+    }
+
+    /// <summary>读字段备份 JSON 为键值字典（去 BOM、仅收字符串值、排除 sn/host/product_serial_number、空值与 N/A，键 Ordinal 敏感）；缺失/损坏/根非对象 → null。</summary>
+    public IReadOnlyDictionary<string, string>? TryReadFieldValues(string path)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(ReadAllText(path));
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) { return null; }
+
+            var values = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                if (IsSnKey(prop.Name)) { continue; }
+                if (prop.Value.ValueKind != JsonValueKind.String) { continue; }
+
+                var value = (prop.Value.GetString() ?? "").Trim();
+                if (value.Length == 0 || value.Equals("N/A", StringComparison.OrdinalIgnoreCase)) { continue; }
+                values[prop.Name] = value;
+            }
+            return values;
+        }
+        catch
+        {
+            return null;   // 文件缺失/损坏 JSON → null
+        }
+    }
+
+    /// <summary>字段内容是否与备份文件一致（比较前按快照同款规则过滤 sn/host/product_serial_number、空值与 N/A；键集合相同且逐键 Ordinal 相等）。</summary>
+    public bool AreSameFields(string path, IEnumerable<FruResultField> fields)
+    {
+        var expected = ToFieldDictionary(fields);
+        var actual = TryReadFieldValues(path);
+        if (actual is null || actual.Count != expected.Count) { return false; }
+
+        foreach (var pair in expected)
+        {
+            if (!actual.TryGetValue(pair.Key, out var value) ||
+                !string.Equals(value, pair.Value, StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>是否为 SN/归属键：<c>sn</c>、<c>host</c>、<c>product_serial_number</c>（SN 统一以 <c>sn</c> 写入）。</summary>
+    private static bool IsSnKey(string key) =>
+        string.Equals(key, "sn", StringComparison.Ordinal) ||
+        string.Equals(key, "host", StringComparison.Ordinal) ||
+        string.Equals(key, "product_serial_number", StringComparison.Ordinal);
+
+    /// <summary>按 <see cref="FruResult.Writable"/> 顺序取可写字段快照：跳过 SN 键、值 Trim 后为空或 <c>N/A</c>（忽略大小写）。</summary>
+    private static List<FruResultField> SnapshotFields(FruResult result)
+    {
+        var fields = new List<FruResultField>();
+        foreach (var key in result.Writable)
+        {
+            var field = result.Fields.FirstOrDefault(f => string.Equals(f.Key, key, StringComparison.Ordinal));
+            if (field is null || IsSnKey(field.Key)) { continue; }
+
+            var value = (field.Value ?? "").Trim();
+            if (value.Length == 0 || value.Equals("N/A", StringComparison.OrdinalIgnoreCase)) { continue; }
+            fields.Add(field with { Value = value });
+        }
+        return fields;
+    }
+
+    /// <summary>字段集合 → 字典（过滤规则同 <see cref="SnapshotFields"/>），供内容比对用。</summary>
+    private static Dictionary<string, string> ToFieldDictionary(IEnumerable<FruResultField> fields)
+    {
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var field in fields)
+        {
+            if (field is null || IsSnKey(field.Key)) { continue; }
+
+            var value = (field.Value ?? "").Trim();
+            if (value.Length == 0 || value.Equals("N/A", StringComparison.OrdinalIgnoreCase)) { continue; }
+            values[field.Key] = value;
+        }
+        return values;
+    }
+
+    /// <summary>生成单行 JSON（无缩进）：可写字段顺序 + <c>sn</c> + <c>host</c>。</summary>
+    private static string BuildSnapshotJson(IReadOnlyList<FruResultField> fields, string sn, string host)
+    {
+        using var stream = new MemoryStream();
+        using (var writer = new Utf8JsonWriter(stream))
+        {
+            writer.WriteStartObject();
+            foreach (var field in fields) { writer.WriteString(field.Key, field.Value); }
+            writer.WriteString("sn", sn);
+            writer.WriteString("host", host);
+            writer.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     /// <summary>按文件名解析条目；命名不合规或时间戳无法解析 → null。</summary>

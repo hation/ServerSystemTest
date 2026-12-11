@@ -74,11 +74,14 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
-    /// <summary>BMC 自动嗅探：<c>-User &lt;u&gt; -Json -OutDir &lt;dir&gt;</c>（脚本侧 User 默认 'admin'，空 user 省略即用默认值）。</summary>
-    public static string Discover(string user, string outDir)
+    /// <summary>BMC 自动嗅探：<c>[-User u] [-Pass p] -TimeoutSec n [-ScanRanges r1,r2] -Json -OutDir dir</c>。</summary>
+    public static string Discover(string user, string? pass, IReadOnlyList<string>? scanRanges, int timeoutSec, string outDir)
     {
         var a = new List<string>();
         if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
+        if (!string.IsNullOrEmpty(pass)) { a.Add("-Pass"); a.Add(pass); }
+        a.Add("-TimeoutSec"); a.Add(timeoutSec.ToString());
+        if (scanRanges is { Count: > 0 }) { a.Add("-ScanRanges"); a.Add(string.Join(",", scanRanges)); }
         a.Add("-Json");
         a.Add("-OutDir"); a.Add(outDir);
         return ArgsBuilder.JoinArgs(a);

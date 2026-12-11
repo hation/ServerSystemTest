@@ -117,8 +117,23 @@ public class FruArgsBuilderTests
     [Fact]
     public void Discover_EmitsUserJsonOutDir()
     {
-        var s = FruArgsBuilder.Discover("admin", @"C:\out");
-        Assert.Equal(@"-User admin -Json -OutDir C:\out", s);
+        var s = FruArgsBuilder.Discover("admin", null, null, 15, @"C:\out");
+        Assert.Equal(@"-User admin -TimeoutSec 15 -Json -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void Discover_WithPassRangesTimeout_AssemblesFixedOrder()
+    {
+        var s = FruArgsBuilder.Discover("admin", "pwd", new[] { "10.0.0.0/24", "10.0.0.0/25" }, 30, @"C:\out");
+        // 逗号分隔的网段整体被 JoinArgs 用单引号包裹（与 Config GUI 一致，PowerShell 下仍是单个字符串，脚本再按逗号拆分）
+        Assert.Equal(@"-User admin -Pass pwd -TimeoutSec 30 -ScanRanges '10.0.0.0/24,10.0.0.0/25' -Json -OutDir C:\out", s);
+    }
+
+    [Fact]
+    public void Discover_EmptyPassAndNullRanges_OmitsThemKeepsTimeout()
+    {
+        var s = FruArgsBuilder.Discover("", null, null, 15, @"C:\out");
+        Assert.Equal(@"-TimeoutSec 15 -Json -OutDir C:\out", s);
     }
 
     [Fact]
@@ -147,7 +162,7 @@ public class FruArgsBuilderTests
     public void Redact_DoesNotTouchDiscoverOrSessionCacheLines()
     {
         // 打码不误伤：Discover/SessionCache 行不含 -Pass/-IpmiPass，Redact 应原样保留
-        var discover = FruArgsBuilder.Discover("admin", @"C:\out");
+        var discover = FruArgsBuilder.Discover("admin", null, null, 15, @"C:\out");
         Assert.Equal(discover, FruArgsBuilder.Redact(discover));
         var remove = FruArgsBuilder.SessionCacheRemove("10.0.0.10", "admin", @"C:\out");
         Assert.Equal(remove, FruArgsBuilder.Redact(remove));

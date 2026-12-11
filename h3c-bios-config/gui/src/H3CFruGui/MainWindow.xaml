@@ -78,13 +78,14 @@
       </hc:Card>
 
       <!-- IPMI 配置卡（查看/修改共享） -->
-      <hc:Card Grid.Row="1" Header="IPMI 配置（中科可控设备可选写入通道；未启用时仅 Redfish 只读）"
+      <hc:Card Grid.Row="1" Header="IPMI 配置（仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish）"
                Margin="{StaticResource Spacing.XS}">
         <StackPanel Orientation="Horizontal">
           <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                    ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
           <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
           <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
                       IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
@@ -166,7 +167,7 @@
               <!-- 动作卡 -->
               <hc:Card Grid.Row="0" Header="修改 FRU（写入不可撤销，提交前自动备份）" Margin="{StaticResource Spacing.XS}">
                 <StackPanel Orientation="Horizontal">
-                  <Button x:Name="LoadEditBtn" Content="加载当前值" Style="{StaticResource ButtonPrimary}"
+                  <Button x:Name="LoadEditBtn" Content="重新加载" Style="{StaticResource ButtonPrimary}"
                           Foreground="{StaticResource ButtonTextBrush}"
                           Width="120" Height="34" Click="LoadCurrent_Click" Margin="{StaticResource Spacing.S}"/>
                   <Button x:Name="SubmitEditBtn" Content="提交修改" Style="{StaticResource ButtonDanger}"
@@ -234,7 +235,7 @@
                         </DataGridTemplateColumn>
                       </DataGrid.Columns>
                     </DataGrid>
-                    <TextBlock x:Name="EmptyEditHint" Text="点「加载当前值」连接 HDM 后显示可编辑字段"
+                    <TextBlock x:Name="EmptyEditHint" Text="点「重新加载」连接 HDM 后显示可编辑字段"
                                HorizontalAlignment="Center" VerticalAlignment="Center"
                                Foreground="{DynamicResource ThirdlyTextBrush}" IsHitTestVisible="False"/>
                   </Grid>

@@ -30,4 +30,7 @@ public static class ScriptPaths
 
     /// <summary>命令日志：AppDataDir\cmdlog.txt（写前经 FruArgsBuilder.Redact 打码，绝不落明文密码）。</summary>
     public static string CmdLogPath => Path.Combine(AppDataDir, "cmdlog.txt");
+
+    /// <summary>上次扫描范围：AppDataDir\scan-ranges.json（只存范围，不存密码）。</summary>
+    public static string ScanRangesPath => Path.Combine(AppDataDir, "scan-ranges.json");
 }

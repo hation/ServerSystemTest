@@ -207,4 +207,27 @@ public class DiscoverParserTests
         Assert.DoesNotContain("ipmiPass", serialized, StringComparison.OrdinalIgnoreCase);
         Assert.Single(r.Candidates); // 候选本身仍正常解析
     }
+
+    [Fact]
+    public void Parse_ScannedItems_PopulatesRowsAndLoginBase()
+    {
+        const string json = """
+        {"success":true,"count":1,"candidates":[],"scanned":[
+          {"ip":"10.0.0.10","port":443,"status":"ok","found":true,"authRequired":false,
+           "vendor":"H3C","product":"HDM","serial":"SN1","source":"subnet"},
+          {"ip":"10.0.0.11","port":80,"status":"timeout","found":false,"authRequired":false,
+           "vendor":"","product":"","serial":"","source":"subnet"}]}
+        """;
+        var r = DiscoverParser.Parse(TempJson(json));
+
+        Assert.Equal(2, r.Scanned.Count);
+        Assert.Equal("https://10.0.0.10", r.Scanned[0].LoginBase);
+        Assert.Equal("http://10.0.0.11:80", r.Scanned[1].LoginBase);
+        Assert.Equal("网段", r.Scanned[0].SourceText);
+        Assert.False(r.Scanned[1].Found);
+    }
+
+    [Fact]
+    public void Parse_WithoutScanned_ReturnsEmptyList()
+        => Assert.Empty(DiscoverParser.Parse(TempJson("""{"success":true,"count":0,"candidates":[]}""")).Scanned);
 }

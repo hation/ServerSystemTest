@@ -28,6 +28,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private string _batch = "";        // 当前批次（= 结果目录名）
     private DispatcherTimer? _progressTimer;
 
+    // ---- 扫描 BMC：上次使用的扫描范围（只存范围，不存密码）----
+    private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
+
     /// <summary>是否有任务在运行（页面据此锁输入 / 启用停止）。</summary>
     internal bool IsRunning => _proc != null;
 
@@ -68,6 +71,14 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private int _loadedDeviceId = -1;              // 加载当前值时的设备号
     private string _lastBackupFile = "";           // 最近一次提交结果的备份文件（恢复入口可用性 + Task 11 传参）
 
+    private PendingContext? _pendingContext;   // 发起 Show 时冻结的连接上下文
+    private ViewSnapshot? _viewSnapshot;       // 最近一次成功 Show 的结果与上下文
+
+    private sealed record PendingContext(string Host, string User, int DeviceId, IpmiOptions Ipmi);
+
+    private sealed record ViewSnapshot(FruResult Result, string Host, string User, int DeviceId,
+        IpmiOptions Ipmi, string Sn, DateTime Time);
+
     /// <summary>最近一次提交结果的备份文件路径（Task 11 恢复页接线用；为空时恢复入口不可用）。</summary>
     internal string LastBackupFile => _lastBackupFile;
 
@@ -104,6 +115,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         FitToScreen();   // 窗口显示后（句柄/监视器 DPI 已确定）按屏幕收窄，避免内容被裁
         ThemeBtn.Content = App.CurrentApp?.IsDarkTheme == true ? "主题：深色" : "主题：浅色";
         LoadHostsAndIpmi();
+        _scanRanges = ScanRangesStore.Load(ScriptPaths.ScanRangesPath);
         RefreshBackupList();
     }
 
@@ -309,15 +321,103 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (SaveCredCheck.IsChecked == true) { _credentials.Write(CredTarget(host), user, pass); }
 
         // IPMI 配置：IpmiOptionsStore 持久化；User/Pass 恒 null（脚本回退 HDM 凭据，见 H3C-FRU.ps1 IpmiUser/IpmiPass 缺省回退）
-        var ipmi = new IpmiOptions(
-            Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
-            User: null,
-            Pass: null,
-            Port: (int)IpmiPortBox.Value,
-            Enabled: EnableIpmiCheck.IsChecked == true,
-            Preferred: PreferredIpmiCheck.IsChecked == true);
+        var ipmi = CurrentIpmi();
         _ipmiStore.Save(ipmi);
         return (host, user, pass, ipmi);
+    }
+
+    /// <summary>由三个 IPMI 控件组装配置（无副作用；User/Pass 恒 null，脚本回退 HDM 凭据）。</summary>
+    private IpmiOptions CurrentIpmi() => new(
+        Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
+        User: null,
+        Pass: null,
+        Port: (int)IpmiPortBox.Value,
+        Enabled: EnableIpmiCheck.IsChecked == true,
+        Preferred: PreferredIpmiCheck.IsChecked == true);
+
+    /// <summary>只读取当前连接上下文供同步比较（不写地址记忆/凭据/IPMI 配置，不弹提示）；地址为空返回 null。</summary>
+    private (string Host, string User, IpmiOptions Ipmi)? CurrentContext()
+    {
+        var host = HostBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(host)) { return null; }
+        var user = UserBox.Text?.Trim() ?? "";
+        if (string.IsNullOrEmpty(PassBox.Password))
+        {
+            var cred = _credentials.Read(CredTarget(host));
+            if (cred != null) { user = cred.User; }
+        }
+        return (host, user, CurrentIpmi());
+    }
+
+    /// <summary>取产品序列号（product_serial_number）并 Trim；<c>N/A</c>（忽略大小写）视为空。</summary>
+    private static string SnOf(FruResult result)
+    {
+        var sn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";
+        return sn.Equals("N/A", StringComparison.OrdinalIgnoreCase) ? "" : sn;
+    }
+
+    /// <summary>比较两份 IPMI 配置是否等价（Enabled/Preferred/Port/Tool/User，不比较密码）。</summary>
+    private static bool SameIpmi(IpmiOptions a, IpmiOptions b)
+        => a.Enabled == b.Enabled
+           && a.Preferred == b.Preferred
+           && a.Port == b.Port
+           && string.Equals(a.Tool ?? "", b.Tool ?? "", StringComparison.Ordinal)
+           && string.Equals(a.User ?? "", b.User ?? "", StringComparison.Ordinal);
+
+    /// <summary>Show 成功后落查看快照（结果 + 发起时冻结的连接上下文），并尝试生成登录快照备份。</summary>
+    private void StoreViewSnapshot(FruResult result)
+    {
+        var ctx = _pendingContext;
+        if (ctx is null) { return; }
+        _viewSnapshot = new ViewSnapshot(result, ctx.Host, ctx.User, ctx.DeviceId, ctx.Ipmi, SnOf(result), DateTime.Now);
+        _pendingContext = null;
+        TryCreateLoginSnapshot();
+    }
+
+    /// <summary>登录快照备份：与最近备份内容一致则复用（不重复写盘）；异常仅记日志，不弹错。</summary>
+    private void TryCreateLoginSnapshot()
+    {
+        var s = _viewSnapshot;
+        if (s is null) { return; }
+        try
+        {
+            var (path, created) = _backupManager.EnsureSnapshot(s.Host, s.Sn, s.Result);
+            if (created && !string.IsNullOrEmpty(path))
+            {
+                Growl.Info($"已生成登录快照备份：{Path.GetFileName(path)}");
+            }
+        }
+        catch (Exception ex) { AppendLog("登录快照备份失败：" + ex.Message); }
+    }
+
+    /// <summary>提交/恢复写入成功后刷新快照内容（上下文不变，结果/SN/时间取最新）。</summary>
+    private void UpdateViewSnapshot(FruResult result)
+    {
+        _viewSnapshot = _viewSnapshot is null
+            ? null
+            : _viewSnapshot with { Result = result, Sn = SnOf(result), Time = DateTime.Now };
+    }
+
+    /// <summary>查看成功后切到修改页：连接上下文未变且尚无编辑行时直接渲染快照（不再起子进程）。</summary>
+    private void TrySyncFromView()
+    {
+        var s = _viewSnapshot;
+        if (s is null || _editRows.Count > 0 || IsRunning) { return; }
+        var conn = CurrentContext();
+        if (conn is null) { return; }
+        var (host, user, ipmi) = conn.Value;
+        if (FruArgsBuilder.NormalizeHost(host) != s.Host
+            || !string.Equals(user, s.User, StringComparison.Ordinal)
+            || (int)DeviceIdBox.Value != s.DeviceId
+            || !SameIpmi(ipmi, s.Ipmi)) { return; }
+
+        RenderFields(s.Result);
+        _loadedHost = s.Host;
+        _loadedSn = s.Sn;
+        _loadedDeviceId = s.DeviceId;
+        EditStatus = "Success";
+        EditStatusBadge.Text = "已同步";
+        EditResultMeta.Text = $"已从查看页同步（{s.Time:HH:mm:ss}），可直接编辑；点「重新加载」可强制刷新。";
     }
 
     // ---------------- 查看流程 ----------------
@@ -339,6 +439,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         FieldGrid.ItemsSource = null;
         EmptyFieldHint.Visibility = Visibility.Visible;
 
+        _pendingContext = new(FruArgsBuilder.NormalizeHost(host), user, (int)DeviceIdBox.Value, ipmi);
         RunTask(ScriptPaths.FruScript, args, outDir, ParseShowResult);
     }
 
@@ -358,6 +459,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             if (result.DeviceId >= 0) { meta += $"    设备号：{result.DeviceId}"; }
             MetaText.Text = meta;
             Growl.Success($"连接成功，已加载 {result.Fields.Count} 项 FRU 字段。报告已导出到 out\\{Batch}。");
+            StoreViewSnapshot(result);
         }
         else
         {
@@ -371,44 +473,34 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 扫描 BMC / 清除登录状态（v1.1） ----------------
 
-    /// <summary>扫描 BMC：调 H3C-Discover.ps1（-User 取当前账号框，空则脚本默认 admin）→ onExit 读 result.json 弹候选。</summary>
+    /// <summary>扫描 BMC：弹「扫描范围」对话框（带当前账号/密码与上次范围）→ 选中候选回填地址/账号/密码。</summary>
     private void ScanBmc_Click(object sender, RoutedEventArgs e)
     {
+        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        var host = HostBox.Text?.Trim() ?? "";
         var user = UserBox.Text?.Trim() ?? "";
-        var batch = "D" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = FruArgsBuilder.Discover(user, outDir);
-        RunTask(ScriptPaths.DiscoverScript, args, outDir, ParseDiscoverResult);
-    }
+        var pass = PassBox.Password;
+        if (string.IsNullOrEmpty(pass)) { pass = _credentials.Read(CredTarget(host))?.Pass ?? ""; }
 
-    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
-    private void LocalIp_Click(object sender, RoutedEventArgs e)
-        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
+        var dlg = ScanRangeDialog.Show(this, user, pass, _scanRanges, 15);
+        _scanRanges = ScanRangeParser.SplitRaw(dlg.RawRangesText);
+        ScanRangesStore.Save(ScriptPaths.ScanRangesPath, _scanRanges);
+        if (dlg.SelectedBase is null) { return; }
 
-    /// <summary>扫描结束：解析 result.json → 候选弹窗；未发现/失败 → Growl 引导；选中回填地址+账号，密码读凭据。</summary>
-    private void ParseDiscoverResult(string outDir)
-    {
-        var result = DiscoverParser.Parse(Path.Combine(outDir, "result.json"));
-        if (!result.Success || result.Count == 0)
-        {
-            Growl.Warning(string.IsNullOrEmpty(result.Error)
-                ? "未发现 BMC，检查网络与本机网段。"
-                : $"BMC 扫描未成功：{result.Error}");
-            return;
-        }
-
-        var selected = DiscoverDialog.Show(result.Candidates);
-        if (selected is null) { return; }
-
-        RememberHost(selected.Base);                       // 入记忆列表；已有凭据时内部一并回填用户名/密码
-        HostBox.Text = selected.Base;                      // ItemsSource 重置后重写显示值，防清空
-        UserBox.Text = selected.User;                      // 账号以扫描返回为准（候选 user = 扫描账号）
-        if (_credentials.Read(CredTarget(selected.Base)) == null)
+        RememberHost(dlg.SelectedBase);
+        HostBox.Text = dlg.SelectedBase;
+        UserBox.Text = dlg.SelectedUser;
+        if (!string.IsNullOrEmpty(dlg.ScanPassword)) { PassBox.Password = dlg.ScanPassword; }
+        else if (_credentials.Read(CredTarget(dlg.SelectedBase)) == null)
         {
             PassBox.Password = "";
             Growl.Warning("已填充地址与账号；该主机未保存密码，请手动输入。");
         }
     }
+
+    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
+    private void LocalIp_Click(object sender, RoutedEventArgs e)
+        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "");
 
     /// <summary>清除登录状态：强确认（输入「确认清除」）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
     private void ClearSession_Click(object sender, RoutedEventArgs e)
@@ -447,6 +539,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var args = FruArgsBuilder.Show(host, user, pass, deviceId, outDir, ipmi);
 
         ResetEditState("连接中");
+        _pendingContext = new(FruArgsBuilder.NormalizeHost(host), user, deviceId, ipmi);
         RunTask(ScriptPaths.FruScript, args, outDir, ParseLoadResult, EditMilestones);
     }
 
@@ -459,22 +552,23 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             EditStatus = "Failed";
             EditStatusBadge.Text = "加载失败";
             EditResultMeta.Text = "连接失败，请检查 HDM 地址/用户名/密码（密码留空时确认本机已保存登录状态），详见运行日志。";
-            Growl.Error("加载当前值失败：请检查连接参数，详见运行日志。");
+            Growl.Error("重新加载失败：请检查连接参数，详见运行日志。");
             return;
         }
 
         RenderFields(result);
-        _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";
+        _loadedSn = SnOf(result);
         EditStatus = "Success";
         EditStatusBadge.Text = "已加载";
         EditResultMeta.Text = "";
         Growl.Success($"已加载 {_editRows.Count} 项 FRU 字段（可编辑 {_editRows.Count(r => r.IsEditable)} 项）。");
+        StoreViewSnapshot(result);
     }
 
     /// <summary>提交修改：改动明细 → 强确认（输入「确认修改」）→ 自动备份（BackupManager 命名，IPMI 模式同时传 -BackupDir）→ Set。</summary>
     private void Submit_Click(object sender, RoutedEventArgs e)
     {
-        if (_editRows.Count == 0) { Growl.Warning("请先加载当前值，再编辑并提交。"); return; }
+        if (_editRows.Count == 0) { Growl.Warning("请先「重新加载」，再编辑并提交。"); return; }
         RefreshEditState();
         if (_diffs.Count == 0) { Growl.Warning("未修改任何字段，无需提交。"); return; }
         if (_overlong.Count > 0)
@@ -489,7 +583,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 目标设备必须与加载当前值时一致（改动明细针对该设备计算，防误写）
         if (FruArgsBuilder.NormalizeHost(host) != _loadedHost || deviceId != _loadedDeviceId)
         {
-            Growl.Warning("连接参数（HDM 地址或设备号）已变更，请重新「加载当前值」后再提交。");
+            Growl.Warning("连接参数（HDM 地址或设备号）已变更，请「重新加载」后再提交。");
             return;
         }
 
@@ -500,8 +594,24 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         Directory.CreateDirectory(ScriptPaths.BackupRoot);
         var backupIdent = string.IsNullOrEmpty(_loadedSn) ? FruArgsBuilder.NormalizeHost(host) : _loadedSn;
-        var backupFile = Path.Combine(ScriptPaths.BackupRoot,
-            _backupManager.FileName(backupIdent, DateTime.Now.ToString("yyyyMMddHHmmss"), BackupType.Field));
+        var latest = _backupManager.Latest(backupIdent);
+        var currentFields = _editRows.Where(r => r.IsEditable)
+            .Select(r => new FruResultField(r.Key, r.Label, r.OldValue)).ToList();
+
+        string backupFile;
+        if (latest != null && _backupManager.AreSameFields(latest.Path, currentFields))
+        {
+            backupFile = "";
+            _lastBackupFile = latest.Path;
+            AppendLog($"设备当前字段与最近备份 {latest.FileName} 一致，跳过重复备份。");
+        }
+        else
+        {
+            backupFile = Path.Combine(ScriptPaths.BackupRoot,
+                _backupManager.FileName(backupIdent, DateTime.Now.ToString("yyyyMMddHHmmss"), BackupType.Field));
+            _lastBackupFile = "";
+            AppendLog($"自动备份文件：{backupFile}");
+        }
         var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
         var setItems = _diffs.Select(d => $"{d.Key}={d.NewValue}").ToList();
@@ -509,8 +619,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             force: true, yes: true, outDir, backupFile, ipmi,
             backupDir: ipmi.Enabled ? ScriptPaths.BackupRoot : null);
 
-        _lastBackupFile = "";   // 新提交结果出来前，恢复入口不可用
-        AppendLog($"自动备份文件：{backupFile}");
         EditStatus = "Idle";
         EditStatusBadge.Text = "提交中";
         EditResultMeta.Text = "";
@@ -522,7 +630,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private void ParseSetResult(string outDir)
     {
         var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
-        _lastBackupFile = result.BackupFile;
+        if (!string.IsNullOrEmpty(result.BackupFile)) { _lastBackupFile = result.BackupFile; }
         WrittenGrid.ItemsSource = result.Written.Count > 0 ? result.Written : null;
         EmptyWrittenHint.Visibility = result.Written.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
 
@@ -535,14 +643,15 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
                 Growl.Success("FRU 已更新，回读校验通过。");
                 RenderFields(result);   // 刷新为写入后的当前值，保持编辑区与实际一致
-                _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";   // SN 可能被改写，与编辑区同步
+                _loadedSn = SnOf(result);   // SN 可能被改写，与编辑区同步（N/A 视为空，回退 host）
+                UpdateViewSnapshot(result);
                 break;
             case "failed":
                 EditStatus = "Failed";
                 EditStatusBadge.Text = "校验失败";
                 EditResultMeta.Text = $"回读校验失败：写入与回读不一致，可尝试「从备份恢复」。{backupNote}";
                 Growl.Error("FRU 回读校验失败，可尝试「从备份恢复」。");
-                _loadedSn = result.Fields.FirstOrDefault(f => f.Key == "product_serial_number")?.Value?.Trim() ?? "";   // 部分写入可能已改 SN，按回读结果刷新（回读缺 SN 则置空，恢复校验回退 host）
+                _loadedSn = SnOf(result);   // 部分写入可能已改 SN，按回读结果刷新（回读缺 SN/N/A 则置空，恢复校验回退 host）
                 break;
             case "noop" when result.Success:
                 EditStatus = "Noop";
@@ -588,9 +697,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 备份/恢复页 ----------------
 
-    /// <summary>切页到备份/恢复页（索引 2）时刷新备份列表（含修改页「从备份恢复」跳转触发的刷新）。</summary>
+    /// <summary>切页到修改页（索引 1）时按查看快照自动同步；切到备份/恢复页（索引 2）时刷新备份列表。</summary>
     private void TabMain_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
+        if (TabMain.SelectedIndex == 1) { TrySyncFromView(); }
         if (TabMain.SelectedIndex == 2) { RefreshBackupList(); }
     }
 
@@ -603,8 +713,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         BackupGrid.ItemsSource = entries.Count > 0 ? entries : null;
         EmptyBackupHint.Visibility = entries.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         BackupCountText.Text = entries.Count > 0
-            ? $"共 {entries.Count} 个备份（修改 FRU 自动生成）"
-            : "修改 FRU 会自动生成备份；尚无备份";
+            ? $"共 {entries.Count} 个备份（登录快照 / 修改自动生成）"
+            : "登录或修改 FRU 会自动生成备份；尚无备份";
         _selectedBackup = null;
         UpdateRestoreSelection();
     }
@@ -701,6 +811,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 RestoreStatusBadge.Text = "校验通过";
                 RestoreResultMeta.Text = $"恢复完成，回读校验通过（{result.Fields.Count} 项字段）。";
                 Growl.Success("备份已恢复，回读校验通过。");
+                _viewSnapshot = (_viewSnapshot is null || result.Fields.Count == 0)
+                    ? null
+                    : _viewSnapshot with { Result = result, Sn = SnOf(result), Time = DateTime.Now };
+                _loadedSn = SnOf(result);
                 break;
             case "failed":
                 RestoreStatus = "Failed";
@@ -758,6 +872,12 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         foreach (var row in _editRows) { row.PropertyChanged += FieldRow_PropertyChanged; }
         EditGrid.ItemsSource = _editRows;
         EmptyEditHint.Visibility = _editRows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        var editableCount = _editRows.Count(r => r.IsEditable);
+        // 仅资产标签可写 = IPMI 写入通道未生效（未启用 / ipmitool 不可用 / 设备未开 IPMI over LAN），给出可操作提示
+        if (editableCount == 0 || (editableCount == 1 && writable.Contains("asset_tag")))
+        {
+            Growl.Warning("当前设备仅资产标签可修改：请勾选「启用 IPMI」，并确认 BMC 已开启 IPMI over LAN、账号具备 IPMI 权限。");
+        }
         EditMetaText.Text = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
                             $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
                             $"    修改工具：{FruResult.ToolLabel(result.Mode)}" +

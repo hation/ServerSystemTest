@@ -1,0 +1,88 @@
+﻿<hc:Window x:Class="H3CFruGui.ScanRangeDialog"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="扫描 BMC — 选择候选设备"
+           Width="820" Height="620"
+           WindowStartupLocation="CenterOwner"
+           ShowInTaskbar="False" ResizeMode="NoResize"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <Grid Margin="{StaticResource Spacing.L}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 扫描账号 / 网段 / 密码 / 超时 -->
+    <Grid Grid.Row="0" Margin="{StaticResource Spacing.XS}">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="*"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+        <ColumnDefinition Width="Auto"/>
+      </Grid.ColumnDefinitions>
+
+      <TextBlock Grid.Column="0" x:Name="AccountText" Text="扫描账号："
+                 VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+      <hc:TextBox Grid.Column="1" x:Name="RangesBox" VerticalAlignment="Center"
+                  hc:InfoElement.Placeholder="可填前三位 192.168.1，或 192.168.1.0/24；留空=本机"
+                  Margin="{StaticResource Spacing.S}"/>
+      <hc:PasswordBox Grid.Column="2" x:Name="ScanPassBox" Width="140" VerticalAlignment="Center"
+                      hc:InfoElement.Placeholder="密码（可选）"
+                      Margin="{StaticResource Spacing.S}"/>
+      <hc:ComboBox Grid.Column="3" x:Name="TimeoutBox" Width="76" VerticalAlignment="Center"
+                   Margin="{StaticResource Spacing.S}">
+        <ComboBoxItem Content="15" Tag="15"/>
+        <ComboBoxItem Content="30" Tag="30"/>
+        <ComboBoxItem Content="60" Tag="60"/>
+      </hc:ComboBox>
+      <Button Grid.Column="4" x:Name="ScanBtn" Content="扫描" Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Width="90" Height="34" Click="Scan_Click" Margin="{StaticResource Spacing.S}"/>
+    </Grid>
+
+    <!-- 状态 -->
+    <TextBlock Grid.Row="1" x:Name="StatusText" Text="输入网段后点「扫描」，或直接扫描本机网段。"
+               TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.S}"/>
+
+    <!-- 候选列表（含未响应行） -->
+    <Grid Grid.Row="2" Margin="{StaticResource Spacing.XS}">
+      <DataGrid x:Name="CandidateGrid" IsReadOnly="True" AutoGenerateColumns="False"
+                HeadersVisibility="Column" GridLinesVisibility="None"
+                AlternationCount="2" SelectionMode="Single"
+                Margin="{StaticResource Spacing.XS}"
+                MouseDoubleClick="CandidateGrid_MouseDoubleClick">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="IP" Binding="{Binding Ip}" Width="1.0*"/>
+          <DataGridTextColumn Header="端口" Binding="{Binding Port}" Width="0.5*"/>
+          <DataGridTextColumn Header="来源" Binding="{Binding SourceText}" Width="0.7*"/>
+          <DataGridTextColumn Header="品牌" Binding="{Binding Vendor}" Width="0.8*"/>
+          <DataGridTextColumn Header="型号" Binding="{Binding Product}" Width="1.0*"/>
+          <DataGridTextColumn Header="序列号" Binding="{Binding Serial}" Width="1.2*"/>
+          <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="0.9*"/>
+        </DataGrid.Columns>
+      </DataGrid>
+      <TextBlock x:Name="EmptyHint" Text="未发现 BMC，检查范围/网络后重新扫描"
+                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                 Foreground="{DynamicResource ThirdlyTextBrush}" IsHitTestVisible="False"/>
+    </Grid>
+
+    <!-- 操作 -->
+    <StackPanel Grid.Row="3" Orientation="Horizontal" HorizontalAlignment="Right"
+                Margin="{StaticResource Spacing.S}">
+      <Button Content="取消" Width="90" Height="32" Click="Cancel_Click"
+              Style="{StaticResource ButtonDefault}"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="PickBtn" Content="使用该地址" Width="110" Height="32" Click="Pick_Click"
+              Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Margin="{StaticResource Spacing.XS}"/>
+    </StackPanel>
+  </Grid>
+</hc:Window>

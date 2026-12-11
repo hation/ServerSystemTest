@@ -12,4 +12,9 @@
     <InternalsVisibleTo Include="H3CFruGui.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 共享 GUI Core（Tier A）：ProcessRunner/LogRedactor/ScriptLocator/DiscoverParser/ScanRangeParser/存储件等 -->
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Core\ServerTools.Gui.Core.csproj" />
+  </ItemGroup>
+
 </Project>

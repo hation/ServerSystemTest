@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using H3CConfigGui.Core;
+using ServerTools.Gui.Core;
 
 namespace H3CConfigGui;
 

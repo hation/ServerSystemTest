@@ -7,12 +7,13 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
 using H3CConfigGui.Core;
+using ServerTools.Gui.Core;
 
 namespace H3CConfigGui;
 
 /// <summary>
 /// 扫描 BMC 弹窗：输入 CIDR 网段（逗号分隔，留空=本机网段），调用
-/// <c>H3C-Discover.ps1</c> 并用 <see cref="DiscoverParser"/> 解析候选；
+/// <c>H3C-Discover.ps1</c> 并用共享 <see cref="DiscoverParser"/> 解析统一发现契约；
 /// 选中一行后把候选的 <c>Base</c> 回填登录页。
 /// </summary>
 public partial class ScanRangeDialog : HandyControl.Controls.Window
@@ -76,33 +77,20 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         try
         {
             await RunScriptAsync(ScriptPaths.DiscoverScript, args);
-            var result = DiscoverParser.Parse(Path.Combine(outDir, "result.json"));
-            if (!result.Success || result.Count == 0)
+            var result = DiscoverParser.Parse(Path.Combine(outDir, "result.json"), fromFile: true);
+            if (result is null || result.Candidates.Count == 0)
             {
-                var err = string.IsNullOrEmpty(result.Error) ? "未发现" : result.Error;
-                SetStatus($"扫描未发现 BMC：{LogRedactor.RedactLine(err)}", true);
+                SetStatus("扫描未发现 BMC，检查网络与本机网段后重新扫描。", true);
                 EmptyHint.Visibility = Visibility.Visible;
                 return;
             }
 
             Candidates = result.Candidates;
-            IReadOnlyList<DiscoverScannedItem> rows;
-            if (result.Scanned.Count > 0)
-            {
-                rows = result.Scanned;
-            }
-            else
-            {
-                rows = result.Candidates
-                    .Select(c => new DiscoverScannedItem(c.Ip, c.Port, c.AuthRequired ? "需登录" : "已发现",
-                        true, c.AuthRequired, c.Vendor, c.Product, c.Serial, c.Source))
-                    .ToList();
-            }
+            var rows = ScanRow.FromCandidates(result.Candidates);
             CandidateGrid.ItemsSource = rows;
             EmptyHint.Visibility = rows.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
-            var foundCount = rows.Count(r => r.Found);
-            var authCount = rows.Count(r => r.Found && r.AuthRequired);
-            SetStatus($"扫描范围：{string.Join(", ", ranges)}；共 {rows.Count} 个 IP，发现 {foundCount} 台（需登录 {authCount} 台）。选择一行后点「选中该主机」。", false);
+            var authCount = rows.Count(r => r.AuthRequired);
+            SetStatus($"扫描范围：{string.Join(", ", ranges)}；共 {rows.Count} 台候选（需登录 {authCount} 台）。选择一行后点「选中该主机」。", false);
         }
         catch (Exception ex)
         {
@@ -120,7 +108,7 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
 
     private void PickSelected()
     {
-        if (CandidateGrid.SelectedItem is DiscoverScannedItem row && row.Found)
+        if (CandidateGrid.SelectedItem is ScanRow row && row.Found)
         {
             SelectedBase = row.LoginBase;
             Close();
@@ -132,7 +120,7 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
     /// <summary>行尾「登录」按钮：把该行 IP 的地址填入登录页 HDM 地址栏。</summary>
     private void SelectScanned_Click(object sender, RoutedEventArgs e)
     {
-        if ((sender as FrameworkElement)?.Tag is DiscoverScannedItem row && row.Found)
+        if ((sender as FrameworkElement)?.Tag is ScanRow row && row.Found)
         {
             SelectedBase = row.LoginBase;
             Close();
@@ -191,5 +179,45 @@ public partial class ScanRangeDialog : HandyControl.Controls.Window
         var dir = Path.Combine(Path.GetTempPath(), "H3CConfigGui", prefix + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
         Directory.CreateDirectory(dir);
         return dir;
+    }
+
+    /// <summary>扫描弹窗网格行（仅承载 XAML 绑定字段）：由共享 <see cref="DiscoverCandidate"/> 候选构建。</summary>
+    private sealed class ScanRow
+    {
+        public string Ip { get; init; } = "";
+        public string Status { get; init; } = "";
+        public bool Found { get; init; }
+        public bool AuthRequired { get; init; }
+        public string SourceText { get; init; } = "";
+        public string Vendor { get; init; } = "";
+        public string Product { get; init; } = "";
+        public string Serial { get; init; } = "";
+        public string LoginBase { get; init; } = "";
+
+        /// <summary>由候选构建网格行：状态「需登录/已发现」、<c>Found=true</c>、登录地址优先取候选 <c>Base</c>。</summary>
+        public static IReadOnlyList<ScanRow> FromCandidates(IReadOnlyList<DiscoverCandidate> candidates)
+            => candidates.Select(c => new ScanRow
+            {
+                Ip = c.Ip,
+                Status = c.AuthRequired ? "需登录" : "已发现",
+                Found = true,
+                AuthRequired = c.AuthRequired,
+                SourceText = SourceTextOf(c.Source),
+                Vendor = c.Vendor,
+                Product = c.Product,
+                Serial = c.Serial,
+                LoginBase = string.IsNullOrEmpty(c.Base)
+                    ? (c.Port == 443 ? $"https://{c.Ip}" : $"http://{c.Ip}:{c.Port}")
+                    : c.Base,
+            }).ToList();
+
+        private static string SourceTextOf(string source) => source switch
+        {
+            "cache" => "历史",
+            "neighbor" => "邻近",
+            "common" => "常用",
+            "subnet" => "网段",
+            _ => source,
+        };
     }
 }

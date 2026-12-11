@@ -1,3 +1,5 @@
+using ServerTools.Gui.Core;
+
 namespace H3CConfigGui.Core;
 
 /// <summary>

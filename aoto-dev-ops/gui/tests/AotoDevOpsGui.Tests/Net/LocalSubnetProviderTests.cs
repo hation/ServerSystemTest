@@ -1,5 +1,5 @@
 using System.Net;
-using AotoDevOpsGui.Core.Net;
+using ServerTools.Gui.Core;
 
 namespace AotoDevOpsGui.Tests.Net;
 

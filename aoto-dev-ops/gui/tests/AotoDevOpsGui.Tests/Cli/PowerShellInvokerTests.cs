@@ -1,6 +1,6 @@
 using System.Text;
 using AotoDevOpsGui.Core.Cli;
-using AotoDevOpsGui.Core.Runtime;
+using ServerTools.Gui.Core;
 
 namespace AotoDevOpsGui.Tests.Cli;
 
@@ -223,7 +223,7 @@ public sealed class PowerShellInvokerTests : IDisposable
         var options = new ProcessRunnerOptions
         {
             Timeout = TimeSpan.FromSeconds(60),
-            Environment = new Dictionary<string, string>(),
+            Environment = new Dictionary<string, string?>(),
         };
 
         foreach (var (key, value) in variables)

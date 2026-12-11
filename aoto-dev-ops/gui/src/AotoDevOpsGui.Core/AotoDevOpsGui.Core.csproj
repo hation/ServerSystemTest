@@ -17,4 +17,9 @@
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- 共享 Core（Tier A 复用件：ProcessRunner/LogRedactor/DiscoverParser/DPAPI/脚本定位等） -->
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Core\ServerTools.Gui.Core.csproj" />
+  </ItemGroup>
+
 </Project>

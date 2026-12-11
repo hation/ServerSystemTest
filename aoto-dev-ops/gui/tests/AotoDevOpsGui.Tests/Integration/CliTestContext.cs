@@ -2,9 +2,9 @@ using System.Text;
 using System.Text.Json;
 using AotoDevOpsGui.Core.Cli;
 using AotoDevOpsGui.Core.Models;
-using AotoDevOpsGui.Core.Parsing;
-using AotoDevOpsGui.Core.Runtime;
 using AotoDevOpsGui.Tests.Security;
+using ServerTools.Gui.Core;
+using JsonResultParser = AotoDevOpsGui.Core.Parsing.JsonResultParser;
 
 namespace AotoDevOpsGui.Tests.Integration;
 
@@ -140,7 +140,7 @@ internal sealed class CliTestContext : IDisposable
         => new()
         {
             Timeout = TimeSpan.FromSeconds(120),
-            Environment = new Dictionary<string, string>(),
+            Environment = new Dictionary<string, string?>(),
         };
 
     public Task<ProcessResult> RunAsync(
@@ -202,7 +202,7 @@ internal sealed class CliTestContext : IDisposable
         var options = new ProcessRunnerOptions
         {
             Timeout = TimeSpan.FromSeconds(30),
-            Environment = new Dictionary<string, string> { ["AOTO_GUI_LEFTOVER_MARKER"] = RunnerRoot },
+            Environment = new Dictionary<string, string?> { ["AOTO_GUI_LEFTOVER_MARKER"] = RunnerRoot },
         };
 
         var result = await ProcessRunner.RunAsync(

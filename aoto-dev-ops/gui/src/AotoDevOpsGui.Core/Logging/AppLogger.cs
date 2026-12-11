@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using ServerTools.Gui.Core;
 
 namespace AotoDevOpsGui.Core.Logging;
 

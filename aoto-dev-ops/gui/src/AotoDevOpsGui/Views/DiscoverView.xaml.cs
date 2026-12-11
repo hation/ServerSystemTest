@@ -7,9 +7,9 @@ using System.Windows.Threading;
 using AotoDevOpsGui.Core.Cli;
 using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
-using AotoDevOpsGui.Core.Net;
 using AotoDevOpsGui.Core.Parsing;
-using AotoDevOpsGui.Core.Runtime;
+using ServerTools.Gui.Core;
+using HostEntry = AotoDevOpsGui.Core.Models.HostEntry;
 using HandyControl.Controls;
 
 namespace AotoDevOpsGui.Views;
@@ -177,7 +177,16 @@ public partial class DiscoverView : UserControl
 
     private void ShowScanResult(string? stdout)
     {
-        var parsed = DiscoverParser.Parse(stdout);
+        var parsed = DiscoverParser.Parse(stdout ?? string.Empty);
+        if (parsed is null)
+        {
+            // 共享解析器容错返回 null（取代旧 aoto 严格解析器抛 CliResultParseException）。
+            var parseDetail = LogRedactor.Redact("无法解析 discover 的 JSON 输出。");
+            ShowFailure(parseDetail);
+            AppLogger.Error("发现结果解析失败：输出不是合法 JSON。");
+            return;
+        }
+
         var rows = DiscoverRowBuilder.Build(parsed);
 
         _rows.Clear();

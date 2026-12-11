@@ -4,7 +4,7 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using AotoDevOpsGui.Core.Logging;
-using AotoDevOpsGui.Core.Runtime;
+using ServerTools.Gui.Core;
 
 namespace AotoDevOpsGui.Core.Cli;
 
@@ -148,7 +148,7 @@ public sealed class PowerShellInvoker
         string? secret,
         string? newSecret)
     {
-        var environment = new Dictionary<string, string>();
+        var environment = new Dictionary<string, string?>();
         if (callerOptions.Environment is not null)
         {
             foreach (var pair in callerOptions.Environment)

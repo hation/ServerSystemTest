@@ -1,5 +1,5 @@
-using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
+using ServerTools.Gui.Core;
 
 namespace AotoDevOpsGui.Core.ViewModels;
 

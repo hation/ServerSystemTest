@@ -3,7 +3,7 @@
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-discover-vendors.ps1
 #
 # 覆盖：H3C / XorcoreBMC / Dell / HPE / Huawei / Lenovo / Inspur / Unknown 八种品牌，
-# 通过历史缓存命中本地 Mock，H3C-Discover.ps1 输出的 vendor 与品牌一致，候选 10 个字段顺序不变。
+# 通过历史缓存命中本地 Mock，H3C-Discover.ps1 输出的 vendor 与品牌一致，候选 11 个字段顺序不变。
 
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -62,11 +62,11 @@ try {
             $r = Invoke-DiscoverJson
             Assert-Equal $r.ExitCode 0 ("{0} Discover 应 exit 0（输出：{1}）" -f $c.Name, $r.Output)
             $j = $r.Output | ConvertFrom-Json
-            Assert-Equal $j.count 1 ("{0} 应发现 1 台候选（实际：{1}）" -f $c.Name, $j.count)
+            Assert-Equal @($j.candidates).Count 1 ("{0} 应发现 1 台候选（实际：{1}）" -f $c.Name, @($j.candidates).Count)
             Assert-Equal ([string]$j.candidates[0].base) $MockBase ("{0} 候选 base 应为 Mock" -f $c.Name)
             Assert-Equal ([string]$j.candidates[0].vendor) $c.Expect ("{0} 候选 vendor 应为 {1}（实际：{2}）" -f $c.Name, $c.Expect, $j.candidates[0].vendor)
             $fields = (@($j.candidates[0].PSObject.Properties.Name)) -join ','
-            Assert-Equal $fields 'base,ip,port,scheme,user,vendor,product,serial,authRequired,source' ("{0} 候选字段应齐全且顺序固定" -f $c.Name)
+            Assert-Equal $fields 'ip,port,brand,base,source,authRequired,scheme,user,product,serial,vendor' ("{0} 候选字段应齐全且顺序固定" -f $c.Name)
             Assert-Equal ($r.Output -notmatch [regex]::Escape($pass)) $true ("{0} stdout 不得输出密码" -f $c.Name)
         } finally {
             Stop-Mock

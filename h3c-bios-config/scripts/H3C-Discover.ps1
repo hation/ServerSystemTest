@@ -58,6 +58,14 @@ if ($Json) { $entryArgs['Json'] = $true }
 if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $entryArgs['OutDir'] = $OutDir }
 # -Yes 仅为兼容保留，无副作用，不向入口传递。
 
+# h3c 工具依赖会话缓存里的「历史」BMC；统一入口默认（-SessionCachePath 为空）会禁用缓存，
+# 故此处解析出 h3c 库的默认/环境变量缓存路径并显式传给入口，保持既有发现语义。
+$libPath = Join-Path $PSScriptRoot 'H3C-Redfish-Lib.ps1'
+if (Test-Path -LiteralPath $libPath -PathType Leaf) {
+    . $libPath
+    $entryArgs['SessionCachePath'] = Get-HdmSessionCachePath
+}
+
 # 口令经环境变量临时传递：仅在显式提供 -Pass 时注入，调用后在 finally 还原/清除；不向共享层传明文口令。
 $hadSecret = $null -ne (Get-Item 'env:AOTO_GUI_SECRET' -ErrorAction SilentlyContinue)
 $prevSecret = if ($hadSecret) { [string]$env:AOTO_GUI_SECRET } else { $null }

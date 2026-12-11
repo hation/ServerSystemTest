@@ -1,5 +1,7 @@
 # 会话缓存登录 + BMC 自动发现 实现计划
 
+> **历史归档（已取代）**：本计划为 2026-12-07 的实现计划快照。其中 `H3C-Discover` 的退出码契约（`2`=未发现 / `1`=参数错误）已由 2026-12-11 共享架构重构统一为 `0`=有候选 / `1`=零候选 / `2`=参数或库缺失。以下正文保留原貌；当前契约以 `docs/使用手册-命令版.md` 与 `docs/使用手册-详细讲解版.md` 为准。
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** 让 Redfish Session Token 跨进程复用，并在不传 `-Base` 时自动发现 BMC；同时为 GUI 提供稳定的 `H3C-Discover.ps1 -Json` 机器可读入口。

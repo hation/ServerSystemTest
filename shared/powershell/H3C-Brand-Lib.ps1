@@ -234,7 +234,8 @@ function Resolve-RfBrand {
 
     # 2) 制造商/型号文本正则，两阶段：
     #    第一轮只用制造商文本（Manager.Manufacturer、System.Manufacturer、Root.Vendor）匹配各 profile 的
-    #    manufacturerPatterns，全部未命中再进入第二轮用型号文本（System.Model、Root.Product）匹配 modelPatterns。
+    #    manufacturerPatterns，全部未命中再进入第二轮用全部型号文本（System.Model、System.Product、
+    #    Root.Product、Manager.Model）匹配 modelPatterns。
     #    这样 Manufacturer=GreatWall、Model=RH5260V6 不会被 Huawei 的 RH\d 型号规则抢走。
     $manufacturerParts = New-Object System.Collections.Generic.List[string]
     $modelParts = New-Object System.Collections.Generic.List[string]
@@ -243,7 +244,9 @@ function Resolve-RfBrand {
             @{ Doc = $SystemDoc; Name = 'Manufacturer'; Kind = 'manufacturer' }
             @{ Doc = $RootDoc; Name = 'Vendor'; Kind = 'manufacturer' }
             @{ Doc = $SystemDoc; Name = 'Model'; Kind = 'model' }
+            @{ Doc = $SystemDoc; Name = 'Product'; Kind = 'model' }
             @{ Doc = $RootDoc; Name = 'Product'; Kind = 'model' }
+            @{ Doc = $ManagerDoc; Name = 'Model'; Kind = 'model' }
         )) {
         if ($null -eq $src.Doc) { continue }
         $v = Get-JsonPropertyValue -Object $src.Doc -Name $src.Name

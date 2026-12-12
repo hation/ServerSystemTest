@@ -259,4 +259,12 @@ $doc2 = [pscustomobject]@{
 }
 Assert-Equal (Resolve-RfBrand -RootDoc $doc2.Root -SystemDoc $doc2.System -ManagerDoc $doc2.Manager) 'Huawei' -Msg 'Huawei RH2288H V5 不应被改判'
 
+# 第二轮 modelPatterns 兜底：无任何制造商字段时，仍应能靠 System.Model 命中 Inspur
+$doc3 = [pscustomobject]@{
+    Root    = [pscustomobject]@{}
+    System  = [pscustomobject]@{ Id = '1'; Model = 'NF5280M5' }
+    Manager = [pscustomobject]@{}
+}
+Assert-Equal (Resolve-RfBrand -RootDoc $doc3.Root -SystemDoc $doc3.System -ManagerDoc $doc3.Manager) 'Inspur' -Msg '仅 System.Model=NF5280M5 应靠 modelPatterns 识别为 Inspur'
+
 Write-Output 'PASS: test-brand-detect.ps1 全部通过'

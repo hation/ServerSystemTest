@@ -10,9 +10,10 @@
 #   5. 注入字段故障时自动恢复镜像
 #   6. Restore-IpmiFruImage 恢复备份镜像
 #   7. 入口脚本子进程：-IpmiTool 写入成功；-NoIpmi 拒绝非资产标签字段
-#   8. RedfishBmc 会话成功但未带 -IpmiPreferred → IPMI 兜底，result.mode 为 Ipmi
-#   9. RedfishStandard（华为等标准品牌）未带 -IpmiPreferred → 自动启用 IPMI，result.mode 为 Ipmi
-#  10. RedfishOem + Ipmi 写入通道 → writable 12 键（不含 configuration_model）
+#  7f. RedfishBmc 会话成功但未带 -IpmiPreferred → IPMI 兜底，result.mode 为 Ipmi
+#  7g. RedfishStandard（华为等标准品牌）未带 -IpmiPreferred → 自动启用 IPMI，result.mode 为 Ipmi
+#   8. Ipmi 模式 writable 键集回归锁定（12 键，不含 configuration_model）；
+#      Get-FruWritableKeys 在 Ipmi 分支短路返回、FruAuthMode 不参与判定，故本项不构成 OEM 自动启用 IPMI 的验证
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -395,8 +396,11 @@ try {
     Remove-Item -Recurse -Force $tempDir7g -ErrorAction SilentlyContinue
 }
 
-# ==== 9. RedfishOem + Ipmi 写入通道 → writable 12 字段（不含 configuration_model）====
-Write-Output '=== 9. RedfishOem + Ipmi 可写键 ==='
+# ==== 8. Ipmi 模式 writable 键集回归锁定（12 键，不含 configuration_model）====
+# 注意：Get-FruWritableKeys 在 FruWriteMode='Ipmi' 时短路返回（scripts/H3C-Redfish-Lib.ps1），
+#       FruAuthMode 在该分支不参与判定，因此本用例不构成 OEM 自动启用 IPMI
+#       （scripts/H3C-FRU.ps1 的 $assetOnlyFru）的端到端验证；端到端覆盖见 7g 项。
+Write-Output '=== 8. Ipmi 模式 writable 键集回归锁定 ==='
 $savedWriteMode = $script:FruWriteMode
 $savedAuthMode = $script:FruAuthMode
 try {

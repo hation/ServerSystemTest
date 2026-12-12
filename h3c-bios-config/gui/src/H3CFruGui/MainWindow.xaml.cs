@@ -516,7 +516,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { HostBox.Text = result.Ipv4; }
     }
 
-    /// <summary>清除登录状态：强确认（输入「确认清除」）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
+    /// <summary>清除登录状态：两键确认（确认按钮文本：确认清除）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
     private void ClearSession_Click(object sender, RoutedEventArgs e)
     {
         if (!ConfirmDialog.Show("将删除本机保存的 HDM 登录状态", "确认清除")) { return; }
@@ -579,7 +579,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         StoreViewSnapshot(result);
     }
 
-    /// <summary>提交修改：改动明细 → 强确认（输入「确认修改」）→ 自动备份（BackupManager 命名，IPMI 模式同时传 -BackupDir）→ Set。</summary>
+    /// <summary>提交修改：改动明细 → 两键确认（确认按钮文本：确认修改）→ 自动备份（BackupManager 命名，IPMI 模式同时传 -BackupDir）→ Set。</summary>
     private void Submit_Click(object sender, RoutedEventArgs e)
     {
         if (_editRows.Count == 0) { Growl.Warning("请先「重新加载」，再编辑并提交。"); return; }
@@ -755,7 +755,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     }
 
     /// <summary>
-    /// 恢复：跨主机校验（硬性禁止，写入不可撤销）→ 强确认（输入「确认恢复」）→ 执行。
+    /// 恢复：跨主机校验（硬性禁止，写入不可撤销）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
     /// 字段备份走 <c>Set -JsonFile &lt;backup&gt; -Force -Yes</c>；镜像走 <c>RestoreImage</c>（要求已启用 IPMI）。
     /// 复用连接参数（地址/账号/密码/IPMI 配置），onExit 读 result.json 展示 verify。
     /// </summary>

@@ -7,7 +7,7 @@
     "requiresOemSubPath": "Fru",
     "excludesOemSubPath": null,
     "fruOemKey": "BMC.Fru",
-    "manufacturerPatterns": ["(?i)Xorcore", "(?i)Sugon", "中科可控"],
+    "manufacturerPatterns": ["(?i)Xorcore", "(?i)Sugon", "(?i)GreatWall", "中科可控"],
     "modelPatterns": [],
     "managerIdPatterns": ["(?i)^1$"],
     "systemIdPatterns": []

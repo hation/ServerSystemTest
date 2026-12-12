@@ -242,4 +242,21 @@ Assert-Equal (ConvertTo-HdmVendorName 'Sugon') 'XorcoreBMC'
 Assert-Equal (ConvertTo-HdmVendorName 'ACME') 'Unknown'
 Assert-Equal (ConvertTo-HdmVendorName '') 'Unknown'
 
+# ---- 9. 制造商优先的两阶段匹配（中科可控 GreatWall 机型）----
+# 中科可控：制造商 GreatWall + 型号 RH5260V6（实测）
+$doc = [pscustomobject]@{
+    Root    = [pscustomobject]@{ Vendor = 'GreatWall' }
+    System  = [pscustomobject]@{ Manufacturer = 'GreatWall'; Model = 'RH5260V6' }
+    Manager = [pscustomobject]@{ Manufacturer = 'GreatWall' }
+}
+Assert-Equal (Resolve-RfBrand -RootDoc $doc.Root -SystemDoc $doc.System -ManagerDoc $doc.Manager) 'XorcoreBMC' -Msg 'GreatWall RH5260V6 应识别为中科可控'
+
+# Huawei 不能被 GreatWall 规则抢走
+$doc2 = [pscustomobject]@{
+    Root    = [pscustomobject]@{ Vendor = 'Huawei' }
+    System  = [pscustomobject]@{ Manufacturer = 'Huawei'; Model = 'RH2288H V5' }
+    Manager = [pscustomobject]@{ Manufacturer = 'Huawei' }
+}
+Assert-Equal (Resolve-RfBrand -RootDoc $doc2.Root -SystemDoc $doc2.System -ManagerDoc $doc2.Manager) 'Huawei' -Msg 'Huawei RH2288H V5 不应被改判'
+
 Write-Output 'PASS: test-brand-detect.ps1 全部通过'

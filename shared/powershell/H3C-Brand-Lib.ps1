@@ -169,7 +169,7 @@ function Test-RfOemSubPath {
     return $true
 }
 
-# 品牌识别。优先级：Override → OEM 键 → Manufacturer/Product（含 Model）正则 → System Id 正则 → Unknown。
+# 品牌识别。优先级：Override → OEM 键 → Manufacturer 正则 → Model/Product 正则 → System Id 正则 → Unknown。
 # 完全由 brands/*.brand.json 的 identity 驱动：新增品牌只需加 profile，不改本函数。
 # 参数允许为 $null；文档可以是 PSCustomObject 或字典。
 function Resolve-RfBrand {
@@ -232,27 +232,39 @@ function Resolve-RfBrand {
         }
     }
 
-    # 2) Manufacturer/Product/Model/Vendor 文本正则（profile identity.manufacturerPatterns / modelPatterns）
-    $textParts = New-Object System.Collections.Generic.List[string]
-    foreach ($doc in @($SystemDoc, $RootDoc, $ManagerDoc)) {
-        if ($null -eq $doc) { continue }
-        foreach ($propName in @('Manufacturer', 'Product', 'Model', 'Vendor')) {
-            $v = Get-JsonPropertyValue -Object $doc -Name $propName
-            if ($null -eq $v) { continue }
-            if ($v -is [string] -or $v -is [ValueType]) { [void]$textParts.Add([string]$v) }
+    # 2) 制造商/型号文本正则，两阶段：
+    #    第一轮只用制造商文本（Manager.Manufacturer、System.Manufacturer、Root.Vendor）匹配各 profile 的
+    #    manufacturerPatterns，全部未命中再进入第二轮用型号文本（System.Model、Root.Product）匹配 modelPatterns。
+    #    这样 Manufacturer=GreatWall、Model=RH5260V6 不会被 Huawei 的 RH\d 型号规则抢走。
+    $manufacturerParts = New-Object System.Collections.Generic.List[string]
+    $modelParts = New-Object System.Collections.Generic.List[string]
+    foreach ($src in @(
+            @{ Doc = $ManagerDoc; Name = 'Manufacturer'; Kind = 'manufacturer' }
+            @{ Doc = $SystemDoc; Name = 'Manufacturer'; Kind = 'manufacturer' }
+            @{ Doc = $RootDoc; Name = 'Vendor'; Kind = 'manufacturer' }
+            @{ Doc = $SystemDoc; Name = 'Model'; Kind = 'model' }
+            @{ Doc = $RootDoc; Name = 'Product'; Kind = 'model' }
+        )) {
+        if ($null -eq $src.Doc) { continue }
+        $v = Get-JsonPropertyValue -Object $src.Doc -Name $src.Name
+        if ($null -eq $v) { continue }
+        if ($v -is [string] -or $v -is [ValueType]) {
+            if ($src.Kind -eq 'manufacturer') { [void]$manufacturerParts.Add([string]$v) }
+            else { [void]$modelParts.Add([string]$v) }
         }
     }
-    $text = ($textParts -join ' ')
-    if (-not [string]::IsNullOrWhiteSpace($text)) {
+    foreach ($round in @(
+            @{ Text = ($manufacturerParts -join ' '); Key = 'manufacturerPatterns' }
+            @{ Text = ($modelParts -join ' '); Key = 'modelPatterns' }
+        )) {
+        if ([string]::IsNullOrWhiteSpace($round.Text)) { continue }
         foreach ($entry in $entries) {
             $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
             if ($null -eq $identity) { continue }
-            foreach ($key in @('manufacturerPatterns', 'modelPatterns')) {
-                $patterns = Get-JsonPropertyValue -Object $identity -Name $key
-                foreach ($pat in @($patterns)) {
-                    if ($null -eq $pat -or [string]::IsNullOrWhiteSpace([string]$pat)) { continue }
-                    if ($text -match [string]$pat) { return $entry.Brand }
-                }
+            $patterns = Get-JsonPropertyValue -Object $identity -Name $round.Key
+            foreach ($pat in @($patterns)) {
+                if ($null -eq $pat -or [string]::IsNullOrWhiteSpace([string]$pat)) { continue }
+                if ($round.Text -match [string]$pat) { return $entry.Brand }
             }
         }
     }

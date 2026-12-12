@@ -64,8 +64,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     // ---- 修改页数据（加载后由 result.writable 决定可编辑字段集，GUI 不硬编码字段）----
     private List<FieldRow> _editRows = new();      // 加载的字段行
     private List<ChangeItem> _diffs = new();       // 当前改动明细（旧→新）
-    private List<ChangeItem> _overlong = new();    // 超过 32 字节的改动
-    private bool _submitEnabled;                   // 提交按钮可用性（有改动且无超长）
+    private List<FieldRow> _overlong = new();      // 超出写入通道限制的改动行
+    private bool _submitEnabled;                   // 提交按钮可用性（有改动且无超限）
     private string _loadedHost = "";               // 加载当前值时的规范化主机（提交前二次校验防误写）
     private string _loadedSn = "";                 // 加载当前值时的设备 SN（提交改名/恢复校验用；空则回退 host）
     private int _loadedDeviceId = -1;              // 加载当前值时的设备号
@@ -87,9 +87,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（凭据管理器命名空间，与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
     private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
-
-    /// <summary>设备端字段长度限制（脚本 Set-FruInfo 同款：超 32 直接拒绝）。</summary>
-    private const int MaxFieldBytes = 32;
 
     /// <summary>查看场景进度段（ProgressScanner 7 阶段表下标）：连接→查询→完成。</summary>
     private static readonly (string Label, int StageIdx)[] ViewMilestones =
@@ -590,7 +587,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (_diffs.Count == 0) { Growl.Warning("未修改任何字段，无需提交。"); return; }
         if (_overlong.Count > 0)
         {
-            Growl.Warning("存在超过 32 字节的字段值，无法提交（详见字段编辑区提示）。");
+            Growl.Warning("存在超出写入通道限制的字段值，无法提交（详见字段编辑区提示）。");
             return;
         }
         var conn = TryCollectConnection();
@@ -884,7 +881,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         var writable = new HashSet<string>(result.Writable, StringComparer.OrdinalIgnoreCase);
         _editRows = result.Fields
-            .Select(f => new FieldRow(f.Key, f.Label, f.Value, writable.Contains(f.Key)))
+            .Select(f => new FieldRow(f.Key, f.Label, f.Value, writable.Contains(f.Key), result.Mode))
             .ToList();
         foreach (var row in _editRows) { row.PropertyChanged += FieldRow_PropertyChanged; }
         EditGrid.ItemsSource = _editRows;
@@ -908,7 +905,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (e.PropertyName == nameof(FieldRow.NewValue)) { RefreshEditState(); }
     }
 
-    /// <summary>由编辑状态重算：改动明细（旧→新）、超 32 字节提示、提交按钮可用性（运行中禁用）。</summary>
+    /// <summary>由编辑状态重算：改动明细（旧→新）、超限提示（按通道逐行判定）、提交按钮可用性（运行中禁用）。</summary>
     private void RefreshEditState()
     {
         _diffs = _editRows.Where(r => r.HasChange)
@@ -917,10 +914,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         DiffGrid.ItemsSource = _diffs.Count > 0 ? _diffs : null;
         EmptyDiffHint.Visibility = _diffs.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        _overlong = _diffs.Where(d => Encoding.UTF8.GetByteCount(d.NewValue) > MaxFieldBytes).ToList();
+        _overlong = _editRows.Where(r => r.HasChange && r.IsValueInvalid).ToList();
         if (_overlong.Count > 0)
         {
-            OverlongHint.Text = "以下字段值超过 32 字节（设备端限制），提交将被拒绝：" + string.Join("、", _overlong.Select(d => d.Label));
+            OverlongHint.Text = "以下字段值超出写入通道限制（IPMI 仅 ASCII 且 ≤63 字节，其余 ≤32 字节），提交将被拒绝：" + string.Join("、", _overlong.Select(r => r.Label));
             OverlongHint.Visibility = Visibility.Visible;
         }
         else { OverlongHint.Visibility = Visibility.Collapsed; }
@@ -939,7 +936,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _diffs = new List<ChangeItem>();
         DiffGrid.ItemsSource = null;
         EmptyDiffHint.Visibility = Visibility.Visible;
-        _overlong = new List<ChangeItem>();
+        _overlong = new List<FieldRow>();
         OverlongHint.Visibility = Visibility.Collapsed;
         _submitEnabled = false;
         SubmitEditBtn.IsEnabled = false;
@@ -1050,42 +1047,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     }
 
     // ---------------- 修改页行模型 ----------------
-
-    /// <summary>修改页字段行：可写字段（result.writable，GUI 不硬编码）可编辑，其余只读；NewValue 变更通知刷新改动明细。</summary>
-    private sealed class FieldRow : INotifyPropertyChanged
-    {
-        public FieldRow(string key, string label, string value, bool isEditable)
-        {
-            Key = key;
-            Label = label;
-            IsEditable = isEditable;
-            OldValue = value;
-            _newValue = value;
-        }
-
-        public string Key { get; }
-        public string Label { get; }
-        public bool IsEditable { get; }
-        public bool IsReadOnly => !IsEditable;
-        public string OldValue { get; }
-
-        private string _newValue;
-        public string NewValue
-        {
-            get => _newValue;
-            set
-            {
-                if (string.Equals(_newValue, value, StringComparison.Ordinal)) { return; }
-                _newValue = value;
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(NewValue)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasChange)));
-            }
-        }
-
-        public bool HasChange => !string.Equals(NewValue, OldValue, StringComparison.Ordinal);
-
-        public event PropertyChangedEventHandler? PropertyChanged;
-    }
 
     /// <summary>改动明细条目（旧 → 新）。</summary>
     private sealed record ChangeItem(string Key, string Label, string OldValue, string NewValue);

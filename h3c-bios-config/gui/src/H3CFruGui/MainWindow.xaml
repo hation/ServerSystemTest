@@ -185,7 +185,7 @@
               </hc:Card>
 
               <!-- 字段编辑卡 -->
-              <hc:Card Grid.Row="1" Header="字段编辑（值超 32 字节提交将被拒绝）" Margin="{StaticResource Spacing.XS}">
+              <hc:Card Grid.Row="1" Header="字段编辑（剩余容量逐行显示：普通通道每字段最多 32 字节；IPMI 通道最多 63 字节且仅支持 ASCII）" Margin="{StaticResource Spacing.XS}">
                 <Grid>
                   <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
@@ -212,6 +212,30 @@
                               <hc:TextBox Text="{Binding NewValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                                           IsReadOnly="{Binding IsReadOnly}"
                                           VerticalContentAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+                            </DataTemplate>
+                          </DataGridTemplateColumn.CellTemplate>
+                        </DataGridTemplateColumn>
+                        <DataGridTemplateColumn Width="1*">
+                          <DataGridTemplateColumn.Header>
+                            <TextBlock Text="剩余字节" ToolTip="一个汉字按 3 字节计；IPMI 通道仅支持 ASCII、上限 63 字节"/>
+                          </DataGridTemplateColumn.Header>
+                          <DataGridTemplateColumn.CellTemplate>
+                            <DataTemplate>
+                              <TextBlock Text="{Binding RemainingText}" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
+                                <TextBlock.Style>
+                                  <Style TargetType="TextBlock">
+                                    <Setter Property="Foreground" Value="{DynamicResource ThirdlyTextBrush}"/>
+                                    <Style.Triggers>
+                                      <DataTrigger Binding="{Binding RemainingState}" Value="Ok">
+                                        <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}"/>
+                                      </DataTrigger>
+                                      <DataTrigger Binding="{Binding RemainingState}" Value="Error">
+                                        <Setter Property="Foreground" Value="{DynamicResource DangerBrush}"/>
+                                      </DataTrigger>
+                                    </Style.Triggers>
+                                  </Style>
+                                </TextBlock.Style>
+                              </TextBlock>
                             </DataTemplate>
                           </DataGridTemplateColumn.CellTemplate>
                         </DataGridTemplateColumn>

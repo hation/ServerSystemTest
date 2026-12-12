@@ -178,6 +178,21 @@ public class FruArgsBuilderTests
     public void NormalizeHost_StripsProtocolSlashesLowercases(string address, string expected)
         => Assert.Equal(expected, FruArgsBuilder.NormalizeHost(address));
 
+    // ---- NormalizeHosts（地址记忆列表归一化） ----
+    [Fact]
+    public void NormalizeHosts_TrimsStripsSchemeAndDropsEmpty()
+    {
+        var r = FruArgsBuilder.NormalizeHosts(new[] { " https://10.0.0.10/ ", "HTTP://Server2/", "   ", "" });
+        Assert.Equal(new[] { "10.0.0.10", "server2" }, r);
+    }
+
+    [Fact]
+    public void NormalizeHosts_DedupesCaseInsensitivePreservingOrder()
+    {
+        var r = FruArgsBuilder.NormalizeHosts(new[] { "10.0.0.10", "https://SERVER2", "10.0.0.10", "server2/" });
+        Assert.Equal(new[] { "10.0.0.10", "server2" }, r);
+    }
+
     // ---- IpmiArgs ----
     [Fact]
     public void IpmiArgs_Null_IsEmpty()

@@ -127,6 +127,21 @@ public static class FruArgsBuilder
         return s.TrimEnd('/').ToLowerInvariant();
     }
 
+    /// <summary>批量规范化主机名（地址记忆列表用）：逐项 <c>Trim()</c> + <see cref="NormalizeHost"/>，
+    /// 丢弃空串，按 <see cref="StringComparer.OrdinalIgnoreCase"/> 去重并保持首次出现顺序。</summary>
+    public static IReadOnlyList<string> NormalizeHosts(IEnumerable<string> hosts)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var result = new List<string>();
+        foreach (var raw in hosts ?? Array.Empty<string>())
+        {
+            var host = NormalizeHost((raw ?? string.Empty).Trim());
+            if (host.Length == 0) { continue; }
+            if (seen.Add(host)) { result.Add(host); }
+        }
+        return result;
+    }
+
     /// <summary>
     /// IPMI 参数：ipmi 为 null → 空；Enabled = false → <c>-NoIpmi</c>；Enabled = true → <c>-IpmiTool/-IpmiUser/-IpmiPass/-IpmiPort [-IpmiPreferred]</c>。
     /// Tool/User/Pass 空值省略（脚本侧 <c>if ($optIpmiUser) {…} else { $User }</c> 回退，行为等价）。

@@ -4,11 +4,9 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Threading;
 using H3CFruGui.Core;
 using HandyControl.Controls;
@@ -125,7 +123,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void LoadHostsAndIpmi()
     {
-        HostBox.ItemsSource = _hostsStore.Load();
+        HostBox.ItemsSource = FruArgsBuilder.NormalizeHosts(_hostsStore.Load());
         UpdateHostHint();
 
         var ipmi = _ipmiStore.Load();
@@ -209,6 +207,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>新地址回车 / 连接后加入记忆列表，并顺带填充保存过的凭据。</summary>
     private void RememberHost(string host)
     {
+        host = FruArgsBuilder.NormalizeHost(host ?? "");
         if (string.IsNullOrEmpty(host)) return;
         HostBox.ItemsSource = _hostsStore.Add(host);
         UpdateHostHint();
@@ -500,20 +499,24 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         ScanRangesStore.Save(ScriptPaths.ScanRangesPath, _scanRanges);
         if (dlg.SelectedBase is null) { return; }
 
-        RememberHost(dlg.SelectedBase);
-        HostBox.Text = dlg.SelectedBase;
+        var picked = FruArgsBuilder.NormalizeHost(dlg.SelectedBase);
+        RememberHost(picked);
+        HostBox.Text = picked;
         UserBox.Text = dlg.SelectedUser;
         if (!string.IsNullOrEmpty(dlg.ScanPassword)) { PassBox.Password = dlg.ScanPassword; }
-        else if (_credentials.Read(CredTarget(dlg.SelectedBase)) == null)
+        else if (_credentials.Read(CredTarget(picked)) == null)
         {
             PassBox.Password = "";
             Growl.Warning("已填充地址与账号；该主机未保存密码，请手动输入。");
         }
     }
 
-    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择。</summary>
+    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>
     private void LocalIp_Click(object sender, RoutedEventArgs e)
-        => LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir);
+    {
+        var result = LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir);
+        if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { HostBox.Text = result.Ipv4; }
+    }
 
     /// <summary>清除登录状态：强确认（输入「确认清除」）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
     private void ClearSession_Click(object sender, RoutedEventArgs e)
@@ -1033,26 +1036,17 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         app.ApplyTheme(!app.IsDarkTheme);   // 换肤会重建主窗口（新窗口按新主题渲染，即时生效）
     }
 
-    // SystemParameters.WorkArea 按系统 DPI(96) 返回；WPF 布局按窗口所在监视器 DPI 缩放，
-    // 两者不一致时按系统 DPI 收窄会失效（如 96 系统 DPI + 150% 监视器缩放）。
+    // SystemParameters.WorkArea 已是布局 DIP（WPF 已按屏幕 DPI 换算），不能再除 GetDpiForWindow 的 scale：
+    // 二次换算会把 1180x800 的设计尺寸缩到工作区大小，居中后 Left/Top 归零，窗口贴到 (0,0)。
     private void FitToScreen()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        var dpi = GetDpiForWindow(hwnd);
-        if (dpi == 0) return;
-        var scale = dpi / 96.0;
-        var wa = SystemParameters.WorkArea;               // 系统 DPI(96) 单位
-        var targetW = wa.Width / scale;                   // 布局 DIP
-        var targetH = wa.Height / scale;
-        if (Width > targetW) Width = targetW;
-        if (Height > targetH) Height = targetH;
+        var wa = SystemParameters.WorkArea;
+        if (Width > wa.Width) Width = wa.Width;
+        if (Height > wa.Height) Height = wa.Height;
         // 收窄后显式居中（WindowStartupLocation 只在初始 Show 时按原始尺寸居中）
-        Left = (targetW - Width) / 2;
-        Top = (targetH - Height) / 2;
+        Left = wa.Left + (wa.Width - Width) / 2;
+        Top = wa.Top + (wa.Height - Height) / 2;
     }
-
-    [DllImport("user32.dll")]
-    private static extern uint GetDpiForWindow(IntPtr hwnd);
 
     // ---------------- 修改页行模型 ----------------
 

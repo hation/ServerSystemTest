@@ -152,7 +152,7 @@ foreach ($b in $brands) {
     $outReject = Join-Path $env:TEMP ('fru-mb-rej-' + $brand + '-' + [guid]::NewGuid().ToString('N'))
     try {
         # 1. Show：标准字段映射 + mode/writable
-        $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-OutDir', $outShow)
+        $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-NoIpmi', '-OutDir', $outShow)
         Assert-Equal $r.ExitCode 0 -Msg "[$brand] Show 子进程退出码（输出：$($r.Output)）"
         $result = Read-Result -OutDir $outShow
         Assert-Equal $result.success $true -Msg "[$brand] Show result.success"
@@ -173,7 +173,7 @@ foreach ($b in $brands) {
         # 2. Set asset_tag 成功并回读
         $newTag = 'ASSET-' + $brand + '-001'
         $rs = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
-                                '-Set', ('asset_tag=' + $newTag), '-Force', '-Yes', '-OutDir', $outSet)
+                                '-Set', ('asset_tag=' + $newTag), '-Force', '-NoIpmi', '-Yes', '-OutDir', $outSet)
         Assert-Equal $rs.ExitCode 0 -Msg "[$brand] Set asset_tag 子进程退出码（输出：$($rs.Output)）"
         $setResult = Read-Result -OutDir $outSet
         Assert-Equal $setResult.success $true -Msg "[$brand] Set result.success"
@@ -181,7 +181,7 @@ foreach ($b in $brands) {
         Assert-Equal (@($setResult.written)[0].key) 'asset_tag' -Msg "[$brand] Set written[0].key"
         Assert-Equal ([string](@($setResult.written)[0].new)) $newTag -Msg "[$brand] Set written[0].new"
 
-        $r2 = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-OutDir', $outShow2)
+        $r2 = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-NoIpmi', '-OutDir', $outShow2)
         Assert-Equal $r2.ExitCode 0 -Msg "[$brand] 回读 Show 子进程退出码（输出：$($r2.Output)）"
         $result2 = Read-Result -OutDir $outShow2
         Assert-Equal (Get-ResultFieldValue -Result $result2 -Key 'asset_tag') $newTag -Msg "[$brand] Set 后回读 asset_tag"
@@ -199,7 +199,7 @@ foreach ($b in $brands) {
         # 3. Set product_serial_number 在标准模式被拒绝，且 Mock 日志无该 PATCH
         $logBefore = @((Get-LogText) -split "\r?\n").Count
         $rr = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
-                                 '-Set', 'product_serial_number=HACK-SN', '-Force', '-Yes', '-OutDir', $outReject)
+                                 '-Set', 'product_serial_number=HACK-SN', '-Force', '-NoIpmi', '-Yes', '-OutDir', $outReject)
         Assert-Equal $rr.ExitCode 1 -Msg "[$brand] Set product_serial_number 应 exit 1（输出：$($rr.Output)）"
         Assert-Equal ($rr.Output -match '仅资产标签可写') $true -Msg "[$brand] 拒绝消息应含'仅资产标签可写'（输出：$($rr.Output)）"
         Assert-Equal ($rr.Output -match 'IPMI') $true -Msg "[$brand] 拒绝消息应提示启用 IPMI（输出：$($rr.Output)）"

@@ -890,7 +890,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 仅资产标签可写 = IPMI 写入通道未生效（未启用 / ipmitool 不可用 / 设备未开 IPMI over LAN），给出可操作提示
         if (editableCount == 0 || (editableCount == 1 && writable.Contains("asset_tag")))
         {
-            Growl.Warning("当前设备仅资产标签可修改：请勾选「启用 IPMI」，并确认 BMC 已开启 IPMI over LAN、账号具备 IPMI 权限。");
+            Growl.Warning("当前仅资产标签可改：请确认设备已开启 IPMI over LAN、账号具备 IPMI 权限，并已指定 ipmitool（脚本会按能力自动启用 IPMI 写入通道）。");
         }
         EditMetaText.Text = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
                             $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +

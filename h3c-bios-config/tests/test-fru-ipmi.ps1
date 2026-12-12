@@ -11,6 +11,8 @@
 #   6. Restore-IpmiFruImage 恢复备份镜像
 #   7. 入口脚本子进程：-IpmiTool 写入成功；-NoIpmi 拒绝非资产标签字段
 #   8. RedfishBmc 会话成功但未带 -IpmiPreferred → IPMI 兜底，result.mode 为 Ipmi
+#   9. RedfishStandard（华为等标准品牌）未带 -IpmiPreferred → 自动启用 IPMI，result.mode 为 Ipmi
+#  10. RedfishOem + Ipmi 写入通道 → writable 12 键（不含 configuration_model）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -371,6 +373,41 @@ try {
     $env:MOCK_IPMI_STATE = $null
     Remove-Item -Recurse -Force $outDir7f -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tempDir7f -ErrorAction SilentlyContinue
+}
+
+# ==== 7g. RedfishStandard（华为等标准品牌）+ 不带 -IpmiPreferred → 自动启用 IPMI，mode 为 Ipmi ====
+$tempDir7g = New-TempDir
+$statePath7g = Join-Path $tempDir7g 'ipmi-state.json'
+$outDir7g = Join-Path $env:TEMP ('fru-ipmi-std-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -AuthMode Basic -Brand Huawei
+$env:MOCK_IPMI_STATE = $statePath7g
+try {
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                            '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7g)
+    Assert-Equal $r.ExitCode 0 -Msg "RedfishStandard 未带 -IpmiPreferred 应成功（输出：$($r.Output)）"
+    $result = Get-Content -LiteralPath (Join-Path $outDir7g 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.mode 'Ipmi' -Msg "RedfishStandard 未带 -IpmiPreferred 时 result.mode 应为 Ipmi（实际：$($result.mode)）"
+    Assert-Equal (@($result.writable).Count) 12 -Msg "RedfishStandard 自动 IPMI writable 应为 12 键（实际：$( @($result.writable).Count )）"
+} finally {
+    Stop-Mock
+    $env:MOCK_IPMI_STATE = $null
+    Remove-Item -Recurse -Force $outDir7g -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $tempDir7g -ErrorAction SilentlyContinue
+}
+
+# ==== 9. RedfishOem + Ipmi 写入通道 → writable 12 字段（不含 configuration_model）====
+Write-Output '=== 9. RedfishOem + Ipmi 可写键 ==='
+$savedWriteMode = $script:FruWriteMode
+$savedAuthMode = $script:FruAuthMode
+try {
+    $script:FruWriteMode = 'Ipmi'
+    $script:FruAuthMode = 'RedfishOem'
+    $keys = @(Get-FruWritableKeys)
+    Assert-Equal $keys.Count 12 -Msg "RedfishOem + Ipmi writable 应为 12 键（实际：$($keys.Count)）"
+    Assert-Equal ($keys -contains 'configuration_model') $false -Msg 'Ipmi 通道 writable 不应含 configuration_model'
+} finally {
+    $script:FruWriteMode = $savedWriteMode
+    $script:FruAuthMode = $savedAuthMode
 }
 
 Write-Output 'ALL TESTS PASSED: test-fru-ipmi.ps1'

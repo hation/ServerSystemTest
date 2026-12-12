@@ -258,16 +258,19 @@ try {
         }
     }
 
-    # 3.5 IPMI FRU 写入通道（通用兜底）：RedfishBmc（仅资产标签可写）或 FRU 会话失败时启用；
-    #     H3C Legacy（Web/Redfish，13 字段可写）不启用；找不到 ipmitool 或初始化失败时，
-    #     会话失败场景抛回原错误，RedfishBmc 场景保持只读降级展示；Web/Redfish 会话成功时提示已回退该通道。
-    # 3.5 IPMI 优先失败时的提示：Web/Redfish 已可用 → 说明已回退而非降级只读（避免误导现场）
+    # 3.5 IPMI FRU 写入通道（按能力启用）：RedfishBmc / RedfishStandard / RedfishOem 通过 Redfish 仅资产标签可写，
+    #     默认自动启用 ipmitool 写入通道（否则除资产标签外全部只读）；H3C Legacy（Web/Redfish，13 字段可写）不启用；
+    #     找不到 ipmitool 或初始化失败时，会话失败场景抛回原错误，其余场景保持只读降级展示；
+    #     Web/Redfish 会话成功时提示已回退该通道（避免误导现场）。
     $ipmiFallbackHint = if ($script:FruAuthMode -in @('Web', 'Redfish')) {
         "已回退 $($script:FruAuthMode) 通道，FRU 仍可正常查看与修改"
+    } elseif ($script:FruAuthMode -in @('RedfishBmc', 'RedfishStandard', 'RedfishOem')) {
+        '该设备仅资产标签可修改；IPMI 通道不可用，请确认设备已开启 IPMI over LAN、账号具备 IPMI 权限，并指定 ipmitool.exe'
     } else {
         'FRU 字段将以只读方式展示；如需修改非资产标签字段，请用 -IpmiTool 指定 ipmitool.exe 或设置环境变量 H3C_IPMITOOL'
     }
-    $needIpmi = (-not $NoIpmi) -and ($IpmiPreferred -or $script:FruAuthMode -eq 'RedfishBmc' -or $null -ne $sessionError)
+    $assetOnlyFru = $script:FruAuthMode -in @('RedfishBmc', 'RedfishStandard', 'RedfishOem')
+    $needIpmi = (-not $NoIpmi) -and ($IpmiPreferred -or $assetOnlyFru -or $null -ne $sessionError)
     if ($needIpmi) {
         $ipmiAddress = Get-IpmiAddressFromBase -Base $Base
         $ipmiUser = if ($optIpmiUser) { $optIpmiUser } else { $User }

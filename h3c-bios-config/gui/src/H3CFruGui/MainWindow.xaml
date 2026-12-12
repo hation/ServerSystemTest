@@ -248,7 +248,7 @@
                                     <Setter Property="Foreground" Value="{DynamicResource ThirdlyTextBrush}"/>
                                     <Style.Triggers>
                                       <DataTrigger Binding="{Binding IsEditable}" Value="True">
-                                        <Setter Property="Text" Value="可编辑"/>
+                                        <Setter Property="Text" Value="可改"/>
                                         <Setter Property="Foreground" Value="{DynamicResource SuccessBrush}"/>
                                       </DataTrigger>
                                     </Style.Triggers>

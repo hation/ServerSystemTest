@@ -193,6 +193,14 @@ public class FruArgsBuilderTests
         Assert.Equal(new[] { "10.0.0.10", "server2" }, r);
     }
 
+    [Fact]
+    public void NormalizeHosts_NullInput_IsEmpty()
+        => Assert.Empty(FruArgsBuilder.NormalizeHosts(null!));
+
+    [Fact]
+    public void NormalizeHosts_NullElements_Dropped()
+        => Assert.Equal(new[] { "server3" }, FruArgsBuilder.NormalizeHosts(new[] { null!, " HTTPS://Server3/ ", "   " }));
+
     // ---- IpmiArgs ----
     [Fact]
     public void IpmiArgs_Null_IsEmpty()

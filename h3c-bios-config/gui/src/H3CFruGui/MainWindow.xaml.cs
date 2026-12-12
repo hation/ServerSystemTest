@@ -189,7 +189,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>地址记忆为空时提示输入（空状态引导）。</summary>
     private void UpdateHostHint()
     {
-        HostHint.Visibility = _hostsStore.Load().Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        HostHint.Visibility = FruArgsBuilder.NormalizeHosts(_hostsStore.Load()).Count > 0
+            ? Visibility.Collapsed : Visibility.Visible;
     }
 
     // ---------------- 地址记忆 / 凭据填充 ----------------
@@ -209,7 +210,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         host = FruArgsBuilder.NormalizeHost(host ?? "");
         if (string.IsNullOrEmpty(host)) return;
-        HostBox.ItemsSource = _hostsStore.Add(host);
+        HostBox.ItemsSource = FruArgsBuilder.NormalizeHosts(_hostsStore.Add(host));
         UpdateHostHint();
         FillCredentials(host);
     }

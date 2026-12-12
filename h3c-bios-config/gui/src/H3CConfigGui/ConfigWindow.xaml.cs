@@ -39,6 +39,12 @@ public partial class ConfigWindow : HandyControl.Controls.Window
     public ConfigWindow(ConnectionContext context)
     {
         InitializeComponent();
+        // 按主屏工作区收敛首选尺寸：避免 1080p@125% 下窗口被顶出屏幕、标题栏不可见
+        var workArea = SystemParameters.WorkArea;
+        var fit = WindowSizing.Fit(Width, Height, workArea.Width, workArea.Height,
+            WindowSizing.DefaultMargin, MinWidth, MinHeight);
+        Width = fit.Width;
+        Height = fit.Height;
         Context = context;
 
         var server = context.Preview.Server;

@@ -4,6 +4,7 @@
            xmlns:hc="https://handyorg.github.io/handycontrol"
            Title="H3C 配置工具 — 配置页"
            Width="1100" Height="920"
+           MinWidth="900" MinHeight="600"
            WindowStartupLocation="CenterScreen"
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"

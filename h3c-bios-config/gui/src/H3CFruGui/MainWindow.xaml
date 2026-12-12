@@ -340,7 +340,7 @@
           </ScrollViewer>
         </hc:TabItem>
 
-        <!-- 备份/恢复页：备份列表 → 恢复（强确认 + 跨主机校验）→ 恢复结果 + 凭据管理入口 -->
+        <!-- 备份/恢复页：备份列表 → 恢复（两键确认 + 跨主机校验）→ 恢复结果 + 凭据管理入口 -->
         <hc:TabItem Header="备份/恢复">
           <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
                         Background="{DynamicResource BackgroundBrush}">

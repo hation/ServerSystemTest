@@ -903,7 +903,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RefreshEditState();
     }
 
-    /// <summary>行值变更 → 重算改动明细 / 超长提示 / 提交按钮可用性。</summary>
+    /// <summary>行值变更 → 重算改动明细 / 超限提示 / 提交按钮可用性。</summary>
     private void FieldRow_PropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (e.PropertyName == nameof(FieldRow.NewValue)) { RefreshEditState(); }

@@ -48,6 +48,7 @@ public sealed class FieldRow : INotifyPropertyChanged
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasChange)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RemainingBytes)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(HasNonAscii)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsBlank)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(IsValueInvalid)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RemainingText)));
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RemainingState)));
@@ -73,8 +74,11 @@ public sealed class FieldRow : INotifyPropertyChanged
         }
     }
 
+    /// <summary>已改动且新值为空（空串或纯空白）；未改动的空字段不算。</summary>
+    public bool IsBlank => HasChange && string.IsNullOrWhiteSpace(NewValue);
+
     /// <summary>当前值是否不可提交（仅对可编辑行判定）。</summary>
-    public bool IsValueInvalid => IsEditable && (HasNonAscii || RemainingBytes < 0);
+    public bool IsValueInvalid => IsEditable && (HasNonAscii || RemainingBytes < 0 || IsBlank);
 
     /// <summary>行内剩余容量提示文案。</summary>
     public string RemainingText
@@ -82,6 +86,7 @@ public sealed class FieldRow : INotifyPropertyChanged
         get
         {
             if (IsReadOnly) { return "—"; }
+            if (IsBlank) { return "不能为空"; }
             if (HasNonAscii) { return "含非 ASCII 字符"; }
             if (RemainingBytes < 0) { return $"已超 {-RemainingBytes} 字节"; }
             return $"还可写 {RemainingBytes} 字节";

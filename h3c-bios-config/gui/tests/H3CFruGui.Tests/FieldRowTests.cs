@@ -123,6 +123,40 @@ public class FieldRowTests
         Assert.False(row.IsValueInvalid);
     }
 
+    // ---------------- 清空校验 ----------------
+
+    [Fact]
+    public void ClearedToEmpty_IsBlankAndInvalid()
+    {
+        var row = new FieldRow("asset_tag", "资产标签", "OLD", isEditable: true, "Ipmi");
+        row.NewValue = "";
+        Assert.True(row.IsBlank);
+        Assert.True(row.IsValueInvalid);
+        Assert.Equal("不能为空", row.RemainingText);
+        Assert.Equal("Error", row.RemainingState);
+    }
+
+    [Fact]
+    public void ClearedToWhitespace_IsBlankAndInvalid()
+    {
+        var row = new FieldRow("asset_tag", "资产标签", "OLD", isEditable: true, "Ipmi");
+        row.NewValue = "   ";
+        Assert.True(row.IsBlank);
+        Assert.True(row.IsValueInvalid);
+        Assert.Equal("不能为空", row.RemainingText);
+        Assert.Equal("Error", row.RemainingState);
+    }
+
+    [Fact]
+    public void UntouchedEmptyField_IsNotBlank()
+    {
+        var row = new FieldRow("asset_tag", "资产标签", "", isEditable: true, "Ipmi");
+        Assert.False(row.HasChange);
+        Assert.False(row.IsBlank);
+        Assert.False(row.IsValueInvalid);
+        Assert.Equal("Ok", row.RemainingState);
+    }
+
     // ---------------- 变更通知 ----------------
 
     [Fact]
@@ -137,6 +171,7 @@ public class FieldRowTests
         Assert.Contains(nameof(FieldRow.NewValue), changed);
         Assert.Contains(nameof(FieldRow.HasChange), changed);
         Assert.Contains(nameof(FieldRow.RemainingBytes), changed);
+        Assert.Contains(nameof(FieldRow.IsBlank), changed);
         Assert.Contains(nameof(FieldRow.RemainingText), changed);
         Assert.Contains(nameof(FieldRow.RemainingState), changed);
     }

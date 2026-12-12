@@ -688,7 +688,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RestoreBtn.IsEnabled = !IsRunning && !string.IsNullOrEmpty(_lastBackupFile);
     }
 
-    /// <summary>恢复入口（修改页「从备份恢复」）：跳转备份/恢复页并选中最近提交的备份，用户确认后点「恢复」执行。</summary>
+    /// <summary>恢复入口（修改页「从备份恢复」）：跳转备份/恢复页并选中最近提交的备份，随后直接弹出恢复确认。</summary>
     private void RestoreEntry_Click(object sender, RoutedEventArgs e)
     {
         if (string.IsNullOrEmpty(_lastBackupFile))
@@ -706,7 +706,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
         BackupGrid.SelectedItem = entry;
         BackupGrid.ScrollIntoView(entry);
-        Growl.Info($"已选中备份 {entry.FileName}（归属 {entry.Host}，{entry.Time:yyyy-MM-dd HH:mm:ss}），确认无误后点「恢复」。");
+        ExecuteRestore(entry);   // 确认框只在 ExecuteRestore 内弹一次
     }
 
     // ---------------- 备份/恢复页 ----------------
@@ -754,15 +754,20 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         RestoreExecBtn.IsEnabled = !IsRunning;
     }
 
+    /// <summary>恢复按钮（备份/恢复页「恢复」）：对列表选中项执行恢复。</summary>
+    private void RestoreExec_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedBackup is not { } entry) { Growl.Warning("请先在列表中选择一个备份。"); return; }
+        ExecuteRestore(entry);
+    }
+
     /// <summary>
-    /// 恢复：跨主机校验（硬性禁止，写入不可撤销）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
+    /// 恢复执行核心（两个入口共用）：跨主机校验（硬性禁止，写入不可撤销）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
     /// 字段备份走 <c>Set -JsonFile &lt;backup&gt; -Force -Yes</c>；镜像走 <c>RestoreImage</c>（要求已启用 IPMI）。
     /// 复用连接参数（地址/账号/密码/IPMI 配置），onExit 读 result.json 展示 verify。
     /// </summary>
-    private void RestoreExec_Click(object sender, RoutedEventArgs e)
+    private void ExecuteRestore(BackupEntry entry)
     {
-        var entry = _selectedBackup;
-        if (entry is null) { Growl.Warning("请先在列表中选择一个备份。"); return; }
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;

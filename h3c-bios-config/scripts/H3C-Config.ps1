@@ -1022,23 +1022,64 @@ function Update-RowOutcome {
     }
 }
 
-# BIOS：只写 verdict=将修改 的行；一个字段一次 PATCH；单项失败记录并继续
+# 目录行 type=Integer 时按数值下发；其余（String/Enumeration/Boolean）沿用字符串
+function ConvertTo-BiosPatchValue {
+    param([string]$Value, [string]$DataType)
+    if ($DataType -ieq 'Integer') {
+        $num = [long]0
+        if ([long]::TryParse([string]$Value, [ref]$num)) { return $num }
+    }
+    return $Value
+}
+
+# If-Match 请求头：ETag 形如 W/"1797052706"，双引号必须原样保留；
+# 无 ETag（如 H3C 部分机型不返回）则返回空，交由调用方跳过条件写。
+function Get-RfIfMatchHeaders {
+    param([string]$Path)
+    $etag = Get-RfEtag -Path $Path
+    if ([string]::IsNullOrWhiteSpace($etag)) { return @() }
+    return @(('If-Match: ' + $etag))
+}
+
+# BIOS：只写 verdict=将修改 的行；一个字段一次 PATCH；单项失败记录并继续。
+# 真机（New BMC/OpenBMC 风格）缺 If-Match 会 412：写前重读 ETag，412 时重读再试一次。
 function Invoke-BiosWrites {
     $path = [string]$script:RfRes.BiosSettings
     if ([string]::IsNullOrWhiteSpace($path)) { throw '无法确定 Bios/Settings 路径（统一资源解析失败）' }
+    # 预览与写入之间设备状态可能变化：写入前取一次 Bios.Attributes 做字段存在性快照
+    $liveAttrs = $null
+    try {
+        $liveBios = Get-Rf $script:RfRes.Bios
+        if ($null -ne $liveBios) { $liveAttrs = $liveBios.Attributes }
+    } catch { $liveAttrs = $null }
     foreach ($row in @($script:RowList.ToArray())) {
         if ([string]$row.type -ne 'bios') { continue }
         if ([string]$row.verdict -ne '将修改') { continue }
         $field = [string]$row.field
         $target = [string]$row.target
-        $body = @{ Attributes = @{ $field = $target } } | ConvertTo-Json -Compress -Depth 5
-        try {
-            $null = Patch-Rf -Path $path -Json $body
+        if ($null -ne $liveAttrs -and -not (Test-AttrPresent -Attributes $liveAttrs -Name $field)) {
+            Update-RowOutcome $row '跳过-运行时不可用' '当前 Bios.Attributes 无该字段（运行时不可用）'
+            continue
+        }
+        $value = ConvertTo-BiosPatchValue -Value $target -DataType ([string]$row.dataType)
+        $body = @{ Attributes = @{ $field = $value } } | ConvertTo-Json -Compress -Depth 5
+        $ok = $false
+        $reason = ''
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            try {
+                $null = Patch-Rf -Path $path -Json $body -Headers (Get-RfIfMatchHeaders -Path $path)
+                $ok = $true
+                break
+            } catch {
+                $reason = [string]$_.Exception.Message
+                if ($attempt -ge 2 -or $reason -notmatch 'HTTP 412') { break }
+            }
+        }
+        if ($ok) {
             Update-RowOutcome $row '已写入'
             $null = $script:PatchList.Add($field)
             Write-Info ("[BIOS] {0}：{1} → {2} 已写入" -f $field, $row.current, $target)
-        } catch {
-            $reason = [string]$_.Exception.Message
+        } else {
             Update-RowOutcome $row '失败' ("写入失败：{0}" -f $reason)
             $null = $script:WarnList.Add(("[BIOS] {0} 写入失败：{1}" -f $field, $reason))
             Write-Info ("[BIOS] {0} 写入失败：{1}" -f $field, $reason)
@@ -1056,6 +1097,13 @@ function Invoke-NetworkWrites {
     if ($null -eq $row) { return }
 
     $ethPath = Get-RfEthPath 'eth1'
+    $ifId = 'eth1'
+    # 接口名优先取统一资源解析结果（品牌 profile 的 managementInterface），为空才回退 eth1
+    if ($null -ne $script:RfRes -and -not [string]::IsNullOrWhiteSpace([string]$script:RfRes.ManagementInterface)) {
+        $resolvedPath = [string]$script:RfRes.ManagementInterface
+        $resolvedId = [string](@($resolvedPath -split '/')[-1])
+        if (-not [string]::IsNullOrWhiteSpace($resolvedId)) { $ethPath = $resolvedPath; $ifId = $resolvedId }
+    }
     $target = [string]$row.target
     $current = [string]$row.current
     $mac = ''
@@ -1063,11 +1111,11 @@ function Invoke-NetworkWrites {
         $eth = Get-Rf $ethPath
         if ($null -ne $eth -and $null -ne $eth.MACAddress) { $mac = [string]$eth.MACAddress }
     } catch {
-        $null = $script:WarnList.Add(("读取 eth1 MAC 失败：{0}" -f $_.Exception.Message))
+        $null = $script:WarnList.Add(("读取 {0} MAC 失败：{1}" -f $ifId, $_.Exception.Message))
     }
     if ($target -ieq 'DHCP' -or $current -ieq 'DHCP') {
         $script:DhcpSwitchOut = [ordered]@{
-            interface    = 'eth1'
+            interface    = $ifId
             mac          = $mac
             serialNumber = [string]$script:serverOut.serialNumber
         }
@@ -1077,13 +1125,13 @@ function Invoke-NetworkWrites {
     try {
         $null = Patch-Rf -Path $ethPath -Json $body
         Update-RowOutcome $row '已写入'
-        $null = $script:PatchList.Add('eth1.IPv4Addresses[0].AddressOrigin')
-        Write-Info ("[网络] eth1.AddressOrigin：{0} → {1} 已写入" -f $current, $target)
+        $null = $script:PatchList.Add($ifId + '.IPv4Addresses[0].AddressOrigin')
+        Write-Info ("[网络] {0}.AddressOrigin：{1} → {2} 已写入" -f $ifId, $current, $target)
     } catch {
         $reason = [string]$_.Exception.Message
         Update-RowOutcome $row '失败' ("写入失败：{0}" -f $reason)
-        $null = $script:WarnList.Add(("[网络] eth1.AddressOrigin 写入失败：{0}" -f $reason))
-        Write-Info ("[网络] eth1.AddressOrigin 写入失败：{0}" -f $reason)
+        $null = $script:WarnList.Add(("[网络] {0}.AddressOrigin 写入失败：{1}" -f $ifId, $reason))
+        Write-Info ("[网络] {0}.AddressOrigin 写入失败：{1}" -f $ifId, $reason)
     }
 }
 
@@ -1122,6 +1170,24 @@ function Invoke-ProtocolWrites {
 # 账号：先关密码复杂度一次，再逐账号按最小长度预校验 + Ensure-Account；密码绝不落结果/日志
 function Invoke-AccountWrites {
     param($Config)
+    # 品牌能力门控：accountsWrite=false（如 Xorcore/OpenBMC 风格）不通过 Redfish 管理账号，整段跳过
+    $cap = $null
+    if ($null -ne $script:RfRes) { $cap = $script:RfRes.Capabilities }
+    if ((Test-PropPresent $cap 'accountsWrite') -and -not [bool]$cap.accountsWrite) {
+        $brandName = if ($null -ne $script:RfRes) { [string]$script:RfRes.Brand } else { '' }
+        $reason = [string]$cap.accountsWriteReason
+        $msg = if ([string]::IsNullOrWhiteSpace($reason)) {
+            ("账号写入已跳过：{0} 品牌不支持通过 Redfish 管理账号，请在 BMC Web 手动维护" -f $brandName)
+        } else {
+            ("账号写入已跳过：{0}（{1}）" -f $reason, $brandName)
+        }
+        foreach ($r in @($script:RowList.ToArray())) {
+            if ([string]$r.type -eq 'account' -and [string]$r.verdict -eq '将修改') { Update-RowOutcome $r '跳过-不支持' $msg }
+        }
+        $null = $script:WarnList.Add($msg)
+        Write-Info $msg
+        return
+    }
     $targets = @()
     foreach ($a in @($Config.accounts)) {
         if ($null -eq $a) { continue }
@@ -1430,7 +1496,14 @@ try {
     $isApply = ($Action -eq 'Apply')
     # Apply 参数/备份护栏：备份不存在时直接失败，不连接、不写入
     if ($isApply) {
-        if ([string]::IsNullOrWhiteSpace($ConfigPath)) { throw 'Apply 必须传入 -ConfigPath' }
+        if ([string]::IsNullOrWhiteSpace($ConfigPath)) {
+            # 目录模式允许省略 -ConfigPath：按目标表 apply=true 的行构建写入清单；
+            # H3C Legacy（无 -TargetPath/-CatalogPath/非 H3C 品牌提示）仍必须显式传入
+            $mayBeCatalog = (-not [string]::IsNullOrWhiteSpace($TargetPath)) -or
+                            (-not [string]::IsNullOrWhiteSpace($CatalogPath)) -or
+                            (-not [string]::IsNullOrWhiteSpace($Brand) -and $Brand -ine 'H3C')
+            if (-not $mayBeCatalog) { throw 'Apply 必须传入 -ConfigPath' }
+        }
         if ([string]::IsNullOrWhiteSpace($BackupPath)) {
             throw 'Apply 必须传入 -BackupPath（请先运行 H3C-Bios-Snapshot.ps1 -Action Snapshot 生成备份）'
         }
@@ -1474,6 +1547,10 @@ try {
     $activeBrand = ''
     if (Test-PropPresent $script:RfRes 'Brand') { $activeBrand = [string]$script:RfRes.Brand }
     $catalogMode = (-not [string]::IsNullOrWhiteSpace($activeBrand)) -and ($activeBrand -ine 'H3C') -and ($activeBrand -ine 'Unknown')
+    # 兜底：非目录模式（H3C Legacy）不得在缺少 -ConfigPath 时继续（提前的守卫已覆盖常规场景）
+    if ($isApply -and [string]::IsNullOrWhiteSpace($ConfigPath) -and -not $catalogMode) {
+        throw 'Apply 必须传入 -ConfigPath'
+    }
 
     $script:serverOut = Get-SysInfo
     Write-Info ("服务器：SN {0} / {1} / BIOS {2}" -f $script:serverOut.serialNumber, $script:serverOut.model, $script:serverOut.biosVersion)

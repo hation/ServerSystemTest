@@ -107,7 +107,7 @@ $script:stdArgs = @('-Base', $script:MockBase, '-User', 'admin', '-Pass', 'admin
 $script:allowedStates = @('unset', 'ok', 'change', 'pending', 'readonly', 'unavailable', 'unsupported', 'invalid')
 
 try {
-    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -RequireIfMatch
 
     # ==== 2. Preview -TargetPath：目录全量行 + state 字段 ====
     $r1 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath))
@@ -255,6 +255,77 @@ try {
         }
     } finally {
         if (Test-Path -LiteralPath $tempCatalog -PathType Leaf) { Remove-Item -LiteralPath $tempCatalog -Force }
+    }
+    # ==== 8. Apply：可省略 -ConfigPath（按目标表 apply=true 行），带 If-Match 写入，账号能力门控 ====
+    $snapPath = Join-Path $env:TEMP ('xorcore-snap-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $accCfgPath = Join-Path $env:TEMP ('xorcore-acc-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        # 备份文件用快照脚本生成（Apply 强制要求 -BackupPath 存在）
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $snapOut = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapPath 2>&1 | Out-String)
+        Assert-Equal $LASTEXITCODE 0 ("Apply 前置快照应成功（输出：{0}）" -f $snapOut)
+
+        # 8.1 不带 -ConfigPath，只给 -TargetPath：清单应来自目标表（5 项 state=change）
+        $logBefore = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $r9 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-BackupPath', $snapPath, '-Yes'))
+        Assert-Equal $r9.ExitCode 0 ("无 -ConfigPath 的目录模式 Apply 应 exit 0（输出：{0}）" -f $r9.Output)
+        Assert-True ($r9.Output -notmatch 'HTTP 412') 'If-Match 条件写不应出现 412'
+        $doc9 = ConvertFrom-JsonOutput $r9.Output
+        Assert-True ($null -ne $doc9) 'Apply 应输出单个可解析 JSON 对象'
+        if ($null -ne $doc9) {
+            Assert-Equal ([bool]$doc9.success) $true 'Apply result.success 应为 true'
+            $written = @($doc9.rows | Where-Object { [string]$_.type -eq 'bios' -and [string]$_.verdict -eq '已写入' })
+            Assert-True ($written.Count -ge 5) ("应写入目标表命中的 BIOS 行（实际 {0}）" -f $written.Count)
+            Assert-Equal (@($written | Where-Object { [string]$_.field -eq 'MemoryInterleaving' }).Count) 1 'MemoryInterleaving 应写入'
+            # 缺项/只读/未点名项不得写入
+            Assert-Equal (@($doc9.rows | Where-Object { [string]$_.verdict -eq '已写入' -and [string]$_.state -in @('unavailable', 'readonly', 'unset', 'unsupported') }).Count) 0 '不可用/只读/未配置项不应写入'
+        }
+        $log9 = @(Get-Content $script:MockLogFile -Encoding UTF8)
+        $biosPatches = @($log9 | Select-Object -Skip $logBefore | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' })
+        Assert-True ($biosPatches.Count -ge 5) ("Bios/Settings 应发生 ≥5 次成功 PATCH（实际 {0}）" -f $biosPatches.Count)
+        Assert-Equal (@($log9 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '无账号配置时不应发账号写请求'
+
+        # 8.2 带 -ConfigPath（仅账号）：accountsWrite=false 的品牌必须整段跳过，不发任何账号请求
+        $accCfg = [ordered]@{
+            bios     = @()
+            accounts = @([ordered]@{ username = 'accgate'; password = 'Acc@123456'; roleId = 'Administrator'; apply = $true })
+        }
+        [IO.File]::WriteAllText($accCfgPath, ($accCfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+        $logBefore2 = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $r10 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-ConfigPath', $accCfgPath, '-BackupPath', $snapPath, '-Yes'))
+        Assert-Equal $r10.ExitCode 0 ("带账号配置的 Apply 应 exit 0（输出：{0}）" -f $r10.Output)
+        $doc10 = ConvertFrom-JsonOutput $r10.Output
+        Assert-True ($null -ne $doc10) '带账号配置的 Apply 应输出单个可解析 JSON 对象'
+        if ($null -ne $doc10) {
+            $accRows = @($doc10.rows | Where-Object { [string]$_.type -eq 'account' })
+            Assert-Equal $accRows.Count 1 '应输出 1 个账号行'
+            if ($accRows.Count -eq 1) { Assert-Equal ([string]$accRows[0].verdict) '跳过-不支持' '品牌不支持账号写入时账号行 verdict 应为 跳过-不支持' }
+            Assert-True ((@($doc10.warnings) -join '|') -match '账号写入已跳过') '应输出账号写入已跳过的 warning'
+        }
+        $log10 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2)
+        Assert-Equal (@($log10 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '账号能力门控：不得发账号写请求'
+    } finally {
+        if (Test-Path -LiteralPath $snapPath -PathType Leaf) { Remove-Item -LiteralPath $snapPath -Force }
+        if (Test-Path -LiteralPath $accCfgPath -PathType Leaf) { Remove-Item -LiteralPath $accCfgPath -Force }
+    }
+} finally {
+    Stop-Mock
+}
+
+# ==== 9. 无目录品牌（HPE）回归：语义缺口项不得误报为 unsupported / 未知字段 ====
+#     背景：目标表拼错字段的告警语义只应出现在目录模式的目标表校验中；HPE 无目录、无目标表时
+#     不应把语义缺口项（status=unsupported 的映射项）误报成 bios 行或“未知字段”。
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand HPE
+    $rHpe = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-Brand', 'HPE'))
+    Assert-Equal $rHpe.ExitCode 0 ("HPE Preview 应 exit 0（输出：{0}）" -f $rHpe.Output)
+    $docHpe = ConvertFrom-JsonOutput $rHpe.Output
+    Assert-True ($null -ne $docHpe) 'HPE Preview 应输出单个可解析 JSON 对象'
+    if ($null -ne $docHpe) {
+        $hpeBios = @($docHpe.rows | Where-Object { [string]$_.type -eq 'bios' })
+        Assert-True ($hpeBios.Count -gt 0) 'HPE Preview 应有 BIOS 语义行'
+        Assert-Equal (@($hpeBios | Where-Object { [string]$_.state -eq 'unsupported' }).Count) 0 'HPE 无目录时不应出现 state=unsupported 的 bios 行'
+        Assert-True ((@($docHpe.warnings) -join '|') -notmatch '未知字段') 'HPE 无目标表时 warnings 不应含 未知字段'
     }
 } finally {
     Stop-Mock

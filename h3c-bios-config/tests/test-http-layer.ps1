@@ -169,4 +169,30 @@ try {
     Stop-Mock
 }
 
+# ==== 9. Xorcore：If-Match 条件写（ETag 保留双引号，经临时头文件下发）====
+Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch
+try {
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    $etag = Get-RfEtag -Path '/redfish/v1/Systems/1/Bios/Settings'
+    Assert-Equal ([string]::IsNullOrWhiteSpace($etag)) $false -Msg '应能读取 Bios/Settings 的 ETag'
+    Assert-Equal ($etag -match '^W/".+"$') $true -Msg ('ETag 应保留 W/"..." 形式（实际：' + $etag + '）')
+    # 携带 If-Match → 写入成功
+    $r = Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json '{"Attributes":{"IOMMU":"Enabled"}}' -Headers @("If-Match: $etag")
+    Assert-Equal $r.Attributes.IOMMU 'Enabled' -Msg '带 If-Match 的写入应成功'
+    # 不携带 If-Match → 412（证明 Mock 的条件写确实生效）
+    $threw = $false
+    try {
+        Patch-Rf -Path '/redfish/v1/Systems/1/Bios/Settings' -Json '{"Attributes":{"IOMMU":"Disabled"}}'
+    } catch {
+        $threw = $true
+        Assert-Equal ($_.Exception.Message -match 'HTTP 412') $true -Msg '缺少 If-Match 应返回 412'
+    }
+    Assert-Equal $threw $true -Msg '缺少 If-Match 的写入应被拒绝'
+    # 每次成功写入后 ETag 变化，下一次写前必须重读
+    $etag2 = Get-RfEtag -Path '/redfish/v1/Systems/1/Bios/Settings'
+    Assert-Equal ($etag2 -eq $etag) $false -Msg ('写入后 ETag 应变化（旧 {0}，新 {1}）' -f $etag, $etag2)
+} finally {
+    Stop-Mock
+}
+
 Write-Output 'PASS: test-http-layer.ps1 全部通过'

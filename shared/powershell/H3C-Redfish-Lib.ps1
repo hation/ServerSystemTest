@@ -1409,13 +1409,15 @@ function Connect-HDM {
 }
 
 # 通用请求：返回解析后对象或 $null；>=400 时 throw（含响应体）。
+# -Headers：可选附加请求头（如 If-Match），经 Invoke-CurlRaw 的临时头文件下发（PS5.1 -H 会吞内嵌双引号）。
 function Invoke-Rf {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
         [Parameter(Mandatory = $true)][string]$Path,
-        [string]$Json = ''
+        [string]$Json = '',
+        [string[]]$Headers = @()
     )
-    $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json
+    $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json -Headers $Headers
     if ($resp.Status -eq -1) {
         throw "无法连接 $($script:Base)$Path：$($resp.Body)"
     }
@@ -1437,9 +1439,10 @@ function Get-Rf {
 function Patch-Rf {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$Json
+        [Parameter(Mandatory = $true)][string]$Json,
+        [string[]]$Headers = @()
     )
-    Invoke-Rf -Method 'PATCH' -Path $Path -Json $Json
+    Invoke-Rf -Method 'PATCH' -Path $Path -Json $Json -Headers $Headers
 }
 
 function Post-Rf {
@@ -1448,6 +1451,18 @@ function Post-Rf {
         [string]$Json = ''
     )
     Invoke-Rf -Method 'POST' -Path $Path -Json $Json
+}
+
+# 读取资源当前 ETag（弱校验值原样返回，含 W/ 与双引号，如 W/"1797052706"）。
+# 用于需 If-Match 的条件写：真机缺 If-Match 返回 412，且每次成功 PATCH 后 ETag 变化，写前须重读。
+# 连接失败/无 ETag 头 → 返回 ''（不 throw），由调用方决定是否跳过 If-Match。
+function Get-RfEtag {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    $resp = Invoke-CurlRaw -Method 'GET' -Path $Path
+    if ($resp.Status -eq -1 -or [string]::IsNullOrWhiteSpace([string]$resp.Headers)) { return '' }
+    $m = [regex]::Match([string]$resp.Headers, '(?im)^ETag:\s*(.+?)\s*$')
+    if ($m.Success) { return $m.Groups[1].Value.Trim() }
+    return ''
 }
 
 # BIOS 属性注册表动态发现（Task 5 起委托 Resolve-BiosRegistry，见 H3C-Brand-Lib.ps1）。

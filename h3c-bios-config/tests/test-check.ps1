@@ -14,6 +14,7 @@ $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:rootDir = Split-Path -Parent $script:testRoot
 $script:checkScript = Join-Path $script:rootDir 'scripts\H3C-CheckAll.ps1'
 $script:manifestPath = Join-Path $script:rootDir 'scripts\bios-targets.json'
+$script:targetPath = Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.targets.default.json'
 $MockBase = Get-TestMockBase
 
 # 以子进程运行核对脚本，返回 {ExitCode, Output}
@@ -250,6 +251,54 @@ try {
 } finally {
     Stop-Mock
     foreach ($f in $newFiles) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+}
+
+# ==== 6. 品牌目录 + -TargetPath：核对项由目标表决定（Xorcore，只读）====
+# 注：CheckAll 无“将修改”分组（那是 H3C-Config.ps1 Preview 的状态语义），
+#     待修改项在本脚本中体现为“不符合/需确认”行，故此处按判定行数与判定分布断言。
+Start-Mock -AuthMode Basic -Brand Xorcore
+try {
+    $tmpCsv = Join-Path $env:TEMP ('check-xorcore-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                           '-Brand', 'XorcoreBMC', '-TargetPath', $script:targetPath, '-OutCsv', $tmpCsv)
+    Assert-Equal $r.ExitCode 0 -Msg 'Xorcore + -TargetPath 应正常退出(0)'
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-AllGet $log 'Xorcore 目录核对'
+    Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg 'Xorcore CSV 应生成'
+    $csv = Import-Csv -LiteralPath $tmpCsv
+    # 默认目标表点名 21 项 → BIOS 核对行 21 条（不再固定 26 项清单）
+    Assert-Equal @($csv | Where-Object { $_.Category -eq 'BIOS' }).Count 21 -Msg 'BIOS 核对行应取目标表点名的 21 项'
+    # 待修改行：目标表默认值与 Mock 当前值不同的 5 项（不符合/需确认）
+    $toChange = @($csv | Where-Object { $_.Verdict -in @('不符合', '需确认') })
+    Assert-Equal ($toChange.Count -ge 5) $true -Msg "应出现待修改行（不符合/需确认 ≥5，实际 $($toChange.Count)）"
+    # 屏幕输出不校验中文分组标题（子进程控制台编码随系统变化）；改为校验判定行文本与字段名
+    Assert-Equal ($r.Output -match 'IOMMU') $true -Msg '屏幕输出应含目标表字段 IOMMU'
+    Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '不符合' }).Count -ge 1) $true -Msg 'CSV 应含不符合行（待修改）'
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+} finally {
+    Stop-Mock
+}
+
+# ==== 6b. -TargetPath 自定义目标表（仅点名 IOMMU）→ 核对行随之收缩 ====
+$tempTarget = Join-Path $env:TEMP ('targets-' + [guid]::NewGuid().ToString('N') + '.json')
+'{ "brand": "XorcoreBMC", "version": 1, "items": [ { "field": "IOMMU", "target": "Enabled", "apply": true } ] }' |
+    Set-Content -LiteralPath $tempTarget -Encoding UTF8
+try {
+    Start-Mock -AuthMode Basic -Brand Xorcore
+    try {
+        $tmpCsv = Join-Path $env:TEMP ('check-xorcore-min-' + [guid]::NewGuid().ToString('N') + '.csv')
+        $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                               '-Brand', 'XorcoreBMC', '-TargetPath', $tempTarget, '-OutCsv', $tmpCsv)
+        Assert-Equal $r.ExitCode 0 -Msg '自定义目标表应正常退出(0)'
+        $csv = Import-Csv -LiteralPath $tmpCsv
+        Assert-Equal @($csv | Where-Object { $_.Category -eq 'BIOS' }).Count 1 -Msg '仅点名 IOMMU 时 BIOS 核对行应只有 1 条'
+        Assert-Equal (@($csv | Where-Object { $_.Field -eq 'IOMMU' -and $_.Verdict -eq '通过' }).Count) 1 -Msg 'IOMMU 当前值=目标值应通过'
+        Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+    } finally {
+        Stop-Mock
+    }
+} finally {
+    Remove-Item -LiteralPath $tempTarget -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-check.ps1 全部通过'

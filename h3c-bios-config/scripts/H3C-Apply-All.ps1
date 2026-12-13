@@ -34,7 +34,9 @@ param(
     [ValidateSet('Socket', 'Die')]
     [string]$MemoryInterleave,
     [string]$Brand,
-    [string]$MapPath
+    [string]$MapPath,
+    [string]$TargetPath = '',
+    [switch]$AllowNeedsConfirm
 )
 
 $ErrorActionPreference = 'Stop'
@@ -122,7 +124,7 @@ try {
             else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
         }
     }
-    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath
+    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath -TargetPath $TargetPath
 
     # 3b. 内存交错模式选择（先选择再执行）：
     #     Die（MongoDB 机器，需 16/32 条内存，三字段配合）/ Socket（其他机器，默认）
@@ -171,12 +173,12 @@ try {
 
     # 5. -Confirm：先列清单（字段 当前→目标）再确认
     #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）；
-    #    needs-confirm（品牌映射待确认）无条件不写入，即便 -IncludeConfirm。
+    #    needs-confirm（品牌映射待确认）默认不写入（即便 -IncludeConfirm），只有显式 -AllowNeedsConfirm 才放行。
     $writeRows = @($plan | Where-Object {
         $_.Action -eq 'change' `
             -and -not [string]::IsNullOrWhiteSpace([string]$_.Target) `
             -and -not ($null -ne $_.Current -and $_.Current -ieq $_.Target) `
-            -and ([string]$_.Status -ne 'needs-confirm') `
+            -and ($AllowNeedsConfirm -or [string]$_.Status -ne 'needs-confirm') `
             -and ($_.Mode -ne 'confirm' -or $IncludeConfirm)
     })
     if ($Confirm -and $writeRows.Count -gt 0) {
@@ -191,7 +193,7 @@ try {
         if ($skipConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项 mode=confirm 未启用 -IncludeConfirm，不写入）" -f $skipConfirmCount)
         }
-        $needsConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' }).Count
+        $needsConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' -and -not $AllowNeedsConfirm }).Count
         if ($needsConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项品牌映射待确认（needs-confirm），无论 -IncludeConfirm 均不写入）" -f $needsConfirmCount)
         }
@@ -248,8 +250,8 @@ try {
             }
             continue
         }
-        if ([string]$row.Status -eq 'needs-confirm') {
-            # 品牌映射待确认：无条件跳过（即便 -IncludeConfirm），不盲发 PATCH
+        if ([string]$row.Status -eq 'needs-confirm' -and -not $AllowNeedsConfirm) {
+            # 品牌映射待确认：默认跳过（即便 -IncludeConfirm），不盲发 PATCH；显式 -AllowNeedsConfirm 才写入
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
                 结果 = '跳过'; 说明 = '品牌映射待确认（needs-confirm），即使 -IncludeConfirm 也不写入'

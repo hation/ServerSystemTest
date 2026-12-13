@@ -430,6 +430,53 @@ try {
     Remove-Item -LiteralPath $tempManifest -Force -ErrorAction SilentlyContinue
 }
 
+# ==== 5c. -AllowNeedsConfirm：清单项 status=needs-confirm（IOMMU）→ 默认跳过、传开关才写入 ====
+$tempManifest = Join-Path $env:TEMP ('manifest-needs-confirm-' + [guid]::NewGuid().ToString('N') + '.json')
+$m = Get-Content $script:manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+foreach ($b in @($m.bios)) { if ($b.field -eq 'IOMMU') { $b | Add-Member -MemberType NoteProperty -Name 'status' -Value 'needs-confirm' -Force } }
+$m | ConvertTo-Json -Depth 10 | Set-Content -Path $tempManifest -Encoding UTF8
+try {
+    # 5c-1. 不传 -AllowNeedsConfirm → needs-confirm 行维持“永不写”（7 次 PATCH）
+    Start-Mock -AuthMode Basic
+    try {
+        $tmpCsv = Join-Path $env:TEMP ('apply-nc-a-' + [guid]::NewGuid().ToString('N') + '.csv')
+        $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                               '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                               '-ManifestPath', $tempManifest, '-OutCsv', $tmpCsv)
+        Assert-Equal $r.ExitCode 0 -Msg 'needs-confirm 默认场景应正常退出(0)'
+        $log = Get-Content $script:MockLogFile -Encoding UTF8
+        Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 7 -Msg '未传 -AllowNeedsConfirm 时 needs-confirm 行不应写入（7 次 PATCH）'
+        $csv = Import-Csv -LiteralPath $tmpCsv
+        $ncRow = @($csv | Where-Object { $_.字段 -eq 'IOMMU' })
+        Assert-Equal $ncRow.Count 1 -Msg 'CSV 应含 IOMMU 行'
+        Assert-Equal $ncRow[0].结果 '跳过' -Msg 'needs-confirm 行应标记跳过'
+        Assert-Equal ($ncRow[0].说明 -match 'needs-confirm') $true -Msg 'needs-confirm 跳过说明应含 needs-confirm'
+        Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+    } finally {
+        Stop-Mock
+    }
+    # 5c-2. 传 -AllowNeedsConfirm → 放行该行（8 次 PATCH，CSV 成功）+ 既有断言不受影响
+    Start-Mock -AuthMode Basic
+    try {
+        $tmpCsv = Join-Path $env:TEMP ('apply-nc-b-' + [guid]::NewGuid().ToString('N') + '.csv')
+        $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
+                               '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
+                               '-ManifestPath', $tempManifest, '-AllowNeedsConfirm', '-OutCsv', $tmpCsv)
+        Assert-Equal $r.ExitCode 0 -Msg '-AllowNeedsConfirm 应被接受且正常退出(0)'
+        $log = Get-Content $script:MockLogFile -Encoding UTF8
+        Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 8 -Msg '-AllowNeedsConfirm 应写入 needs-confirm 行（8 次 PATCH）'
+        Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '-AllowNeedsConfirm 场景不应出现 400'
+        $csv = Import-Csv -LiteralPath $tmpCsv
+        Assert-Equal @($csv | Where-Object { $_.字段 -eq 'IOMMU' -and $_.结果 -eq '成功' }).Count 1 -Msg '-AllowNeedsConfirm 后 IOMMU 应成功写入'
+        Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '-AllowNeedsConfirm 不应影响重启流程'
+        Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
+    } finally {
+        Stop-Mock
+    }
+} finally {
+    Remove-Item -LiteralPath $tempManifest -Force -ErrorAction SilentlyContinue
+}
+
 # ==== 6. 不指定 -OutCsv → 默认 outputs/H3C-apply-<时间戳>.csv，连续两次不覆盖 ====
 # 注意：只清理本次测试新增的 CSV，不动 outputs/ 中既有的历史文件
 $outputsDir = Join-Path $script:rootDir 'outputs'

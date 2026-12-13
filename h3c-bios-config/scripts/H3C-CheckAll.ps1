@@ -36,7 +36,9 @@ param(
     [ValidateSet('Socket', 'Die')]
     [string]$MemoryInterleave,
     [string]$Brand,
-    [string]$MapPath
+    [string]$MapPath,
+    [string]$TargetPath = '',
+    [switch]$AllowNeedsConfirm
 )
 
 $ErrorActionPreference = 'Stop'
@@ -154,7 +156,7 @@ try {
             else { throw "清单文件不存在：$ManifestPath（也尝试过 $cand）" }
         }
     }
-    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath
+    $manifest = Get-ActiveManifest -Brand $effectiveBrand -ManifestPath $ManifestPath -MapPath $MapPath -TargetPath $TargetPath
 
     # 2b. 内存交错模式选择（Die=MongoDB / Socket=其他，默认），按模式过滤清单（与一键脚本一致）；仅 H3C 生效
     if ($isH3C) {

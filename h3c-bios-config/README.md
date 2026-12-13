@@ -1,0 +1,61 @@
+# H3C UniServer R4930 G5 BIOS/BMC 配置工具
+
+以 Redfish 为核心的服务器 BIOS/BMC 配置工具：既覆盖 H3C R4930 G5 的一键核对/一键配置，也支持 Dell、Huawei、Inspur、Lenovo、Sugon、xFusion、H3C、中科可控（XorcoreBMC）等多品牌 BIOS 属性预览与写入。
+
+当前版本：**1.14.0**（见 `VERSION`）。
+
+## 目录结构
+
+```text
+h3c-bios-config/
+├── scripts/        PowerShell 脚本；清单、品牌目录与默认目标表（bios-profiles/、brands/）
+├── docs/           使用手册、参数说明、Redfish 知识库、测试指南
+├── tools/          Mock Redfish 平台、PDF 提取等辅助脚本
+├── tests/          脚本式测试；run-all.ps1 为全量门禁
+├── input/          现场快照与厂商资料（只读）
+├── outputs/        运行结果 CSV（gitignore）
+└── dist/           打包产物 zip（gitignore）
+```
+
+## 快速开始
+
+```powershell
+cd h3c-bios-config
+
+# 一键核对（只读，默认输出 outputs/H3C-check-日期-时间.csv）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-CheckAll.ps1 -Base https://10.0.0.10 -User admin
+
+# 一键配置（演练 + 确认）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Apply-All.ps1 -Base https://10.0.0.10 -User admin -Confirm -NoReboot
+
+# 离线查看中科可控 BIOS 属性目录（不连设备，也不需要 -User）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Config.ps1 -ListCatalog -Brand XorcoreBMC -Groups sec
+```
+
+## 文档索引
+
+| 文档 | 内容 |
+|---|---|
+| `docs/使用手册-命令版.md` | 按命令逐条说明参数与输出，含第十二节「中科可控 BIOS 属性目录与目标表」 |
+| `docs/使用手册-详细讲解版.md` | 从原理到流程的完整讲解 |
+| `docs/BIOS-BMC-参数说明.md` | BIOS/BMC 参数清单、字段与写入规则（含 2.5 节目录与目标表） |
+| `docs/测试指南.md` | 测试组织、Mock 平台与全量门禁 |
+| `docs/redfish-manual/vendors/README.md` | 分品牌 Redfish 文字版入口与能力矩阵索引 |
+
+## v1.14.0 主要变化
+
+- 新增中科可控（XorcoreBMC）BIOS 属性目录 `scripts/bios-profiles/xorcore.catalog.json`：143 项、8 组（perf/mem/ras/pcie/boot/io/sec/dbg）。
+- 新增默认目标表 `scripts/bios-profiles/xorcore.targets.default.json` / `.csv`：21 行，按 `field` 大小写不敏感匹配。
+- 新增参数：`-TargetPath`、`-CatalogPath`、`-Items`、`-Groups`、`-RiskMax`、`-AllowNeedsConfirm`、`-ListCatalog`（离线列目录）。
+- BIOS 写入链路补齐 `If-Match` 弱 ETag（保留双引号）、412 重读重试一次、`dataType=Integer` 按 `[long]` 下发。
+- 能力矩阵：XorcoreBMC `accountsWrite=false`（Apply 不发任何账号请求），BIOS 可写；H3C 走 Legacy 清单，行为与输出零差异。
+
+详细用法见 `docs/使用手册-命令版.md` 第十二节。
+
+## 版本与打包
+
+```powershell
+cd h3c-bios-config
+powershell -NoProfile -ExecutionPolicy Bypass -File pack.ps1                  # 产出 dist/h3c-bios-config.zip 与 dist/h3c-bios-config-v1.14.0.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-all.ps1         # 全量回归
+```

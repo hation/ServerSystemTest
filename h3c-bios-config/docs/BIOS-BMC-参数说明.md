@@ -119,7 +119,7 @@ h3c-bios-config/
 | Dell | 0 | 18 | 2 | 6 | `requirements.json` + `dell.map.json`（全部待确认，首版不写） |
 | Huawei | 0 | 18 | 2 | 6 | `requirements.json` + `huawei.map.json`（全部待确认，首版不写） |
 | Inspur | 0 | 18 | 2 | 6 | `requirements.json` + `inspur.map.json`（全部待确认，首版不写） |
-| XorcoreBMC | 0 | 18 | 2 | 6 | `requirements.json` + `xorcore.map.json`（全部待确认，首版不写） |
+| XorcoreBMC | 0 | 18 | 2 | 6 | v1.14.0 起 BIOS 以**品牌属性目录 + 目标表**为准（见 2.5）；`xorcore.map.json` 仅在未提供目标表时回退 |
 | Unknown | — | — | — | — | 无 `unknown.map.json`；`CheckAll`/`Apply` 报 `品牌 BIOS 映射（Unknown）不存在：<path>`，需 `-MapPath` 或先补全待确认映射 |
 
 > `unsupported` 当前为 RAID 相关项（`raid_mode` / `raid_cache`）；HPE 另有 `svm`。
@@ -129,10 +129,92 @@ h3c-bios-config/
 **安全规则（硬约束）：**
 
 1. `mapped` → 按语义项的 `mode` 生成行；`change` 与 `make-sure` 均表示“确保目标值”，编译为可写入行（计划逻辑在当前值已满足时自动跳过，不会无谓 PATCH）。
-2. `needs-confirm` → 生成 `mode=confirm` 行并带 `status=needs-confirm` 标记，Note 标“品牌映射待确认”；`Apply` **无条件跳过**（即使 `-IncludeConfirm` 也不写）；`CheckAll` 强制判 **需确认**，并在末尾“未支持 / 待确认（品牌映射缺失）”分节单列。
+2. `needs-confirm` → 生成 `mode=confirm` 行并带 `status=needs-confirm` 标记，Note 标“品牌映射待确认”；`Apply` 默认**跳过**（`-IncludeConfirm` 不能放行），仅 `-AllowNeedsConfirm` 可显式放行（v1.14.0 起，单开关，对所有品牌一致）；`CheckAll` 强制判 **需确认**，并在末尾“未支持 / 待确认（品牌映射缺失）”分节单列。
 3. `unsupported` / `not-applicable` → 不进入写入行；`CheckAll` 单列“未支持”，`Apply` 不写。
-4. 映射未确认时 `-IncludeConfirm` 也不会写入 `needs-confirm` 项；确需修改时先按厂商手册/注册表补齐映射，或用 `-MapPath` 指定已核实的临时映射。
+4. 映射未确认时先补齐映射（或改用目录 + 目标表）；确需按现有 `needs-confirm` 行写入时，必须显式传 `-AllowNeedsConfirm`，并在结果 CSV 中留痕“已按 -AllowNeedsConfirm 放行写入”。
 5. H3C 传 `-MapPath`、非 H3C 显式传非默认 `-ManifestPath` 只提示“已忽略”，不改变行为；H3C 行为与 1.6.0 一致。
+
+### 2.5 中科可控 BIOS 属性目录与目标表（v1.14.0 新增）
+
+中科可控（`XorcoreBMC`）没有公开的 BIOS 属性手册，改为“品牌属性目录 + 用户目标表”两层数据驱动，现场只需维护目标表：
+
+| 文件 | 作用 | 规模 |
+|---|---|---|
+| `scripts\bios-profiles\xorcore.catalog.json` | 品牌属性目录：注册表导出的全部 BIOS 属性元数据 | 143 项 / 8 组 |
+| `scripts\bios-profiles\xorcore.targets.default.json` | 默认目标表（JSON 形态） | 21 行 |
+| `scripts\bios-profiles\xorcore.targets.default.csv` | 默认目标表（CSV 形态，便于 Excel 维护） | 21 行 |
+
+**目录分组（8 组）：**
+
+| 分组键 | 含义 | 项数 |
+|---|---|---:|
+| `perf` | 性能与电源（SMT、PowerProfile、Boost 等） | 23 |
+| `mem` | 内存与 NUMA（NUMA、内存交织等） | 14 |
+| `ras` | RAS 与错误管理 | 17 |
+| `pcie` | PCIe 与虚拟化（IOMMU、Above4G 等） | 28 |
+| `boot` | 启动与 PXE | 17 |
+| `io` | 串口 / 存储 / USB | 22 |
+| `sec` | 安全（密码策略、TPCM、TSME 等） | 11 |
+| `dbg` | 调试与厂商专用 | 11 |
+
+**目录条目字段：**
+
+| 字段 | 含义 | 说明 |
+|---|---|---|
+| `key` | 语义键 | 稳定的英文小写键，供 `-Items` 过滤 |
+| `label` | 界面名 | 固件页面上的显示名 |
+| `field` | Redfish BIOS 属性名 | 目标表按它匹配（大小写不敏感） |
+| `group` | 分组键 | 上表 8 组之一，供 `-Groups` 过滤 |
+| `menu` | BIOS 菜单路径 | 现场定位用 |
+| `dataType` | 数据类型 | `Enumeration` / `Integer` / `String`；**不叫 `type`**，见下 |
+| `values` | 枚举允许值 | `Enumeration` 类型的合法取值 |
+| `bounds` | 数值范围 | `Integer` 类型的上下限 |
+| `readonly` | 是否只读 | `true` 时核对/写入均跳过 |
+| `risk` | 风险级别 | `low` / `medium` / `high`，供 `-RiskMax` 过滤 |
+| `curated` | 是否精选项 | 现场常用、已人工确认的字段 |
+| `status` | 映射状态 | `mapped` / `needs-confirm` 等 |
+| `note` | 备注 | 取值陷阱、依赖关系说明 |
+
+> **为什么是 `dataType` 而不是 `type`**：合并后的清单行里 `type` 已被用于区分行种类（`bios` / `network` / `protocol` / `account`）。数据类型若也叫 `type` 会互相覆盖，因此统一用 `dataType`。
+
+**目标表列与规则：**
+
+| 列 | 必填 | 说明 |
+|---|---|---|
+| `field` | 是 | Redfish BIOS 属性名；与目录大小写不敏感匹配 |
+| `target` | 否 | 目标值；为空即“未配置”（不核对、不写入） |
+| `apply` | 否 | `true/True/1/yes/y` 或 `false/False/0/no/n`，缺省 `true` |
+| `group` | 否 | 展示分组，缺省沿用目录分组 |
+| `note` | 否 | 现场备注 |
+
+- 目标表可用 CSV 或 JSON（`{ brand, version, items[] }`）两种形态，通过 `-TargetPath` 指定；不传时按“`-CatalogPath` 同目录 > 品牌目录默认 `xorcore.targets.default.json`”查找。
+- CSV 支持 UTF-8 BOM、中文、引号内逗号与空行；缺 `field` 的非空行直接报错。
+- 未知字段报 `未知字段：<field>` 并跳过；同字段目标冲突整批拒绝。
+
+**行状态与写入判定：**
+
+| 状态 | 触发条件 | Apply |
+|---|---|---|
+| 未配置 | `target` 为空或字段不在目标表 | 不写 |
+| 已满足 | 当前值 = 目标值 | 跳过 |
+| 将修改 | 当前值 ≠ 目标值 | 写入并回读 |
+| 待生效 | 已提交到 `Bios/Settings`，待重启 | 不重复写 |
+| 只读 | 目录 `readonly=true` | 不写 |
+| 不支持 | 机型/固件无该属性 | 不写 |
+| 不允许值 | 目标值不在枚举/范围内 | 不写，先改目标表 |
+| 运行时不可用 | 目标表有、本次注册表没有 | 跳过该项，不影响其他行 |
+| 待确认 | `status=needs-confirm` | 默认不写；`-AllowNeedsConfirm` 放行 |
+
+**写入链路（中科可控）：**
+
+- `PATCH /redfish/v1/Systems/1/Bios/Settings`，必须带 `If-Match` 弱 ETag 且**保留双引号**（如 `W/"1797052706"`）。
+- **每次写前重新读取 ETag**；412 时重读并重试一次；仍失败只该行失败。
+- `dataType=Integer` 按 `[long]` 下发，避免固件类型校验失败。
+- 待生效语义：写入后 `Bios` 侧需重启才变化，核对显示“待生效”。
+
+**能力矩阵（XorcoreBMC）：** `accountsWrite=false`——Apply 不发任何账号请求，连接期仅有 1 次 `AccountService` 根 GET；BIOS 可写。H3C 仍走 `scripts\bios-targets.json`，传 `-TargetPath` / `-CatalogPath` 会被忽略并告警，输出零差异。
+
+> 命令行用法（`-ListCatalog`、`-TargetPath`、`-Items/-Groups/-RiskMax`、`-AllowNeedsConfirm`）见《使用手册-命令版》第十二节；品牌证据见 `docs\redfish-manual\vendors\xorcore\中科可控-BIOS属性全量说明.md`。
 
 ## 3. 等价值与陷阱（决策依据）
 

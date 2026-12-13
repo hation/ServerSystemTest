@@ -24,6 +24,7 @@
 | Dell | Dell EMC PowerEdge DMTF Redfish API 实施白皮书 | June 2018 | `dell-management-solution-resources_white-papers11_en-us.pdf` | 43 | `docs/redfish-manual/vendors/dell/Dell-Redfish-白皮书-2018-文字版.md` | 可用（辅助） |
 | Dell | iDRAC9 with Lifecycle Controller Redfish API Guide | 3.31.31.31 / 352 页版 | `idrac9-redfish-api-guide.pdf` | 352 | `docs/redfish-manual/vendors/dell/Dell-iDRAC9-Redfish-API-Guide-文字版.md` | 可用 |
 | HPE | HPE iLO 5 Redfish API Reference | 无版本号（联网补抓于 2026-12-08） | `iLO5_Redfish_Reference.md` | 无页码 | `docs/redfish-manual/vendors/hpe/iLO5-REST-API-文字版.md` | 可用（无页码；抓取日期 2026-12-08） |
+| 中科可控 | 中科可控（XorcoreBMC）BIOS 属性全量说明（注册表导出整理） | 2026-12-12 实机复核 | `input/BIOSConfig/biosRegistry.json` + `biosCurSettings.json` | 无页码 | `docs/redfish-manual/vendors/xorcore/中科可控-BIOS属性全量说明.md` | 可用（HDM 注册表导出；143 项去重） |
 
 ## 能力矩阵
 

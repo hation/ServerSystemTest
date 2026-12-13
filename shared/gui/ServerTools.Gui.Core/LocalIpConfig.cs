@@ -16,7 +16,11 @@ public enum LocalIpMode
 /// <summary>本机网卡快照（供「设置本机IP」弹窗展示与默认网卡选择）；全部字段只读。</summary>
 public sealed record NetworkAdapterInfo(
     string Id, string Name, string Description, string MacAddress, string StatusText,
-    bool IsUp, bool IsLoopback, bool IsDhcpEnabled, string Ipv4, int PrefixLength, string Gateway);
+    bool IsUp, bool IsLoopback, bool IsDhcpEnabled, string Ipv4, int PrefixLength, string Gateway)
+{
+    /// <summary>是否为以太网（有线物理）网卡：排除无线/回环/隧道与虚拟网卡。</summary>
+    public bool IsEthernet { get; init; }
+}
 
 /// <summary>应用本机 IP 的请求：目标网卡 + 模式 + 静态参数（<see cref="LocalIpMode.Dhcp"/> 时静态参数被忽略）。</summary>
 public sealed record LocalIpRequest(
@@ -114,7 +118,19 @@ public static class LocalIpConfig
             isDhcpEnabled,
             ipv4,
             prefix,
-            gateway);
+            gateway)
+        {
+            IsEthernet = IsEthernetAdapter(nic),
+        };
+    }
+
+    /// <summary>是否为以太网（有线物理）网卡：仅 Ethernet/GigabitEthernet 且名称与描述都不匹配虚拟网卡标记。</summary>
+    private static bool IsEthernetAdapter(NetworkInterface nic)
+    {
+        var type = nic.NetworkInterfaceType;
+        if (type != NetworkInterfaceType.Ethernet && type != NetworkInterfaceType.GigabitEthernet) { return false; }
+        return !LocalSubnetProvider.IsVirtualAdapter(nic.Name)
+            && !LocalSubnetProvider.IsVirtualAdapter(nic.Description);
     }
 
     /// <summary>运行状态中文文案。</summary>

@@ -509,10 +509,11 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
     }
 
-    /// <summary>打开「设置本机IP」弹窗；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>
+    /// <summary>打开「设置本机IP」弹窗（仅有线以太网卡）；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>
     private void LocalIp_Click(object sender, RoutedEventArgs e)
     {
-        LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir);
+        var result = LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir, ethernetOnly: true);
+        if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { HostBox.Text = result.Ipv4; }
     }
 
     /// <summary>清除登录状态：两键确认（确认按钮文本：确认清除）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>

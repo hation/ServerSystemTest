@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
@@ -10,24 +11,36 @@ using ServerTools.Gui.Core;
 
 namespace ServerTools.Gui.Wpf;
 
+/// <summary>「设置本机IP」弹窗结果：<see cref="Applied"/> 表示本次是否成功应用过
+/// （静态/DHCP/恢复上次设置均计入）；<see cref="Ipv4"/> 为当前选中网卡的有效 IPv4
+/// （应用成功后即刚应用的新 IP）。</summary>
+public sealed record LocalIpDialogResult(bool Applied, string? Ipv4);
+
 /// <summary>
 /// 「设置本机IP」弹窗：查看所选网卡的当前 IPv4/掩码/网关/DHCP/MAC/状态，
 /// 支持静态 IP 与 DHCP 两种模式、常用预设回填、应用前自动备份与一键恢复。
 /// 应用走 <see cref="LocalIpElevation.Apply"/>（非管理员时自动 UAC 提权），
-/// 成功且为静态模式时把 <c>IP/前缀</c> 写入预设并持久化。
+/// 成功且为静态模式时把 <c>IP/前缀</c> 写入预设并持久化；成功应用后弹窗自动关闭。
 /// </summary>
 public partial class LocalIpDialog : HandyControl.Controls.Window
 {
+    private const int DhcpWaitTimeoutMs = 30000;
+    private const int DhcpWaitIntervalMs = 1000;
+
     private readonly LocalIpStore _store;
     private readonly string _hdmHost;
+    private readonly bool _ethernetOnly;
     private IReadOnlyList<NetworkAdapterInfo> _adapters = Array.Empty<NetworkAdapterInfo>();
     private LocalIpState _state;
     private bool _busy;
+    private bool _applied;
+    private string? _appliedIpv4;
 
-    private LocalIpDialog(string hdmHost, string appDataDir)
+    private LocalIpDialog(string hdmHost, string appDataDir, bool ethernetOnly = false)
     {
         InitializeComponent();
         _hdmHost = hdmHost ?? "";
+        _ethernetOnly = ethernetOnly;
         _store = new LocalIpStore(Path.Combine(appDataDir, "local-ip.json"));
         _state = _store.Load();
 
@@ -38,12 +51,31 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         LoadBackupState();
     }
 
-    /// <summary>模态显示「设置本机IP」弹窗；<paramref name="hdmHost"/> 用于默认网卡选择，
-    /// <paramref name="appDataDir"/> 为持久化目录（各壳传入各自 %AppData% 子目录，隔离互不干扰）。</summary>
-    public static void Show(Window owner, string hdmHost, string appDataDir)
+    /// <summary>模态显示「设置本机IP」弹窗，返回结果对象（是否成功应用过 + 当前选中网卡的有效 IPv4）。
+    /// <paramref name="hdmHost"/> 用于默认网卡选择；<paramref name="appDataDir"/> 为持久化目录
+    /// （各壳传入各自 %AppData% 子目录，隔离互不干扰）；<paramref name="ethernetOnly"/> 为 true 时只显示有线以太网卡。</summary>
+    public static LocalIpDialogResult Show(Window owner, string hdmHost, string appDataDir, bool ethernetOnly = false)
     {
-        var dlg = new LocalIpDialog(hdmHost, appDataDir) { Owner = owner };
+        var dlg = new LocalIpDialog(hdmHost, appDataDir, ethernetOnly) { Owner = owner };
         dlg.ShowDialog();
+        return new LocalIpDialogResult(dlg._applied, dlg.CurrentSelectedIpv4());
+    }
+
+    /// <summary>当前选中网卡的有效 IPv4（纯地址，不含 /24），绝不抛。
+    /// 未应用时返回当前所选网卡的<b>有效可用</b> IPv4（经 IsUsableIpv4 排除 APIPA/0.0.0.0/回环等不可用地址，否则 null）；
+    /// 一旦成功应用过，只返回应用后确认到的新 IP（DHCP 超时或仍是旧静态地址则为 null），保证绝不会回填旧值。</summary>
+    private string? CurrentSelectedIpv4()
+    {
+        try
+        {
+            if (_applied) { return _appliedIpv4; }
+            var adapter = SelectedAdapter;
+            return adapter != null && IsUsableIpv4(adapter.Ipv4) ? adapter.Ipv4 : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>下拉项包装：默认 ToString 即展示「连接名 — 描述」。</summary>
@@ -65,7 +97,9 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
     private void RefreshAdaptersKeepSelection(string? preferredId = null)
     {
         var keepId = preferredId ?? SelectedAdapter?.Id;
-        _adapters = LocalIpConfig.ReadAdapters().Where(a => !a.IsLoopback).ToList();
+        var list = LocalIpConfig.ReadAdapters().Where(a => !a.IsLoopback);
+        if (_ethernetOnly) { list = list.Where(a => a.IsEthernet); }
+        _adapters = list.ToList();
         AdapterBox.ItemsSource = _adapters.Select(a => new AdapterItem(a)).ToList();
 
         var targetId = keepId != null && LocalIpConfig.FindAdapter(_adapters, keepId) != null
@@ -291,7 +325,9 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             var error = LocalIpConfig.Validate(request);
             if (error != null) { SetStatus(error, true); return; }
 
-            await RunApplyAsync(request, adapter, isRestore: false);
+            // RunApplyAsync 的 finally 已先 SetBusy(false)，返回时 _busy==false，Close 不会被 Closing 拦截
+            var ok = await RunApplyAsync(request, adapter, isRestore: false);
+            if (ok) { Close(); }
         }
         catch (Exception ex)
         {
@@ -342,6 +378,7 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             }
             TrySaveState();
             LoadBackupState();
+            Close();
         }
         catch (Exception ex)
         {
@@ -358,6 +395,8 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         if (!isRestore) { backupWarning = TrySaveBackup(adapter); }
 
         var applied = false;
+        var preIp = adapter.Ipv4;               // 切换前的旧地址，用于 DHCP 比对新旧
+        _appliedIpv4 = null;
         SetBusy(true);
         SetStatus(isRestore ? "正在恢复上次设置…" : "正在应用本机 IP 配置…", false);
         try
@@ -373,9 +412,29 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
                 return false;
             }
             applied = true;
+            _applied = true;
+
+            // 记录"确认到的新 IP"：DHCP 需轮询到与切换前不同的有效地址（netsh set dhcp 返回成功
+            // 只表示已切换为自动获取，网卡可能仍挂着旧静态地址/APIPA/空），拿不到则为 null；
+            // 静态直接用请求值，随后回读复核。
+            _appliedIpv4 = request.Mode == LocalIpMode.Dhcp
+                ? await WaitForNewDhcpIpv4Async(adapter.Id, preIp)
+                : request.Ip;
 
             // 刷新展示：保持当前网卡选中，回填应用后的新值
             RefreshAdaptersKeepSelection(adapter.Id);
+
+            // 刷新可能改变 SelectedAdapter，故回读复核放在其后：与预期不符则视为未确认，绝不回填旧值。
+            if (request.Mode == LocalIpMode.Static)
+            {
+                _appliedIpv4 = string.Equals(SelectedAdapter?.Ipv4, request.Ip, StringComparison.Ordinal)
+                    ? request.Ip : null;
+            }
+            else if (_appliedIpv4 != null
+                && !string.Equals(SelectedAdapter?.Ipv4, _appliedIpv4, StringComparison.Ordinal))
+            {
+                _appliedIpv4 = null;
+            }
 
             if (isRestore)
             {
@@ -409,6 +468,44 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
             SetBusy(false);
             LoadBackupState();
         }
+    }
+
+    /// <summary>轮询等待指定网卡取得"与切换前不同的、新的有效 IPv4"（DHCP 模式应用后专用）：
+    /// 每秒一次、最多 30 次，读取在后台线程执行不阻塞 UI；超时返回 null，绝不抛。
+    /// 关键：<paramref name="preIp"/> 本身有效时必须要求新旧不同，以区分残留的旧静态地址。</summary>
+    private async Task<string?> WaitForNewDhcpIpv4Async(string adapterId, string? preIp)
+    {
+        SetStatus("已切换为自动获取，等待获取新 IP…", false);
+        var attempts = DhcpWaitTimeoutMs / DhcpWaitIntervalMs;   // 30 次
+        for (var i = 0; i <= attempts; i++)
+        {
+            var cur = await Task.Run(() => ReadAdapterIpv4(adapterId));
+            var isValidNew = IsUsableIpv4(cur)
+                && (string.IsNullOrWhiteSpace(preIp) || !IsUsableIpv4(preIp)
+                    || !string.Equals(cur, preIp, StringComparison.Ordinal));
+            if (isValidNew) { return cur; }
+            await Task.Delay(DhcpWaitIntervalMs);
+        }
+        return null;
+    }
+
+    /// <summary>从当前网卡列表按 Id 查找并返回其 IPv4；找不到返回 null。</summary>
+    private static string? ReadAdapterIpv4(string adapterId)
+    {
+        var adapter = LocalIpConfig.FindAdapter(LocalIpConfig.ReadAdapters(), adapterId);
+        return adapter?.Ipv4;
+    }
+
+    /// <summary>是否"有效可用"的 IPv4：非空、可解析、非 0.0.0.0、非回环、非 169.254.0.0/16（APIPA）。</summary>
+    private static bool IsUsableIpv4(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text) || !IPAddress.TryParse(text, out var ip)) { return false; }
+        var bytes = ip.GetAddressBytes();
+        if (bytes.Length != 4) { return false; }
+        if (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 0 && bytes[3] == 0) { return false; }
+        if (IPAddress.IsLoopback(ip)) { return false; }
+        if (bytes[0] == 169 && bytes[1] == 254) { return false; }
+        return true;
     }
 
     private void Refresh_Click(object sender, RoutedEventArgs e)

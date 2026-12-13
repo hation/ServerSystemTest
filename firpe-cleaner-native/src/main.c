@@ -148,6 +148,25 @@ typedef struct tagNMLISTVIEW {
 #define CN_DELETE_SELECTED "\xC9\xBE\xB3\xFD\xCB\xF9\xD1\xA1\xB1\xB8\xB7\xDD" /* 删除所选备份 */
 #define CN_DELETE_HEAD     "\xBC\xB4\xBD\xAB\xC9\xBE\xB3\xFD\xD2\xD4\xCF\xC2\xD2\xFD\xB5\xBC\xCF\xEE\xA3\xBA" /* 即将删除以下引导项： */
 
+/* V29：勾选对话框展示友好化文案（GBK 字节转义，字节值已用 .NET GBK 936 实测核对） */
+#define CN_DESC_BUILTIN    "\xA3\xA8\x55\x45\x46\x49\x20\xC4\xDA\xD6\xC3\xCF\xEE\xA3\xA9" /* （UEFI 内置项） */
+#define CN_FAM_OTHER       "\xC6\xE4\xCB\xFC" /* 其它 */
+#define CN_FILE_EXISTS     "\xB4\xE6\xD4\xDA" /* 存在 */
+#define CN_FILE_MISSING    "\xC8\xB1\xCA\xA7" /* 缺失 */
+#define CN_FILE_UNKNOWN    "\xCE\xB4\xD6\xAA" /* 未知 */
+#define CN_VER_CANNOT      "\xCE\xDE\xB7\xA8\xC8\xB7\xC8\xCF\xA3\xAC\xBD\xFB\xD6\xB9\xC9\xBE\xB3\xFD" /* 无法确认，禁止删除 */
+#define CN_VER_KYLIN_SYS2  "\xBC\xEC\xB2\xE2\xB5\xBD\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xA3\xAC\xBD\xFB\xD6\xB9\xC9\xBE\xB3\xFD" /* 检测到麒麟系统，禁止删除 */
+#define CN_VER_WIN_SYS2    "\x57\x69\x6E\x64\x6F\x77\x73\x20\xD3\xD0\xCF\xB5\xCD\xB3\xA3\xAC\xBD\xFB\xD6\xB9\xC9\xBE\xB3\xFD" /* Windows 有系统，禁止删除 */
+#define CN_VER_FW_BUILTIN  "\xB9\xCC\xBC\xFE\xC4\xDA\xD6\xC3\xCF\xEE\xA3\xAC\xCE\xDE\xD0\xE8\xC7\xE5\xC0\xED" /* 固件内置项，无需清理 */
+#define CN_TAG_FW          "\x5B\xB9\xCC\xBC\xFE\x5D" /* [固件] */
+#define CN_PICKER_HINT2    "\xB9\xB4\xD1\xA1\xD2\xAA\xC9\xBE\xB3\xFD\xB5\xC4\xCC\xF5\xC4\xBF\xA3\xBB\xBB\xD2\xC9\xAB\xB2\xBB\xBF\xC9\xB9\xB4\xD1\xA1\xA3\xAC\xD3\xD2\xB2\xE0\xA1\xB8\xC5\xD0\xB6\xA8\xA1\xB9\xB8\xF8\xB3\xF6\xD4\xAD\xD2\xF2\xA1\xA3" /* 勾选要删除的条目；灰色不可勾选，右侧「判定」给出原因。 */
+#define CN_SUM_PRE         "\xB9\xB2\x20" /* 共 （含尾空格） */
+#define CN_SUM_MID         "\x20\xCF\xEE\xA3\xAC\xBF\xC9\xC9\xBE\xB3\xFD\x20" /* 项，可删除 （含首尾空格） */
+#define CN_SUM_SUF         "\x20\xCF\xEE" /* 项（含首空格） */
+#define CN_HDR_NUM         "\xB1\xE0\xBA\xC5" /* 编号 */
+#define CN_HDR_FAMILY      "\xB9\xE9\xCA\xF4" /* 归属 */
+#define CN_HDR_BOOTFILE    "\xD2\xFD\xB5\xBC\xCE\xC4\xBC\xFE" /* 引导文件 */
+
 /* 全局句柄 */
 static HINSTANCE g_hInst;
 static HWND      g_mainWnd;
@@ -964,15 +983,17 @@ static const char* verdict_text(const UefiBootEntry* e)
 {
     if (e->Deletable) return CN_VER_OK;
     if (strcmp(e->BlockReason, "bootcurrent") == 0)        return CN_VER_BOOTCURRENT;
-    if (strcmp(e->BlockReason, "windows_has_system") == 0) return CN_VER_WIN_SYS;
-    if (strcmp(e->BlockReason, "kylin_has_system") == 0)   return CN_VER_KYLIN_SYS;
-    if (strcmp(e->BlockReason, "unknown_system") == 0)     return CN_VER_UNKNOWN_SYS;
-    return CN_VER_UNSURE;   /* ok / cannot_confirm 兜底 */
+    if (strcmp(e->BlockReason, "cannot_confirm") == 0)     return CN_VER_CANNOT;
+    if (strcmp(e->BlockReason, "kylin_has_system") == 0)   return CN_VER_KYLIN_SYS2;
+    if (strcmp(e->BlockReason, "windows_has_system") == 0) return CN_VER_WIN_SYS2;
+    if (strcmp(e->BlockReason, "unknown_system") == 0)     return CN_VER_FW_BUILTIN;
+    return CN_VER_UNSURE;   /* 其它未知原因兜底 */
 }
 
 /* 系统列文本（Family：0=Other 1=Windows 2=Kylin） */
 static const char* family_text(int fam)
 {
+    if (fam == 0) return CN_FAM_OTHER;
     if (fam == 1) return CN_FAM_WIN;
     if (fam == 2) return CN_FAM_KYLIN;
     return CN_FAM_UNKNOWN;
@@ -1022,14 +1043,21 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
 {
     switch (msg) {
     case WM_CREATE: {
-        HWND lv, btn;
+        HWND lv, btn, hint, sum;
         LVCOLUMNA col;
         LVITEMA it;
-        int i;
+        int i, deleteCount = 0;
+        char sumbuf[64];
+
+        /* 顶部提示行（宋体渲染，置 ListView 上方） */
+        hint = CreateWindowExA(0, "STATIC", CN_PICKER_HINT2,
+            WS_CHILD | WS_VISIBLE,
+            10, 10, 700, 18, hwnd, NULL, g_hInst, NULL);
+        dlg_font(hint);
 
         lv = CreateWindowExA(0, WC_LISTVIEWA, "",
             WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | WS_VSCROLL,
-            10, 10, 700, 290, hwnd, (HMENU)(INT_PTR)IDD_PICKER_LIST, g_hInst, NULL);
+            10, 32, 700, 258, hwnd, (HMENU)(INT_PTR)IDD_PICKER_LIST, g_hInst, NULL);
         if (!lv) break;
         g_pickerCtx.lv = lv;
         dlg_font(lv);
@@ -1037,38 +1065,66 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             (LPARAM)(LVS_EX_GRIDLINES | LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT));
         memset(&col, 0, sizeof(col));
         col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-        col.cx = 90;  col.pszText = (LPSTR)CN_BOOT_ENTRY; col.iSubItem = 0;
+        col.cx = 70;  col.pszText = (LPSTR)CN_HDR_NUM;      col.iSubItem = 0;
         SendMessageA(lv, LVM_INSERTCOLUMNA, 0, (LPARAM)&col);
-        col.cx = 250; col.pszText = (LPSTR)CN_DESC;        col.iSubItem = 1;
+        col.cx = 240; col.pszText = (LPSTR)CN_DESC;         col.iSubItem = 1;
         SendMessageA(lv, LVM_INSERTCOLUMNA, 1, (LPARAM)&col);
-        col.cx = 70;  col.pszText = (LPSTR)CN_SYSTEM;      col.iSubItem = 2;
+        col.cx = 80;  col.pszText = (LPSTR)CN_HDR_FAMILY;   col.iSubItem = 2;
         SendMessageA(lv, LVM_INSERTCOLUMNA, 2, (LPARAM)&col);
-        col.cx = 150; col.pszText = (LPSTR)CN_VERDICT;     col.iSubItem = 3;
+        col.cx = 80;  col.pszText = (LPSTR)CN_HDR_BOOTFILE; col.iSubItem = 3;
         SendMessageA(lv, LVM_INSERTCOLUMNA, 3, (LPARAM)&col);
+        col.cx = 200; col.pszText = (LPSTR)CN_VERDICT;      col.iSubItem = 4;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 4, (LPARAM)&col);
 
         for (i = 0; i < g_uefiResult.EntryCount; i++) {
             UefiBootEntry* e = &g_uefiResult.Entries[i];
-            char num[16], vstr[80];
+            char num[16], desc[320], vstr[80];
+            const char* descp;
+            const char* filetext;
             const char* v;
             size_t n;
 
             memset(&it, 0, sizeof(it));
             it.mask = LVIF_TEXT;
+            it.iItem = i;
+
+            /* 列0：编号 */
             sprintf(num, "Boot%04X", (unsigned)e->BootNumber);
-            it.pszText = num; it.iItem = i; it.iSubItem = 0;
+            it.iSubItem = 0; it.pszText = num;
             SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
-            it.iSubItem = 1; it.pszText = e->Description[0] ? e->Description : "-";
+
+            /* 列1：描述（空描述回退「（UEFI 内置项）」；
+             * 固件内置项[Family==0 且文件缺失/未知]加 [固件] 前缀） */
+            descp = e->Description[0] ? e->Description : CN_DESC_BUILTIN;
+            if (e->Family == 0 && e->FileExists != 1) {
+                sprintf(desc, "%s%s", CN_TAG_FW, descp);
+                descp = desc;
+            }
+            it.iSubItem = 1; it.pszText = (LPSTR)descp;
             SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+
+            /* 列2：归属 */
             it.iSubItem = 2; it.pszText = (LPSTR)family_text(e->Family);
             SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
-            /* 判定列文本先拷到本地缓冲（GBK 字符串与 it.pszText 生命周期解耦） */
+
+            /* 列3：引导文件（1=存在 0=缺失 其它=未知） */
+            if (e->FileExists == 1)      filetext = CN_FILE_EXISTS;
+            else if (e->FileExists == 0) filetext = CN_FILE_MISSING;
+            else                         filetext = CN_FILE_UNKNOWN;
+            it.iSubItem = 3; it.pszText = (LPSTR)filetext;
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+
+            /* 列4：判定文本先拷到本地缓冲（GBK 字符串与 it.pszText 生命周期解耦） */
             v = verdict_text(e);
             n = strlen(v);
             if (n > sizeof(vstr) - 1) n = sizeof(vstr) - 1;
             memcpy(vstr, v, n);
             vstr[n] = '\0';
-            it.iSubItem = 3; it.pszText = vstr;
+            it.iSubItem = 4; it.pszText = vstr;
             SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+
+            if (e->Deletable) deleteCount++;
+
             /* 禁删行：清勾选态（显示无勾选框）——TCC 无 ListView_SetItemState
              * 宏，直接发 LVM_SETITEMSTATE */
             if (!e->Deletable) {
@@ -1081,17 +1137,25 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
         }
 
+        /* 底部统计：共 N 项，可删除 M 项（M=Deletable 为真的条数） */
+        sprintf(sumbuf, "%s%d%s%d%s", CN_SUM_PRE, g_uefiResult.EntryCount,
+                CN_SUM_MID, deleteCount, CN_SUM_SUF);
+        sum = CreateWindowExA(0, "STATIC", sumbuf,
+            WS_CHILD | WS_VISIBLE,
+            10, 296, 700, 18, hwnd, NULL, g_hInst, NULL);
+        dlg_font(sum);
+
         btn = CreateWindowExA(0, "BUTTON", CN_RESTORE_BTN,
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            10, 312, 110, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_RESTORE, g_hInst, NULL);
+            10, 320, 110, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_RESTORE, g_hInst, NULL);
         dlg_font(btn);
         btn = CreateWindowExA(0, "BUTTON", CN_DELETE_CHECKED,
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
-            480, 312, 130, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_DELETE, g_hInst, NULL);
+            480, 320, 130, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_DELETE, g_hInst, NULL);
         dlg_font(btn);
         btn = CreateWindowExA(0, "BUTTON", CN_CANCEL,
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
-            625, 312, 85, 30, hwnd, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
+            625, 320, 85, 30, hwnd, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
         dlg_font(btn);
         /* 默认按钮=取消（回车/聚焦先落取消，宁漏不删）；「删除勾选」为普通按钮 */
         break;
@@ -1504,7 +1568,7 @@ static void BootPicker(HWND parent)
     HWND hDlg;
 
     memset(&g_pickerCtx, 0, sizeof(g_pickerCtx));
-    hDlg = CreateDlgFrame(parent, 720, 360, PICKER_CLASS,
+    hDlg = CreateDlgFrame(parent, 720, 390, PICKER_CLASS,
                           CN_PICKER_TITLE CN_PICKER_HINT);
     if (!hDlg) {
         AppendLog("V28 boot picker create failed.");

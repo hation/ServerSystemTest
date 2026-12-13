@@ -662,13 +662,18 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 EditStatusBadge.Text = "校验通过";
                 EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
                 Growl.Success("FRU 已更新，回读校验通过。");
-                // 回读未返回字段时不重绘编辑区（保留现有编辑行，避免清空用户输入）
-                if (result.Fields.Count > 0) { RenderFields(result); }   // 刷新为写入后的当前值，保持编辑区与实际一致
+                // 回读未返回字段时不重绘两页（保留现有编辑行与查看页原样，避免清空显示）
+                var hasFields = result.Fields.Count > 0;
+                if (hasFields) { RenderFields(result); }   // 刷新为写入后的当前值，保持编辑区与实际一致
                 else { EditResultMeta.Text += "（回读未返回字段，可点「重新加载」刷新）"; }
                 _loadedSn = SnOf(result);   // SN 可能被改写，与编辑区同步（N/A 视为空，回退 host）
                 UpdateViewSnapshot(result);
-                RenderViewPage(result);   // 查看页同步为写入后的最新值（此前只更新快照未重绘）
-                AppendLog("修改页与查看页已同步为写入后的最新值。");
+                if (hasFields)
+                {
+                    RenderViewPage(result);   // 查看页同步为写入后的最新值（此前只更新快照未重绘）
+                    AppendLog("修改页与查看页已同步为写入后的最新值。");
+                }
+                else { AppendLog("回读未返回字段：修改页保留当前编辑行，可点「重新加载」刷新。"); }
                 break;
             case "failed":
                 EditStatus = "Failed";

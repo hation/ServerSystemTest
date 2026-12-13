@@ -28,85 +28,86 @@
       </Grid.RowDefinitions>
 
       <!-- 连接参数卡（查看/修改共享） -->
-      <hc:Card Grid.Row="0" Header="连接参数" Margin="{StaticResource Spacing.XS}">
+      <!-- Padding 归零：留白交给子元素 Margin，避免"卡片内层 Padding + 子元素 Margin"各留一层 -->
+      <hc:Card Grid.Row="0" Header="连接参数" Margin="{StaticResource Spacing.XS}" Padding="0">
         <Grid>
           <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="Auto"/>
           </Grid.RowDefinitions>
           <StackPanel Grid.Row="0" Orientation="Horizontal">
-            <TextBlock Text="HDM 地址" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+            <TextBlock Text="HDM 地址" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <hc:ComboBox x:Name="HostBox" IsEditable="True" Width="230" MinWidth="120"
-                         VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                         VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
                          KeyDown="HostBox_KeyDown" SelectionChanged="HostBox_SelectionChanged"/>
             <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
                     Foreground="{StaticResource ButtonTextBrush}"
-                    Width="96" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.S}"/>
+                    Width="96" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.XS}"/>
             <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
-                    Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.S}"/>
-            <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-            <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-            <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-            <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                    Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.XS}"/>
+            <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+            <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+            <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+            <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <CheckBox x:Name="SaveCredCheck" Content="保存凭据" VerticalAlignment="Center"
-                      Margin="{StaticResource Spacing.S}"/>
+                      Margin="{StaticResource Spacing.XS}"/>
             <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
                     Foreground="{StaticResource ButtonTextBrush}"
-                    Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.S}"/>
+                    Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.XS}"/>
           </StackPanel>
           <StackPanel Grid.Row="1" Orientation="Horizontal">
-            <TextBlock Text="设备号" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+            <TextBlock Text="设备号" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <hc:NumericUpDown x:Name="DeviceIdBox" Value="0" Minimum="-1" Maximum="32" Width="90"
-                              VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                              VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <TextBlock Text="0=第一台；-1=全部" FontSize="{StaticResource FontSize.Caption}"
                        Foreground="{DynamicResource SecondaryTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <Button x:Name="ConnectBtn" Content="连接并查看" Style="{StaticResource ButtonPrimary}"
                     Foreground="{StaticResource ButtonTextBrush}"
-                    Width="120" Height="34" Click="Connect_Click" Margin="{StaticResource Spacing.S}"/>
+                    Width="120" Height="34" Click="Connect_Click" Margin="{StaticResource Spacing.XS}"/>
             <Button x:Name="StopBtn" Content="停止" Style="{StaticResource ButtonDanger}"
                     Foreground="{StaticResource ButtonTextBrush}"
-                    Width="80" Height="34" IsEnabled="False" Click="Stop_Click" Margin="{StaticResource Spacing.S}"/>
+                    Width="80" Height="34" IsEnabled="False" Click="Stop_Click" Margin="{StaticResource Spacing.XS}"/>
             <TextBlock Text="留空则复用上次登录状态（若无缓存将提示认证失败）"
                        FontSize="{StaticResource FontSize.Caption}"
                        Foreground="{DynamicResource ThirdlyTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
             <TextBlock x:Name="HostHint" Text="输入 HDM 地址后回车加入记忆列表"
                        FontSize="{StaticResource FontSize.Caption}"
                        Foreground="{DynamicResource ThirdlyTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
           </StackPanel>
         </Grid>
       </hc:Card>
 
       <!-- IPMI 配置卡（查看/修改共享） -->
       <hc:Card Grid.Row="1" Header="IPMI 配置（仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish）"
-               Margin="{StaticResource Spacing.XS}">
+               Margin="{StaticResource Spacing.XS}" Padding="0">
         <StackPanel Orientation="Horizontal">
           <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
           <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
                     ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
-          <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+          <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+          <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
                       IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
           <Button x:Name="BrowseIpmiBtn" Content="浏览…" Height="32" Click="BrowseIpmi_Click"
                   Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
           <Button x:Name="ClearIpmiBtn" Content="清除" Height="32" Click="ClearIpmi_Click"
                   Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
-          <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
           <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
-                            VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                            VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
         </StackPanel>
       </hc:Card>
 
       <!-- 页面 Tab：查看 / 修改 / 备份恢复（切页时备份页刷新列表，见 TabMain_SelectionChanged） -->
-      <hc:TabControl x:Name="TabMain" Grid.Row="2" Margin="{StaticResource Spacing.M}"
+      <hc:TabControl x:Name="TabMain" Grid.Row="2" Margin="{StaticResource Spacing.S}"
                      SelectionChanged="TabMain_SelectionChanged">
         <hc:TabItem Header="查看">
           <!-- 查看页：单卡填满 Tab（无外层滚动）。字段多时只滚列表，状态徽章与卡片始终可见。 -->
-          <Grid Margin="{StaticResource Spacing.M}" Background="{DynamicResource BackgroundBrush}">
+          <Grid Margin="{StaticResource Spacing.S}" Background="{DynamicResource BackgroundBrush}">
             <!-- FRU 字段表：不设 Height，由 Tab 内容区填满，避免 704 高度下被裁切 -->
             <hc:Card Header="FRU 字段" Margin="{StaticResource Spacing.XS}">
               <Grid>
@@ -114,9 +115,9 @@
                   <RowDefinition Height="Auto"/>
                   <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+                <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0">
                   <TextBlock x:Name="StatusBadge" Text="未连接" FontWeight="Bold"
-                             VerticalAlignment="Center" Margin="{StaticResource Spacing.S}">
+                             VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
                     <TextBlock.Style>
                       <Style TargetType="TextBlock">
                         <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
@@ -132,14 +133,13 @@
                     </TextBlock.Style>
                   </TextBlock>
                   <TextBlock x:Name="MetaText" VerticalAlignment="Center"
-                             Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+                             Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                 </StackPanel>
-                <Grid Grid.Row="1" Margin="{StaticResource Spacing.XS}">
+                <Grid Grid.Row="1" Margin="0">
                   <!-- 不设 Height/MinHeight：徽章行（Auto）占多少，表格就从 * 行让多少 -->
                   <DataGrid x:Name="FieldGrid" IsReadOnly="True" AutoGenerateColumns="False"
                             HeadersVisibility="Column" GridLinesVisibility="None"
-                            AlternationCount="2" SelectionMode="Single"
-                            Margin="{StaticResource Spacing.XS}">
+                            AlternationCount="2" SelectionMode="Single">
                     <DataGrid.Columns>
                       <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                       <DataGridTextColumn Header="值" Binding="{Binding Value}" Width="3*"/>
@@ -159,7 +159,7 @@
                704 高度下 Tab 内容区实测仅 324.7 DIP：动作卡 + 字段表 + 明细上下叠放在物理上放不下
                （实测底部溢出 181.4 DIP、字段表只剩 52 DIP 且 0 行可见），故明细与字段表改为互斥页签：
                页签标题常驻可见，信息不藏匿，字段表与明细各得完整高度；整页不再滚动。 -->
-          <Grid Margin="{StaticResource Spacing.M}" Background="{DynamicResource BackgroundBrush}">
+          <Grid Margin="{StaticResource Spacing.S}" Background="{DynamicResource BackgroundBrush}">
             <Grid.RowDefinitions>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="*" MinHeight="180"/>
@@ -178,23 +178,23 @@
                   <StackPanel Grid.Column="0" Orientation="Horizontal">
                     <Button x:Name="LoadEditBtn" Content="重新加载" Style="{StaticResource ButtonPrimary}"
                             Foreground="{StaticResource ButtonTextBrush}"
-                            Width="120" Height="34" Click="LoadCurrent_Click" Margin="{StaticResource Spacing.S}"/>
+                            Width="120" Height="34" Click="LoadCurrent_Click" Margin="{StaticResource Spacing.XS}"/>
                     <Button x:Name="SubmitEditBtn" Content="提交修改" Style="{StaticResource ButtonDanger}"
                             Foreground="{StaticResource ButtonTextBrush}"
-                            Width="110" Height="34" IsEnabled="False" Click="Submit_Click" Margin="{StaticResource Spacing.S}"/>
+                            Width="110" Height="34" IsEnabled="False" Click="Submit_Click" Margin="{StaticResource Spacing.XS}"/>
                     <Button x:Name="RestoreBtn" Content="从备份恢复" Style="{StaticResource ButtonDanger}"
                             Foreground="{StaticResource ButtonTextBrush}"
-                            Width="110" Height="34" IsEnabled="False" Click="RestoreEntry_Click" Margin="{StaticResource Spacing.S}"/>
+                            Width="110" Height="34" IsEnabled="False" Click="RestoreEntry_Click" Margin="{StaticResource Spacing.XS}"/>
                   </StackPanel>
                   <TextBlock x:Name="DiffSummaryText" Grid.Column="1" Text="改动 0 项" FontWeight="Bold"
-                             VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                             VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
                   <Button x:Name="DiffViewBtn" Grid.Column="2" Content="查看改动" MinWidth="96" Height="34"
                           Click="DiffView_Click" Style="{StaticResource ButtonDefault}"
-                          Margin="{StaticResource Spacing.S}"/>
+                          Margin="{StaticResource Spacing.XS}"/>
                   <TextBlock Grid.Column="3" Text="可编辑字段由设备返回结果决定（IPMI 模式 12 字段不含配置型号 / Redfish 仅资产标签）"
                              FontSize="{StaticResource FontSize.Caption}"
                              Foreground="{DynamicResource SecondaryTextBrush}"
-                             TextWrapping="Wrap" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                             TextWrapping="Wrap" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
                 </Grid>
               </hc:Card>
 
@@ -210,15 +210,14 @@
                     <RowDefinition Height="*"/>
                   </Grid.RowDefinitions>
                   <TextBlock x:Name="EditMetaText" Grid.Row="0" TextWrapping="Wrap" VerticalAlignment="Center"
-                             Foreground="{DynamicResource SecondaryTextBrush}" Margin="4,2,4,2"/>
+                             Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                   <TextBlock x:Name="OverlongHint" Grid.Row="1" TextWrapping="Wrap"
                              Foreground="{DynamicResource DangerBrush}" Visibility="Collapsed"
-                             Margin="{StaticResource Spacing.S}"/>
+                             Margin="{StaticResource Spacing.XS}"/>
                   <Grid Grid.Row="2">
                     <!-- 不设 MinHeight：提示行（Auto）占多少，表格就从 * 行让多少，数学上不会顶出页签 -->
                     <DataGrid x:Name="EditGrid" AutoGenerateColumns="False" HeadersVisibility="Column"
-                              GridLinesVisibility="None" AlternationCount="2" SelectionMode="Single"
-                              Margin="{StaticResource Spacing.XS}">
+                              GridLinesVisibility="None" AlternationCount="2" SelectionMode="Single">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*" IsReadOnly="True"/>
                         <DataGridTextColumn Header="当前值" Binding="{Binding OldValue}" Width="3*" IsReadOnly="True"/>
@@ -287,8 +286,7 @@
                   <Grid>
                     <DataGrid x:Name="DiffGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               HeadersVisibility="Column" GridLinesVisibility="None"
-                              AlternationCount="2" SelectionMode="Single"
-                              Margin="{StaticResource Spacing.XS}">
+                              AlternationCount="2" SelectionMode="Single">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                         <DataGridTextColumn Header="旧值" Binding="{Binding OldValue}" Width="3*"/>
@@ -307,9 +305,9 @@
                       <RowDefinition Height="Auto"/>
                       <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="4,0,4,0">
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0">
                       <TextBlock x:Name="EditStatusBadge" Text="未提交" FontWeight="Bold"
-                                 VerticalAlignment="Center" Margin="{StaticResource Spacing.S}">
+                                 VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
                         <TextBlock.Style>
                           <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
@@ -328,15 +326,14 @@
                         </TextBlock.Style>
                       </TextBlock>
                       <TextBlock x:Name="EditResultMeta" VerticalAlignment="Center"
-                                 Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+                                 Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                     </StackPanel>
                     <TextBlock x:Name="SkippedTagHint" Grid.Row="1" TextWrapping="Wrap" Visibility="Collapsed"
-                               Foreground="{DynamicResource WarningBrush}" Margin="{StaticResource Spacing.S}"/>
+                               Foreground="{DynamicResource WarningBrush}" Margin="{StaticResource Spacing.XS}"/>
                     <Grid Grid.Row="2">
                       <DataGrid x:Name="WrittenGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                 HeadersVisibility="Column" GridLinesVisibility="None"
-                                AlternationCount="2" SelectionMode="Single"
-                                Margin="{StaticResource Spacing.XS}">
+                                AlternationCount="2" SelectionMode="Single">
                         <DataGrid.Columns>
                           <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                           <DataGridTextColumn Header="旧值" Binding="{Binding OldValue}" Width="3*"/>
@@ -359,15 +356,15 @@
              故「备份列表」与「恢复结果」改为互斥页签（页签标题即标题，省掉两张卡头 88 DIP），
              恢复动作与凭据管理去掉 Card Header（各省 44 DIP）但仍常驻可见；整页不再滚动。 -->
         <hc:TabItem Header="备份/恢复">
-          <Grid Margin="{StaticResource Spacing.M}" Background="{DynamicResource BackgroundBrush}">
+          <Grid Margin="{StaticResource Spacing.S}" Background="{DynamicResource BackgroundBrush}">
             <Grid.RowDefinitions>
               <RowDefinition Height="*"/>
               <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <!-- 行0：备份列表 / 恢复结果（互斥页签，各自填满行0） -->
-            <hc:Card Grid.Row="0" Margin="{StaticResource Spacing.XS}">
+            <!-- 行0：备份列表 / 恢复结果（互斥页签，各自填满行0）。页根已有 Spacing.S 留白，此卡不再叠一层 Margin -->
+            <hc:Card Grid.Row="0" Margin="0" Padding="0">
               <hc:TabControl x:Name="BackupTab" VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
                 <hc:TabItem Header="备份列表">
                   <Grid>
@@ -378,22 +375,21 @@
                     <!-- 常驻行尽量紧凑（32 DIP）：704 高度下每个 DIP 都要留给列表 -->
                     <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0">
                       <Button x:Name="RefreshBackupBtn" Content="刷新列表" Width="100" Height="32"
-                              Click="RefreshBackup_Click" Margin="0,0,8,0"/>
+                              Click="RefreshBackup_Click" Margin="{StaticResource Spacing.XS}"/>
                       <TextBlock x:Name="BackupCountText" Text="修改 FRU 会自动生成备份"
                                  VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
-                                 Margin="8,0,0,0"/>
+                                 Margin="{StaticResource Spacing.XS}"/>
                       <!-- 原「备份列表」卡片头上的类型说明并入此常驻行，不随列表刷新丢失 -->
                       <TextBlock Text="字段备份 .json / EEPROM 镜像 .bin"
                                  FontSize="{StaticResource FontSize.Caption}"
                                  VerticalAlignment="Center" Foreground="{DynamicResource ThirdlyTextBrush}"
-                                 Margin="12,0,0,0"/>
+                                 Margin="{StaticResource Spacing.XS}"/>
                     </StackPanel>
                     <Grid Grid.Row="1" Margin="0">
                       <!-- 不设 Height/MinHeight：表格从 * 行自适应，提示行出现时自动让位 -->
                       <DataGrid x:Name="BackupGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                 HeadersVisibility="Column" GridLinesVisibility="None"
                                 AlternationCount="2" SelectionMode="Single"
-                                Margin="4,0,4,2"
                                 SelectionChanged="BackupGrid_SelectionChanged">
                         <DataGrid.Columns>
                           <DataGridTemplateColumn Header="类型" Width="90">
@@ -436,7 +432,7 @@
                     </Grid.RowDefinitions>
                     <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0">
                       <TextBlock x:Name="RestoreStatusBadge" Text="未恢复" FontWeight="Bold"
-                                 VerticalAlignment="Center" Margin="4,0,8,0">
+                                 VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
                         <TextBlock.Style>
                           <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}"/>
@@ -455,13 +451,12 @@
                         </TextBlock.Style>
                       </TextBlock>
                       <TextBlock x:Name="RestoreResultMeta" VerticalAlignment="Center"
-                                 Foreground="{DynamicResource SecondaryTextBrush}" Margin="0"/>
+                                 Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                     </StackPanel>
                     <Grid Grid.Row="1" Margin="0">
                       <DataGrid x:Name="RestoreGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                 HeadersVisibility="Column" GridLinesVisibility="None"
-                                AlternationCount="2" SelectionMode="Single"
-                                Margin="4,0,4,2">
+                                AlternationCount="2" SelectionMode="Single">
                         <DataGrid.Columns>
                           <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                           <DataGridTextColumn Header="旧值" Binding="{Binding OldValue}" Width="3*"/>
@@ -478,8 +473,9 @@
             </hc:Card>
 
             <!-- 行1：恢复动作区（常驻；无 Card Header 省 44 DIP）。RestoreSelText 会被代码按选中项改写，
-                 故「写入不可撤销；跨主机恢复被禁止」单独成段常驻，避免被覆盖后丢失。 -->
-            <hc:Card Grid.Row="1" Margin="{StaticResource Spacing.XS}">
+                 故「写入不可撤销；跨主机恢复被禁止」单独成段常驻，避免被覆盖后丢失。
+                 Margin/Padding 归零：与行2 相邻同色卡片，留白交给子元素 Margin，避免"卡片内外各一层"重复留白。 -->
+            <hc:Card Grid.Row="1" Margin="0" Padding="0">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -488,20 +484,20 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="RestoreSelText" Grid.Column="0" Text="从列表选择备份后点击恢复"
                            VerticalAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="4,0,4,0"/>
+                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                 <TextBlock Grid.Column="1" Text="写入不可撤销；跨主机恢复被禁止"
                            FontSize="{StaticResource FontSize.Caption}" TextWrapping="Wrap"
                            VerticalAlignment="Center" Foreground="{DynamicResource WarningBrush}"
-                           Margin="4,0,4,0"/>
+                           Margin="{StaticResource Spacing.XS}"/>
                 <Button x:Name="RestoreExecBtn" Grid.Column="2" Content="恢复" Style="{StaticResource ButtonDanger}"
                         Foreground="{StaticResource ButtonTextBrush}"
                         Width="100" Height="34" IsEnabled="False" Click="RestoreExec_Click"
-                        Margin="8,0,0,0"/>
+                        Margin="{StaticResource Spacing.XS}"/>
               </Grid>
             </hc:Card>
 
             <!-- 行2：凭据管理（常驻；无 Card Header 省 44 DIP，文案一字不少）。单行三列：说明 / 提示 / 两个按钮 -->
-            <hc:Card Grid.Row="2" Margin="{StaticResource Spacing.XS}">
+            <hc:Card Grid.Row="2" Margin="0" Padding="0">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*"/>
@@ -510,16 +506,16 @@
                 </Grid.ColumnDefinitions>
                 <TextBlock x:Name="CredHostText" Grid.Column="0" Text="保存 / 删除前请先填写上方 HDM 地址、用户名、密码"
                            VerticalAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="4,0,4,0"/>
+                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
                 <TextBlock Grid.Column="1" Text="保存后按 HDM 地址自动填充（当前为进程内保存，真实凭据管理器留实机验收）"
                            FontSize="{StaticResource FontSize.Caption}" TextWrapping="Wrap"
                            VerticalAlignment="Center" Foreground="{DynamicResource ThirdlyTextBrush}"
-                           Margin="4,0,4,0"/>
+                           Margin="{StaticResource Spacing.XS}"/>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                   <Button x:Name="SaveCredBtn" Content="保存当前 HDM 密码" Width="140" Height="32"
-                          Click="SaveCred_Click" Margin="8,0,0,0"/>
+                          Click="SaveCred_Click" Margin="{StaticResource Spacing.XS}"/>
                   <Button x:Name="DeleteCredBtn" Content="删除已存密码" Width="120" Height="32"
-                          Click="DeleteCred_Click" Margin="8,0,0,0"/>
+                          Click="DeleteCred_Click" Margin="{StaticResource Spacing.XS}"/>
                 </StackPanel>
               </Grid>
             </hc:Card>

@@ -37,15 +37,15 @@
                  FontSize="{StaticResource FontSize.Caption}"
                  Foreground="{DynamicResource ThirdlyTextBrush}"
                  TextWrapping="Wrap"
-                 Margin="{StaticResource Spacing.XS}"/>
+                 Margin="0,4,0,0"/>
       <TextBlock x:Name="StatusText" Text="请输入 HDM 地址与用户名后连接。"
                  TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
-                 Margin="{StaticResource Spacing.S}"/>
+                 Margin="0,2,0,8"/>
     </StackPanel>
 
     <!-- 登录示例与说明（原运行日志位置；日志改为按钮打开） -->
     <hc:Card Grid.Row="3" Header="登录示例与说明" Margin="{StaticResource Spacing.XS}">
-      <ScrollViewer MaxHeight="270" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+      <ScrollViewer MaxHeight="200" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
         <StackPanel Margin="{StaticResource Spacing.XS}">
           <TextBlock Text="示例 1：已知 HDM 地址直连" FontWeight="Bold" Margin="0,2,0,2"/>
           <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,0,0,10"

@@ -5,7 +5,7 @@
            xmlns:hc="https://handyorg.github.io/handycontrol"
            Title="H3C-FRU-Gui — FRU 查看 / 修改 / 恢复"
            Width="1180" Height="800"
-           MinWidth="1000" MinHeight="680"
+           MinWidth="1180" MinHeight="680"
            WindowStartupLocation="CenterScreen"
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"
@@ -496,22 +496,26 @@
               </Grid>
             </hc:Card>
 
-            <!-- 行2：凭据管理（常驻；无 Card Header 省 44 DIP，文案一字不少）。单行三列：说明 / 提示 / 两个按钮 -->
+            <!-- 行2：凭据管理（常驻；无 Card Header 省 44 DIP，文案一字不少）。单行四列：标题 / 说明 / 提示 / 两个按钮 -->
             <hc:Card Grid.Row="2" Margin="0" Padding="0">
               <Grid>
                 <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="Auto"/>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="*"/>
                   <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="CredHostText" Grid.Column="0" Text="保存 / 删除前请先填写上方 HDM 地址、用户名、密码"
+                <!-- 原卡头「凭据管理（当前 HDM）」的可见替代：同行粗体标题，不新增行高 -->
+                <TextBlock Grid.Column="0" Text="凭据管理（当前 HDM）：" FontWeight="Bold"
+                           VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+                <TextBlock x:Name="CredHostText" Grid.Column="1" Text="保存 / 删除前请先填写上方 HDM 地址、用户名、密码"
                            VerticalAlignment="Center" TextWrapping="Wrap"
                            Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
-                <TextBlock Grid.Column="1" Text="保存后按 HDM 地址自动填充（当前为进程内保存，真实凭据管理器留实机验收）"
+                <TextBlock Grid.Column="2" Text="保存后按 HDM 地址自动填充（当前为进程内保存，真实凭据管理器留实机验收）"
                            FontSize="{StaticResource FontSize.Caption}" TextWrapping="Wrap"
                            VerticalAlignment="Center" Foreground="{DynamicResource ThirdlyTextBrush}"
                            Margin="{StaticResource Spacing.XS}"/>
-                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
                   <Button x:Name="SaveCredBtn" Content="保存当前 HDM 密码" Width="140" Height="32"
                           Click="SaveCred_Click" Margin="{StaticResource Spacing.XS}"/>
                   <Button x:Name="DeleteCredBtn" Content="删除已存密码" Width="120" Height="32"

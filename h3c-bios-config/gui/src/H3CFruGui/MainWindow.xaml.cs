@@ -735,6 +735,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>切页到修改页（索引 1）时按查看快照自动同步；切到备份/恢复页（索引 2）时刷新备份列表。</summary>
     private void TabMain_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
+        // SelectionChanged 是冒泡路由事件：BackupGrid / EditGrid / BackupTab 的选中变化也会冒到这里，
+        // 若不过滤，用户选中备份行会被 RefreshBackupList() 重绑清空（_selectedBackup = null）。
+        if (!ReferenceEquals(e.Source, TabMain)) { return; }
         if (TabMain.SelectedIndex == 1) { TrySyncFromView(); }
         // 只刷新数据，不改 BackupTab 选中项：保留用户上次看的页签（列表 / 恢复结果）
         if (TabMain.SelectedIndex == 2) { RefreshBackupList(); }

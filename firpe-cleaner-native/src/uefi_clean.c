@@ -212,6 +212,52 @@ typedef struct {
 static const unsigned char LINUX_GPT_GUID[16] =
     { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
 
+/* 将 16 字节小端 GUID 规范化为大写文本（Data1/2/3 小端反转）。
+ * out 至少 37 字节（含 '\0'）。仅用于 -uefitest 诊断输出（纯 ASCII）。 */
+static void guid_canon(const unsigned char g[16], char* out)
+{
+    sprintf(out,
+        "%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+        g[3],g[2],g[1],g[0], g[5],g[4], g[7],g[6], g[8],g[9],
+        g[10],g[11],g[12],g[13],g[14],g[15]);
+}
+
+/* GPT 分区类型（PartitionType GUID）归类名，供 -uefitest 诊断输出。
+ * 命中置 *is_ms / *is_linux 标志并返回名字；未命中返回 "unknown" 且两标志置 0。
+ * 比对用小端字节常量（memcmp 16 字节），LINUX_GPT_GUID 复用为 linuxfs。 */
+static const char* gpt_kind_name(const unsigned char t[16], int* is_ms, int* is_linux)
+{
+    /* ESP   C12A7328-F81F-11D2-BA4B-00A0C93EC93B (ms) */
+    static const unsigned char esp[16] =
+        { 0x28,0x73,0x2A,0xC1, 0x1F,0xF8, 0xD2,0x11, 0xBA,0x4B, 0x00,0xA0,0xC9,0x3E,0xC9,0x3B };
+    /* MSR   E3C9E316-0B5C-4DB8-817D-F92DF00215AE (ms) */
+    static const unsigned char msr[16] =
+        { 0x16,0xE3,0xC9,0xE3, 0x5C,0x0B, 0xB8,0x4D, 0x81,0x7D, 0xF9,0x2D,0xF0,0x02,0x15,0xAE };
+    /* BASIC EBD0A0A2-B9E5-4433-87C0-68B6B72699C7 (ms) */
+    static const unsigned char basic[16] =
+        { 0xA2,0xA0,0xD0,0xEB, 0xE5,0xB9, 0x33,0x44, 0x87,0xC0, 0x68,0xB6,0xB7,0x26,0x99,0xC7 };
+    /* RECOVERY DE94BBA4-06D1-4D40-A16A-BFD50179D6AC (ms) */
+    static const unsigned char recovery[16] =
+        { 0xA4,0xBB,0x94,0xDE, 0xD1,0x06, 0x40,0x4D, 0xA1,0x6A, 0xBF,0xD5,0x01,0x79,0xD6,0xAC };
+    /* LINUXLVM E6D6D379-F507-44C2-A23C-238F2A3DF928 (linux) */
+    static const unsigned char linuxlvm[16] =
+        { 0x79,0xD3,0xD6,0xE6, 0x07,0xF5, 0xC2,0x44, 0xA2,0x3C, 0x23,0x8F,0x2A,0x3D,0xF9,0x28 };
+    /* LINUXSWAP 0657FD6D-A4AB-43C4-84E5-0933C84B4F4F (linux) */
+    static const unsigned char linuxswap[16] =
+        { 0x6D,0xFD,0x57,0x06, 0xAB,0xA4, 0xC4,0x43, 0x84,0xE5, 0x09,0x33,0xC8,0x4B,0x4F,0x4F };
+
+    *is_ms = 0;
+    *is_linux = 0;
+    if (memcmp(t, esp, 16) == 0)           { *is_ms = 1;    return "esp"; }
+    if (memcmp(t, msr, 16) == 0)           { *is_ms = 1;    return "msr"; }
+    if (memcmp(t, basic, 16) == 0)         { *is_ms = 1;    return "basic"; }
+    if (memcmp(t, recovery, 16) == 0)      { *is_ms = 1;    return "recovery"; }
+    if (memcmp(t, linuxlvm, 16) == 0)      { *is_linux = 1; return "linuxlvm"; }
+    if (memcmp(t, linuxswap, 16) == 0)     { *is_linux = 1; return "linuxswap"; }
+    if (memcmp(t, LINUX_GPT_GUID, 16) == 0){ *is_linux = 1; return "linuxfs"; }
+    return "unknown";
+}
+
 static ExGptPart    g_exGptParts[MAX_EX_GPT_PARTITIONS];
 static int          g_exGptCount = 0;
 static unsigned int g_exMbrSigs[MAX_EX_MBR_DISKS];
@@ -556,16 +602,27 @@ int VerdictEntry(UefiBootEntry* e, int enumOk)
 /* 卷标志探测：遍历已挂载卷，查 boot\grub 或 etc\kylin-release（只读附加正信号）。
  * 返回 1=命中 Linux 卷标志；0=未命中/API 不可用（按未命中处理，不构成"不确定"）。
  * 分区表类型 GUID 才是权威信号，卷标志只作附加正信号。 */
-static int ProbeLinuxVolumeFlag(void)
+static int ProbeLinuxVolumeFlagEx(char* volOut, int volCap, char* reasonOut, int reasonCap)
 {
     char vname[64];
     char full[320];
     HANDLE hFind;
 
-    if (!pFindFirstVolumeA || !pFindNextVolumeA) return 0;
+    (void)volCap;      /* 卷名/原因均为内部定长，按接口保留容量参数 */
+    (void)reasonCap;
+    if (volOut) volOut[0] = '\0';
+    if (reasonOut) reasonOut[0] = '\0';
+
+    if (!pFindFirstVolumeA || !pFindNextVolumeA) {
+        if (reasonOut) strcpy(reasonOut, "none");
+        return 0;
+    }
 
     hFind = pFindFirstVolumeA(vname, (DWORD)sizeof(vname));
-    if (hFind == INVALID_HANDLE_VALUE) return 0;
+    if (hFind == INVALID_HANDLE_VALUE) {
+        if (reasonOut) strcpy(reasonOut, "none");
+        return 0;
+    }
 
     for (;;) {
         /* 卷路径自带尾斜杠（\\?\Volume{GUID}\），直接拼接，避免出现双反斜杠 */
@@ -573,19 +630,30 @@ static int ProbeLinuxVolumeFlag(void)
         if (GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES) {
             if (pFindVolumeClose) pFindVolumeClose(hFind);
             else CloseHandle(hFind);
+            if (volOut) strcpy(volOut, vname);
+            if (reasonOut) strcpy(reasonOut, "boot\\grub");
             return 1;
         }
         sprintf(full, "%setc\\kylin-release", vname);
         if (GetFileAttributesA(full) != INVALID_FILE_ATTRIBUTES) {
             if (pFindVolumeClose) pFindVolumeClose(hFind);
             else CloseHandle(hFind);
+            if (volOut) strcpy(volOut, vname);
+            if (reasonOut) strcpy(reasonOut, "etc\\kylin-release");
             return 1;
         }
         if (!pFindNextVolumeA(hFind, vname, (DWORD)sizeof(vname))) break;
     }
     if (pFindVolumeClose) pFindVolumeClose(hFind);
     else CloseHandle(hFind);
+    if (reasonOut) strcpy(reasonOut, "none");
     return 0;
+}
+
+/* 兼容薄封装：沿用「只问是否命中」调用点的语义（返回值不变）。 */
+static int ProbeLinuxVolumeFlag(void)
+{
+    return ProbeLinuxVolumeFlagEx(NULL, 0, NULL, 0);
 }
 
 /* V28 分类：对 out->Entries[0..EntryCount) 逐条填充 Family/FileExists/SystemExists/
@@ -1031,6 +1099,68 @@ int RunUefiSelfTest(const char* outPath)
                     (unsigned long long)g_exGptParts[0].StartOffset);
     } else {
         fprintf(f, "volfind_real: no gpt parts on this machine\n");
+    }
+
+    /* ---- 真实数据诊断段（纯只读，供定位「麒麟系统是否存在」的权威信号）----
+     * 必须在本段之后才允许合成断言重填 g_exGptParts（见下方合成段）；
+     * 逐条分类用真实 r.Entries[0..r.EntryCount)。 */
+    fprintf(f, "\n== Real GPT partitions (authority for Linux system present) ==\n");
+    fprintf(f, "GptParts=%d\n", g_exGptCount);
+    for (i = 0; i < g_exGptCount; i++) {
+        char gstr[40];
+        int is_ms, is_linux;
+        const char* kind;
+        guid_canon(g_exGptParts[i].TypeGuid, gstr);
+        kind = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
+        fprintf(f, "GptPart[%d]: disk=%d start=%llu type=%s kind=%s ms=%d linux=%d\n",
+                i, g_exGptParts[i].Disk,
+                (unsigned long long)g_exGptParts[i].StartOffset,
+                gstr, kind, is_ms, is_linux);
+    }
+
+    fprintf(f, "\n== Real MBR disks ==\n");
+    fprintf(f, "MbrDisks=%d\n", g_exMbrCount);
+    for (i = 0; i < g_exMbrCount; i++)
+        fprintf(f, "MbrSig[%d]: sig=0x%08X\n", i, g_exMbrSigs[i]);
+
+    {
+        char hit[64];
+        char reason[32];
+        int found;
+        memset(hit, 0, sizeof(hit));
+        memset(reason, 0, sizeof(reason));
+        found = ProbeLinuxVolumeFlagEx(hit, (int)sizeof(hit), reason, (int)sizeof(reason));
+        fprintf(f, "\n== Linux system probe (volume-level positive signal) ==\n");
+        fprintf(f, "LinuxProbe=%d vol=\"%s\" reason=\"%s\"\n", found, hit, reason);
+    }
+
+    fprintf(f, "\n== Per-entry classification ==\n");
+    for (i = 0; i < r.EntryCount; i++) {
+        UefiBootEntry* e = &r.Entries[i];
+        char d60[61];
+        char f80[81];
+        strncpy(d60, e->Description, 60); d60[60] = '\0';
+        strncpy(f80, e->FilePath, 80);    f80[80] = '\0';
+        fprintf(f, "Classify[Boot<%04X>]: family=%d file=%d sys=%d deletable=%d reason=%s filepath=\"%s\"\n",
+                (unsigned)e->BootNumber, e->Family, e->FileExists, e->SystemExists,
+                e->Deletable, e->BlockReason, f80);
+        fprintf(f, "ClassifySrc[Boot<%04X>]: desc=\"%s\" filepath=\"%s\"\n",
+                (unsigned)e->BootNumber, d60, f80);
+    }
+
+    fprintf(f, "\n== Friendly summary (all entries) ==\n");
+    fprintf(f, "# boot      family   file     sys       verdict  reason\n");
+    for (i = 0; i < r.EntryCount; i++) {
+        UefiBootEntry* e = &r.Entries[i];
+        const char* fam = (e->Family == 1) ? "windows" :
+                          (e->Family == 2) ? "kylin" : "other";
+        const char* fe  = (e->FileExists == 1) ? "exists" :
+                          (e->FileExists == 0) ? "missing" : "unknown";
+        const char* se  = (e->SystemExists == 1) ? "present" :
+                          (e->SystemExists == 0) ? "absent" : "unknown";
+        const char* vd  = e->Deletable ? "DELETE" : "KEEP";
+        fprintf(f, "Boot%04X   %s %s %s %s %s\n",
+                (unsigned)e->BootNumber, fam, fe, se, vd, e->BlockReason);
     }
 
     /* 判定段合成样例：构造合成「现存分区集合」→ 断言 VerdictEntry。

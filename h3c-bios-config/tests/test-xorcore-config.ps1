@@ -11,7 +11,7 @@
 #   6. -Items 二次筛选只保留指定字段的 BIOS 行；
 #   7. -Groups 只保留指定分组、-RiskMax 过滤高风险；
 #   8. 目标表拼错字段 → state=unsupported 行 + 未知字段 warning；
-#   9. -CatalogPath 显式目录生效，且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
+#   9. -CatalogPath 显式目录生效（删 1 项 → 142 行，具判别力），且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
 
@@ -206,12 +206,24 @@ try {
     }
 
     # ==== 7. -CatalogPath 显式目录：绝对路径生效，且未配置项排同段末尾 ====
+    # 断言具判别力：临时目录删掉 1 项 → 应只有 142 行（默认目录为 143 行，见第 2 组断言）
     $absCatalog = Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.catalog.json'
-    $r6 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-CatalogPath', $absCatalog))
-    Assert-Equal $r6.ExitCode 0 ("带 -CatalogPath 的 Preview 应 exit 0（输出：{0}）" -f $r6.Output)
-    $doc6 = ConvertFrom-JsonOutput $r6.Output
-    $rows6 = @($doc6.rows | Where-Object { [string]$_.type -eq 'bios' })
-    Assert-Equal $rows6.Count 143 '-CatalogPath 指向真实目录时仍应输出目录全量（143 行）'
+    $trimCatalog = Join-Path $env:TEMP ('xorcore-catalog-trim-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $trimDoc = Get-Content -LiteralPath $absCatalog -Raw -Encoding UTF8 | ConvertFrom-Json
+        $trimItems = @($trimDoc.items | Where-Object { [string]$_.field -ne 'DEBUGMODE' })
+        $trimDoc.items = @($trimItems)
+        [IO.File]::WriteAllText($trimCatalog, ($trimDoc | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+
+        $r6 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-CatalogPath', $trimCatalog))
+        Assert-Equal $r6.ExitCode 0 ("带 -CatalogPath 的 Preview 应 exit 0（输出：{0}）" -f $r6.Output)
+        $doc6 = ConvertFrom-JsonOutput $r6.Output
+        $rows6 = @($doc6.rows | Where-Object { [string]$_.type -eq 'bios' })
+        Assert-Equal $rows6.Count 142 '-CatalogPath 显式目录生效：删 1 项后应只有 142 行'
+        Assert-Equal (@($rows6 | Where-Object { [string]$_.field -eq 'DEBUGMODE' }).Count) 0 '被显式目录删除的 DEBUGMODE 不应出现（证明用的是显式目录）'
+    } finally {
+        if (Test-Path -LiteralPath $trimCatalog -PathType Leaf) { Remove-Item -LiteralPath $trimCatalog -Force }
+    }
 
     # 非目录 JSON（目标表）误当 -CatalogPath → 明确报错，不得静默产出空行
     $r8 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-CatalogPath', $script:targetPath))

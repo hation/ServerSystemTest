@@ -378,12 +378,15 @@ function Initialize-CatalogTargetMap {
 
 # 目标表中不在品牌属性目录内的字段（Manifest.unsupported）→ 展示条目。
 # lib 压缩 unsupported 时只保留 key/label/reason，故按 key（=field）从目标表索引恢复 target/group。
+# 只收 status=unknown-field（目标表拼错字段）：无目录品牌的语义映射缺口项（unsupported/needs-confirm
+# 等，无 field）不属于“拼错字段”，不得产出未知字段告警。
 function Get-UnsupportedCatalogEntries {
     param($Manifest)
     $out = @()
     if (-not (Test-PropPresent $Manifest 'unsupported')) { return $out }
     foreach ($u in @($Manifest.unsupported)) {
         if ($null -eq $u) { continue }
+        if ((Get-TextOrDefault $u 'status') -ine 'unknown-field') { continue }
         $field = Get-TextOrDefault $u 'field'
         if ([string]::IsNullOrWhiteSpace($field)) { $field = Get-TextOrDefault $u 'key' }
         if ([string]::IsNullOrWhiteSpace($field)) { continue }
@@ -408,6 +411,19 @@ function Get-UnsupportedCatalogEntries {
         }
     }
     return $out
+}
+
+# unsupported 条目是否命中 -Items/-Groups 过滤：-Items 按 field、-Groups 按目标表原始 group
+# （展示时 group 归入 BIOS，但过滤语义仍沿用目标表 group）。
+function Test-UnsupportedEntrySelected {
+    param($Entry, [string[]]$ItemFilter, [string[]]$GroupFilter)
+    if ($ItemFilter.Count -gt 0) {
+        if (-not ($ItemFilter -contains ([string]$Entry.Field).ToLowerInvariant())) { return $false }
+    }
+    if ($GroupFilter.Count -gt 0) {
+        if (-not ($GroupFilter -contains ([string]$Entry.Group).ToLowerInvariant())) { return $false }
+    }
+    return $true
 }
 
 # 目录行排序：精选项（curated）> 可写项 > 只读项；同段按 groups.order + priority；未配置项排同段末尾
@@ -698,11 +714,16 @@ function Build-Catalog {
     # 目录模式先按 精选项 > 可写项 > 只读项 排序（GUI 展示顺序）；H3C（Legacy）保持清单原序
     $biosItems = @($Manifest.bios)
     if ($IsCatalog) { $biosItems = @(Sort-BiosCatalogItems -Items $biosItems -Groups $Manifest.groups) }
-    # 过滤条件已给出但目录无任何命中 → 补 warning（避免静默空表）
+    # 过滤条件已给出但目录无任何命中 → 补 warning（避免静默空表；unsupported 行也计入命中总数）
     if ($IsCatalog -and $script:FilterGiven) {
         $selectedCount = 0
         foreach ($it in $biosItems) {
             if (Test-CatalogItemSelected -Item $it -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter -RiskMaxRank $script:RiskMaxRank) { $selectedCount++ }
+        }
+        if ($selectedCount -eq 0) {
+            foreach ($u in @(Get-UnsupportedCatalogEntries -Manifest $Manifest)) {
+                if (Test-UnsupportedEntrySelected -Entry $u -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter) { $selectedCount++; break }
+            }
         }
         if ($selectedCount -eq 0) { $null = $script:WarnList.Add('过滤条件未命中任何目录项（-Items/-Groups/-RiskMax 未匹配），结果为空') }
     }
@@ -854,15 +875,11 @@ function Build-Catalog {
     if ($IsCatalog) {
         foreach ($u in @(Get-UnsupportedCatalogEntries -Manifest $Manifest)) {
             $null = $script:WarnList.Add(('未知字段：{0}' -f [string]$u.Field))
-            if ($script:ItemFilter.Count -gt 0) {
-                if (-not ($script:ItemFilter -contains ([string]$u.Field).ToLowerInvariant())) { continue }
-            }
-            if ($script:GroupFilter.Count -gt 0) {
-                if (-not ($script:GroupFilter -contains ([string]$u.Group).ToLowerInvariant())) { continue }
-            }
+            if (-not (Test-UnsupportedEntrySelected -Entry $u -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter)) { continue }
             $curValU = Get-AttrSafe $current ([string]$u.Field)
             $curTextU = if ($null -eq $curValU) { '' } else { [string]$curValU }
-            Add-Row -Type 'bios' -Key ([string]$u.Key) -Label ([string]$u.Label) -Group ([string]$u.Group) -Field ([string]$u.Field) `
+            # 展示统一归入 BIOS 段（与其余 BIOS 行一致）；-Groups 过滤仍按目标表原始 group
+            Add-Row -Type 'bios' -Key ([string]$u.Key) -Label ([string]$u.Label) -Group 'BIOS' -Field ([string]$u.Field) `
                 -Current $curTextU -Target ([string]$u.Target) -Apply (-not [string]::IsNullOrWhiteSpace([string]$u.Target)) `
                 -Values @() -Default '' -Risky $false -Verdict '跳过-不支持' -Note ([string]$u.Note) -Catalog `
                 -Risk '' -Menu '' -DataType '' -Bounds $null -State 'unsupported' `
@@ -1314,19 +1331,12 @@ function Invoke-ListCatalog {
         }
     }
 
-    if ($script:FilterGiven -and @($items).Count -eq 0 -and @($manifest.bios).Count -gt 0) {
-        $null = $script:WarnList.Add('过滤条件未命中任何目录项（-Items/-Groups/-RiskMax 未匹配），结果为空')
-    }
-
     # 目标表中不在品牌属性目录内的字段：列出 state=unsupported 并给出未知字段 warning
+    $unsupportedSelected = 0
     foreach ($u in @(Get-UnsupportedCatalogEntries -Manifest $manifest)) {
         $null = $script:WarnList.Add(('未知字段：{0}' -f [string]$u.Field))
-        if ($script:ItemFilter.Count -gt 0) {
-            if (-not ($script:ItemFilter -contains ([string]$u.Field).ToLowerInvariant())) { continue }
-        }
-        if ($script:GroupFilter.Count -gt 0) {
-            if (-not ($script:GroupFilter -contains ([string]$u.Group).ToLowerInvariant())) { continue }
-        }
+        if (-not (Test-UnsupportedEntrySelected -Entry $u -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter)) { continue }
+        $unsupportedSelected++
         $rows += [ordered]@{
             key        = [string]$u.Key
             label      = [string]$u.Label
@@ -1345,6 +1355,11 @@ function Invoke-ListCatalog {
             note       = [string]$u.Note
             state      = 'unsupported'
         }
+    }
+
+    # 空命中判定：unsupported 行也计入，避免“只命中未知字段”时同时报结果为空
+    if ($script:FilterGiven -and @($items).Count -eq 0 -and $unsupportedSelected -eq 0 -and @($manifest.bios).Count -gt 0) {
+        $null = $script:WarnList.Add('过滤条件未命中任何目录项（-Items/-Groups/-RiskMax 未匹配），结果为空')
     }
 
     if ($script:Json) {

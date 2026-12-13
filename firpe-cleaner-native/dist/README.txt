@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v30
+FirPE Disk Cleaner (Native x86/x64) v31
 =======================================
 
 IMPORTANT USAGE:
@@ -19,6 +19,31 @@ Use:
 - NOTE: there is no fonts\ folder anymore. The app no longer depends
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
+
+v31 changes (physical disk identity diagnostics + GUI force-delete):
+
+Physical disk identity diagnostics:
+- -uefitest now also prints one "DiskInfo[N]:" line per physical disk,
+  tying every disk number to its model / serial / size / bus / removable
+  flag / partition style (GPT|MBR|RAW) / partition count / MBR signature /
+  Linux partition count, and appends " model=..." to every "GptPart[N]:"
+  and "FsSig[N]:" line, so a Linux partition can be located on the exact
+  physical disk it lives on. Purely read-only diagnostics - the verdict
+  and the deletion logic are unchanged.
+
+Force-delete switch (backup-then-delete, fully restorable):
+- The checkbox dialog gained a "强制删除（忽略“检测到系统”保护）" checkbox
+  (unchecked by default). When it is on, entries that were previously
+  protected because the system was still detected (“检测到系统”) become
+  checkable; the current boot entry (BootCurrent) stays hard-protected and
+  can never be checked. Force-unlocked rows get the verdict column
+  prefixed with "【强制】".
+- Deletion still backs up first and deletes only afterwards: a Boot#### /
+  BootOrder snapshot plus the Kylin ESP files go into the backup folder,
+  and "Restore Backup..." fully restores them.
+- If the selection contains a protected (force-unlocked) entry, one extra
+  strong confirmation is shown (default button "No").
+- This switch exists in the GUI only; there is no CLI force-delete switch.
 
 v30 changes (reliable Kylin/Linux system detection):
 - The "is the Kylin system still present?" verdict no longer trusts the

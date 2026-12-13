@@ -253,12 +253,14 @@ try {
     foreach ($f in $newFiles) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
 }
 
-# ==== 6. 品牌目录 + -TargetPath：核对项由目标表决定（Xorcore，只读）====
+# ==== 6. 品牌目录（Xorcore，只读）：只验证品牌路径 —— 默认目标表下核对项为 21 项 ====
+# 注：本用例传的 -TargetPath 就是目录默认目标表，与不传等价，因此只证明“品牌路径可用”，
+#     不构成 -TargetPath 透传证据；透传由 6b（自定义目标表 → 核对行收缩到 1 项）证明。
 # 注：CheckAll 无“将修改”分组（那是 H3C-Config.ps1 Preview 的状态语义），
 #     待修改项在本脚本中体现为“不符合/需确认”行，故此处按判定行数与判定分布断言。
+$tmpCsv = Join-Path $env:TEMP ('check-xorcore-' + [guid]::NewGuid().ToString('N') + '.csv')
 Start-Mock -AuthMode Basic -Brand Xorcore
 try {
-    $tmpCsv = Join-Path $env:TEMP ('check-xorcore-' + [guid]::NewGuid().ToString('N') + '.csv')
     $r = Invoke-CheckAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin',
                            '-Brand', 'XorcoreBMC', '-TargetPath', $script:targetPath, '-OutCsv', $tmpCsv)
     Assert-Equal $r.ExitCode 0 -Msg 'Xorcore + -TargetPath 应正常退出(0)'
@@ -274,9 +276,9 @@ try {
     # 屏幕输出不校验中文分组标题（子进程控制台编码随系统变化）；改为校验判定行文本与字段名
     Assert-Equal ($r.Output -match 'IOMMU') $true -Msg '屏幕输出应含目标表字段 IOMMU'
     Assert-Equal (@($csv | Where-Object { $_.Verdict -eq '不符合' }).Count -ge 1) $true -Msg 'CSV 应含不符合行（待修改）'
-    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 } finally {
     Stop-Mock
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 }
 
 # ==== 6b. -TargetPath 自定义目标表（仅点名 IOMMU）→ 核对行随之收缩 ====
@@ -299,6 +301,19 @@ try {
     }
 } finally {
     Remove-Item -LiteralPath $tempTarget -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 6c. -AllowNeedsConfirm：只读核对不改变结果，仅打印一行提示 ====
+$tmpCsv = Join-Path $env:TEMP ('check-allow-nc-' + [guid]::NewGuid().ToString('N') + '.csv')
+Start-Mock -AuthMode Basic
+try {
+    $r = Invoke-CheckAll @($script:stdArgs + @('-AllowNeedsConfirm', '-OutCsv', $tmpCsv))
+    Assert-Equal $r.ExitCode 0 -Msg 'CheckAll -AllowNeedsConfirm 应正常退出(0)'
+    Assert-Equal ($r.Output -match '只读核对') $true -Msg ('屏幕输出应打印“只读核对”提示（输出：' + $r.Output + '）')
+    Assert-Equal (Test-Path -LiteralPath $tmpCsv) $true -Msg 'CSV 应照常生成（该开关不改变核对结果）'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-check.ps1 全部通过'

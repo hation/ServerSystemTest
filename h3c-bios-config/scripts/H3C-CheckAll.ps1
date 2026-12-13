@@ -114,6 +114,10 @@ try {
     if (-not $Pass) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false
     Write-Host "已连接 $script:Base（认证方式：$script:AuthMode）"
+    # -AllowNeedsConfirm 在只读核对中不改变任何判定（该保护只作用于写入侧），显式提示避免误解
+    if ($AllowNeedsConfirm) {
+        Write-Host '提示：本脚本只读核对，-AllowNeedsConfirm 不改变核对结果（仅为与一键脚本参数对齐）。'
+    }
 
     # 1a. 品牌：显式 -Brand 优先；与自动识别不同则按该品牌重新解析资源/能力（不静默回落）。
     #     非 H3C 只渲染 manifest 行 + 未支持/待确认分节

@@ -65,6 +65,19 @@ function Read-PasswordTwice {
     return $p1
 }
 
+# 单行写入谓词：-Confirm 变更清单、三类跳过计数、写入循环共用同一口径（避免清单与汇总各算一套）
+#   needs-confirm（品牌映射待确认）以 -AllowNeedsConfirm 为唯一门槛：传了就写，不再要求 -IncludeConfirm；
+#   其余 mode=confirm 项仍只在 -IncludeConfirm 时写入。
+function Test-BiosRowWritable {
+    param($Row)
+    if ($Row.Action -ne 'change') { return $false }
+    if ([string]::IsNullOrWhiteSpace([string]$Row.Target)) { return $false }
+    if ($null -ne $Row.Current -and $Row.Current -ieq $Row.Target) { return $false }
+    if ([string]$Row.Status -eq 'needs-confirm') { return [bool]$AllowNeedsConfirm }
+    if ($Row.Mode -eq 'confirm') { return [bool]$IncludeConfirm }
+    return $true
+}
+
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
@@ -173,14 +186,9 @@ try {
 
     # 5. -Confirm：先列清单（字段 当前→目标）再确认
     #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）；
-    #    needs-confirm（品牌映射待确认）默认不写入（即便 -IncludeConfirm），只有显式 -AllowNeedsConfirm 才放行。
-    $writeRows = @($plan | Where-Object {
-        $_.Action -eq 'change' `
-            -and -not [string]::IsNullOrWhiteSpace([string]$_.Target) `
-            -and -not ($null -ne $_.Current -and $_.Current -ieq $_.Target) `
-            -and ($AllowNeedsConfirm -or [string]$_.Status -ne 'needs-confirm') `
-            -and ($_.Mode -ne 'confirm' -or $IncludeConfirm)
-    })
+    #    needs-confirm（品牌映射待确认）默认不写入（即便 -IncludeConfirm），只有显式 -AllowNeedsConfirm 才放行
+    #    （放行即写，不再要求 -IncludeConfirm：目录会把 needs-confirm 编译成 mode=confirm）
+    $writeRows = @($plan | Where-Object { Test-BiosRowWritable $_ })
     if ($Confirm -and $writeRows.Count -gt 0) {
         Write-Host ''
         Write-Host "=== 变更清单（共 $($writeRows.Count) 项）==="
@@ -189,15 +197,31 @@ try {
             if ($row.Note) { $noteSuffix = "（$($row.Note)）" }
             Write-Host ("  {0}：{1} → {2}{3}" -f $row.Field, $row.Current, $row.Target, $noteSuffix)
         }
-        $skipConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and $_.Mode -eq 'confirm' -and [string]$_.Status -ne 'needs-confirm' -and -not $IncludeConfirm }).Count
+        # 三类"未写入"计数：与上面的写入谓词同口径、彼此互斥（一行只落一类，不会漏提示也不会重复计数）
+        #   待确认：未传 -AllowNeedsConfirm 的 needs-confirm 行（含 target 为空的）
+        #   无目标：target 为空且不属于上一条
+        #   mode=confirm：非待确认行、target 非空、未传 -IncludeConfirm（needs-confirm 已放行时会被写入，故不计）
+        $skipConfirmCount = @($plan | Where-Object {
+            $_.Action -eq 'change' `
+                -and [string]$_.Status -ne 'needs-confirm' `
+                -and -not [string]::IsNullOrWhiteSpace([string]$_.Target) `
+                -and $_.Mode -eq 'confirm' `
+                -and -not $IncludeConfirm
+        }).Count
         if ($skipConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项 mode=confirm 未启用 -IncludeConfirm，不写入）" -f $skipConfirmCount)
         }
-        $needsConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' -and -not $AllowNeedsConfirm }).Count
+        $needsConfirmCount = @($plan | Where-Object {
+            $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' -and -not $AllowNeedsConfirm
+        }).Count
         if ($needsConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项品牌映射待确认（needs-confirm），无论 -IncludeConfirm 均不写入）" -f $needsConfirmCount)
         }
-        $noTargetCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]::IsNullOrWhiteSpace([string]$_.Target) -and [string]$_.Status -ne 'needs-confirm' }).Count
+        $noTargetCount = @($plan | Where-Object {
+            $_.Action -eq 'change' `
+                -and [string]::IsNullOrWhiteSpace([string]$_.Target) `
+                -and ([string]$_.Status -ne 'needs-confirm' -or $AllowNeedsConfirm)
+        }).Count
         if ($noTargetCount -gt 0) {
             Write-Host ("（另有 {0} 项未配置目标值（target 为空），无论 -IncludeConfirm 均不写入）" -f $noTargetCount)
         }
@@ -267,7 +291,8 @@ try {
             }
             continue
         }
-        if ($row.Mode -eq 'confirm' -and -not $IncludeConfirm) {
+        # needs-confirm 行已由 -AllowNeedsConfirm 单独放行，不再受 mode=confirm / -IncludeConfirm 约束
+        if ($row.Mode -eq 'confirm' -and -not $IncludeConfirm -and -not ($AllowNeedsConfirm -and [string]$row.Status -eq 'needs-confirm')) {
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
                 结果 = '跳过'; 说明 = 'mode=confirm 项，未启用 -IncludeConfirm，不写入'

@@ -340,6 +340,9 @@ static int          g_exGptCount = 0;
 static unsigned int g_exMbrSigs[MAX_EX_MBR_DISKS];
 static int          g_exMbrCount = 0;
 
+/* 物理盘型号缓存（供 GptPart/FsSig 行追加 model="…"）；索引=盘号。 */
+static char g_diskModel[128][40];
+
 /* 最近一次 EnumerateExistingPartitions 中「打开成功且 layout 查询成功」的物理盘数。
  * 因 RunUefiSelfTest 需在真实枚举完成后输出该统计（VisibleDisks），故用文件级 static；
  * 供自检判断驱动/设备是否已挂载（FirPE 从 U 盘启动时 U 盘必为可见盘）。 */
@@ -474,6 +477,174 @@ static int EnumerateExistingPartitions(void)
             scanned, present, enumOk, g_exGptCount, g_exMbrCount);
     AppendLog(b);
     return enumOk;
+}
+
+/* v31 纯格式化：拼一条物理盘身份诊断行到 out（无副作用，便于自检断言）。
+ * model/serial/style 为 NULL 时按空串处理。返回写入字符数（不含结尾 '\0'）。 */
+static int FormatDiskInfoLine(char* out, int cap, int drv,
+                              const char* model, const char* serial,
+                              unsigned long long sizeBytes, int removable, int bus,
+                              const char* style, int parts,
+                              unsigned int mbrSig, int linuxParts)
+{
+    if (!model)  model  = "";
+    if (!serial) serial = "";
+    if (!style)  style  = "";
+    return snprintf(out, (size_t)cap,
+        "DiskInfo[%d]: model=\"%s\" serial=\"%s\" size=%lluB(%.1fGiB) "
+        "bus=%d removable=%d style=%s parts=%d mbrsig=0x%08X linuxparts=%d\n",
+        drv, model, serial, sizeBytes,
+        (double)sizeBytes / 1073741824.0,
+        bus, removable, style, parts, mbrSig, linuxParts);
+}
+
+/* v31 从 STORAGE_DEVICE_DESCRIPTOR 原始缓冲按偏移取字符串：
+ * 偏移须非 0、< Size(@4) 且 < 实际回传字节数；按 NUL 收尾并截断到缓冲末尾，
+ * 去尾部空白（空格/CR/LF）。src 越界或为空 → 输出空串。不依赖结构体字段名。 */
+static void DiskStrAt(const unsigned char* buf, int bufLen, unsigned int off,
+                      unsigned int size, char* dst, int dstCap)
+{
+    int i = 0;
+    unsigned int lim;
+    const char* p;
+
+    if (!dst || dstCap <= 0) return;
+    dst[0] = '\0';
+    if (off == 0 || off >= size || off >= (unsigned int)bufLen) return;
+    p = (const char*)(buf + off);
+    lim = (unsigned int)bufLen - off;   /* 该偏移起可用字节上界 */
+    while (i < dstCap - 1 && (unsigned int)i < lim && p[i] != '\0') {
+        dst[i] = p[i];
+        i++;
+    }
+    dst[i] = '\0';
+    while (i > 0 && (dst[i - 1] == ' ' || dst[i - 1] == '\r' || dst[i - 1] == '\n'))
+        dst[--i] = '\0';
+}
+
+/* v31 -uefitest 诊断：只读遍历 \\.\PhysicalDrive0..127，打印每块可见物理盘身份
+ * （盘号/型号/序列号/容量/总线/可移动/分区样式/分区数/MBR 签名/该盘 Linux 分区数），
+ * 并把 model 缓存进 g_diskModel 供 GptPart/FsSig 行追加。纯 IOCTL 只读，绝不写盘。 */
+static void DumpPhysicalDiskIdentities(FILE* f)
+{
+    BYTE sdBuf[1024];
+    int drv;
+
+    memset(g_diskModel, 0, sizeof(g_diskModel));
+
+    for (drv = 0; drv < 128; drv++) {
+        char dev[32];
+        HANDLE h;
+        DWORD bytes = 0;
+        DWORD err;
+        char vendor[64], product[64], serial[64], model[40];
+        char out[256];
+        unsigned long long sizeBytes = 0;
+        int removable = 0, bus = 0, parts = 0;
+        const char* style = "RAW";
+        unsigned int mbrSig = 0;
+        int linuxParts = 0, i;
+
+        sprintf(dev, "\\\\.\\PhysicalDrive%d", drv);
+        /* 先以 GENERIC_READ 打开，失败再退 0 access（与 EnumerateExistingPartitions 一致） */
+        h = CreateFileA(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            h = CreateFileA(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_EXISTING, 0, NULL);
+        }
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                continue;   /* 盘号不存在 → 跳过 */
+            fprintf(f, "DiskInfo[%d]: open_failed err=%lu\n",
+                    drv, (unsigned long)err);
+            continue;
+        }
+
+        /* 型号/序列号/可移动/总线：按真实 SDK 原始偏移解析（patches.h 结构体
+         * 缺 ProductRevisionOffset，故一律按偏移读取原始缓冲，不用字段名）：
+         * Size@4、RemovableMedia@10、VendorIdOffset@12、ProductIdOffset@16、
+         * SerialNumberOffset@24、BusType@28。 */
+        vendor[0] = '\0'; product[0] = '\0'; serial[0] = '\0';
+        {
+            STORAGE_PROPERTY_QUERY q;
+            memset(&q, 0, sizeof(q));
+            q.PropertyId = StorageDeviceProperty;
+            q.QueryType  = PropertyStandardQuery;
+            memset(sdBuf, 0, sizeof(sdBuf));
+            if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q),
+                                sdBuf, sizeof(sdBuf), &bytes, NULL)
+                && bytes >= 32) {
+                unsigned int size = rd_u32(sdBuf + 4);
+                unsigned int vo   = rd_u32(sdBuf + 12);
+                unsigned int po   = rd_u32(sdBuf + 16);
+                unsigned int so   = rd_u32(sdBuf + 24);
+                removable = sdBuf[10] ? 1 : 0;
+                bus = (int)rd_u32(sdBuf + 28);
+                DiskStrAt(sdBuf, (int)bytes, vo, size, vendor,  sizeof(vendor));
+                DiskStrAt(sdBuf, (int)bytes, po, size, product, sizeof(product));
+                DiskStrAt(sdBuf, (int)bytes, so, size, serial,  sizeof(serial));
+            }
+        }
+        if (vendor[0] && product[0])
+            snprintf(model, sizeof(model), "%s %s", vendor, product);
+        else if (vendor[0])
+            snprintf(model, sizeof(model), "%s", vendor);
+        else if (product[0])
+            snprintf(model, sizeof(model), "%s", product);
+        else
+            model[0] = '\0';
+
+        /* 容量：IOCTL_DISK_GET_DRIVE_GEOMETRY_EX.DiskSize（失败则 size=0） */
+        {
+            DISK_GEOMETRY_EX dge;
+            memset(&dge, 0, sizeof(dge));
+            if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0,
+                                &dge, sizeof(dge), &bytes, NULL)
+                && bytes >= (DWORD)(sizeof(DISK_GEOMETRY) + sizeof(LARGE_INTEGER)))
+                sizeBytes = (unsigned long long)dge.DiskSize.QuadPart;
+        }
+
+        /* 样式/分区数/MBR 签名：IOCTL_DISK_GET_DRIVE_LAYOUT_EX */
+        {
+            static unsigned char layoutBuf[65536];
+            memset(layoutBuf, 0, 48);
+            if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0,
+                                layoutBuf, sizeof(layoutBuf), &bytes, NULL)
+                && bytes >= 48) {
+                DRIVE_LAYOUT_INFORMATION_EX* layout =
+                    (DRIVE_LAYOUT_INFORMATION_EX*)layoutBuf;
+                parts = (int)layout->PartitionCount;
+                if (layout->PartitionStyle == PARTITION_STYLE_GPT) {
+                    style = "GPT";
+                } else if (layout->PartitionStyle == PARTITION_STYLE_MBR) {
+                    style = "MBR";
+                    mbrSig = layout->Mbr.Signature;
+                } else {
+                    style = "RAW";
+                }
+            }
+        }
+        CloseHandle(h);
+
+        /* 该盘内 Linux 分区数（linuxfs/linuxlvm；仅统计真实枚举结果） */
+        for (i = 0; i < g_exGptCount; i++) {
+            int is_ms, is_lin;
+            const char* k;
+            if (g_exGptParts[i].Disk != drv) continue;
+            k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_lin);
+            if (strcmp(k, "linuxfs") == 0 || strcmp(k, "linuxlvm") == 0)
+                linuxParts++;
+        }
+
+        FormatDiskInfoLine(out, (int)sizeof(out), drv,
+                           model, serial, sizeBytes, removable, bus,
+                           style, parts, mbrSig, linuxParts);
+        fputs(out, f);
+        snprintf(g_diskModel[drv], sizeof(g_diskModel[drv]), "%s", model);
+    }
 }
 
 /* 找到 (disk, byteOffset) 对应的已挂载卷的 \\?\Volume{GUID}\ 路径。
@@ -1173,6 +1344,10 @@ int RunUefiSelfTest(const char* outPath)
     fprintf(f, "VisibleDisks=%d GptParts=%d MbrDisks=%d\n",
             layoutOkCount, g_exGptCount, g_exMbrCount);
 
+    /* v31 物理盘身份清单（只读）：必须在合成断言段（会重置 g_exGptParts）之前，
+     * 以保证 g_diskModel 在打印 GptPart/FsSig 行前已填好。 */
+    DumpPhysicalDiskIdentities(f);
+
     /* 真实卷定位验证：拿真实第一个 GPT 分区跑 FindVolumeForPartition，
      * 验证 IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 修复在真实环境生效
      * （能返回 \\?\Volume{GUID}\ 路径即证明该 IOCTL 不再必然失败）。 */
@@ -1202,10 +1377,11 @@ int RunUefiSelfTest(const char* outPath)
         const char* kind;
         guid_canon(g_exGptParts[i].TypeGuid, gstr);
         kind = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
-        fprintf(f, "GptPart[%d]: disk=%d start=%llu type=%s kind=%s ms=%d linux=%d\n",
+        fprintf(f, "GptPart[%d]: disk=%d start=%llu type=%s kind=%s ms=%d linux=%d model=\"%s\"\n",
                 i, g_exGptParts[i].Disk,
                 (unsigned long long)g_exGptParts[i].StartOffset,
-                gstr, kind, is_ms, is_linux);
+                gstr, kind, is_ms, is_linux,
+                g_diskModel[g_exGptParts[i].Disk]);
     }
 
     /* V30 逐 Linux 分区原始内容证据（只读；证明判据结论的来源） */
@@ -1224,13 +1400,13 @@ int RunUefiSelfTest(const char* outPath)
         mask = ScanFsSigsInBlocks(blkA, blkB, rdB);
         empty = (rdA && rdB && RegionAllZero(blkA, 0x1000) && RegionAllZero(blkB, 0x1000));
         probe = ProbeLinuxFsSignature(g_exGptParts[i].Disk, g_exGptParts[i].StartOffset);
-        fprintf(f, "FsSig[%d]: disk=%d start=%llu kind=%s read=%s ext4=%d xfs=%d btrfs=%d lvm2=%d empty=%d probe=%d\n",
+        fprintf(f, "FsSig[%d]: disk=%d start=%llu kind=%s read=%s ext4=%d xfs=%d btrfs=%d lvm2=%d empty=%d probe=%d model=\"%s\"\n",
                 i, g_exGptParts[i].Disk,
                 (unsigned long long)g_exGptParts[i].StartOffset, kind0,
                 rdA ? "ok" : "fail",
                 (mask & FSIG_EXT4) ? 1 : 0, (mask & FSIG_XFS) ? 1 : 0,
                 (mask & FSIG_BTRFS) ? 1 : 0, (mask & FSIG_LVM2) ? 1 : 0,
-                empty, probe);
+                empty, probe, g_diskModel[g_exGptParts[i].Disk]);
     }
 
     fprintf(f, "\n== Real MBR disks ==\n");
@@ -1587,6 +1763,20 @@ int RunUefiSelfTest(const char* outPath)
 
             fprintf(f, "classify_synth_allok=%d\n",
                     (ckA && ckB && ckC && ckD && ckE && ckF && ckG && ckA2 && ckA3) ? 1 : 0);
+        }
+
+        /* ---- v31 diskinfo 纯函数合成断言（不读盘；验证物理盘身份行格式化）---- */
+        {
+            char line[256];
+            int ok;
+            FormatDiskInfoLine(line, (int)sizeof(line), 1,
+                               "SEAGATE ST1200MM0009", "Z4A1",
+                               1200243695616ULL, 0, 11, "GPT", 6, 0u, 2);
+            ok = (strstr(line, "model=\"SEAGATE ST1200MM0009\"") != NULL &&
+                  strstr(line, "style=GPT") != NULL &&
+                  strstr(line, "linuxparts=2") != NULL &&
+                  strstr(line, "size=1200243695616B") != NULL) ? 1 : 0;
+            fprintf(f, "diskinfo_synth_allok=%d\n", ok);
         }
 
         fprintf(f, "verdict_synth_allok=%d\n",

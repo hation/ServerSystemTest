@@ -367,13 +367,17 @@ public sealed class LocalIpConfigTests
     [InlineData("以太网 4", "虚拟网卡测试")]
     [InlineData("蓝牙网络连接", "Bluetooth Device (PAN)")]
     [InlineData("Ethernet 5", "Sangfor SSL VPN CS Support System VNIC")]
+    [InlineData("Ethernet 6", "Cisco AnyConnect Secure Mobility Client Virtual Miniport Adapter for Windows x64")]
+    [InlineData("Ethernet 7", "PANGP Virtual Ethernet Adapter")]
+    [InlineData("Juniper Network Connect Virtual Adapter", "Juniper Network Connect Virtual Adapter")]
+    [InlineData("Pulse Secure", "Pulse Secure Virtual Adapter")]
     public void IsEthernetName_VirtualAdapters_ReturnsFalse(string name, string description)
         => Assert.False(LocalIpConfig.IsEthernetName(name, description));
 
     [Fact]
-    public void IsEthernetName_EmptyInputs_DoNotThrow()
+    public void IsEthernetName_EmptyInputs_TreatedAsNonVirtual()
     {
         Assert.True(LocalIpConfig.IsEthernetName("", ""));
-        Assert.True(LocalIpConfig.IsEthernetName(null!, null!));
+        Assert.True(LocalIpConfig.IsEthernetName(null, null));
     }
 }

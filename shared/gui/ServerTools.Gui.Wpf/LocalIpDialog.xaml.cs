@@ -519,7 +519,8 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         try
         {
             RefreshAdaptersKeepSelection();
-            SetStatus("已刷新网卡信息。", false);
+            // 空列表时 RefreshAdaptersKeepSelection 已给出「未发现有线以太网卡…」错误提示，不能覆盖
+            if (SelectedAdapter != null) { SetStatus("已刷新网卡信息。", false); }
         }
         catch (Exception ex)
         {

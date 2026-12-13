@@ -127,6 +127,9 @@ public static class LocalIpConfig
     /// <summary>
     /// 虚拟/软件网卡标记（大小写不敏感 <c>Contains</c>）：连接名或描述命中任一标记即不视为有线物理网卡。
     /// 本类自带一份，避免依赖其它组件的标记表（各自演进而导致的漂移）。
+    /// 说明：<c>Virtual</c> 已覆盖绝大多数 "Virtual ..." 命名的虚拟卡（如 AnyConnect 的
+    /// "Virtual Miniport Adapter"、Palo Alto 的 "PANGP Virtual Ethernet Adapter"、VirtualBox 等），
+    /// 其余条目为便于阅读与现场排障而显式保留。
     /// </summary>
     private static readonly string[] VirtualAdapterMarkers =
     {
@@ -134,12 +137,11 @@ public static class LocalIpConfig
         "vEthernet",
         "VMware",
         "VirtualBox",
-        "VBox",
+        "Virtual",
         "WSL",
         "Loopback",
         "Bluetooth",
         "TAP-",
-        "TAP-Windows",
         "Tunnel",
         "VPN",
         "WireGuard",
@@ -147,6 +149,10 @@ public static class LocalIpConfig
         "ZeroTier",
         "Wi-Fi Direct",
         "Multiplexor",
+        "AnyConnect",
+        "PANGP",
+        "Pulse Secure",
+        "Juniper",
         "虚拟",
     };
 
@@ -154,17 +160,20 @@ public static class LocalIpConfig
     internal static bool IsEthernetType(NetworkInterfaceType type)
         => type == NetworkInterfaceType.Ethernet || type == NetworkInterfaceType.GigabitEthernet;
 
-    /// <summary>网卡名称/描述判定：连接名与描述都不命中虚拟网卡标记时才视为有线物理网卡（纯函数，便于单测）。</summary>
-    internal static bool IsEthernetName(string name, string description)
+    /// <summary>
+    /// 网卡名称/描述判定：连接名与描述都不命中虚拟网卡标记时才视为有线物理网卡（纯函数，便于单测）。
+    /// <paramref name="name"/> 与 <paramref name="description"/> 均为空（或空白）时视为无法判断，按非虚拟处理（返回 true）。
+    /// </summary>
+    internal static bool IsEthernetName(string? name, string? description)
         => !IsVirtualAdapterName(name) && !IsVirtualAdapterName(description);
 
-    /// <summary>连接名/描述是否命中虚拟网卡标记（大小写不敏感 <c>Contains</c>）。</summary>
-    internal static bool IsVirtualAdapterName(string name)
+    /// <summary>连接名/描述是否命中虚拟网卡标记（大小写不敏感 <c>Contains</c>）；空值视为不命中。</summary>
+    internal static bool IsVirtualAdapterName(string? name)
         => !string.IsNullOrWhiteSpace(name)
-           && VirtualAdapterMarkers.Any(marker => name.Contains(marker, StringComparison.OrdinalIgnoreCase));
+           && VirtualAdapterMarkers.Any(marker => name!.Contains(marker, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>是否为以太网（有线物理）网卡：仅 Ethernet/GigabitEthernet 且名称与描述都不匹配虚拟网卡标记。</summary>
-    internal static bool IsEthernetAdapter(NetworkInterface nic)
+    internal static bool IsEthernetAdapter(NetworkInterface? nic)
         => nic != null
            && IsEthernetType(nic.NetworkInterfaceType)
            && IsEthernetName(nic.Name, nic.Description);

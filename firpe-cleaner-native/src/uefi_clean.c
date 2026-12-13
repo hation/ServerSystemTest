@@ -1216,6 +1216,7 @@ int RunUefiSelfTest(const char* outPath)
         int is_ms0, is_lnx0, rdA, rdB, mask, empty, probe;
         const char* kind0 = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms0, &is_lnx0);
         if (strcmp(kind0, "linuxfs") != 0 && strcmp(kind0, "linuxlvm") != 0) continue;
+        memset(blkA, 0, 0x1000); memset(blkB, 0, 0x1000);
         rdA = (ReadDiskBytes(g_exGptParts[i].Disk, g_exGptParts[i].StartOffset,
                              blkA, 0x1000) == 0x1000);
         rdB = (ReadDiskBytes(g_exGptParts[i].Disk,

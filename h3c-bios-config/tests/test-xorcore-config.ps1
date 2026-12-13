@@ -8,7 +8,10 @@
 #   3. 目标表与当前值有差异的行 state=change；
 #   4. 排序：精选项（curated）在最前、只读项（readonly）在最后；
 #   5. 目录行带分组（group 非空）与 groups 清单；
-#   6. -Items 二次筛选只保留指定字段的 BIOS 行。
+#   6. -Items 二次筛选只保留指定字段的 BIOS 行；
+#   7. -Groups 只保留指定分组、-RiskMax 过滤高风险；
+#   8. 目标表拼错字段 → state=unsupported 行 + 未知字段 warning；
+#   9. -CatalogPath 显式目录生效，且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
 
@@ -155,6 +158,92 @@ try {
     $rows2 = @($doc2.rows | Where-Object { [string]$_.type -eq 'bios' })
     Assert-Equal $rows2.Count 1 '-Items IOMMU 应只保留 1 个 BIOS 行'
     if ($rows2.Count -eq 1) { Assert-Equal ([string]$rows2[0].field) 'IOMMU' '-Items 筛选后的行应为 IOMMU' }
+
+    # ==== 4. -Groups：只保留指定分组的目录行 ====
+    $catalogDoc = Get-Content -LiteralPath (Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $perfExpected = @($catalogDoc.items | Where-Object { [string]$_.group -eq 'perf' }).Count
+    $r3 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-Groups', 'perf'))
+    Assert-Equal $r3.ExitCode 0 ("带 -Groups 的 Preview 应 exit 0（输出：{0}）" -f $r3.Output)
+    $doc3 = ConvertFrom-JsonOutput $r3.Output
+    $rows3 = @($doc3.rows | Where-Object { [string]$_.type -eq 'bios' })
+    Assert-Equal $rows3.Count $perfExpected '-Groups perf 行数应等于目录中 perf 组项数'
+    Assert-Equal (@($rows3 | Where-Object { [string]$_.group -ne 'perf' }).Count) 0 '-Groups perf 应只保留 group=perf 的行'
+
+    # ==== 5. -RiskMax：过滤中/高风险行 ====
+    $r4 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-RiskMax', 'low'))
+    Assert-Equal $r4.ExitCode 0 ("带 -RiskMax 的 Preview 应 exit 0（输出：{0}）" -f $r4.Output)
+    $doc4 = ConvertFrom-JsonOutput $r4.Output
+    $rows4 = @($doc4.rows | Where-Object { [string]$_.type -eq 'bios' })
+    Assert-True ($rows4.Count -gt 0) '-RiskMax low 应仍有低风险行'
+    Assert-Equal (@($rows4 | Where-Object { [string]$_.risk -eq 'high' }).Count) 0 '-RiskMax low 不应含 risk=high 的行'
+    Assert-Equal (@($rows4 | Where-Object { [string]$_.risk -eq 'medium' }).Count) 0 '-RiskMax low 不应含 risk=medium 的行'
+
+    # ==== 6. 目标表拼错字段：unsupported 行 + 未知字段 warning（不得静默丢弃） ====
+    $typoTarget = Join-Path $env:TEMP ('xorcore-typo-targets-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $tgtDoc = Get-Content -LiteralPath $script:targetPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $typoItems = @($tgtDoc.items)
+        $typoItems += [pscustomobject]@{ field = 'IOMMU_TYPO'; target = 'Enabled'; apply = $true; group = 'pcie'; note = '故意拼错字段' }
+        $typoDoc = [ordered]@{ brand = [string]$tgtDoc.brand; version = 1; items = @($typoItems) }
+        [IO.File]::WriteAllText($typoTarget, ($typoDoc | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+
+        $r5 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $typoTarget))
+        Assert-Equal $r5.ExitCode 0 ("拼错字段的目标表 Preview 应 exit 0（输出：{0}）" -f $r5.Output)
+        $doc5 = ConvertFrom-JsonOutput $r5.Output
+        $unsup = @($doc5.rows | Where-Object { [string]$_.state -eq 'unsupported' })
+        Assert-True ($unsup.Count -ge 1) '拼错字段应产出 state=unsupported 的行'
+        $typoRows = @($unsup | Where-Object { [string]$_.field -eq 'IOMMU_TYPO' })
+        Assert-Equal $typoRows.Count 1 '拼错字段 IOMMU_TYPO 应有且仅有 1 行 unsupported'
+        if ($typoRows.Count -eq 1) {
+            Assert-Equal ([string]$typoRows[0].target) 'Enabled' 'unsupported 行的 target 应取目标表给定值'
+            Assert-Equal ([string]$typoRows[0].verdict) '跳过-不支持' 'unsupported 行的 verdict 应为 跳过-不支持'
+        }
+        $warnText = (@($doc5.warnings) -join '|')
+        Assert-True ($warnText -match '未知字段') '应输出 未知字段 warning'
+        Assert-True ($warnText -match 'IOMMU_TYPO') '未知字段 warning 应点名该字段'
+    } finally {
+        if (Test-Path -LiteralPath $typoTarget -PathType Leaf) { Remove-Item -LiteralPath $typoTarget -Force }
+    }
+
+    # ==== 7. -CatalogPath 显式目录：绝对路径生效，且未配置项排同段末尾 ====
+    $absCatalog = Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.catalog.json'
+    $r6 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-CatalogPath', $absCatalog))
+    Assert-Equal $r6.ExitCode 0 ("带 -CatalogPath 的 Preview 应 exit 0（输出：{0}）" -f $r6.Output)
+    $doc6 = ConvertFrom-JsonOutput $r6.Output
+    $rows6 = @($doc6.rows | Where-Object { [string]$_.type -eq 'bios' })
+    Assert-Equal $rows6.Count 143 '-CatalogPath 指向真实目录时仍应输出目录全量（143 行）'
+
+    # 非目录 JSON（目标表）误当 -CatalogPath → 明确报错，不得静默产出空行
+    $r8 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-CatalogPath', $script:targetPath))
+    $doc8 = ConvertFrom-JsonOutput $r8.Output
+    Assert-True ($null -ne $doc8 -and -not [bool]$doc8.success) '目标表当 -CatalogPath 时 success 应为 false'
+    if ($null -ne $doc8) { Assert-True (([string]$doc8.error) -match '不是品牌属性目录') '错误信息应提示 不是品牌属性目录' }
+
+    # 排序：把未配置项 TDPBoost 的 priority 调到最前，若 Unset 不在 Priority 之前，它会排到已配置的 SMTControl 前面
+    $tempCatalog = Join-Path $env:TEMP ('xorcore-catalog-sort-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $sortDoc = Get-Content -LiteralPath $absCatalog -Raw -Encoding UTF8 | ConvertFrom-Json
+        foreach ($it in @($sortDoc.items)) { if ([string]$it.field -eq 'TDPBoost') { $it.priority = 1 } }
+        [IO.File]::WriteAllText($tempCatalog, ($sortDoc | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+
+        $r7 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-CatalogPath', $tempCatalog))
+        Assert-Equal $r7.ExitCode 0 ("带临时目录的 Preview 应 exit 0（输出：{0}）" -f $r7.Output)
+        $doc7 = ConvertFrom-JsonOutput $r7.Output
+        $rows7 = @($doc7.rows | Where-Object { [string]$_.type -eq 'bios' })
+        Assert-Equal $rows7.Count 143 '-CatalogPath 显式目录应生效（143 行）'
+        $idxSmt = -1
+        $idxTdp = -1
+        for ($i = 0; $i -lt $rows7.Count; $i++) {
+            if ([string]$rows7[$i].field -eq 'SMTControl') { $idxSmt = $i }
+            if ([string]$rows7[$i].field -eq 'TDPBoost') { $idxTdp = $i }
+        }
+        Assert-True ($idxSmt -ge 0 -and $idxTdp -ge 0) '排序断言需要 SMTControl 与 TDPBoost 两行'
+        if ($idxSmt -ge 0 -and $idxTdp -ge 0) {
+            Assert-True ($idxSmt -lt $idxTdp) '未配置项应排在同段末尾（已配置的 SMTControl 应在未配置的 TDPBoost 之前）'
+        }
+    } finally {
+        if (Test-Path -LiteralPath $tempCatalog -PathType Leaf) { Remove-Item -LiteralPath $tempCatalog -Force }
+    }
 } finally {
     Stop-Mock
 }

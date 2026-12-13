@@ -81,6 +81,9 @@ $script:GroupOut = @()
 $script:ItemFilter = @()
 $script:GroupFilter = @()
 $script:RiskMaxRank = 3
+$script:FilterGiven = $false
+$script:AllowNeedsConfirm = [bool]$AllowNeedsConfirm
+$script:TargetValueMap = @{}
 
 # ---- 通用工具 ----
 
@@ -345,6 +348,68 @@ function Test-CatalogItemSelected {
     return $true
 }
 
+# 目标表索引（field 小写 → 目标表项）：用于恢复 unsupported 行的 target/group 展示值。
+# 路径解析与清单来源一致：显式 -TargetPath → -CatalogPath 同目录默认目标表 → 品牌目录同目录默认目标表。
+function Initialize-CatalogTargetMap {
+    param([string]$BrandName)
+    $script:TargetValueMap = @{}
+    $path = $TargetPath
+    if ([string]::IsNullOrWhiteSpace($path)) {
+        $catPath = $CatalogPath
+        if ([string]::IsNullOrWhiteSpace($catPath)) { $catPath = Get-BiosCatalogPath -Brand $BrandName }
+        if (-not [string]::IsNullOrWhiteSpace($catPath)) {
+            $dir = [IO.Path]::GetDirectoryName($catPath)
+            if ([string]::IsNullOrWhiteSpace($dir)) { $dir = '.' }
+            $base = [IO.Path]::GetFileName($catPath)
+            if ($base -imatch '\.catalog\.json$') { $base = $base -ireplace '\.catalog\.json$', '' }
+            $cand = Join-Path $dir ($base + '.targets.default.json')
+            if (Test-Path -LiteralPath $cand -PathType Leaf) { $path = $cand }
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    try { $table = Read-BiosTargetTable -Path $path } catch { return }
+    foreach ($it in @($table.items)) {
+        if ($null -eq $it) { continue }
+        $f = [string]$it.field
+        if ([string]::IsNullOrWhiteSpace($f)) { continue }
+        $script:TargetValueMap[$f.ToLowerInvariant()] = $it
+    }
+}
+
+# 目标表中不在品牌属性目录内的字段（Manifest.unsupported）→ 展示条目。
+# lib 压缩 unsupported 时只保留 key/label/reason，故按 key（=field）从目标表索引恢复 target/group。
+function Get-UnsupportedCatalogEntries {
+    param($Manifest)
+    $out = @()
+    if (-not (Test-PropPresent $Manifest 'unsupported')) { return $out }
+    foreach ($u in @($Manifest.unsupported)) {
+        if ($null -eq $u) { continue }
+        $field = Get-TextOrDefault $u 'field'
+        if ([string]::IsNullOrWhiteSpace($field)) { $field = Get-TextOrDefault $u 'key' }
+        if ([string]::IsNullOrWhiteSpace($field)) { continue }
+        $label = Get-TextOrDefault $u 'label'
+        if ([string]::IsNullOrWhiteSpace($label)) { $label = $field }
+        $target = Get-TextOrDefault $u 'target'
+        $group = Get-TextOrDefault $u 'group'
+        $lk = $field.ToLowerInvariant()
+        if ($script:TargetValueMap.ContainsKey($lk)) {
+            $t = $script:TargetValueMap[$lk]
+            if ([string]::IsNullOrWhiteSpace($target)) { $target = [string]$t.target }
+            if ([string]::IsNullOrWhiteSpace($group)) { $group = [string]$t.group }
+        }
+        if ([string]::IsNullOrWhiteSpace($group)) { $group = 'BIOS' }
+        $out += [pscustomobject]@{
+            Key   = $field
+            Label = $label
+            Field = $field
+            Target = $target
+            Group = $group
+            Note  = '目标表字段不在该品牌属性目录中（品牌不支持，跳过）'
+        }
+    }
+    return $out
+}
+
 # 目录行排序：精选项（curated）> 可写项 > 只读项；同段按 groups.order + priority；未配置项排同段末尾
 function Sort-BiosCatalogItems {
     param($Items, $Groups)
@@ -374,7 +439,7 @@ function Sort-BiosCatalogItems {
         $idx++
     }
     $out = @()
-    foreach ($d in @($deco | Sort-Object -Property Seg, GroupOrder, Priority, Unset, Index)) { $out += $d.Item }
+    foreach ($d in @($deco | Sort-Object -Property Seg, GroupOrder, Unset, Priority, Index)) { $out += $d.Item }
     return $out
 }
 
@@ -442,7 +507,7 @@ function Get-BiosRowState {
         return [pscustomobject]@{ State = 'unset'; Note = '目标表未给出 target，仅核对不写入'; Expert = $false }
     }
     # 6) needs-confirm 未显式放行
-    if ($ItemStatus -eq 'needs-confirm' -and -not [bool]$AllowNeedsConfirm) {
+    if ($ItemStatus -eq 'needs-confirm' -and -not $script:AllowNeedsConfirm) {
         return [pscustomobject]@{ State = 'unset'; Note = '品牌映射待确认，默认不写入（需 -AllowNeedsConfirm）'; Expert = $false }
     }
     # 7) 待生效值已等于目标值 → 跳过，重启后生效
@@ -633,6 +698,14 @@ function Build-Catalog {
     # 目录模式先按 精选项 > 可写项 > 只读项 排序（GUI 展示顺序）；H3C（Legacy）保持清单原序
     $biosItems = @($Manifest.bios)
     if ($IsCatalog) { $biosItems = @(Sort-BiosCatalogItems -Items $biosItems -Groups $Manifest.groups) }
+    # 过滤条件已给出但目录无任何命中 → 补 warning（避免静默空表）
+    if ($IsCatalog -and $script:FilterGiven) {
+        $selectedCount = 0
+        foreach ($it in $biosItems) {
+            if (Test-CatalogItemSelected -Item $it -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter -RiskMaxRank $script:RiskMaxRank) { $selectedCount++ }
+        }
+        if ($selectedCount -eq 0) { $null = $script:WarnList.Add('过滤条件未命中任何目录项（-Items/-Groups/-RiskMax 未匹配），结果为空') }
+    }
     $seenFields = @{}
     foreach ($item in $biosItems) {
         if ($null -eq $item) { continue }
@@ -775,6 +848,26 @@ function Build-Catalog {
         Add-Row -Type 'bios' -Key $key -Label $label -Group 'BIOS' -Field $field `
             -Current $curText -Target $target -Apply $apply -Values $values -Default $defaultText -Risky $false `
             -Verdict $verdict -Note ($noteParts -join '；')
+    }
+
+    # ---- 目标表中不在品牌属性目录内的字段：产出 unsupported 行 + 未知字段 warning（不静默丢弃） ----
+    if ($IsCatalog) {
+        foreach ($u in @(Get-UnsupportedCatalogEntries -Manifest $Manifest)) {
+            $null = $script:WarnList.Add(('未知字段：{0}' -f [string]$u.Field))
+            if ($script:ItemFilter.Count -gt 0) {
+                if (-not ($script:ItemFilter -contains ([string]$u.Field).ToLowerInvariant())) { continue }
+            }
+            if ($script:GroupFilter.Count -gt 0) {
+                if (-not ($script:GroupFilter -contains ([string]$u.Group).ToLowerInvariant())) { continue }
+            }
+            $curValU = Get-AttrSafe $current ([string]$u.Field)
+            $curTextU = if ($null -eq $curValU) { '' } else { [string]$curValU }
+            Add-Row -Type 'bios' -Key ([string]$u.Key) -Label ([string]$u.Label) -Group ([string]$u.Group) -Field ([string]$u.Field) `
+                -Current $curTextU -Target ([string]$u.Target) -Apply (-not [string]::IsNullOrWhiteSpace([string]$u.Target)) `
+                -Values @() -Default '' -Risky $false -Verdict '跳过-不支持' -Note ([string]$u.Note) -Catalog `
+                -Risk '' -Menu '' -DataType '' -Bounds $null -State 'unsupported' `
+                -Curated $false -ReadOnly $false -Configured $true
+        }
     }
 
     # ---- 网络行：仅 bmc_network[0] ----
@@ -1120,11 +1213,24 @@ function Set-CatalogOverride {
     if (-not (Test-Path -LiteralPath $CatalogPath -PathType Leaf)) { throw "catalog 文件不存在：$CatalogPath" }
     $catalog = Read-RfBiosProfileJson -Path $CatalogPath -Label '品牌 BIOS 属性目录'
 
+    # 内容校验：至少有一个同时带 field 与 label 的目录项，否则不是品牌属性目录（如误传目标表）
+    $hasCatalogItem = $false
+    foreach ($ci in @(Get-JsonPropertyValue -Object $catalog -Name 'items')) {
+        if ($null -eq $ci) { continue }
+        if ([string]::IsNullOrWhiteSpace([string](Get-JsonPropertyValue -Object $ci -Name 'field'))) { continue }
+        if ([string]::IsNullOrWhiteSpace([string](Get-JsonPropertyValue -Object $ci -Name 'label'))) { continue }
+        $hasCatalogItem = $true
+        break
+    }
+    if (-not $hasCatalogItem) { throw ('不是品牌属性目录：' + $CatalogPath) }
+
     $resolvedTarget = $TargetPath
     if ([string]::IsNullOrWhiteSpace($resolvedTarget)) {
         $base = [IO.Path]::GetFileName($CatalogPath)
         if ($base -imatch '\.catalog\.json$') { $base = $base -ireplace '\.catalog\.json$', '' }
-        $cand = Join-Path ([IO.Path]::GetDirectoryName($CatalogPath)) ($base + '.targets.default.json')
+        $catalogDir = [IO.Path]::GetDirectoryName($CatalogPath)
+        if ([string]::IsNullOrWhiteSpace($catalogDir)) { $catalogDir = '.' }
+        $cand = Join-Path $catalogDir ($base + '.targets.default.json')
         if (Test-Path -LiteralPath $cand -PathType Leaf) { $resolvedTarget = $cand }
     }
     $targets = $null
@@ -1134,7 +1240,15 @@ function Set-CatalogOverride {
     $unsupported = @()
     foreach ($row in @(Merge-BiosCatalogWithTargets -Catalog $catalog -Targets $targets)) {
         if ([string]$row.status -ieq 'unknown-field') {
-            $unsupported += [pscustomobject]@{ key = [string]$row.key; label = [string]$row.label; status = 'unknown-field'; reason = ('目标表字段不在品牌属性目录内：' + [string]$row.field) }
+            $unsupported += [pscustomobject]@{
+                key    = [string]$row.key
+                label  = [string]$row.label
+                field  = [string]$row.field
+                target = [string]$row.target
+                group  = [string]$row.group
+                status = 'unknown-field'
+                reason = ('目标表字段不在品牌属性目录内：' + [string]$row.field)
+            }
         } else {
             $bios += $row
         }
@@ -1155,6 +1269,7 @@ function Invoke-ListCatalog {
     param([string]$BrandName)
     $manifest = Get-ActiveManifest -Brand $BrandName -TargetPath $TargetPath
     $manifest = Set-CatalogOverride -Manifest $manifest -CatalogPath $CatalogPath
+    Initialize-CatalogTargetMap -BrandName $BrandName
 
     $groups = @()
     if (Test-PropPresent $manifest 'groups') {
@@ -1199,15 +1314,49 @@ function Invoke-ListCatalog {
         }
     }
 
+    if ($script:FilterGiven -and @($items).Count -eq 0 -and @($manifest.bios).Count -gt 0) {
+        $null = $script:WarnList.Add('过滤条件未命中任何目录项（-Items/-Groups/-RiskMax 未匹配），结果为空')
+    }
+
+    # 目标表中不在品牌属性目录内的字段：列出 state=unsupported 并给出未知字段 warning
+    foreach ($u in @(Get-UnsupportedCatalogEntries -Manifest $manifest)) {
+        $null = $script:WarnList.Add(('未知字段：{0}' -f [string]$u.Field))
+        if ($script:ItemFilter.Count -gt 0) {
+            if (-not ($script:ItemFilter -contains ([string]$u.Field).ToLowerInvariant())) { continue }
+        }
+        if ($script:GroupFilter.Count -gt 0) {
+            if (-not ($script:GroupFilter -contains ([string]$u.Group).ToLowerInvariant())) { continue }
+        }
+        $rows += [ordered]@{
+            key        = [string]$u.Key
+            label      = [string]$u.Label
+            field      = [string]$u.Field
+            group      = [string]$u.Group
+            menu       = ''
+            dataType   = ''
+            risk       = ''
+            values     = @()
+            bounds     = $null
+            readonly   = $false
+            curated    = $false
+            priority   = $null
+            target     = [string]$u.Target
+            configured = $true
+            note       = [string]$u.Note
+            state      = 'unsupported'
+        }
+    }
+
     if ($script:Json) {
         $payload = [ordered]@{
-            success = $true
-            action  = 'ListCatalog'
-            code    = 0
-            brand   = $BrandName
-            count   = @($rows).Count
-            groups  = @($groups)
-            rows    = @($rows)
+            success  = $true
+            action   = 'ListCatalog'
+            code     = 0
+            brand    = $BrandName
+            count    = @($rows).Count
+            groups   = @($groups)
+            rows     = @($rows)
+            warnings = @($script:WarnList)
         }
         Write-Output ($payload | ConvertTo-Json -Depth 10 -Compress)
         return
@@ -1232,6 +1381,16 @@ function Invoke-ListCatalog {
             Write-Host ("  {0} {1}（{2}） risk={3} 目标={4} {5}" -f $mark, [string]$r.label, [string]$r.field, [string]$r.risk, [string]$r.target, [string]$r.note)
         }
     }
+    # 不属于目录分组的行（如目标表未知字段）也要列出，避免文本模式静默丢弃
+    $knownGroups = @{}
+    foreach ($g in $groups) { $knownGroups[([string]$g.key).ToLowerInvariant()] = $true }
+    foreach ($gk in @($byGroup.Keys)) {
+        if ($knownGroups.ContainsKey($gk.ToLowerInvariant())) { continue }
+        Write-Host ("[{0}] 目标表中不在目录内的字段" -f $gk)
+        foreach ($r in @($byGroup[$gk])) {
+            Write-Host ("  {0}（{1}） 目标={2} {3}" -f [string]$r.label, [string]$r.field, [string]$r.target, [string]$r.note)
+        }
+    }
 }
 
 # ---- 主流程 ----
@@ -1243,6 +1402,7 @@ try {
     $script:ItemFilter = @(ConvertTo-FilterList -Text $Items)
     $script:GroupFilter = @(ConvertTo-FilterList -Text $Groups)
     $script:RiskMaxRank = Get-RiskRank -Risk $RiskMax
+    $script:FilterGiven = ($script:ItemFilter.Count -gt 0 -or $script:GroupFilter.Count -gt 0 -or $PSBoundParameters.ContainsKey('RiskMax'))
 
     # -ListCatalog：离线列目录（不连接设备，不需要 -User/-Pass）
     if ($ListCatalog) {
@@ -1305,14 +1465,19 @@ try {
 
     # 3) 清单（单一事实源）
     if ($catalogMode) {
+        Initialize-CatalogTargetMap -BrandName $activeBrand
         $manifest = Get-ActiveManifest -Brand $activeBrand -TargetPath $TargetPath
         $manifest = Set-CatalogOverride -Manifest $manifest -CatalogPath $CatalogPath
         if (Test-PropPresent $manifest 'groups') {
             foreach ($g in @($manifest.groups)) { if ($null -ne $g) { $script:GroupOut += $g } }
         }
     } else {
-        if (-not [string]::IsNullOrWhiteSpace($TargetPath) -or -not [string]::IsNullOrWhiteSpace($CatalogPath)) {
-            $null = $script:WarnList.Add('-TargetPath/-CatalogPath 仅对目录模式（非 H3C 品牌）生效，已忽略')
+        $ignoredParams = @()
+        foreach ($p in @('TargetPath', 'CatalogPath', 'Items', 'Groups', 'RiskMax')) {
+            if ($PSBoundParameters.ContainsKey($p)) { $ignoredParams += ('-' + $p) }
+        }
+        if ($ignoredParams.Count -gt 0) {
+            $null = $script:WarnList.Add((($ignoredParams -join '/') + ' 仅对目录模式（非 H3C 品牌）生效，已忽略'))
         }
         $manifestPath = Resolve-ManifestPath -Path (Join-Path 'scripts' 'bios-targets.json')
         $manifest = Get-Manifest -Path $manifestPath

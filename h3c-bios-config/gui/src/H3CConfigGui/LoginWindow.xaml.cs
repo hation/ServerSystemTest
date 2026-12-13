@@ -5,7 +5,6 @@ using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Input;
 using System.Windows.Media;
 using H3CConfigGui.Core;
 using ServerTools.Gui.Core;
@@ -30,6 +29,15 @@ public partial class LoginWindow : HandyControl.Controls.Window
     public LoginWindow()
     {
         InitializeComponent();
+
+        // 共享面板只做 UI：脚本执行、存储、日志、错误语义全部留在本页（业务与原 handler 一致）。
+        Conn.ConnectRequested += Connect;
+        Conn.ScanRequested += ScanBmc;
+        Conn.LocalIpRequested += LocalIp;
+        Conn.ClearSessionRequested += ClearSession;
+        Conn.LogRequested += ShowLog;
+        Conn.HostCommitted += (_, host) => RememberHost(host);
+        // HostSelectionChanged：Config 原「地址下拉选中」无动作，故不订阅，避免覆盖用户正在输入的内容。
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -43,32 +51,34 @@ public partial class LoginWindow : HandyControl.Controls.Window
         {
             if (!hosts.Any(x => string.Equals(x, h, StringComparison.OrdinalIgnoreCase))) { hosts.Add(h); }
         }
-        HostBox.ItemsSource = hosts;
-        HostBox.Text = state.LastHost;
-        UserBox.Text = state.LastUser;
+        Conn.Hosts = hosts;
+        Conn.HostText = state.LastHost;
+        Conn.UserName = state.LastUser;
+        // Config 语义：勾选「保存凭据」= 在 config-state.json 记忆用户名（密码永不落盘），保持原默认勾选
+        Conn.RememberCredential = true;
+        Conn.FocusHost();
     }
 
     // ---------------- 主机记忆 ----------------
 
-    private void HostBox_KeyDown(object sender, KeyEventArgs e)
+    private void RememberHost(string host)
     {
-        if (e.Key != Key.Enter) { return; }
-        var host = HostBox.Text?.Trim() ?? "";
+        host = host?.Trim() ?? "";
         if (string.IsNullOrEmpty(host)) { return; }
-        HostBox.ItemsSource = _hostsStore.Add(host);
-        HostBox.Text = host;   // ItemsSource 重置后重写显示值，防被清空
+        Conn.Hosts = _hostsStore.Add(host);
+        Conn.HostText = host;   // 重绑下拉后重写显示值，防被清空
         SetStatus($"已加入地址记忆：{host}", false);
     }
 
     // ---------------- 扫描 BMC ----------------
 
-    private void ScanBmc_Click(object sender, RoutedEventArgs e)
+    private void ScanBmc(object? sender, EventArgs e)
     {
         if (_busy) { return; }
 
         // 记住用户字面输入（如 10.0.0），不保存补全后的 CIDR；地址框可扫时优先带入
         IReadOnlyList<string> initialRanges = _scanRanges;
-        var hostText = HostBox.Text?.Trim() ?? "";
+        var hostText = Conn.HostText.Trim();
         if (ScanRangeParser.LooksLikeRange(hostText))
         {
             initialRanges = ScanRangeParser.SplitRaw(hostText);
@@ -76,7 +86,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
         var dlg = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
         {
-            User = UserBox.Text?.Trim() ?? "",
+            User = Conn.UserName.Trim(),
             Password = null,                 // Config 不弹口令框：口令交由脚本侧会话缓存复用
             Ranges = initialRanges,
             ShowPasswordBox = false,
@@ -100,27 +110,27 @@ public partial class LoginWindow : HandyControl.Controls.Window
         }
 
         // 通过行尾「登录」或「选中该主机」选定：填入地址框，登录成功后才加入下拉
-        HostBox.Text = baseUrl;
+        Conn.HostText = baseUrl;
         SetStatus($"已选择 BMC：{baseUrl}（登录成功后才会加入地址下拉）", false);
     }
 
     // ---------------- 设置本机IP ----------------
 
     /// <summary>打开「设置本机IP」弹窗（仅有线以太网卡）；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>
-    private void LocalIp_Click(object sender, RoutedEventArgs e)
+    private void LocalIp(object? sender, EventArgs e)
     {
-        var result = LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir, ethernetOnly: true);
-        if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { HostBox.Text = result.Ipv4; }
+        var result = LocalIpDialog.Show(this, Conn.HostText.Trim(), ScriptPaths.AppDataDir, ethernetOnly: true);
+        if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { Conn.HostText = result.Ipv4; }
     }
 
     // ---------------- 连接（Preview 校验） ----------------
 
-    private async void Connect_Click(object sender, RoutedEventArgs e)
+    private async void Connect(object? sender, EventArgs e)
     {
         if (_busy) { return; }
-        var host = HostBox.Text?.Trim() ?? "";
-        var user = UserBox.Text?.Trim() ?? "";
-        var pass = PassBox.Password;
+        var host = Conn.HostText.Trim();
+        var user = Conn.UserName.Trim();
+        var pass = Conn.Password;
 
         if (string.IsNullOrEmpty(host)) { SetStatus("请输入 HDM 地址。", true); return; }
         if (string.IsNullOrEmpty(user)) { SetStatus("请输入用户名。", true); return; }
@@ -151,8 +161,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
             }
 
             // 成功：记忆主机 + 上次主机/用户名（密码永不落盘）；打开配置页并隐藏登录页
-            HostBox.ItemsSource = _hostsStore.Add(host);
-            HostBox.Text = host;
+            Conn.Hosts = _hostsStore.Add(host);
+            Conn.HostText = host;
             SaveLoginState(host, user);
             SetStatus($"连接成功：{result.Server.Model} / SN {result.Server.SerialNumber} / BIOS {result.Server.BiosVersion}", false);
             OpenConfigWindow(new ConnectionContext
@@ -185,7 +195,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     // ---------------- 清除登录状态（会话缓存） ----------------
 
-    private async void ClearSession_Click(object sender, RoutedEventArgs e)
+    private async void ClearSession(object? sender, EventArgs e)
     {
         if (_busy) { return; }
         var confirm = MessageBox.Show(this,
@@ -211,7 +221,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
             var result = ConfigResultParser.Parse(Path.Combine(outDir, "result.json"));
             if (result.Success)
             {
-                PassBox.Password = "";
+                Conn.Password = "";
                 SetStatus("已清除本机保存的 HDM 登录状态。", false);
             }
             else
@@ -239,7 +249,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
     /// </summary>
     private void SaveLoginState(string host, string user)
     {
-        var rememberUser = SaveCredCheck.IsChecked == true;
+        var rememberUser = Conn.RememberCredential;
         var state = _stateStore.Load();
         state.LastHost = host;
         state.LastUser = rememberUser ? user : "";
@@ -251,14 +261,9 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private void SetBusy(bool busy)
     {
         _busy = busy;
-        HostBox.IsEnabled = !busy;
-        ScanBmcBtn.IsEnabled = !busy;
-        LocalIpBtn.IsEnabled = !busy;
-        UserBox.IsEnabled = !busy;
-        PassBox.IsEnabled = !busy;
-        SaveCredCheck.IsEnabled = !busy;
-        ConnectBtn.IsEnabled = !busy;
-        ClearSessionBtn.IsEnabled = !busy;
+        Conn.SetBusy(busy);
+        // 连接进行中日志按钮仍可打开（SetBusy 会一并禁用，这里再单独放开）
+        Conn.SetLogEnabled(true);
     }
 
     private void SetStatus(string text, bool error)
@@ -275,7 +280,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
     }
 
     /// <summary>打开运行日志查看器（实时展示当前会话日志，路径为 cmdlog.txt）。</summary>
-    private void LogBtn_Click(object sender, RoutedEventArgs e)
+    private void ShowLog(object? sender, EventArgs e)
     {
         LogViewerDialog.Show(this, () => _sessionLog.ToString(), ScriptPaths.CmdLogPath);
     }

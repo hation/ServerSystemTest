@@ -2,8 +2,9 @@
            xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
            xmlns:hc="https://handyorg.github.io/handycontrol"
+           xmlns:sw="clr-namespace:ServerTools.Gui.Wpf;assembly=ServerTools.Gui.Wpf"
            Title="H3C 配置工具 — 登录"
-           Width="780" SizeToContent="Height"
+           Width="780" MinWidth="760" SizeToContent="Height"
            WindowStartupLocation="CenterScreen"
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"
@@ -26,61 +27,21 @@
                  Margin="{StaticResource Spacing.XS}"/>
     </StackPanel>
 
-    <!-- 连接参数 -->
-    <hc:Card Grid.Row="1" Header="连接参数" Margin="{StaticResource Spacing.XS}">
-      <Grid>
-        <Grid.RowDefinitions>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-          <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
+    <!-- 连接参数（共享面板）：Config 不显示凭据按钮，连接成功后由本页打开配置页并隐藏自己 -->
+    <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
+                        ShowCredentialButtons="False" ConnectButtonText="连接"/>
 
-        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
-          <TextBlock Text="HDM 地址" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:ComboBox x:Name="HostBox" IsEditable="True" Width="260"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
-                       KeyDown="HostBox_KeyDown"/>
-          <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
-                  Foreground="{StaticResource ButtonTextBrush}"
-                  Width="100" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.S}"/>
-          <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
-                  Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="地址框回车可加入记忆列表"
-                     FontSize="{StaticResource FontSize.Caption}"
-                     Foreground="{DynamicResource ThirdlyTextBrush}"
-                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-        </StackPanel>
-
-        <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
-          <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:TextBox x:Name="UserBox" Width="150" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <hc:PasswordBox x:Name="PassBox" Width="150" VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <CheckBox x:Name="SaveCredCheck" Content="保存凭据" IsChecked="True"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-          <TextBlock Text="需输入密码（本机不保存）"
-                     FontSize="{StaticResource FontSize.Caption}"
-                     Foreground="{DynamicResource ThirdlyTextBrush}"
-                     VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
-        </StackPanel>
-
-        <StackPanel Grid.Row="2" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
-          <Button x:Name="ConnectBtn" Content="连接" Style="{StaticResource ButtonPrimary}"
-                  Foreground="{StaticResource ButtonTextBrush}"
-                  Width="110" Height="34" Click="Connect_Click" Margin="{StaticResource Spacing.S}"/>
-          <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
-                  Foreground="{StaticResource ButtonTextBrush}"
-                  Width="130" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.S}"/>
-          <Button x:Name="LogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
-                  Width="90" Height="34" Click="LogBtn_Click" Margin="{StaticResource Spacing.S}"/>
-        </StackPanel>
-      </Grid>
-    </hc:Card>
-
-    <!-- 状态 -->
-    <TextBlock Grid.Row="2" x:Name="StatusText" Text="请输入 HDM 地址与用户名后连接。"
-               TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
-               Margin="{StaticResource Spacing.S}"/>
+    <!-- 密码提示 + 状态：面板行内放不下长提示，独立成行（Caption）避免被裁切 -->
+    <StackPanel Grid.Row="2">
+      <TextBlock Text="需输入密码（本机不保存）"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource ThirdlyTextBrush}"
+                 TextWrapping="Wrap"
+                 Margin="{StaticResource Spacing.XS}"/>
+      <TextBlock x:Name="StatusText" Text="请输入 HDM 地址与用户名后连接。"
+                 TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+                 Margin="{StaticResource Spacing.S}"/>
+    </StackPanel>
 
     <!-- 登录示例与说明（原运行日志位置；日志改为按钮打开） -->
     <hc:Card Grid.Row="3" Header="登录示例与说明" Margin="{StaticResource Spacing.XS}">

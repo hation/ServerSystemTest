@@ -79,9 +79,9 @@
 
 ## 4. GUI 冒烟
 
-已覆盖（UIA 自动化 + 截图，Release 单文件 exe，本机真实桌面）：
+已覆盖（UIA 自动化 + 截图，Release 单文件 exe，本机真实桌面）。截图为一次性冒烟证据，已按用户确认于 2026-12-13 从 `gui\.trae\tmp-uia\` 清理，下表「证据」列仅保留当时的文件名以便追溯：
 
-| 项目 | 证据 |
+| 项目 | 证据（已清理） |
 |---|---|
 | 窗口居中：`Left=75`、与工作区中心偏差 0px（本机 150% 缩放下高度按工作区收窄，`Top` 合法为 0） | `gui\.trae\tmp-uia\20261212-T1-center.png` |
 | `hosts.json` 归一化：`["https://10.0.0.10/","HTTP://Server2/"]` → 下拉 `10.0.0.10 \| server2` | `20261212-T1-hosts.png` |
@@ -116,9 +116,9 @@
 - **声明：包从 HEAD 的临时 worktree（`%TEMP%\fru-pack-1.14.0`，`git worktree add ... HEAD`）构建**，不取当前工作树。原因：工作树含并行计划未提交的 `shared/gui/**` LocalIp 改动与 `MainWindow.xaml.cs` 的对应调用形态，直接在工作树打包会把未评审代码带进 1.14.0。从 HEAD 构建保证包内容 = 本计划已评审提交。
 - 构建完成后临时 worktree 已 `git worktree remove --force` 移除，仓库不留 worktree。
 
-## 7. 临时产物清单（待用户确认后清理）
+## 7. 临时产物清单（已按用户确认清理）
 
-`h3c-bios-config\gui\.trae\tmp-uia\` 下本计划新增文件（逐个 `Test-Path` 已核对存在）：
+`h3c-bios-config\gui\.trae\tmp-uia\` 下本计划新增的 7 个文件已于 2026-12-13 按用户确认删除（移入回收站），下表保留清单以便追溯：
 
 | 文件 | 大小 | 产生任务 |
 |---|---|---|

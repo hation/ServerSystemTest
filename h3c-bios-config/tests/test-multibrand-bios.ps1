@@ -355,4 +355,53 @@ foreach ($t in @('test-plan.ps1', 'test-verdict.ps1', 'test-apply.ps1', 'test-ch
     Assert-Equal $LASTEXITCODE 0 -Msg ("H3C 回归 $t 应通过（输出：" + $out + '）')
 }
 
+# ==== 9. Xorcore：BIOS 可读、注册表壳可跟随、PATCH 需要 If-Match ====
+$state = Join-Path $env:TEMP ('mb-xorcore-bios-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state
+Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch -StateFile $state
+try {
+    $hdr = @{ Authorization = ('Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('admin:admin'))) }
+    $bios = Invoke-RestMethod -Uri "$MockBase/redfish/v1/Systems/1/Bios" -Headers $hdr
+    Assert-Equal ([string]$bios.Attributes.IOMMU) 'Enabled' 'Xorcore BIOS 样本'
+    Assert-Equal ([string]$bios.AttributeRegistry) 'BiosAttributeRegistrySLH2041028' 'Xorcore AttributeRegistry'
+    $reg = Invoke-RestMethod -Uri "$MockBase/redfish/v1/Registries/BiosAttributeRegistrySLH2041028" -Headers $hdr
+    Assert-Equal (@($reg.Location).Count) 1 '注册表壳应带 Location'
+    $regCol = Invoke-RestMethod -Uri "$MockBase/redfish/v1/Registries" -Headers $hdr
+    $regIds = @($regCol.Members | ForEach-Object { [string]$_.'@odata.id' })
+    Assert-Equal ($regIds -contains '/redfish/v1/Registries/BiosAttributeRegistrySLH2041028') $true '/Registries 应列出该注册表 id'
+
+    # 连接后走真实解析链，确认 Resolve-RegistryDoc 跟随 Location
+    Connect-HDM -Base $MockBase -User 'admin' -Pass 'admin'
+    $regDoc = Get-BiosRegistry
+    Assert-Equal (@($regDoc.RegistryEntries[0].Attributes).Count -ge 21) $true '注册表本体应被解析到'
+
+    # -RequireIfMatch：缺 If-Match → 412；携带当前 ETag → 200 且 ETag 递增
+    $patchBody = '{"Attributes":{"IOMMU":"Disabled"}}'
+    $code = 0
+    try {
+        $null = Invoke-RestMethod -Method Patch -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdr -ContentType 'application/json' -Body $patchBody
+        $code = 200
+    } catch {
+        $code = [int]$_.Exception.Response.StatusCode
+    }
+    Assert-Equal $code 412 '缺 If-Match 的 PATCH 应返回 412'
+    $hdrEtag = @{ Authorization = $hdr.Authorization; 'If-Match' = 'W/"1"' }
+    $resp = Invoke-WebRequest -Method Patch -UseBasicParsing -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdrEtag -ContentType 'application/json' -Body $patchBody
+    Assert-Equal ([int]$resp.StatusCode) 200 '携带当前 ETag 的 PATCH 应返回 200'
+    Assert-Equal ([string]$resp.Headers['ETag']) 'W/"2"' 'PATCH 成功后 ETag 应递增'
+
+    # 过期 ETag（W/"1" 已失效）再写 → 412
+    $code = 0
+    try {
+        $null = Invoke-RestMethod -Method Patch -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdrEtag -ContentType 'application/json' -Body $patchBody
+        $code = 200
+    } catch {
+        $code = [int]$_.Exception.Response.StatusCode
+    }
+    Assert-Equal $code 412 'If-Match 与当前 ETag 不一致的 PATCH 应返回 412'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: test-multibrand-bios.ps1 全部通过'

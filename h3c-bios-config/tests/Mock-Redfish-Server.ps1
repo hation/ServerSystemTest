@@ -52,8 +52,9 @@ param(
     [switch]$OemPasswordRule,
     [switch]$EnforceComplexity,
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
-    [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
+    [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown', 'Xorcore')][string]$Brand = '',
     [switch]$FailFirstFruPatch412,
+    [switch]$RequireIfMatch,
     [string]$FailDellJobFor = '',
     # 品牌模式测试扩展：仅 Root/Manager 文档暴露的 OEM 键（验证 Resolve-RfResources 的 Manager/Root 识别）；
     # 品牌账号暴露仅含 Enabled 的 PasswordPolicy（验证标准品牌不会误关整个密码策略）。
@@ -171,6 +172,89 @@ function Get-MockDefaultBmcFru {
     }
 }
 
+# Xorcore（中科可控）BIOS 样本（21 项，与真机样本字段/取值一致）及属性注册表允许值。
+# -Brand Xorcore 时写入 db.bios.Attributes / db.allowed，并由注册表路由返回壳 + RegistryStore 本体。
+$script:XorcoreBiosSample = [ordered]@{
+    BootType              = 'UEFIBoot'
+    IOMMU                 = 'Enabled'
+    MemoryInterleaving    = 'Auto'
+    SMTControl            = 'Enabled'
+    GlobalSRIOVSupport    = 'Enabled'
+    CPUCstateControl      = 'Disabled'
+    RDSEEDandRDRANDControl = 'Auto'
+    TerminalType          = 'VT-UTF8'
+    Bitspersecond         = '115200'
+    FlowControl           = 'None'
+    ConsoleRedirection    = 'Enabled'
+    FixPState             = 'P0'
+    CorePerformanceBoost  = 'Auto'
+    SVMControl            = 'Enabled'
+    NetworkStack          = 'Enabled'
+    IPv4PXESupport        = 'Enabled'
+    BootTypeOrder0        = 'HardDiskDrive'
+    BootTypeOrder1        = 'USBDrive'
+    BootTypeOrder2        = 'PXE'
+    BootTypeOrder3        = 'DVDROMDrive'
+    BootTypeOrder4        = 'Others'
+}
+$script:XorcoreAllowedValues = [ordered]@{
+    BootType              = @('UEFIBoot', 'LegacyBoot')
+    IOMMU                 = @('Enabled', 'Disabled')
+    MemoryInterleaving    = @('Auto', 'None', 'Channel', 'Die', 'Socket')
+    SMTControl            = @('Enabled', 'Disabled', 'Auto')
+    GlobalSRIOVSupport    = @('Enabled', 'Disabled')
+    CPUCstateControl      = @('Disabled', 'Enabled', 'Auto')
+    RDSEEDandRDRANDControl = @('Auto', 'Enabled', 'Disabled')
+    TerminalType          = @('VT-UTF8', 'VT100', 'VT100+', 'ANSI', 'Auto')
+    Bitspersecond         = @('9600', '19200', '57600', '115200')
+    FlowControl           = @('None', 'Hardware')
+    ConsoleRedirection    = @('Enabled', 'Disabled')
+    FixPState             = @('P0', 'P1', 'P2', 'Auto')
+    CorePerformanceBoost  = @('Auto', 'Enabled', 'Disabled')
+    SVMControl            = @('Enabled', 'Disabled')
+    NetworkStack          = @('Enabled', 'Disabled')
+    IPv4PXESupport        = @('Enabled', 'Disabled')
+    BootTypeOrder0        = @('HardDiskDrive', 'USBDrive', 'PXE', 'DVDROMDrive', 'Others', 'CD/DVD')
+    BootTypeOrder1        = @('HardDiskDrive', 'USBDrive', 'PXE', 'DVDROMDrive', 'Others', 'CD/DVD')
+    BootTypeOrder2        = @('HardDiskDrive', 'USBDrive', 'PXE', 'DVDROMDrive', 'Others', 'CD/DVD')
+    BootTypeOrder3        = @('HardDiskDrive', 'USBDrive', 'PXE', 'DVDROMDrive', 'Others', 'CD/DVD')
+    BootTypeOrder4        = @('HardDiskDrive', 'USBDrive', 'PXE', 'DVDROMDrive', 'Others', 'CD/DVD')
+}
+
+# 组装 Xorcore 属性注册表本体（RegistryEntries[0].Attributes，每项带允许值）
+function Get-MockXorcoreRegistryDoc {
+    $attrs = @()
+    foreach ($name in $script:XorcoreBiosSample.Keys) {
+        $vals = @()
+        foreach ($v in @($script:XorcoreAllowedValues[$name])) { $vals += [ordered]@{ ValueName = [string]$v } }
+        $attrs += [ordered]@{
+            AttributeName = $name
+            DefaultValue  = [string]$script:XorcoreBiosSample[$name]
+            Type          = 'Enumeration'
+            Value         = $vals
+        }
+    }
+    $doc = [ordered]@{ RegistryEntries = @([ordered]@{ Attributes = $attrs }) }
+    return ($doc | ConvertTo-Json -Depth 20)
+}
+
+# -Brand Xorcore：用样本生成 db.bios.Attributes / AttributeRegistry，并按注册表允许值替换 db.allowed
+function Initialize-MockXorcoreBios {
+    param($Db)
+    $Db.bios | Add-Member -NotePropertyName 'Attributes' -NotePropertyValue ([pscustomobject]$script:XorcoreBiosSample) -Force
+    $Db.bios | Add-Member -NotePropertyName 'AttributeRegistry' -NotePropertyValue 'BiosAttributeRegistrySLH2041028' -Force
+    $allowed = [ordered]@{}
+    foreach ($name in $script:XorcoreAllowedValues.Keys) { $allowed[$name] = @($script:XorcoreAllowedValues[$name]) }
+    $Db | Add-Member -NotePropertyName 'allowed' -NotePropertyValue ([pscustomobject]$allowed) -Force
+}
+
+# BIOS 写入会话态弱 ETag：-RequireIfMatch 时初始 W/"1"，每次成功 PATCH 递增
+function Get-MockBiosEtag {
+    $n = 1
+    if ($null -ne $script:MockBiosEtag) { $n = [int]$script:MockBiosEtag }
+    return ('W/"' + [string]$n + '"')
+}
+
 # 品牌 Mock 配置：System/Manager/Chassis 成员 Id 与标准 ComputerSystem 字段（-Brand 使用）。
 # 返回 $null 表示未启用品牌模式。Etag=$true 的机型在 GET System 时返回 ETag（验证 If-Match 行为）。
 function Get-MockBrandConfig {
@@ -224,6 +308,16 @@ function Get-MockBrandConfig {
                 PartNumber = 'INSPUR-SYS-PN'; SerialNumber = 'INSPUR-SYS-SN'; SKU = 'INSPUR-SKU-001'
                 ChassisManufacturer = 'Inspur'; ChassisModel = 'NF5280M6 Chassis'
                 ChassisPartNumber = 'INSPUR-CHASSIS-PN'; ChassisSerialNumber = 'INSPUR-CHASSIS-SN'
+            }
+        }
+        'Xorcore' {
+            return [pscustomobject]@{
+                Brand = 'Xorcore'; OemKey = ''; Etag = $false
+                SystemId = '1'; ManagerId = '1'; ChassisId = '1'
+                Manufacturer = 'Sugon'; Model = 'R6240H0'
+                PartNumber = 'XORCORE-SYS-PN'; SerialNumber = 'XORCORE-SYS-SN'; SKU = 'XORCORE-SKU-001'
+                ChassisManufacturer = 'Sugon'; ChassisModel = 'R6240H0 Chassis'
+                ChassisPartNumber = 'XORCORE-CHASSIS-PN'; ChassisSerialNumber = 'XORCORE-CHASSIS-SN'
             }
         }
         'Unknown' {
@@ -473,8 +567,9 @@ function Start-Mock {
         [switch]$OemPasswordRule,
         [switch]$EnforceComplexity,
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
-        [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown')][string]$Brand = '',
+        [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown', 'Xorcore')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
+        [switch]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -507,6 +602,7 @@ function Start-Mock {
         "FruGen=$FruGen",
         "Brand=$Brand",
         "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)",
+        "RequireIfMatch=$([bool]$RequireIfMatch)",
         "FailDellJobFor=$FailDellJobFor",
         "ExtraRootOemKey=$ExtraRootOemKey",
         "ExtraManagerOemKey=$ExtraManagerOemKey",
@@ -565,6 +661,7 @@ function Start-Mock {
     $argList += @('-FruGen', $FruGen)
     if (-not [string]::IsNullOrWhiteSpace($Brand)) { $argList += @('-Brand', $Brand) }
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
+    if ($RequireIfMatch) { $argList += '-RequireIfMatch' }
     if (-not [string]::IsNullOrWhiteSpace($FailDellJobFor)) { $argList += @('-FailDellJobFor', $FailDellJobFor) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $argList += @('-ExtraRootOemKey', $ExtraRootOemKey) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraManagerOemKey)) { $argList += @('-ExtraManagerOemKey', $ExtraManagerOemKey) }
@@ -627,6 +724,7 @@ function Resolve-MockRoute {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [bool]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -739,6 +837,7 @@ function Resolve-MockRoute {
         $mgrDocBase = '/redfish/v1/Managers/' + $cfg.ManagerId
         $biosDocPath = $sysDocBase + '/Bios'
         $isLenovo = ($cfg.Brand -eq 'Lenovo')
+        $isXorcore = ($cfg.Brand -eq 'Xorcore')
         $pendingDocPath = $biosDocPath + '/Settings'
         if ($isLenovo) { $pendingDocPath = $biosDocPath + '/Pending' }
 
@@ -748,8 +847,27 @@ function Resolve-MockRoute {
             $biosCopy = $Db.bios | ConvertTo-Json -Depth 20 | ConvertFrom-Json
             $biosCopy | Add-Member -NotePropertyName '@odata.id' -NotePropertyValue $biosDocPath -Force
             $biosCopy | Add-Member -NotePropertyName '@Redfish.Settings' -NotePropertyValue ([pscustomobject]@{ SettingsObject = [pscustomobject]@{ '@odata.id' = $pendingDocPath } }) -Force
-            if ($biosCopy.PSObject.Properties.Name -contains 'AttributeRegistry') { $biosCopy.PSObject.Properties.Remove('AttributeRegistry') }
-            return [pscustomobject]@{ Status = 200; Body = ($biosCopy | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+            # Xorcore 保留 AttributeRegistry（供真实解析链 Get-BiosRegistry 跟随），其他品牌沿用旧行为
+            if (-not $isXorcore -and $biosCopy.PSObject.Properties.Name -contains 'AttributeRegistry') { $biosCopy.PSObject.Properties.Remove('AttributeRegistry') }
+            $biosHeaders = @{}
+            if ($RequireIfMatch) { $biosHeaders = @{ 'ETag' = (Get-MockBiosEtag) } }
+            return [pscustomobject]@{ Status = 200; Body = ($biosCopy | ConvertTo-Json -Depth 20); Headers = $biosHeaders; WriteOp = $false }
+        }
+
+        # Xorcore：属性注册表集合 / 壳（Location 指向 RegistryStore）/ RegistryStore 本体
+        if ($isXorcore) {
+            $regId = 'BiosAttributeRegistrySLH2041028'
+            if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/registries') {
+                $body = '{"@odata.id":"/redfish/v1/Registries","Name":"Registry Collection","Members@odata.count":1,"Members":[{"@odata.id":"/redfish/v1/Registries/' + $regId + '"}]}'
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'GET' -and $lower -eq ('/redfish/v1/registries/' + $regId).ToLowerInvariant()) {
+                $body = '{"@odata.id":"/redfish/v1/Registries/' + $regId + '","@odata.type":"#MessageRegistryFile.v1_1_0.MessageRegistryFile","Id":"' + $regId + '","Name":"BIOS Attribute Registry","Languages":["en"],"Location":[{"Language":"en","Uri":"/redfish/v1/RegistryStore/AttributeRegistries/en/' + $regId + '.json"}],"Registry":"' + $regId + '"}'
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+            }
+            if ($Method -eq 'GET' -and $lower -eq ('/redfish/v1/registrystore/attributeregistries/en/' + $regId + '.json').ToLowerInvariant()) {
+                return [pscustomobject]@{ Status = 200; Body = (Get-MockXorcoreRegistryDoc); Headers = @{}; WriteOp = $false }
+            }
         }
 
         # GET/PATCH 待生效资源：Lenovo=Bios/Pending，其他=Bios/Settings
@@ -757,13 +875,19 @@ function Resolve-MockRoute {
             if ($Method -eq 'GET') {
                 $settingsCopy = $Db.settings | ConvertTo-Json -Depth 20 | ConvertFrom-Json
                 $settingsCopy | Add-Member -NotePropertyName '@odata.id' -NotePropertyValue $pendingDocPath -Force
-                return [pscustomobject]@{ Status = 200; Body = ($settingsCopy | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+                $settingsHeaders = @{}
+                if ($RequireIfMatch) { $settingsHeaders = @{ 'ETag' = (Get-MockBiosEtag) } }
+                return [pscustomobject]@{ Status = 200; Body = ($settingsCopy | ConvertTo-Json -Depth 20); Headers = $settingsHeaders; WriteOp = $false }
             }
             if ($Method -eq 'PATCH') {
                 $patch = $null
                 try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
                 if ($null -eq $patch -or $null -eq $patch.Attributes) {
                     return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Attributes 缺失"}}'; Headers = @{}; WriteOp = $false }
+                }
+                # -RequireIfMatch：If-Match 必须与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
+                if ($RequireIfMatch -and ([string]::IsNullOrWhiteSpace($IfMatchHeader) -or $IfMatchHeader -cne (Get-MockBiosEtag))) {
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
                 }
                 # 允许值校验（未登记字段放行，便于品牌属性测试）
                 foreach ($prop in $patch.Attributes.PSObject.Properties) {
@@ -798,7 +922,13 @@ function Resolve-MockRoute {
                     $jobPath = $mgrDocBase + '/Jobs/JID_1'
                     return [pscustomobject]@{ Status = 202; Body = ('{"@odata.id":"' + $jobPath + '"}'); Headers = @{ 'Location' = $jobPath }; WriteOp = $true }
                 }
-                return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
+                # -RequireIfMatch：成功写入后 ETag 递增，响应带新 ETag
+                $okHeaders = @{}
+                if ($RequireIfMatch) {
+                    $script:MockBiosEtag = [int]$script:MockBiosEtag + 1
+                    $okHeaders = @{ 'ETag' = (Get-MockBiosEtag) }
+                }
+                return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = $okHeaders; WriteOp = $true }
             }
             return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
         }
@@ -1206,7 +1336,9 @@ function Resolve-MockRoute {
 
     # GET /redfish/v1/Systems/1/Bios
     if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/systems/1/bios') {
-        return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+        $plainBiosHeaders = @{}
+        if ($RequireIfMatch) { $plainBiosHeaders = @{ 'ETag' = (Get-MockBiosEtag) } }
+        return [pscustomobject]@{ Status = 200; Body = ($Db.bios | ConvertTo-Json -Depth 20); Headers = $plainBiosHeaders; WriteOp = $false }
     }
 
     # ---- 新版 BMC（中科可控 XorcoreBMC / OpenBMC 风格）：Redfish FruInfo + ETag 条件写 ----
@@ -1306,13 +1438,19 @@ function Resolve-MockRoute {
                     return [pscustomobject]@{ Status = 500; Body = '{"error":{"code":"Mock.SettingsReadFail","message":"模拟待生效值读取失败"}}'; Headers = @{}; WriteOp = $false }
                 }
             }
-            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $false }
+            $plainSettingsHeaders = @{}
+            if ($RequireIfMatch) { $plainSettingsHeaders = @{ 'ETag' = (Get-MockBiosEtag) } }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = $plainSettingsHeaders; WriteOp = $false }
         }
         if ($Method -eq 'PATCH') {
             $patch = $null
             try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
             if ($null -eq $patch -or $null -eq $patch.Attributes) {
                 return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Attributes 缺失"}}'; Headers = @{}; WriteOp = $false }
+            }
+            # -RequireIfMatch：If-Match 必须与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
+            if ($RequireIfMatch -and ([string]::IsNullOrWhiteSpace($IfMatchHeader) -or $IfMatchHeader -cne (Get-MockBiosEtag))) {
+                return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
             }
             # 逐字段对照 db.allowed；值不在允许值内 → 400 PropertyValueNotInList
             foreach ($prop in $patch.Attributes.PSObject.Properties) {
@@ -1652,6 +1790,7 @@ function Start-MockServer {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [bool]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -1663,6 +1802,9 @@ function Start-MockServer {
     if (-not ('H3CBlowfish' -as [type])) { Initialize-H3CBlowfish }
     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
     Initialize-MockBrandAccountSlots -Db $db -Brand $Brand
+    # -Brand Xorcore：用样本覆盖 BIOS 属性/注册表 id 与允许值；BIOS ETag 为本进程会话态
+    if ($Brand -eq 'Xorcore') { Initialize-MockXorcoreBios -Db $db }
+    $script:MockBiosEtag = 1
     # 内存会话表：QSESSIONID → CSRFToken；已下发 authcode 密文列表
     $script:MockSessions = @{}
     $script:MockAuthcodes = New-Object System.Collections.ArrayList
@@ -1700,6 +1842,8 @@ function Start-MockServer {
                     Set-MockDb -Path $StateFile
                     $db = Get-Content -Path $StateFile -Raw -Encoding UTF8 | ConvertFrom-Json
                     Initialize-MockBrandAccountSlots -Db $db -Brand $Brand
+                    if ($Brand -eq 'Xorcore') { Initialize-MockXorcoreBios -Db $db }
+                    $script:MockBiosEtag = 1
                     $script:MockSessions = @{}
                     $script:MockAuthcodes = New-Object System.Collections.ArrayList
                     $script:MockFru412Fired = $false
@@ -1739,7 +1883,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1778,7 +1922,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1789,5 +1933,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
 }

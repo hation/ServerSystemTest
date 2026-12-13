@@ -223,6 +223,7 @@ $script:XorcoreAllowedValues = [ordered]@{
 
 # 组装 Xorcore 属性注册表本体（RegistryEntries[0].Attributes，每项带允许值）
 function Get-MockXorcoreRegistryDoc {
+    param([string]$DocUri = '/redfish/v1/RegistryStore/AttributeRegistries/en/BiosAttributeRegistrySLH2041028.json')
     $attrs = @()
     foreach ($name in $script:XorcoreBiosSample.Keys) {
         $vals = @()
@@ -234,7 +235,7 @@ function Get-MockXorcoreRegistryDoc {
             Value         = $vals
         }
     }
-    $doc = [ordered]@{ RegistryEntries = @([ordered]@{ Attributes = $attrs }) }
+    $doc = [ordered]@{ '@odata.id' = $DocUri; RegistryEntries = @([ordered]@{ Attributes = $attrs }) }
     return ($doc | ConvertTo-Json -Depth 20)
 }
 
@@ -1468,7 +1469,13 @@ function Resolve-MockRoute {
             foreach ($prop in $patch.Attributes.PSObject.Properties) {
                 $attrs.$($prop.Name) = $prop.Value
             }
-            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = @{}; WriteOp = $true }
+            # -RequireIfMatch：成功写入后 ETag 递增，响应带新 ETag（与品牌路径同语义）
+            $plainOkHeaders = @{}
+            if ($RequireIfMatch) {
+                $script:MockBiosEtag = [int]$script:MockBiosEtag + 1
+                $plainOkHeaders = @{ 'ETag' = (Get-MockBiosEtag) }
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.settings | ConvertTo-Json -Depth 20); Headers = $plainOkHeaders; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }

@@ -370,6 +370,10 @@ try {
     $regIds = @($regCol.Members | ForEach-Object { [string]$_.'@odata.id' })
     Assert-Equal ($regIds -contains '/redfish/v1/Registries/BiosAttributeRegistrySLH2041028') $true '/Registries 应列出该注册表 id'
 
+    # 注册表本体（RegistryStore）应带 @odata.id，供 Complete-RfRegistryResolution 写入 BiosRegistry
+    $storeDoc = Invoke-RestMethod -Uri "$MockBase/redfish/v1/RegistryStore/AttributeRegistries/en/BiosAttributeRegistrySLH2041028.json" -Headers $hdr
+    Assert-Equal ([string]$storeDoc.'@odata.id') '/redfish/v1/RegistryStore/AttributeRegistries/en/BiosAttributeRegistrySLH2041028.json' 'RegistryStore 本体应带 @odata.id'
+
     # 连接后走真实解析链，确认 Resolve-RegistryDoc 跟随 Location
     Connect-HDM -Base $MockBase -User 'admin' -Pass 'admin'
     $regDoc = Get-BiosRegistry
@@ -402,6 +406,37 @@ try {
 } finally {
     Stop-Mock
     Remove-Item -LiteralPath $state -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 10. 非品牌 Mock 的 -RequireIfMatch：成功写后 ETag 递增，旧 ETag 再写 412 ====
+$state2 = Join-Path $env:TEMP ('mb-plain-bios-' + [guid]::NewGuid().ToString('N') + '.json')
+New-BrandState -Path $state2
+Start-Mock -AuthMode Basic -RequireIfMatch -StateFile $state2
+try {
+    $hdr2 = @{ Authorization = ('Basic ' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('admin:admin'))) }
+    $patchBody2 = '{"Attributes":{"BootMode":"Legacy"}}'
+    $hdrOld = @{ Authorization = $hdr2.Authorization; 'If-Match' = 'W/"1"' }
+    $resp1 = Invoke-WebRequest -Method Patch -UseBasicParsing -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdrOld -ContentType 'application/json' -Body $patchBody2
+    Assert-Equal ([int]$resp1.StatusCode) 200 '非品牌：首次携带 ETag 的 PATCH 应返回 200'
+    Assert-Equal ([string]$resp1.Headers['ETag']) 'W/"2"' '非品牌：PATCH 成功后 ETag 应递增'
+
+    # 旧 ETag（W/"1"）已失效 → 412
+    $code2 = 0
+    try {
+        $null = Invoke-RestMethod -Method Patch -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdrOld -ContentType 'application/json' -Body $patchBody2
+        $code2 = 200
+    } catch {
+        $code2 = [int]$_.Exception.Response.StatusCode
+    }
+    Assert-Equal $code2 412 '非品牌：旧 ETag 再写应返回 412'
+
+    # 新 ETag（W/"2"）→ 200
+    $hdrNew = @{ Authorization = $hdr2.Authorization; 'If-Match' = 'W/"2"' }
+    $resp2 = Invoke-WebRequest -Method Patch -UseBasicParsing -Uri "$MockBase/redfish/v1/Systems/1/Bios/Settings" -Headers $hdrNew -ContentType 'application/json' -Body $patchBody2
+    Assert-Equal ([int]$resp2.StatusCode) 200 '非品牌：新 ETag 的 PATCH 应返回 200'
+} finally {
+    Stop-Mock
+    Remove-Item -LiteralPath $state2 -Force -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-multibrand-bios.ps1 全部通过'

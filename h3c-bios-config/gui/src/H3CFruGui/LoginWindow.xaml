@@ -1,0 +1,105 @@
+<hc:Window x:Class="H3CFruGui.LoginWindow"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           xmlns:sw="clr-namespace:ServerTools.Gui.Wpf;assembly=ServerTools.Gui.Wpf"
+           Title="H3C-FRU-Gui — 登录"
+           Width="780" MinWidth="760" SizeToContent="Height"
+           WindowStartupLocation="CenterScreen"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}"
+           Loaded="OnLoaded">
+  <!-- 登录页：连接参数（共享 ConnectionPanel）+ IPMI 配置 + 目标设备 + 连接进度。
+       连接成功由 App 打开主窗口并隐藏本页，主窗口只保留内容页签与顶部设备条。
+       高度按「SizeToContent=Height」自适应，默认完整显示在 1180x704 工作区内（无外层滚动、无裁切）。 -->
+  <Grid Margin="{StaticResource Spacing.L}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 标题 -->
+    <StackPanel Grid.Row="0" Margin="{StaticResource Spacing.XS}">
+      <TextBlock Text="H3C 服务器 FRU 工具"
+                 FontSize="{StaticResource FontSize.Title}" FontWeight="Bold"/>
+      <TextBlock Text="连接 HDM（BMC）后进入主界面；连接参数、IPMI 配置与凭据管理都在本页。"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Margin="{StaticResource Spacing.XS}"/>
+    </StackPanel>
+
+    <!-- 连接参数（共享面板）：RememberCredential 由代码显式关闭（FRU 默认不保存凭据） -->
+    <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
+                        ShowCredentialButtons="True" ConnectButtonText="连接并查看"/>
+
+    <!-- IPMI 配置（文案沿用原主窗口那张卡） -->
+    <hc:Card Grid.Row="2" Margin="{StaticResource Spacing.XS}" Padding="0"
+             Header="IPMI 配置（仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish）">
+      <StackPanel Orientation="Horizontal">
+        <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
+                  ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
+        <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
+                    IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
+        <Button x:Name="BrowseIpmiBtn" Content="浏览…" Height="32" Click="BrowseIpmi_Click"
+                Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="ClearIpmiBtn" Content="清除" Height="32" Click="ClearIpmi_Click"
+                Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
+                          VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+      </StackPanel>
+    </hc:Card>
+
+    <!-- 目标设备（FRU 专有） -->
+    <hc:Card Grid.Row="3" Header="目标设备" Margin="{StaticResource Spacing.XS}" Padding="0">
+      <StackPanel Orientation="Horizontal">
+        <TextBlock Text="设备号" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:NumericUpDown x:Name="DeviceIdBox" Value="0" Minimum="-1" Maximum="32" Width="90"
+                          VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Text="0=第一台；-1=全部" FontSize="{StaticResource FontSize.Caption}"
+                   Foreground="{DynamicResource SecondaryTextBrush}"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+      </StackPanel>
+    </hc:Card>
+
+    <!-- 连接进度：进度条 + 阶段 + 停止（运行中才可用） -->
+    <hc:Card Grid.Row="4" Margin="{StaticResource Spacing.XS}" Padding="0">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <ProgressBar Grid.Column="0" x:Name="ProgressBar" Minimum="0" Maximum="1" Value="0"
+                     Height="8" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Column="1" x:Name="StageText" Text="待命" MinWidth="80"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="2" x:Name="StopBtn" Content="停止" Style="{StaticResource ButtonDanger}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="80" Height="34" IsEnabled="False" Click="Stop_Click"
+                Margin="{StaticResource Spacing.XS}"/>
+      </Grid>
+    </hc:Card>
+
+    <!-- 状态（失败红色 / 其余次要文字色） -->
+    <TextBlock Grid.Row="5" x:Name="StatusText" Text="请输入 HDM 地址与用户名后连接。"
+               TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.S}"/>
+
+    <!-- 简要说明（不超过两行） -->
+    <TextBlock Grid.Row="6" TextWrapping="Wrap"
+               FontSize="{StaticResource FontSize.Caption}"
+               Foreground="{DynamicResource ThirdlyTextBrush}"
+               Margin="{StaticResource Spacing.XS}"
+               Text="密码留空则复用上次登录状态（无缓存会提示认证失败）；「日志」按钮可查看打码后的运行日志。"/>
+  </Grid>
+</hc:Window>

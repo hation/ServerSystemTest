@@ -17,25 +17,32 @@ namespace H3CFruGui;
 
 public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyChanged
 {
-    // ---- 存储：HDM 地址记忆 / IPMI 配置 / 凭据（内存实现，真实凭据管理器留 Task 10 实机验收）----
-    private readonly HostsStore _hostsStore = new(Path.Combine(ScriptPaths.AppDataDir, "hosts.json"));
-    private readonly IpmiOptionsStore _ipmiStore = new(Path.Combine(ScriptPaths.AppDataDir, "ipmi.json"));
-    private readonly ICredentialStore _credentials = new MemoryCredentialStore();
+    // ---- 存储：备份管理（连接参数 / 凭据 / IPMI 配置的存储已移到登录页 LoginWindow）----
     private readonly BackupManager _backupManager = new(ScriptPaths.BackupRoot);
+
+    // ---- 会话：登录页连接成功时冻结，主窗口只读（不再回写连接相关控件）----
+    private readonly FruSession _session;
+    private readonly FruResult? _initial;
 
     // ---- 共享运行态（Task 9-11 页面复用；状态挂在 MainWindow，切页不丢、停止按钮始终有效）----
     private Process? _proc;            // 当前子进程
     private string _batch = "";        // 当前批次（= 结果目录名）
     private DispatcherTimer? _progressTimer;
 
-    // ---- 扫描 BMC：上次使用的扫描范围（只存范围，不存密码）----
-    private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
-
     /// <summary>是否有任务在运行（页面据此锁输入 / 启用停止）。</summary>
     internal bool IsRunning => _proc != null;
 
     /// <summary>当前批次号（结果目录名，定位进度 / 结果文件用）。</summary>
     internal string Batch => _batch;
+
+    /// <summary>当前连接会话（登录页传入；主题重建时 App 用它重建主窗口）。</summary>
+    internal FruSession Session => _session;
+
+    /// <summary>最近一次成功 Show/提交/恢复的结果（主题重建时 App 用它重绘查看页）。</summary>
+    internal FruResult? CurrentResult => _viewSnapshot?.Result;
+
+    /// <summary>「切换连接」被点击：由 App 关闭本窗口并重新显示登录页。</summary>
+    public event EventHandler? SwitchConnectionRequested;
 
     /// <summary>字段表状态徽章（DataTrigger 语义色）：Idle / Success / Failed。</summary>
     private string _status = "Idle";
@@ -85,9 +92,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>当前备份/恢复页选中的备份条目（跨主机校验与恢复执行的对象）。</summary>
     private BackupEntry? _selectedBackup;
 
-    /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（凭据管理器命名空间，与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
-    private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
-
     /// <summary>查看场景进度段（ProgressScanner 7 阶段表下标）：连接→查询→完成。</summary>
     private static readonly (string Label, int StageIdx)[] ViewMilestones =
         { ("连接中", 0), ("查询中", 1), ("完成", 6) };
@@ -102,8 +106,12 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    public MainWindow()
+    /// <summary>会话由登录页连接成功时传入（App 负责构造并显示本窗口）；
+    /// <paramref name="initial"/> 是登录页已完成的那次 Show 结果，用于直接渲染查看页（正常路径非空）。</summary>
+    internal MainWindow(FruSession session, FruResult? initial)
     {
+        _session = session;
+        _initial = initial;
         InitializeComponent();
     }
 
@@ -111,118 +119,34 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         FitToScreen();   // 窗口显示后（句柄/监视器 DPI 已确定）按屏幕收窄，避免内容被裁
         ThemeBtn.Content = App.CurrentApp?.IsDarkTheme == true ? "主题：深色" : "主题：浅色";
-        LoadHostsAndIpmi();
-        _scanRanges = ScanRangesStore.Load(ScriptPaths.ScanRangesPath);
         RefreshBackupList();
-    }
 
-    // ---------------- 存储加载 ----------------
-
-    private void LoadHostsAndIpmi()
-    {
-        HostBox.ItemsSource = FruArgsBuilder.NormalizeHosts(_hostsStore.Load());
-        UpdateHostHint();
-
-        var ipmi = _ipmiStore.Load();
-        EnableIpmiCheck.IsChecked = ipmi.Enabled;
-        // 默认填入本工具目录 tools\ipmitool.exe 的绝对路径（存在时）；用户可清除后自定义。
-        IpmiToolBox.Text = ipmi.Tool ?? AutoDetectBundledIpmiTool();
-        IpmiPortBox.Value = ipmi.Port;
-        PreferredIpmiCheck.IsChecked = ipmi.Preferred;
-    }
-
-    /// <summary>探测部署包内 tools\ipmitool.exe 的绝对路径；不存在返回空串（留空由脚本回退自动选择）。</summary>
-    private static string AutoDetectBundledIpmiTool()
-    {
-        try
+        // 登录页已完成 Show：直接用结果渲染查看页 + 落查看快照（不再二次连接）
+        if (_initial is not null)
         {
-            var p = Path.Combine(AppContext.BaseDirectory, "tools", "ipmitool.exe");
-            return File.Exists(p) ? p : "";
+            RenderViewPage(_initial);
+            _viewSnapshot = new ViewSnapshot(_initial, _session.Host, _session.User, _session.DeviceId,
+                _session.Ipmi, SnOf(_initial), DateTime.Now);
+            TryCreateLoginSnapshot();
         }
-        catch { return ""; }
-    }
-
-    /// <summary>浏览选择 ipmitool.exe（文件选择对话框）；选中后写入 IpmiToolBox 并立即持久化，下次启动读取新地址而非默认。</summary>
-    private void BrowseIpmi_Click(object sender, RoutedEventArgs e)
-    {
-        var dlg = new Microsoft.Win32.OpenFileDialog
+        else
         {
-            Title = "选择 ipmitool.exe",
-            Filter = "ipmitool 可执行文件|ipmitool.exe|所有文件|*.*",
-            CheckFileExists = true,
-        };
-        if (dlg.ShowDialog(this) == true)
-        {
-            IpmiToolBox.Text = dlg.FileName;
-            SaveIpmiToolToStore();
+            // 兜底（正常路径不会发生）：留空态提示，可在修改页「重新加载」重新取数
+            MetaText.Text = "未收到连接结果，可在「修改」页点「重新加载」重新读取 FRU 字段。";
         }
+        UpdateSessionBar();
     }
 
-    /// <summary>清除 ipmitool 路径：恢复留空自动选择（本工具目录 tools\ipmitool.exe）；同时持久化清除，下次启动不回填旧地址。</summary>
-    private void ClearIpmi_Click(object sender, RoutedEventArgs e)
+    /// <summary>刷新顶部设备条：当前设备（地址 + 设备号，-1 显示「全部」）与 SN。</summary>
+    private void UpdateSessionBar()
     {
-        IpmiToolBox.Text = "";
-        SaveIpmiToolToStore();
+        SessionText.Text = $"当前设备：{_session.Host} · 设备号 {(_session.DeviceId < 0 ? "全部" : _session.DeviceId.ToString())}";
+        var sn = _viewSnapshot?.Sn ?? "";
+        SnText.Text = string.IsNullOrEmpty(sn) ? "SN：-" : $"SN：{sn}";
     }
 
-    /// <summary>把当前 IPMI 配置（含 ipmitool 路径）持久化到 IpmiOptionsStore，确保浏览/清除选择跨启动保留。</summary>
-    private void SaveIpmiToolToStore()
-    {
-        try
-        {
-            var current = _ipmiStore.Load();
-            var updated = new IpmiOptions(
-                Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
-                User: current.User,
-                Pass: null,
-                Port: (int)IpmiPortBox.Value,
-                Enabled: EnableIpmiCheck.IsChecked == true,
-                Preferred: PreferredIpmiCheck.IsChecked == true);
-            _ipmiStore.Save(updated);
-        }
-        catch { /* 持久化失败不阻断 UI */ }
-    }
-
-    /// <summary>地址记忆为空时提示输入（空状态引导）。</summary>
-    private void UpdateHostHint()
-    {
-        HostHint.Visibility = FruArgsBuilder.NormalizeHosts(_hostsStore.Load()).Count > 0
-            ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    // ---------------- 地址记忆 / 凭据填充 ----------------
-
-    private void HostBox_KeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Enter) { RememberHost(HostBox.Text?.Trim() ?? ""); }
-    }
-
-    private void HostBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
-    {
-        if (HostBox.SelectedItem is string host && !string.IsNullOrEmpty(host)) { FillCredentials(host); }
-    }
-
-    /// <summary>新地址回车 / 连接后加入记忆列表，并顺带填充保存过的凭据。</summary>
-    private void RememberHost(string host)
-    {
-        host = FruArgsBuilder.NormalizeHost(host ?? "");
-        if (string.IsNullOrEmpty(host)) return;
-        HostBox.ItemsSource = FruArgsBuilder.NormalizeHosts(_hostsStore.Add(host));
-        UpdateHostHint();
-        FillCredentials(host);
-    }
-
-    /// <summary>读取目标主机的 HDM 凭据填充输入框（无保存则不覆盖用户输入）。</summary>
-    private void FillCredentials(string host)
-    {
-        var target = CredTarget(host);
-        var hdm = _credentials.Read(target);
-        if (hdm != null)
-        {
-            UserBox.Text = hdm.User;
-            PassBox.Password = hdm.Pass;
-        }
-    }
+    /// <summary>「切换连接」：交回 App（关闭本窗口、重新显示登录页）。</summary>
+    private void SwitchConn_Click(object sender, RoutedEventArgs e) => SwitchConnectionRequested?.Invoke(this, EventArgs.Empty);
 
     // ---------------- 共享运行态：启动 / 停止 / 日志 / 进度 ----------------
 
@@ -288,64 +212,23 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 连接参数收集（查看 / 修改共用） ----------------
 
-    /// <summary>收集并校验连接参数（HDM 地址 / 用户名 / 密码 / IPMI 配置）；校验失败返回 null 并 Growl 提示。
-    /// 成功后：地址入记忆列表、凭据按勾选保存、IPMI 配置持久化（密码入凭据管理器）。</summary>
+    /// <summary>取当前会话的连接参数（登录页已校验并落盘；此处只做运行中/脚本存在性校验，不写任何存储）。
+    /// 校验失败返回 null 并 Growl 提示。</summary>
     private (string Host, string User, string Pass, IpmiOptions Ipmi)? TryCollectConnection()
     {
         if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return null; }
         if (!File.Exists(ScriptPaths.FruScript)) { Growl.Error($"未找到脚本 {ScriptPaths.FruScript}（部署时与 exe 旁挂）。"); return null; }
-
-        var host = HostBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请输入 HDM 地址。"); return null; }
-        var user = UserBox.Text?.Trim() ?? "";
-        var pass = PassBox.Password;
-        if (string.IsNullOrEmpty(pass))
-        {
-            // 密码空时回退读保存的凭据（免重复输入；v1.0 行为）
-            var cred = _credentials.Read(CredTarget(host));
-            if (cred != null)
-            {
-                user = cred.User;
-                pass = cred.Pass;
-                UserBox.Text = user;
-                PassBox.Password = pass;
-            }
-            // 凭据也没有 → 放行空 Pass（v1.1 门禁放宽）：脚本走缓存登录，无缓存时脚本报认证错误不挂起
-        }
-        if (string.IsNullOrEmpty(user)) { Growl.Warning("请输入用户名。"); return null; }
-
-        RememberHost(host);   // 连接后地址加入记忆列表
-
-        // 凭据保存（勾选"保存凭据"时写入；未勾选则不覆盖已有凭据）
-        if (SaveCredCheck.IsChecked == true) { _credentials.Write(CredTarget(host), user, pass); }
-
-        // IPMI 配置：IpmiOptionsStore 持久化；User/Pass 恒 null（脚本回退 HDM 凭据，见 H3C-FRU.ps1 IpmiUser/IpmiPass 缺省回退）
-        var ipmi = CurrentIpmi();
-        _ipmiStore.Save(ipmi);
-        return (host, user, pass, ipmi);
+        return (_session.Host, _session.User, _session.Pass, _session.Ipmi);
     }
 
-    /// <summary>由三个 IPMI 控件组装配置（无副作用；User/Pass 恒 null，脚本回退 HDM 凭据）。</summary>
-    private IpmiOptions CurrentIpmi() => new(
-        Tool: string.IsNullOrWhiteSpace(IpmiToolBox.Text) ? null : IpmiToolBox.Text.Trim(),
-        User: null,
-        Pass: null,
-        Port: (int)IpmiPortBox.Value,
-        Enabled: EnableIpmiCheck.IsChecked == true,
-        Preferred: PreferredIpmiCheck.IsChecked == true);
+    /// <summary>当前会话的 IPMI 配置（登录页已组装并持久化；User/Pass 恒 null，脚本回退 HDM 凭据）。</summary>
+    private IpmiOptions CurrentIpmi() => _session.Ipmi;
 
-    /// <summary>只读取当前连接上下文供同步比较（不写地址记忆/凭据/IPMI 配置，不弹提示）；地址为空返回 null。</summary>
+    /// <summary>只读取当前连接上下文供同步比较（不写任何存储，不弹提示）；地址为空返回 null。</summary>
     private (string Host, string User, IpmiOptions Ipmi)? CurrentContext()
     {
-        var host = HostBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(host)) { return null; }
-        var user = UserBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(PassBox.Password))
-        {
-            var cred = _credentials.Read(CredTarget(host));
-            if (cred != null) { user = cred.User; }
-        }
-        return (host, user, CurrentIpmi());
+        if (string.IsNullOrEmpty(_session.Host)) { return null; }
+        return (_session.Host, _session.User, CurrentIpmi());
     }
 
     /// <summary>取产品序列号（product_serial_number）并 Trim；<c>N/A</c>（忽略大小写）视为空。</summary>
@@ -395,6 +278,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _viewSnapshot = _viewSnapshot is null
             ? null
             : _viewSnapshot with { Result = result, Sn = SnOf(result), Time = DateTime.Now };
+        UpdateSessionBar();   // SN 可能被写入/恢复改写：顶部设备条同步
     }
 
     /// <summary>查看成功后切到修改页：连接上下文未变且尚无编辑行时直接渲染快照（不再起子进程）。</summary>
@@ -407,7 +291,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var (host, user, ipmi) = conn.Value;
         if (FruArgsBuilder.NormalizeHost(host) != s.Host
             || !string.Equals(user, s.User, StringComparison.Ordinal)
-            || (int)DeviceIdBox.Value != s.DeviceId
+            || _session.DeviceId != s.DeviceId
             || !SameIpmi(ipmi, s.Ipmi)) { return; }
 
         RenderFields(s.Result);
@@ -419,46 +303,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         EditResultMeta.Text = $"已从查看页同步（{s.Time:HH:mm:ss}），可直接编辑；点「重新加载」可强制刷新。";
     }
 
-    // ---------------- 查看流程 ----------------
-
-    private void Connect_Click(object sender, RoutedEventArgs e)
-    {
-        var conn = TryCollectConnection();
-        if (conn is null) return;
-        var (host, user, pass, ipmi) = conn.Value;
-
-        // 批次目录 out\<batch>：Show 流程自动写入 result.json / progress.jsonl / fru-<ts>.json/.txt
-        var batch = "V" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = FruArgsBuilder.Show(host, user, pass, (int)DeviceIdBox.Value, outDir, ipmi);
-
-        Status = "Idle";
-        StatusBadge.Text = "连接中";
-        MetaText.Text = "";
-        FieldGrid.ItemsSource = null;
-        EmptyFieldHint.Visibility = Visibility.Visible;
-
-        _pendingContext = new(FruArgsBuilder.NormalizeHost(host), user, (int)DeviceIdBox.Value, ipmi);
-        RunTask(ScriptPaths.FruScript, args, outDir, ParseShowResult);
-    }
-
-    /// <summary>查看流程结束：解析 result.json 填字段表（成功绿 / 失败红 + Growl 提示）。</summary>
-    private void ParseShowResult(string outDir)
-    {
-        var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
-        if (result.Success)
-        {
-            RenderViewPage(result);
-            Growl.Success($"连接成功，已加载 {result.Fields.Count} 项 FRU 字段。报告已导出到 out\\{Batch}。");
-            StoreViewSnapshot(result);
-        }
-        else
-        {
-            Status = "Failed";
-            StatusBadge.Text = "连接失败";
-            Growl.Error("连接失败，请检查 HDM 地址/用户名/密码（密码留空时确认本机已保存登录状态），详见运行日志。");
-        }
-    }
+    // ---------------- 查看页渲染 ----------------
 
     /// <summary>用结果重绘查看页字段表（连接成功 / 提交写入成功后同步最新值共用）。</summary>
     private void RenderViewPage(FruResult result)
@@ -476,71 +321,6 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopTask();
 
-    // ---------------- 扫描 BMC / 清除登录状态（v1.1） ----------------
-
-    /// <summary>扫描 BMC：弹「扫描范围」对话框（带当前账号/密码与上次范围）→ 选中候选回填地址/账号/密码。</summary>
-    private void ScanBmc_Click(object sender, RoutedEventArgs e)
-    {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
-        var host = HostBox.Text?.Trim() ?? "";
-        var user = UserBox.Text?.Trim() ?? "";
-        var pass = PassBox.Password;
-        if (string.IsNullOrEmpty(pass)) { pass = _credentials.Read(CredTarget(host))?.Pass ?? ""; }
-
-        var dlg = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
-        {
-            User = user,
-            Password = pass,
-            Ranges = _scanRanges,
-            TimeoutSec = 15,
-            ShowPasswordBox = true,
-            ShowTimeoutBox = true,
-            AllowCancelRunning = true,
-            ShowLoginButtonColumn = false,
-            Service = new FruDiscoverScanService(),
-        });
-        _scanRanges = ScanRangeParser.SplitRaw(dlg.RawRangesText);
-        ScanRangesStore.Save(ScriptPaths.ScanRangesPath, _scanRanges);
-        if (dlg.SelectedBase is null) { return; }
-
-        var picked = FruArgsBuilder.NormalizeHost(dlg.SelectedBase);
-        RememberHost(picked);
-        HostBox.Text = picked;
-        UserBox.Text = dlg.SelectedUser;
-        if (!string.IsNullOrEmpty(dlg.ScanPassword)) { PassBox.Password = dlg.ScanPassword; }
-        else if (_credentials.Read(CredTarget(picked)) == null)
-        {
-            PassBox.Password = "";
-            Growl.Warning("已填充地址与账号；该主机未保存密码，请手动输入。");
-        }
-    }
-
-    /// <summary>打开「设置本机IP」弹窗（仅有线以太网卡）；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>
-    private void LocalIp_Click(object sender, RoutedEventArgs e)
-    {
-        var result = LocalIpDialog.Show(this, HostBox.Text?.Trim() ?? "", ScriptPaths.AppDataDir, ethernetOnly: true);
-        if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { HostBox.Text = result.Ipv4; }
-    }
-
-    /// <summary>清除登录状态：两键确认（确认按钮文本：确认清除）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
-    private void ClearSession_Click(object sender, RoutedEventArgs e)
-    {
-        if (!ConfirmDialog.Show("将删除本机保存的 HDM 登录状态", "确认清除")) { return; }
-
-        var batch = "C" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
-        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = FruArgsBuilder.SessionCacheClear(outDir);
-        RunTask(ScriptPaths.SessionCacheScript, args, outDir, ParseClearSessionResult);
-    }
-
-    /// <summary>清除结束：读 result.json 的 success（ResultParser 通用 success 字段）→ Growl 成功/失败。</summary>
-    private void ParseClearSessionResult(string outDir)
-    {
-        var ok = ResultParser.Parse(Path.Combine(outDir, "result.json")).Success;
-        if (ok) { Growl.Success("已清除本机保存的 HDM 登录状态。"); }
-        else { Growl.Error("清除登录状态失败，详见运行日志。"); }
-    }
-
     // ---------------- 修改流程 ----------------
 
     /// <summary>加载当前值：Show 一次把字段表渲染出来（可编辑字段集 = result.writable，GUI 不硬编码）。</summary>
@@ -549,7 +329,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = (int)DeviceIdBox.Value;
+        var deviceId = _session.DeviceId;
         _loadedHost = FruArgsBuilder.NormalizeHost(host);
         _loadedSn = "";                               // 与 host 同属一次加载尝试：加载失败/未回读到 SN 时不得沿用上一次的 SN
         _loadedDeviceId = deviceId;
@@ -599,7 +379,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = (int)DeviceIdBox.Value;
+        var deviceId = _session.DeviceId;
         // 目标设备必须与加载当前值时一致（改动明细针对该设备计算，防误写）
         if (FruArgsBuilder.NormalizeHost(host) != _loadedHost || deviceId != _loadedDeviceId)
         {
@@ -796,7 +576,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = (int)DeviceIdBox.Value;
+        var deviceId = _session.DeviceId;
 
         // 跨主机校验：优先比 SN（唯一）；备份无 sn 或当前 SN 未知时回退 host（写入不可撤销；脚本侧同样硬性拒绝）
         var currentSn = FruArgsBuilder.NormalizeHost(host) == _loadedHost ? _loadedSn : "";
@@ -813,7 +593,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 镜像恢复依赖 IPMI 写入通道（脚本侧同样拒绝）；未启用时先提示启用
         if (entry.Type == BackupType.Image && !ipmi.Enabled)
         {
-            Growl.Warning("EEPROM 镜像恢复需要 IPMI 写入通道，请先在「IPMI 配置」勾选启用并填写 ipmitool 路径。");
+            Growl.Warning("EEPROM 镜像恢复需要 IPMI 写入通道，请回到登录页的「IPMI 配置」勾选启用并填写 ipmitool 路径。");
             return;
         }
 
@@ -861,8 +641,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 {
                     RenderFields(result);   // 修改页刷新为回读后的当前值（旧值与可编辑集随之更新）
                     // 同步加载上下文：未加载过修改页就直接恢复时，避免 Submit_Click 误判“连接参数已变更”
-                    _loadedHost = FruArgsBuilder.NormalizeHost(HostBox.Text?.Trim() ?? "");
-                    _loadedDeviceId = (int)DeviceIdBox.Value;
+                    _loadedHost = _session.Host;
+                    _loadedDeviceId = _session.DeviceId;
                     _loadedSn = SnOf(result);   // SN 可能被改写，与回读结果同步（N/A 视为空，回退 host）
                     UpdateViewSnapshot(result);
                     RenderViewPage(result);   // 查看页同步为恢复后的最新值
@@ -899,31 +679,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         BackupTab.SelectedIndex = 1;
     }
 
-    // ---------------- 凭据管理入口 ----------------
-
-    /// <summary>保存当前输入框的 HDM 凭据（target = H3CFruGui/Bmc/&lt;host&gt;，与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
-    private void SaveCred_Click(object sender, RoutedEventArgs e)
-    {
-        var host = HostBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写上方 HDM 地址。"); return; }
-        var user = UserBox.Text?.Trim() ?? "";
-        var pass = PassBox.Password;
-        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)) { Growl.Warning("请先填写用户名与密码。"); return; }
-        _credentials.Write(CredTarget(host), user, pass);
-        CredHostText.Text = $"当前主机：{host}    已保存凭据";
-        Growl.Success($"已保存 {host} 的 HDM 凭据。");
-    }
-
-    /// <summary>删除当前 HDM 地址的已存凭据（无则无操作）。</summary>
-    private void DeleteCred_Click(object sender, RoutedEventArgs e)
-    {
-        var host = HostBox.Text?.Trim() ?? "";
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写上方 HDM 地址。"); return; }
-        _credentials.Delete(CredTarget(host));
-        CredHostText.Text = $"当前主机：{host}    已删除凭据";
-        Growl.Success($"已删除 {host} 的 HDM 凭据。");
-    }
-
+    // ---------------- 修改页字段渲染 ----------------
     /// <summary>按 result.Fields + result.Writable 渲染字段行（加载 / 提交成功后刷新共用）。</summary>
     private void RenderFields(FruResult result)
     {
@@ -1041,31 +797,16 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void SetRunning(bool running)
     {
-        ConnectBtn.IsEnabled = !running;
+        // 连接相关控件已移到登录页：这里只锁本窗口的运行态控件
         StopBtn.IsEnabled = running;
-        ScanBmcBtn.IsEnabled = !running;
-        LocalIpBtn.IsEnabled = !running;
-        ClearSessionBtn.IsEnabled = !running;
-        HostBox.IsEnabled = !running;
-        UserBox.IsEnabled = !running;
-        PassBox.IsEnabled = !running;
-        SaveCredCheck.IsEnabled = !running;
-        DeviceIdBox.IsEnabled = !running;
-        EnableIpmiCheck.IsEnabled = !running;
-        IpmiToolBox.IsEnabled = !running;
-        BrowseIpmiBtn.IsEnabled = !running;
-        ClearIpmiBtn.IsEnabled = !running;
-        IpmiPortBox.IsEnabled = !running;
         // 修改页：运行中锁编辑区与提交入口，恢复入口按备份可用性联动
         LoadEditBtn.IsEnabled = !running;
         SubmitEditBtn.IsEnabled = !running && _submitEnabled;
         EditGrid.IsEnabled = !running;
         RestoreBtn.IsEnabled = !running && !string.IsNullOrEmpty(_lastBackupFile);
-        // 备份/恢复页：运行中锁列表刷新 / 恢复 / 凭据管理
+        // 备份/恢复页：运行中锁列表刷新 / 恢复
         RefreshBackupBtn.IsEnabled = !running;
         RestoreExecBtn.IsEnabled = !running && _selectedBackup != null;
-        SaveCredBtn.IsEnabled = !running;
-        DeleteCredBtn.IsEnabled = !running;
         if (!running)
         {
             _progressTimer?.Stop();

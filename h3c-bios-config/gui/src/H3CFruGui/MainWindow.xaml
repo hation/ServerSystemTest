@@ -12,98 +12,37 @@
            Loaded="OnLoaded">
   <Grid>
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
+    <!-- ============ 顶部设备条（约 40 DIP）============
+         连接参数 / IPMI 配置 / 凭据管理已全部移到独立登录页（LoginWindow），
+         这里只常驻显示当前会话（设备地址 + 设备号 + SN）与「切换连接」入口，
+         把整窗高度让给下方三个内容页签。 -->
+    <Border Grid.Row="0" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.XS}">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Grid.Column="0" x:Name="SessionText" Text="当前设备：-" FontWeight="Bold"
+                   VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Column="1" x:Name="SnText" Text="SN：-" VerticalAlignment="Center"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="3" x:Name="SwitchConnBtn" Content="切换连接" Height="30"
+                Click="SwitchConn_Click" Margin="{StaticResource Spacing.XS}"/>
+      </Grid>
+    </Border>
+
     <!-- ============ 主内容 ============
-         连接参数 / IPMI 配置 / 页面 Tab 三段共享：查看与修改两页复用同一套连接参数。
-         运行日志已改为"查看日志"按钮 + 弹窗（排错时按需查看），不占主界面空间。
-         卡片本体是白色，若背景也是白则卡片间隙视觉隐形，故各段用 Background=BackgroundBrush 打底。 -->
-    <Grid Grid.Row="0" Margin="{StaticResource Spacing.M}">
-      <Grid.RowDefinitions>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="Auto"/>
-        <RowDefinition Height="*"/>
-      </Grid.RowDefinitions>
-
-      <!-- 连接参数卡（查看/修改共享） -->
-      <!-- Padding 归零：留白交给子元素 Margin，避免"卡片内层 Padding + 子元素 Margin"各留一层 -->
-      <hc:Card Grid.Row="0" Header="连接参数" Margin="{StaticResource Spacing.XS}" Padding="0">
-        <Grid>
-          <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-          </Grid.RowDefinitions>
-          <StackPanel Grid.Row="0" Orientation="Horizontal">
-            <TextBlock Text="HDM 地址" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <hc:ComboBox x:Name="HostBox" IsEditable="True" Width="230" MinWidth="120"
-                         VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
-                         KeyDown="HostBox_KeyDown" SelectionChanged="HostBox_SelectionChanged"/>
-            <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
-                    Foreground="{StaticResource ButtonTextBrush}"
-                    Width="96" Height="34" Click="ScanBmc_Click" Margin="{StaticResource Spacing.XS}"/>
-            <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
-                    Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.XS}"/>
-            <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <CheckBox x:Name="SaveCredCheck" Content="保存凭据" VerticalAlignment="Center"
-                      Margin="{StaticResource Spacing.XS}"/>
-            <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
-                    Foreground="{StaticResource ButtonTextBrush}"
-                    Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.XS}"/>
-          </StackPanel>
-          <StackPanel Grid.Row="1" Orientation="Horizontal">
-            <TextBlock Text="设备号" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <hc:NumericUpDown x:Name="DeviceIdBox" Value="0" Minimum="-1" Maximum="32" Width="90"
-                              VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <TextBlock Text="0=第一台；-1=全部" FontSize="{StaticResource FontSize.Caption}"
-                       Foreground="{DynamicResource SecondaryTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <Button x:Name="ConnectBtn" Content="连接并查看" Style="{StaticResource ButtonPrimary}"
-                    Foreground="{StaticResource ButtonTextBrush}"
-                    Width="120" Height="34" Click="Connect_Click" Margin="{StaticResource Spacing.XS}"/>
-            <Button x:Name="StopBtn" Content="停止" Style="{StaticResource ButtonDanger}"
-                    Foreground="{StaticResource ButtonTextBrush}"
-                    Width="80" Height="34" IsEnabled="False" Click="Stop_Click" Margin="{StaticResource Spacing.XS}"/>
-            <TextBlock Text="留空则复用上次登录状态（若无缓存将提示认证失败）"
-                       FontSize="{StaticResource FontSize.Caption}"
-                       Foreground="{DynamicResource ThirdlyTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-            <TextBlock x:Name="HostHint" Text="输入 HDM 地址后回车加入记忆列表"
-                       FontSize="{StaticResource FontSize.Caption}"
-                       Foreground="{DynamicResource ThirdlyTextBrush}"
-                       VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-          </StackPanel>
-        </Grid>
-      </hc:Card>
-
-      <!-- IPMI 配置卡（查看/修改共享） -->
-      <hc:Card Grid.Row="1" Header="IPMI 配置（仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish）"
-               Margin="{StaticResource Spacing.XS}" Padding="0">
-        <StackPanel Orientation="Horizontal">
-          <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-          <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
-                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
-                    ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
-          <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-          <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
-                      IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
-          <Button x:Name="BrowseIpmiBtn" Content="浏览…" Height="32" Click="BrowseIpmi_Click"
-                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
-          <Button x:Name="ClearIpmiBtn" Content="清除" Height="32" Click="ClearIpmi_Click"
-                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
-          <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-          <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
-                            VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-        </StackPanel>
-      </hc:Card>
-
+         运行日志仍是"查看日志"按钮 + 弹窗（排错时按需查看），不占主界面空间。 -->
+    <Grid Grid.Row="1" Margin="{StaticResource Spacing.M}">
       <!-- 页面 Tab：查看 / 修改 / 备份恢复（切页时备份页刷新列表，见 TabMain_SelectionChanged） -->
-      <hc:TabControl x:Name="TabMain" Grid.Row="2" Margin="{StaticResource Spacing.S}"
+      <hc:TabControl x:Name="TabMain" Margin="{StaticResource Spacing.S}"
                      SelectionChanged="TabMain_SelectionChanged">
         <hc:TabItem Header="查看">
           <!-- 查看页：单卡填满 Tab（无外层滚动）。字段多时只滚列表，状态徽章与卡片始终可见。 -->
@@ -351,15 +290,15 @@
             </Grid>
         </hc:TabItem>
 
-        <!-- 备份/恢复页：列表/结果两页签（行0，*）→ 恢复动作（行1）→ 凭据管理（行2）。
+        <!-- 备份/恢复页：列表/结果两页签（行0，*）→ 恢复动作（行1）。
              704 高度下 Tab 内容区实测仅 324.7 DIP：四张卡片上下叠放会溢出被裁切，
              故「备份列表」与「恢复结果」改为互斥页签（页签标题即标题，省掉两张卡头 88 DIP），
-             恢复动作与凭据管理去掉 Card Header（各省 44 DIP）但仍常驻可见；整页不再滚动。 -->
+             恢复动作去掉 Card Header（省 44 DIP）但仍常驻可见；整页不再滚动。
+             凭据管理已移到登录页。 -->
         <hc:TabItem Header="备份/恢复">
           <Grid Margin="{StaticResource Spacing.S}" Background="{DynamicResource BackgroundBrush}">
             <Grid.RowDefinitions>
               <RowDefinition Height="*"/>
-              <RowDefinition Height="Auto"/>
               <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
@@ -474,7 +413,7 @@
 
             <!-- 行1：恢复动作区（常驻；无 Card Header 省 44 DIP）。RestoreSelText 会被代码按选中项改写，
                  故「写入不可撤销；跨主机恢复被禁止」单独成段常驻，避免被覆盖后丢失。
-                 Margin/Padding 归零：与行2 相邻同色卡片，留白交给子元素 Margin，避免"卡片内外各一层"重复留白。 -->
+                 Margin/Padding 归零：留白交给子元素 Margin，避免"卡片内外各一层"重复留白。 -->
             <hc:Card Grid.Row="1" Margin="0" Padding="0">
               <Grid>
                 <Grid.ColumnDefinitions>
@@ -495,34 +434,6 @@
                         Margin="{StaticResource Spacing.XS}"/>
               </Grid>
             </hc:Card>
-
-            <!-- 行2：凭据管理（常驻；无 Card Header 省 44 DIP，文案一字不少）。单行四列：标题 / 说明 / 提示 / 两个按钮 -->
-            <hc:Card Grid.Row="2" Margin="0" Padding="0">
-              <Grid>
-                <Grid.ColumnDefinitions>
-                  <ColumnDefinition Width="Auto"/>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="*"/>
-                  <ColumnDefinition Width="Auto"/>
-                </Grid.ColumnDefinitions>
-                <!-- 原卡头「凭据管理（当前 HDM）」的可见替代：同行粗体标题，不新增行高 -->
-                <TextBlock Grid.Column="0" Text="凭据管理（当前 HDM）：" FontWeight="Bold"
-                           VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-                <TextBlock x:Name="CredHostText" Grid.Column="1" Text="保存 / 删除前请先填写上方 HDM 地址、用户名、密码"
-                           VerticalAlignment="Center" TextWrapping="Wrap"
-                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
-                <TextBlock Grid.Column="2" Text="保存后按 HDM 地址自动填充（当前为进程内保存，真实凭据管理器留实机验收）"
-                           FontSize="{StaticResource FontSize.Caption}" TextWrapping="Wrap"
-                           VerticalAlignment="Center" Foreground="{DynamicResource ThirdlyTextBrush}"
-                           Margin="{StaticResource Spacing.XS}"/>
-                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
-                  <Button x:Name="SaveCredBtn" Content="保存当前 HDM 密码" Width="140" Height="32"
-                          Click="SaveCred_Click" Margin="{StaticResource Spacing.XS}"/>
-                  <Button x:Name="DeleteCredBtn" Content="删除已存密码" Width="120" Height="32"
-                          Click="DeleteCred_Click" Margin="{StaticResource Spacing.XS}"/>
-                </StackPanel>
-              </Grid>
-            </hc:Card>
           </Grid>
         </hc:TabItem>
       </hc:TabControl>
@@ -533,12 +444,13 @@
     </Grid>
 
     <!-- ============ 状态栏 ============ -->
-    <Border Grid.Row="1" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.S}">
+    <Border Grid.Row="2" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.S}">
       <Grid>
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
@@ -558,11 +470,15 @@
                      FontSize="{StaticResource FontSize.Caption}"
                      VerticalAlignment="Center" Margin="{StaticResource Spacing.M}"/>
         </Grid>
-        <Button Grid.Column="3" x:Name="LogBtn" Content="查看日志" Height="32"
+        <!-- 停止：连接卡删除后移入状态栏，运行中才可用（行为不变） -->
+        <Button Grid.Column="3" x:Name="StopBtn" Content="停止" Style="{StaticResource ButtonDanger}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="80" Height="32" IsEnabled="False" Click="Stop_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="4" x:Name="LogBtn" Content="查看日志" Height="32"
                 Click="LogBtn_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="4" x:Name="ExportBtn" Content="导出报告" Height="32"
+        <Button Grid.Column="5" x:Name="ExportBtn" Content="导出报告" Height="32"
                 Click="ExportReport_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="5" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
+        <Button Grid.Column="6" x:Name="ThemeBtn" Content="主题：浅色" Height="32"
                 Click="ThemeBtn_Click" Margin="{StaticResource Spacing.XS}"/>
       </Grid>
     </Border>

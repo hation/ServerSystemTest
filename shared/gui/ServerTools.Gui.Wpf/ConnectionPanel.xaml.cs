@@ -23,6 +23,8 @@ public partial class ConnectionPanel : UserControl
 
     private bool _showCredentialButtons;
 
+    private bool _showHostHint = true;
+
     public ConnectionPanel()
     {
         InitializeComponent();
@@ -55,14 +57,18 @@ public partial class ConnectionPanel : UserControl
     /// <summary>地址下拉选中项变化（仅用户操作触发，代码设置属性时不触发）。</summary>
     public event EventHandler<string>? HostSelectionChanged;
 
-    /// <summary>HDM 地址输入框当前文本。</summary>
+    /// <summary>HDM 地址输入框当前文本（赋值后保持无选中，不触发 <see cref="HostSelectionChanged"/>）。</summary>
     public string HostText
     {
         get => HostBox.Text ?? "";
         set
         {
             _suppress = true;
-            try { HostBox.Text = value ?? ""; }
+            try
+            {
+                HostBox.Text = value ?? "";
+                ClearHostSelection();
+            }
             finally { _suppress = false; }
         }
     }
@@ -128,6 +134,24 @@ public partial class ConnectionPanel : UserControl
         set => ConnectBtn.Content = value ?? "";
     }
 
+    /// <summary>是否显示第 4 行的空态提示（默认 true）。</summary>
+    public bool ShowHostHint
+    {
+        get => _showHostHint;
+        set
+        {
+            _showHostHint = value;
+            HostHint.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>空态提示文案（默认与 XAML 一致，供 Config 覆盖）。</summary>
+    public string HostHintText
+    {
+        get => HostHint.Text ?? "";
+        set => HostHint.Text = value ?? "";
+    }
+
     /// <summary>禁用/恢复全部输入与按钮；恢复时凭据按钮可见性按 <see cref="ShowCredentialButtons"/> 重算。</summary>
     public void SetBusy(bool busy)
     {
@@ -156,20 +180,34 @@ public partial class ConnectionPanel : UserControl
         DeleteCredBtn.Visibility = visibility;
     }
 
-    /// <summary>重绑下拉项并保持调用前的文本与「无选中」状态，且不触发 <see cref="HostSelectionChanged"/>。</summary>
+    /// <summary>
+    /// 重绑下拉项：先写回调用前的文本，再清空选中（可编辑 ComboBox 写 Text 时会把同值项匹配成选中）。
+    /// 全程在 <see cref="_suppress"/> 守卫内，不触发 <see cref="HostSelectionChanged"/>。
+    /// </summary>
     private void RebindHosts(string text)
     {
         _suppress = true;
         try
         {
             HostBox.ItemsSource = _hosts.ToArray();
-            HostBox.SelectedIndex = -1;
             HostBox.Text = text ?? "";
+            ClearHostSelection();
         }
         finally
         {
             _suppress = false;
         }
+    }
+
+    /// <summary>
+    /// 清除选中但保留文本：必须在写 Text 之后调用，保证属性赋值后 <c>SelectedIndex == -1</c>，
+    /// 否则用户再次点选同一项不会触发 <see cref="HostSelectionChanged"/>。
+    /// 只在 <see cref="_suppress"/> 守卫内调用。
+    /// </summary>
+    private void ClearHostSelection()
+    {
+        if (HostBox.SelectedItem is not null) { HostBox.SelectedItem = null; }
+        if (HostBox.SelectedIndex != -1) { HostBox.SelectedIndex = -1; }
     }
 
     private void HostBox_KeyDown(object sender, KeyEventArgs e)

@@ -295,9 +295,9 @@ try {
         $csv = Import-Csv -LiteralPath $tmpCsv
         Assert-Equal @($csv | Where-Object { $_.Category -eq 'BIOS' }).Count 1 -Msg '仅点名 IOMMU 时 BIOS 核对行应只有 1 条'
         Assert-Equal (@($csv | Where-Object { $_.Field -eq 'IOMMU' -and $_.Verdict -eq '通过' }).Count) 1 -Msg 'IOMMU 当前值=目标值应通过'
-        Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue
     } finally {
         Stop-Mock
+        if ($tmpCsv) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue }
     }
 } finally {
     Remove-Item -LiteralPath $tempTarget -Force -ErrorAction SilentlyContinue

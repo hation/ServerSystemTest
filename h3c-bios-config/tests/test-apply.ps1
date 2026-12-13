@@ -475,6 +475,10 @@ try {
         $csv = Import-Csv -LiteralPath $tmpCsv
         Assert-Equal @($csv | Where-Object { $_.字段 -eq 'IOMMU' -and $_.结果 -eq '成功' }).Count 1 -Msg '-AllowNeedsConfirm 后 IOMMU 应成功写入'
         Assert-Equal ($log -contains 'POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204') $true -Msg '-AllowNeedsConfirm 不应影响重启流程'
+        # 放行后文案不得自相矛盾：写入成功行的"说明"不能再说"不写入"
+        $iommuRow = @($csv | Where-Object { $_.字段 -eq 'IOMMU' })[0]
+        Assert-Equal ($iommuRow.说明 -notmatch '不写入') $true -Msg ('放行写入的 CSV 说明不应含“不写入”（实际：' + $iommuRow.说明 + '）')
+        Assert-Equal ($iommuRow.说明 -match 'AllowNeedsConfirm') $true -Msg ('放行写入的 CSV 说明应注明 -AllowNeedsConfirm 放行（实际：' + $iommuRow.说明 + '）')
     } finally {
         Stop-Mock
         if ($tmpCsv) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue }
@@ -510,6 +514,8 @@ try {
         if ($tmpCsv) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue }
     }
     # 5c-5. -Confirm -AllowNeedsConfirm → 该行进入“变更清单（共 8 项）”，且不打印“另有…待确认”
+    # 注意：H3C_AUTO_YES 先存后改，finally 恢复调用者预设值（不吞外部变量）
+    $prevAutoYes = $env:H3C_AUTO_YES
     Start-Mock -AuthMode Basic
     try {
         $env:H3C_AUTO_YES = 'Y'
@@ -521,12 +527,17 @@ try {
         Assert-Equal ($r.Output -match '变更清单（共 8 项）') $true -Msg '变更清单应含该 needs-confirm 行（共 8 项；输出：' + $r.Output + '）'
         Assert-Equal ($r.Output -match 'IOMMU：Disabled → Enabled') $true -Msg '变更清单应列出 IOMMU：Disabled → Enabled（输出：' + $r.Output + '）'
         Assert-Equal ($r.Output -match '另有 1 项品牌映射待确认') $false -Msg '已放行时不应再提示“另有 1 项品牌映射待确认”'
+        # 放行后清单行文案不得自相矛盾：不得再显示“品牌映射待确认，不写入”
+        Assert-Equal ($r.Output -match '品牌映射待确认，不写入') $false -Msg '已放行时变更清单不应显示“品牌映射待确认，不写入”'
+        Assert-Equal ($r.Output -match 'AllowNeedsConfirm 已放行') $true -Msg '已放行时变更清单应注明“-AllowNeedsConfirm 已放行”'
     } finally {
         Stop-Mock
-        Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+        if ($null -eq $prevAutoYes) { Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue }
+        else { $env:H3C_AUTO_YES = $prevAutoYes }
         if ($tmpCsv) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue }
     }
     # 5c-6. -Confirm -IncludeConfirm（不传 -AllowNeedsConfirm）→ 清单 7 项 + “另有 1 项品牌映射待确认”
+    $prevAutoYes = $env:H3C_AUTO_YES
     Start-Mock -AuthMode Basic
     try {
         $env:H3C_AUTO_YES = 'Y'
@@ -539,7 +550,8 @@ try {
         Assert-Equal ($r.Output -match '另有 1 项品牌映射待确认') $true -Msg '被拦下的 needs-confirm 行应出现在“另有 1 项品牌映射待确认”提示中'
     } finally {
         Stop-Mock
-        Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue
+        if ($null -eq $prevAutoYes) { Remove-Item Env:H3C_AUTO_YES -ErrorAction SilentlyContinue }
+        else { $env:H3C_AUTO_YES = $prevAutoYes }
         if ($tmpCsv) { Remove-Item -LiteralPath $tmpCsv -Force -ErrorAction SilentlyContinue }
     }
 } finally {

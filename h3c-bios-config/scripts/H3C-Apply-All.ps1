@@ -78,6 +78,16 @@ function Test-BiosRowWritable {
     return $true
 }
 
+# -AllowNeedsConfirm 放行后的文案改写：共享层对 needs-confirm 行的 Note 固定追加“品牌映射待确认，不写入”，
+# 该行被放行写入后原语义相反 → 消费端剔除该段并注明已放行（共享层不改；未传开关时不经过此函数，输出零差异）
+function Get-AllowedNeedsConfirmNote {
+    param([string]$Note)
+    if ([string]::IsNullOrWhiteSpace($Note)) { return '-AllowNeedsConfirm 已放行' }
+    $rest = (@($Note -split '；' | Where-Object { $_ -ne '品牌映射待确认，不写入' }) -join '；')
+    if ([string]::IsNullOrWhiteSpace($rest)) { return '-AllowNeedsConfirm 已放行' }
+    return $rest + '；-AllowNeedsConfirm 已放行'
+}
+
 # ---- 主流程 ----
 try {
     # 1. 参数补全 + 连接 HDM（Basic → Session）
@@ -193,8 +203,13 @@ try {
         Write-Host ''
         Write-Host "=== 变更清单（共 $($writeRows.Count) 项）==="
         foreach ($row in $writeRows) {
+            # 放行写入的 needs-confirm 行：Note 里的“品牌映射待确认，不写入”与本次写入矛盾 → 改写为已放行
+            $noteText = [string]$row.Note
+            if ($AllowNeedsConfirm -and [string]$row.Status -eq 'needs-confirm') {
+                $noteText = Get-AllowedNeedsConfirmNote -Note $noteText
+            }
             $noteSuffix = ''
-            if ($row.Note) { $noteSuffix = "（$($row.Note)）" }
+            if ($noteText) { $noteSuffix = "（$noteText）" }
             Write-Host ("  {0}：{1} → {2}{3}" -f $row.Field, $row.Current, $row.Target, $noteSuffix)
         }
         # 三类"未写入"计数：与上面的写入谓词同口径、彼此互斥（一行只落一类，不会漏提示也不会重复计数）
@@ -319,9 +334,14 @@ try {
             foreach ($w in @($hookResult.Warnings)) {
                 if (-not [string]::IsNullOrWhiteSpace([string]$w)) { Write-Host ("[BIOS] {0}" -f [string]$w) }
             }
+            # 放行写入的 needs-confirm 行：说明改为已放行（不能沿用共享层“不写入”表述）
+            $successNote = [string]$row.Note
+            if ($AllowNeedsConfirm -and [string]$row.Status -eq 'needs-confirm') {
+                $successNote = '已按 -AllowNeedsConfirm 放行写入'
+            }
             $results += [pscustomobject]@{
                 类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
-                结果 = '成功'; 说明 = $row.Note
+                结果 = '成功'; 说明 = $successNote
             }
             Write-Host ("[BIOS] {0}：{1} → {2} 成功" -f $row.Field, $row.Current, $row.Target)
         } else {

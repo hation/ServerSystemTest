@@ -86,6 +86,15 @@ static void get_model(char* out, int outLen, const char* buf, int bufSize)
     copy_string(out, outLen, src, buf + bufSize);
 }
 
+/* 序列号：SerialNumberOffset；无则留空 */
+static void get_serial(char* out, int outLen, const char* buf, int bufSize)
+{
+    const STORAGE_DEVICE_DESCRIPTOR* d = (const STORAGE_DEVICE_DESCRIPTOR*)buf;
+    const char* src = NULL;
+    if (d->SerialNumberOffset) src = buf + d->SerialNumberOffset;
+    copy_string(out, outLen, src, buf + bufSize);
+}
+
 /* 从注册表设备路径串末尾解析盘号，如 "\\\\.\PHYSICALDRIVE0" → 0；失败返回 -1 */
 static int parse_disk_number(const char* path)
 {
@@ -187,6 +196,7 @@ static int query_one_disk(DiskInfo* info, int diskNumber)
         busType   = d->BusType;
         removable = d->RemovableMedia ? 1 : 0;
         get_model(info->Model, sizeof(info->Model), (const char*)sdBuf, (int)sizeof(sdBuf));
+        get_serial(info->Serial, sizeof(info->Serial), (const char*)sdBuf, (int)sizeof(sdBuf));
     }
     strcpy(info->Bus, bus_type_text(busType));
 

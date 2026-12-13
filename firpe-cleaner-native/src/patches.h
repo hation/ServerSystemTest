@@ -312,6 +312,16 @@ typedef struct tagHDITEM {
 #ifndef IOCTL_DISK_GET_DRIVE_GEOMETRY_EX
 #define IOCTL_DISK_GET_DRIVE_GEOMETRY_EX 0x000700A0
 #endif
+/* IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 实测正确值为 0x00560000：
+ * CTL_CODE(DeviceType, Function, Method, Access) =
+ *   (DeviceType<<16) | (Access<<14) | (Function<<2) | Method。
+ * 取 IOCTL_VOLUME_BASE=0x56、Function=0（卷驱动 volmgr 中
+ * GET_VOLUME_DISK_EXTENTS 的 Function 号是 0，不是 3）、METHOD_BUFFERED=0、
+ * FILE_ANY_ACCESS=0：= (0x56<<16) | (0<<14) | (0<<2) | 0 = 0x00560000。
+ * 实测（dev 机 Win11 26100，TCC 与 .NET P/Invoke 双验证）：
+ *   0x00560000 返回正确盘区（ESP 卷 disk=0 off=1048576 len=471859200）；
+ *   0x0056000C 返回 ERROR_INVALID_FUNCTION(1)。
+ * 结论：该 IOCTL 的 Function 位本来就是 0，0x00560000 并非"缺 Function 位"。 */
 #ifndef IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS
 #define IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 0x00560000
 #endif
@@ -422,6 +432,17 @@ typedef struct _DISK_EXTENT {
 } DISK_EXTENT;
 #endif
 
+/* 卷级盘区（IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 回传；与 DISK_EXTENT 布局一致，
+ * 名称对齐 SDK winioctl.h）。 */
+#ifndef _tagVOLUME_DISK_EXTENT
+#define _tagVOLUME_DISK_EXTENT
+typedef struct _VOLUME_DISK_EXTENT {
+    DWORD            DiskNumber;
+    LARGE_INTEGER    StartingOffset;
+    LARGE_INTEGER    ExtentLength;
+} VOLUME_DISK_EXTENT, *PVOLUME_DISK_EXTENT;
+#endif
+
 #ifndef _tagVOLUME_DISK_EXTENTS
 #define _tagVOLUME_DISK_EXTENTS
 typedef struct _VOLUME_DISK_EXTENTS {
@@ -437,6 +458,166 @@ typedef struct _STORAGE_DEVICE_NUMBER {
     DWORD DeviceNumber;
     DWORD PartitionNumber;
 } STORAGE_DEVICE_NUMBER;
+#endif
+
+/* =====================================================================
+ * UEFI 固件变量 + winioctl 类型补丁（清理残留启动项用）
+ * - TCC 的 windows.h 已提供 GUID（guiddef.h，守护宏 GUID_DEFINED），此处仅兜底。
+ * - 结构体字段顺序/字节布局严格对齐 Windows SDK winioctl.h（现代定义：
+ *   PARTITION_INFORMATION_MBR 末尾含 PartitionId；DRIVE_LAYOUT_INFORMATION_MBR
+ *   含 Signature+CheckSum）。供后续分区枚举判定复用。
+ * - 固件/令牌 API 一律经 GetProcAddress 动态解析，不声明原型、不依赖 import 符号。
+ * 全部 #ifndef 保护，避免与 TCC 已有定义重复。
+ * ===================================================================== */
+
+#ifndef GUID_DEFINED
+#define GUID_DEFINED
+typedef struct _GUID {
+    unsigned long  Data1;
+    unsigned short Data2;
+    unsigned short Data3;
+    unsigned char  Data4[8];
+} GUID;
+#endif
+
+/* EFI 全局变量 GUID：{8BE4DF61-93CA-11D2-AA0D-00E098032B8C}
+ * BootOrder/Boot####/BootCurrent 都在该命名空间下 */
+#ifndef EFI_GLOBAL_VARIABLE_GUID_INIT
+#define EFI_GLOBAL_VARIABLE_GUID_INIT \
+    { 0x8BE4DF61, 0x93CA, 0x11D2, { 0xAA, 0x0D, 0x00, 0xE0, 0x98, 0x03, 0x2B, 0x8C } }
+#endif
+#ifndef EFI_GLOBAL_VARIABLE_GUID
+static const GUID EFI_GLOBAL_VARIABLE_GUID = EFI_GLOBAL_VARIABLE_GUID_INIT;
+#endif
+
+/* 固件变量 API 的 lpGuid 形参是「GUID 字符串」而非 GUID 结构（真实 Windows SDK 原型为
+ * LPCSTR lpGuid，非 GUID*），故提供字符串形式常量供调用使用。 */
+#ifndef EFI_GLOBAL_VARIABLE_GUID_STR
+#define EFI_GLOBAL_VARIABLE_GUID_STR "{8be4df61-93ca-11d2-aa0d-00e098032b8c}"
+#endif
+
+/* 固件变量 API 函数指针 typedef（经 GetProcAddress 动态解析；TCC 的 kernel32.def
+ * 未导出这些符号）。参数 2 按真实 SDK 为 LPCSTR lpGuid（GUID 字符串）。 */
+#ifndef FIRPE_EFI_TYPES_DEFINED
+#define FIRPE_EFI_TYPES_DEFINED
+typedef DWORD (WINAPI *PFN_GetFirmwareEnvironmentVariableA)(LPCSTR lpName, LPCSTR lpGuid, PVOID pBuffer, DWORD nSize);
+typedef DWORD (WINAPI *PFN_SetFirmwareEnvironmentVariableA)(LPCSTR lpName, LPCSTR lpGuid, PVOID pBuffer, DWORD nSize);
+typedef BOOL  (WINAPI *PFN_GetFirmwareType)(int* pFirmwareType);
+#endif
+
+/* 错误码常量（TCC 已有则跳过） */
+#ifndef ERROR_SUCCESS
+#define ERROR_SUCCESS 0
+#endif
+#ifndef ERROR_INVALID_FUNCTION
+#define ERROR_INVALID_FUNCTION 1
+#endif
+#ifndef ERROR_FILE_NOT_FOUND
+#define ERROR_FILE_NOT_FOUND 2
+#endif
+#ifndef ERROR_ACCESS_DENIED
+#define ERROR_ACCESS_DENIED 5
+#endif
+#ifndef ERROR_INVALID_PARAMETER
+#define ERROR_INVALID_PARAMETER 87
+#endif
+#ifndef ERROR_INSUFFICIENT_BUFFER
+#define ERROR_INSUFFICIENT_BUFFER 122
+#endif
+#ifndef ERROR_PRIVILEGE_NOT_HELD
+#define ERROR_PRIVILEGE_NOT_HELD 1314
+#endif
+
+/* winioctl：读磁盘分区表布局（GPT/MBR） */
+#ifndef IOCTL_DISK_GET_DRIVE_LAYOUT_EX
+#define IOCTL_DISK_GET_DRIVE_LAYOUT_EX 0x00070050
+#endif
+
+#ifndef _PARTITION_STYLE
+#define _PARTITION_STYLE
+typedef enum _PARTITION_STYLE {
+    PARTITION_STYLE_MBR,   /* 0 */
+    PARTITION_STYLE_GPT,   /* 1 */
+    PARTITION_STYLE_RAW    /* 2 */
+} PARTITION_STYLE;
+#endif
+
+/* 单个分区信息（MBR）。对齐 SDK winioctl.h。 */
+#ifndef _PARTITION_INFORMATION_MBR
+#define _PARTITION_INFORMATION_MBR
+typedef struct _PARTITION_INFORMATION_MBR {
+    BYTE    PartitionType;
+    BOOLEAN BootIndicator;
+    BOOLEAN RecognizedPartition;
+    DWORD   HiddenSectors;
+    GUID    PartitionId;
+} PARTITION_INFORMATION_MBR, *PPARTITION_INFORMATION_MBR;
+#endif
+
+/* 单个分区信息（GPT）。对齐 SDK winioctl.h。 */
+#ifndef _PARTITION_INFORMATION_GPT
+#define _PARTITION_INFORMATION_GPT
+typedef struct _PARTITION_INFORMATION_GPT {
+    GUID    PartitionType;
+    GUID    PartitionId;
+    DWORD64 Attributes;
+    WCHAR   Name[36];
+} PARTITION_INFORMATION_GPT, *PPARTITION_INFORMATION_GPT;
+#endif
+
+/* 分区条目（EX）：style + 偏移/长度 + MBR/GPT 联合。对齐 SDK winioctl.h。 */
+#ifndef _PARTITION_INFORMATION_EX
+#define _PARTITION_INFORMATION_EX
+typedef struct _PARTITION_INFORMATION_EX {
+    PARTITION_STYLE PartitionStyle;
+    LARGE_INTEGER   StartingOffset;
+    LARGE_INTEGER   PartitionLength;
+    DWORD           PartitionNumber;
+    BOOLEAN         RewritePartition;
+    BOOLEAN         IsServicePartition; /* Windows 10+ 命名；仅命名，布局不受影响 */
+    union {
+        PARTITION_INFORMATION_MBR Mbr;
+        PARTITION_INFORMATION_GPT Gpt;
+    };
+} PARTITION_INFORMATION_EX, *PPARTITION_INFORMATION_EX;
+#endif
+
+/* 磁盘级 MBR 布局信息（含磁盘签名）。对齐 SDK winioctl.h。 */
+#ifndef _DRIVE_LAYOUT_INFORMATION_MBR
+#define _DRIVE_LAYOUT_INFORMATION_MBR
+typedef struct _DRIVE_LAYOUT_INFORMATION_MBR {
+    DWORD Signature;
+    DWORD CheckSum;
+} DRIVE_LAYOUT_INFORMATION_MBR, *PDRIVE_LAYOUT_INFORMATION_MBR;
+#endif
+
+/* 磁盘级 GPT 布局信息。对齐 SDK winioctl.h。 */
+#ifndef _DRIVE_LAYOUT_INFORMATION_GPT
+#define _DRIVE_LAYOUT_INFORMATION_GPT
+typedef struct _DRIVE_LAYOUT_INFORMATION_GPT {
+    GUID          DiskId;
+    LARGE_INTEGER StartingUsableOffset;
+    LARGE_INTEGER UsableLength;
+    ULONG         MaxPartitionCount;
+} DRIVE_LAYOUT_INFORMATION_GPT, *PDRIVE_LAYOUT_INFORMATION_GPT;
+#endif
+
+/* 磁盘布局（EX）：style(@0) + 分区数(@4) + 磁盘级 union(@8) + 变长分区条目数组(@48)。
+ * 注意：必须严格对齐 SDK winioctl.h —— PartitionCount 紧跟在 PartitionStyle 之后
+ * （@4），union 因含 LARGE_INTEGER 按 8 字节对齐到 @8（占 40B，至 @47），
+ * PartitionEntry 从 @48 起。曾误把 PartitionCount 放在 union 之后（@48）导致
+ * 读到首分区 PartitionStyle 当分区数（本机实测 gpt=1 即由此而来）。 */
+#ifndef _DRIVE_LAYOUT_INFORMATION_EX
+#define _DRIVE_LAYOUT_INFORMATION_EX
+typedef struct _DRIVE_LAYOUT_INFORMATION_EX {
+    DWORD PartitionStyle;
+    DWORD PartitionCount;
+    union {
+        DRIVE_LAYOUT_INFORMATION_MBR Mbr;
+        DRIVE_LAYOUT_INFORMATION_GPT Gpt;
+    };
+    PARTITION_INFORMATION_EX PartitionEntry[1];
+} DRIVE_LAYOUT_INFORMATION_EX, *PDRIVE_LAYOUT_INFORMATION_EX;
 #endif
 
 #endif /* FIRPE_PATCHES_H */

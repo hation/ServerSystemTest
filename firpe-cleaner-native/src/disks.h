@@ -9,6 +9,7 @@
 typedef struct {
     int    Number;          /* 盘号 */
     char   Model[128];      /* 型号（ASCII，如 "Samsung SSD 970 EVO"） */
+    char   Serial[64];      /* 序列号（ASCII，固件 SerialNumberOffset；无则空串） */
     char   Bus[24];         /* 总线文本（ASCII："USB"/"SATA"/"SCSI"/"NVMe"/"Unknown"） */
     long long SizeGB;       /* 总容量 GB（向下取整） */
     long long FreeGB;       /* 剩余 GB；-1 表示未知 */

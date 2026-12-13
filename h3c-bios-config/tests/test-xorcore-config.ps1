@@ -1,0 +1,164 @@
+﻿# tests/test-xorcore-config.ps1
+# H3C-Config.ps1 目录模式（中科可控 / XorcoreBMC）测试
+# 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-xorcore-config.ps1（cwd=h3c-bios-config）
+#
+# 覆盖：
+#   1. -ListCatalog：离线输出品牌属性目录（不连接设备、不需要 -User），exit 0 且含 IOMMU/MemoryInterleaving；
+#   2. Preview -TargetPath 默认目标表：bios 行取品牌目录全量（143 行），每行带 state；
+#   3. 目标表与当前值有差异的行 state=change；
+#   4. 排序：精选项（curated）在最前、只读项（readonly）在最后；
+#   5. 目录行带分组（group 非空）与 groups 清单；
+#   6. -Items 二次筛选只保留指定字段的 BIOS 行。
+#
+# 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
+
+$ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+. (Join-Path $PSScriptRoot 'Mock-Redfish-Server.ps1')
+
+$script:rootDir = Split-Path -Parent $PSScriptRoot
+$script:configScript = Join-Path $script:rootDir 'scripts\H3C-Config.ps1'
+$script:targetPath = Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.targets.default.json'
+$script:MockPort = 19080
+if (-not [string]::IsNullOrWhiteSpace($env:H3C_TEST_PORT)) { $script:MockPort = [int]$env:H3C_TEST_PORT }
+$script:MockBase = "http://127.0.0.1:$($script:MockPort)"
+
+$script:passCount = 0
+$script:failCount = 0
+
+function Assert-True {
+    param($Condition, [string]$Msg = '')
+    if ($Condition) {
+        $script:passCount++
+    } else {
+        $script:failCount++
+        Write-Output ("FAIL: {0}" -f $Msg)
+    }
+}
+
+function Assert-Equal {
+    param($Actual, $Expected, [string]$Msg = '')
+    $ok = $false
+    if ($null -eq $Actual -and $null -eq $Expected) { $ok = $true }
+    elseif ($null -eq $Actual -or $null -eq $Expected) { $ok = $false }
+    else { $ok = ([string]$Actual -eq [string]$Expected) }
+    if ($ok) {
+        $script:passCount++
+    } else {
+        $script:failCount++
+        Write-Output ("FAIL: {0}（实际：{1}；期望：{2}）" -f $Msg, $Actual, $Expected)
+    }
+}
+
+# 端口预检：被占用直接失败，避免误连到其他服务
+function Test-PortFree {
+    param([int]$Port)
+    $client = New-Object System.Net.Sockets.TcpClient
+    try {
+        $client.Connect('127.0.0.1', $Port)
+        return $false
+    } catch {
+        return $true
+    } finally {
+        $client.Close()
+    }
+}
+
+# 子进程调用被测脚本，返回退出码与合并输出
+function Invoke-ConfigScript {
+    param([string[]]$ArgList)
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:configScript) + $ArgList
+    $out = (& powershell.exe @psArgs 2>&1 | Out-String)
+    return [pscustomobject]@{ ExitCode = $LASTEXITCODE; Output = $out }
+}
+
+# 取 stdout 的 JSON 对象（-Json 必须只有这一个对象）
+function ConvertFrom-JsonOutput {
+    param([string]$Text)
+    $trimmed = ([string]$Text).Trim()
+    if ([string]::IsNullOrWhiteSpace($trimmed)) { return $null }
+    try { return ($trimmed | ConvertFrom-Json) } catch { return $null }
+}
+
+# ==== 1. -ListCatalog：离线输出目录，不连接设备 ====
+$r0 = Invoke-ConfigScript @('-Action', 'Preview', '-ListCatalog', '-Json')
+Assert-Equal $r0.ExitCode 0 ("-ListCatalog 应离线 exit 0（输出：{0}）" -f $r0.Output)
+$doc0 = ConvertFrom-JsonOutput $r0.Output
+Assert-True ($null -ne $doc0) '-ListCatalog 应输出单个可解析 JSON 对象'
+if ($null -ne $doc0) {
+    Assert-Equal ([bool]$doc0.success) $true '-ListCatalog 的 success 应为 true'
+    Assert-True ([int]$doc0.count -ge 143) '-ListCatalog 应输出目录全量条目'
+    Assert-True (@($doc0.groups).Count -ge 1) '-ListCatalog 应带分组清单'
+    $f0 = @($doc0.rows | Where-Object { [string]$_.field -eq 'IOMMU' })
+    Assert-Equal $f0.Count 1 '-ListCatalog 应含 IOMMU'
+}
+Assert-True ($r0.Output -match 'IOMMU') 'stdout 应含 IOMMU'
+Assert-True ($r0.Output -match 'MemoryInterleaving') 'stdout 应含 MemoryInterleaving'
+
+if (-not (Test-PortFree $script:MockPort)) {
+    Write-Output ("FAIL: 端口 {0} 已被占用，无法启动 Mock" -f $script:MockPort)
+    exit 1
+}
+
+$script:stdArgs = @('-Base', $script:MockBase, '-User', 'admin', '-Pass', 'admin', '-Json')
+$script:allowedStates = @('unset', 'ok', 'change', 'pending', 'readonly', 'unavailable', 'unsupported', 'invalid')
+
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore
+
+    # ==== 2. Preview -TargetPath：目录全量行 + state 字段 ====
+    $r1 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath))
+    Assert-Equal $r1.ExitCode 0 ("目录模式 Preview 应 exit 0（输出：{0}）" -f $r1.Output)
+    $doc1 = ConvertFrom-JsonOutput $r1.Output
+    Assert-True ($null -ne $doc1) 'stdout 应为单个可解析 JSON 对象'
+    if ($null -eq $doc1) { throw 'Preview 未输出合法 JSON，后续断言无法执行' }
+    Assert-Equal ([bool]$doc1.success) $true 'result.success 应为 true'
+    Assert-Equal ([int]$doc1.code) 0 'result.code 应为 0'
+
+    $rows = @($doc1.rows | Where-Object { [string]$_.type -eq 'bios' })
+    Assert-Equal $rows.Count 143 'bios 行应取品牌属性目录全量（143 项）'
+    Assert-True (@($rows | Where-Object { -not ($_.PSObject.Properties.Name -contains 'state') }).Count -eq 0) '每行应带 state 字段'
+
+    $badState = @($rows | Where-Object { $script:allowedStates -notcontains [string]$_.state })
+    Assert-Equal $badState.Count 0 ('state 取值应在约定集合内（异常：{0}）' -f (($badState | ForEach-Object { [string]$_.field + '=' + [string]$_.state }) -join ', '))
+
+    # 目标表与 mock 当前值的差异项 → state=change（mock 的 21 项里有 5 项与默认目标表不同）
+    $changeRows = @($rows | Where-Object { [string]$_.state -eq 'change' })
+    Assert-True ($changeRows.Count -ge 5) ("应有 state=change 的行（实际 {0}）" -f $changeRows.Count)
+    Assert-True (@($changeRows | Where-Object { [string]$_.field -eq 'MemoryInterleaving' }).Count -eq 1) 'MemoryInterleaving 应判为 change'
+    Assert-True (@($changeRows | Where-Object { [string]$_.field -eq 'IOMMU' }).Count -eq 0) 'IOMMU 目标值等于当前值，不应判为 change'
+
+    # 排序：精选项 > 可写项 > 只读项
+    Assert-Equal ([bool]$rows[0].curated) $true '排序：精选项应在最前'
+    Assert-Equal ([bool]$rows[-1].readonly) $true '排序：只读项应在最后'
+
+    # 分组：目录行带 group，且输出 groups 清单
+    $badGroup = @($rows | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.group) })
+    Assert-Equal $badGroup.Count 0 '目录行 group 不应为空'
+    Assert-Equal (@($doc1.groups).Count) 8 'result.groups 应输出 8 个分组'
+
+    # 未点名项：mock 未提供的字段 → unavailable；目录只读项 → readonly
+    $quiet = @($rows | Where-Object { [string]$_.field -eq 'QuietBoot' })
+    Assert-Equal $quiet.Count 1 '应存在 QuietBoot 目录行'
+    if ($quiet.Count -eq 1) {
+        Assert-Equal ([bool]$quiet[0].configured) $false '未点名项 configured 应为 false'
+        Assert-Equal ([string]$quiet[0].state) 'unavailable' 'mock 缺该字段时 state 应为 unavailable'
+    }
+    $dbg = @($rows | Where-Object { [string]$_.field -eq 'DEBUGMODE' })
+    Assert-Equal $dbg.Count 1 '应存在 DEBUGMODE 目录行'
+    if ($dbg.Count -eq 1) { Assert-Equal ([string]$dbg[0].state) 'readonly' '目录只读项 state 应为 readonly' }
+
+    # ==== 3. -Items：只保留指定字段的 BIOS 行 ====
+    $r2 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Preview', '-TargetPath', $script:targetPath, '-Items', 'IOMMU'))
+    Assert-Equal $r2.ExitCode 0 ("带 -Items 的 Preview 应 exit 0（输出：{0}）" -f $r2.Output)
+    $doc2 = ConvertFrom-JsonOutput $r2.Output
+    $rows2 = @($doc2.rows | Where-Object { [string]$_.type -eq 'bios' })
+    Assert-Equal $rows2.Count 1 '-Items IOMMU 应只保留 1 个 BIOS 行'
+    if ($rows2.Count -eq 1) { Assert-Equal ([string]$rows2[0].field) 'IOMMU' '-Items 筛选后的行应为 IOMMU' }
+} finally {
+    Stop-Mock
+}
+
+Write-Output ("通过 {0} / 失败 {1}" -f $script:passCount, $script:failCount)
+if ($script:failCount -gt 0) { exit 1 }
+exit 0

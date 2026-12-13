@@ -8,6 +8,10 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Config.ps1 `
 #       -Action Apply -ConfigPath <json> -BackupPath <snapshot json> [-Reboot] [-Yes] [-Base <url>] `
 #       -User admin [-Pass <pwd>] [-PasswordFile <json>] [-Brand <name>] [-MapPath <json>] [-Json] [-OutDir <dir>]
+#   目录模式（非 H3C 品牌，如 -Brand XorcoreBMC）追加可选参数：
+#       [-TargetPath <csv|json>] [-CatalogPath <json>] [-Items <k1,k2>] [-Groups <g1,g2>]
+#       [-RiskMax low|medium|high] [-AllowNeedsConfirm]
+#   离线列目录（不连接设备、不需要 -User）：-ListCatalog [-Brand <name>] [-TargetPath <csv|json>] [-Json]
 #
 # Preview：
 #   - 连接 HDM 后读取 BIOS 当前值/待生效值、eth1 网络、NetworkProtocol、账号列表；
@@ -44,7 +48,14 @@ param(
     [switch]$Json,
     [string]$OutDir,
     [string]$BackupPath,
-    [int]$RebootTimeoutSec = 900
+    [int]$RebootTimeoutSec = 900,
+    [string]$TargetPath,
+    [string]$CatalogPath,
+    [string]$Items,
+    [string]$Groups,
+    [ValidateSet('low', 'medium', 'high')][string]$RiskMax = 'high',
+    [switch]$AllowNeedsConfirm,
+    [switch]$ListCatalog
 )
 
 $ErrorActionPreference = 'Stop'
@@ -65,6 +76,11 @@ $script:PatchList = New-Object System.Collections.ArrayList
 $script:AccountOutList = New-Object System.Collections.ArrayList
 $script:RebootOut = $false
 $script:DhcpSwitchOut = $null
+# 目录模式：分组清单（H3C 为空，保持输出不变）与 -Items/-Groups/-RiskMax 过滤条件
+$script:GroupOut = @()
+$script:ItemFilter = @()
+$script:GroupFilter = @()
+$script:RiskMaxRank = 3
 
 # ---- 通用工具 ----
 
@@ -244,9 +260,19 @@ function Add-Row {
         [string]$Default,
         [bool]$Risky,
         [string]$Verdict,
-        [string]$Note
+        [string]$Note,
+        # 目录模式附加列：仅 -Catalog 时输出，H3C（Legacy）行的键集合保持不变
+        [switch]$Catalog,
+        [string]$Risk,
+        [string]$Menu,
+        [string]$DataType,
+        $Bounds,
+        [string]$State,
+        [bool]$Curated,
+        [bool]$ReadOnly,
+        [bool]$Configured
     )
-    $null = $script:RowList.Add([ordered]@{
+    $row = [ordered]@{
         type    = $Type
         key     = $Key
         label   = $Label
@@ -260,7 +286,188 @@ function Add-Row {
         risky   = $Risky
         verdict = $Verdict
         note    = $Note
-    })
+    }
+    if ($Catalog) {
+        # 目录里 type 表示数据类型（Integer/String），与行的 type（bios）冲突，故输出为 dataType
+        $row['risk'] = $Risk
+        $row['menu'] = $Menu
+        $row['dataType'] = $DataType
+        $row['bounds'] = $Bounds
+        $row['state'] = $State
+        $row['curated'] = $Curated
+        $row['readonly'] = $ReadOnly
+        $row['configured'] = $Configured
+    }
+    $null = $script:RowList.Add($row)
+}
+
+# ---- 目录模式（-Brand 非 H3C）辅助 ----
+
+# 逗号/分号/空白分隔的筛选项 → 去重小写列表（空 = 不过滤）
+function ConvertTo-FilterList {
+    param([string]$Text)
+    $out = @()
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $out }
+    foreach ($part in ($Text -split '[,;，；\s]+')) {
+        $t = $part.Trim()
+        if ([string]::IsNullOrWhiteSpace($t)) { continue }
+        $t = $t.ToLowerInvariant()
+        if (-not ($out -contains $t)) { $out += $t }
+    }
+    return $out
+}
+
+# 风险等级 → 序号（未知/空风险返回 0，不参与 -RiskMax 过滤）
+function Get-RiskRank {
+    param([string]$Risk)
+    switch ($Risk.ToLowerInvariant()) {
+        'low' { return 1 }
+        'medium' { return 2 }
+        'high' { return 3 }
+        default { return 0 }
+    }
+}
+
+# -Items/-Groups/-RiskMax 过滤（仅目录行）：空值不过滤，未知风险不过滤
+function Test-CatalogItemSelected {
+    param($Item, [string[]]$ItemFilter, [string[]]$GroupFilter, [int]$RiskMaxRank)
+    if ($null -eq $Item) { return $false }
+    if ($ItemFilter.Count -gt 0) {
+        $key = ([string]$Item.key).ToLowerInvariant()
+        $field = ([string]$Item.field).ToLowerInvariant()
+        if (-not ($ItemFilter -contains $key) -and -not ($ItemFilter -contains $field)) { return $false }
+    }
+    if ($GroupFilter.Count -gt 0) {
+        if (-not ($GroupFilter -contains ([string]$Item.group).ToLowerInvariant())) { return $false }
+    }
+    $rank = Get-RiskRank ([string]$Item.risk)
+    if ($rank -gt 0 -and $rank -gt $RiskMaxRank) { return $false }
+    return $true
+}
+
+# 目录行排序：精选项（curated）> 可写项 > 只读项；同段按 groups.order + priority；未配置项排同段末尾
+function Sort-BiosCatalogItems {
+    param($Items, $Groups)
+    $groupOrder = @{}
+    foreach ($g in @($Groups)) {
+        if ($null -eq $g) { continue }
+        $gk = ([string]$g.key).ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($gk)) { continue }
+        $go = 100
+        if ($null -ne $g.order) { $go = [int]$g.order }
+        $groupOrder[$gk] = $go
+    }
+    $deco = @()
+    $idx = 0
+    foreach ($it in @($Items)) {
+        if ($null -eq $it) { continue }
+        $seg = 1
+        if ([bool]$it.curated) { $seg = 0 } elseif ([bool]$it.readonly) { $seg = 2 }
+        $itemGroupOrder = 100
+        $igk = ([string]$it.group).ToLowerInvariant()
+        if ($groupOrder.ContainsKey($igk)) { $itemGroupOrder = [int]$groupOrder[$igk] }
+        $prio = 100
+        if ($null -ne $it.priority) { $prio = [int]$it.priority }
+        $unset = 0
+        if ((Test-PropPresent $it 'configured') -and (-not [bool]$it.configured)) { $unset = 1 }
+        $deco += [pscustomobject]@{ Item = $it; Seg = $seg; GroupOrder = $itemGroupOrder; Priority = $prio; Unset = $unset; Index = $idx }
+        $idx++
+    }
+    $out = @()
+    foreach ($d in @($deco | Sort-Object -Property Seg, GroupOrder, Priority, Unset, Index)) { $out += $d.Item }
+    return $out
+}
+
+# 目标值合法性：Integer 走数值范围，其余走允许值（允许值为空则不校验）
+function Get-BiosTargetProblem {
+    param([string]$Target, [string]$DataType, $Bounds, [string[]]$Allowed)
+    if ($DataType -ieq 'Integer' -and $null -ne $Bounds) {
+        $num = [long]0
+        if (-not [long]::TryParse($Target, [ref]$num)) { return ("目标值 {0} 不是合法整数" -f $Target) }
+        $lo = $null
+        $hi = $null
+        if (Test-PropPresent $Bounds 'lowerBound') { $lo = $Bounds.lowerBound }
+        if (Test-PropPresent $Bounds 'upperBound') { $hi = $Bounds.upperBound }
+        if ($null -ne $lo -and $num -lt [long]$lo) { return ("目标值 {0} 小于下限 {1}" -f $Target, $lo) }
+        if ($null -ne $hi -and $num -gt [long]$hi) { return ("目标值 {0} 大于上限 {1}" -f $Target, $hi) }
+        return ''
+    }
+    if ($Allowed.Count -gt 0 -and -not ($Allowed -contains $Target)) {
+        return ("目标值 {0} 不在允许值内：{1}" -f $Target, ($Allowed -join ' | '))
+    }
+    return ''
+}
+
+# 目录行修改状态（优先级：invalid > readonly > unavailable > unsupported > pending > ok > change > unset）。
+# 只读项被目标表显式点名且 apply=true 时按"专家操作"继续判定（设计 §7.4 规则 3）。
+function Get-BiosRowState {
+    param($Item, [string]$Target, [bool]$Configured, [bool]$Apply, [bool]$HasField, [string]$CurText, $Pending, [string]$ItemStatus, [string[]]$Allowed)
+
+    $readOnly = $false
+    if (Test-PropPresent $Item 'readonly') { $readOnly = [bool]$Item.readonly }
+    $dataType = ''
+    if (Test-PropPresent $Item 'type') { $dataType = [string]$Item.type }
+    $bounds = $null
+    if (Test-PropPresent $Item 'bounds') { $bounds = $Item.bounds }
+    $hasTarget = -not [string]::IsNullOrWhiteSpace($Target)
+    $expert = ($readOnly -and $Configured -and $Apply)
+
+    # 1) 目标值不允许/越界
+    if ($Configured -and $Apply -and $hasTarget) {
+        $problem = Get-BiosTargetProblem -Target $Target -DataType $dataType -Bounds $bounds -Allowed $Allowed
+        if (-not [string]::IsNullOrWhiteSpace($problem)) {
+            return [pscustomobject]@{ State = 'invalid'; Note = $problem; Expert = $expert }
+        }
+    }
+    # 2) 只读：未显式点名写入 → 不写
+    if ($readOnly -and -not ($Configured -and $Apply)) {
+        return [pscustomobject]@{ State = 'readonly'; Note = '目录标记为只读，默认不写入（目标表显式点名且 apply=true 才可写）'; Expert = $false }
+    }
+    # 3) 运行时缺项
+    if (-not $HasField) {
+        return [pscustomobject]@{ State = 'unavailable'; Note = ('当前 BIOS Attributes 无字段 {0}（运行时缺项，跳过该项）' -f ([string]$Item.field)); Expert = $expert }
+    }
+    # 4) 品牌/目录不支持
+    if ($ItemStatus -eq 'unsupported' -or $ItemStatus -eq 'unknown-field') {
+        return [pscustomobject]@{ State = 'unsupported'; Note = '品牌不支持该配置项，不写入'; Expert = $expert }
+    }
+    # 5) 未配置（目标表未点名/未勾选/未给值）
+    if (-not $Configured) {
+        return [pscustomobject]@{ State = 'unset'; Note = ''; Expert = $false }
+    }
+    if (-not $Apply) {
+        return [pscustomobject]@{ State = 'unset'; Note = '目标表 apply=false，仅核对不写入'; Expert = $false }
+    }
+    if (-not $hasTarget) {
+        return [pscustomobject]@{ State = 'unset'; Note = '目标表未给出 target，仅核对不写入'; Expert = $false }
+    }
+    # 6) needs-confirm 未显式放行
+    if ($ItemStatus -eq 'needs-confirm' -and -not [bool]$AllowNeedsConfirm) {
+        return [pscustomobject]@{ State = 'unset'; Note = '品牌映射待确认，默认不写入（需 -AllowNeedsConfirm）'; Expert = $false }
+    }
+    # 7) 待生效值已等于目标值 → 跳过，重启后生效
+    if ($null -ne $Pending -and ([string]$Pending) -ieq $Target) {
+        return [pscustomobject]@{ State = 'pending'; Note = '待生效值已为目标值，重启后生效'; Expert = $expert }
+    }
+    if ($CurText -ieq $Target) {
+        return [pscustomobject]@{ State = 'ok'; Note = ''; Expert = $expert }
+    }
+    return [pscustomobject]@{ State = 'change'; Note = ''; Expert = $expert }
+}
+
+# 状态 → 行判定（Apply 只写"将修改"；其余均为跳过/不写）
+function Get-VerdictForState {
+    param([string]$State)
+    switch ($State) {
+        'invalid' { return '跳过-不允许值' }
+        'readonly' { return '不写入' }
+        'unavailable' { return '跳过-运行时不可用' }
+        'unsupported' { return '跳过-不支持' }
+        'pending' { return '跳过-待生效' }
+        'ok' { return '已满足' }
+        'change' { return '将修改' }
+        default { return '不写入' }
+    }
 }
 
 # ---- 配置合并 ----
@@ -342,6 +549,8 @@ function Write-ConfigResult {
             warnings   = @($script:WarnList.ToArray())
             error      = $errorValue
         }
+        # 目录模式追加分组清单；H3C（Legacy）无分组，不输出该键以保持原输出
+        if (@($script:GroupOut).Count -gt 0) { $result['groups'] = @($script:GroupOut) }
         $payload = $result | ConvertTo-Json -Depth 10 -Compress
         if ($script:Json) { Write-Output $payload }
         if (-not [string]::IsNullOrWhiteSpace([string]$OutDir)) {
@@ -358,7 +567,7 @@ function Write-ConfigResult {
 # ---- catalog 构建 ----
 
 function Build-Catalog {
-    param($Manifest, $Config)
+    param($Manifest, $Config, [bool]$IsCatalog = $false)
 
     # 1) BIOS 当前值 / 待生效值
     $biosDoc = Get-Rf $script:RfRes.Bios
@@ -421,8 +630,11 @@ function Build-Catalog {
     }
 
     # ---- BIOS 行：按 field 去重，首行优先（label/note） ----
+    # 目录模式先按 精选项 > 可写项 > 只读项 排序（GUI 展示顺序）；H3C（Legacy）保持清单原序
+    $biosItems = @($Manifest.bios)
+    if ($IsCatalog) { $biosItems = @(Sort-BiosCatalogItems -Items $biosItems -Groups $Manifest.groups) }
     $seenFields = @{}
-    foreach ($item in @($Manifest.bios)) {
+    foreach ($item in $biosItems) {
         if ($null -eq $item) { continue }
         $field = [string]$item.field
         if ([string]::IsNullOrWhiteSpace($field)) { continue }
@@ -436,6 +648,66 @@ function Build-Catalog {
         $itemStatus = Get-TextOrDefault $item 'status'
         $noteParts = @()
         if ($itemNote) { $noteParts += $itemNote }
+
+        # 目录模式：行取品牌属性目录全量，目标来自目标表（清单行 target/mode）；-ConfigPath 显式给出时优先（GUI 编辑结果）
+        if ($IsCatalog) {
+            if (-not (Test-CatalogItemSelected -Item $item -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter -RiskMaxRank $script:RiskMaxRank)) { continue }
+
+            $hasField = Test-AttrPresent -Attributes $current -Name $field
+            $curVal = Get-AttrSafe $current $field
+            $curText = if ($null -eq $curVal) { '' } else { [string]$curVal }
+            $pending = Get-AttrSafe $settingsAttrs $field
+            $defaultText = ''
+            if ($defaults.ContainsKey($field)) { $defaultText = [string]$defaults[$field] }
+
+            $dataType = ''
+            if (Test-PropPresent $item 'type') { $dataType = [string]$item.type }
+            $bounds = $null
+            if (Test-PropPresent $item 'bounds') { $bounds = $item.bounds }
+            $readOnly = $false
+            if (Test-PropPresent $item 'readonly') { $readOnly = [bool]$item.readonly }
+            $curated = $false
+            if (Test-PropPresent $item 'curated') { $curated = [bool]$item.curated }
+            $risk = ''
+            if (Test-PropPresent $item 'risk') { $risk = [string]$item.risk }
+            $menu = ''
+            if (Test-PropPresent $item 'menu') { $menu = [string]$item.menu }
+            $group = [string]$item.group
+            if ([string]::IsNullOrWhiteSpace($group)) { $group = 'BIOS' }
+
+            $configured = [bool](Get-BoolOrDefault $item 'configured' $false)
+            $target = [string]$item.target
+            $apply = ($configured -and ([string]$item.mode -ieq 'change'))
+            if ($biosCfg.ContainsKey($field)) {
+                $cfg = $biosCfg[$field]
+                $target = Get-TextOrDefault $cfg 'target'
+                $apply = Get-BoolOrDefault $cfg 'apply' $true
+                $configured = $true
+            }
+
+            # 允许值：目录 values 用于展示（空则回退注册表/参考表）；运行时校验以注册表为准
+            $values = @()
+            if (Test-PropPresent $item 'values') {
+                foreach ($v in @($item.values)) { if ($null -ne $v) { $values += [string]$v } }
+            }
+            if ($values.Count -eq 0) { $values = @(Get-ValuesForDisplay $field) }
+            $allowed = @()
+            if ($hasField) { $allowed = @(Get-AllowedForField $field) }
+            if ($allowed.Count -eq 0) { $allowed = @($values) }
+
+            $st = Get-BiosRowState -Item $item -Target $target -Configured $configured -Apply $apply -HasField $hasField `
+                -CurText $curText -Pending $pending -ItemStatus $itemStatus -Allowed $allowed
+            $verdict = Get-VerdictForState -State ([string]$st.State)
+            if (-not [string]::IsNullOrWhiteSpace([string]$st.Note)) { $noteParts += [string]$st.Note }
+            if ($st.Expert) { $noteParts += '专家操作：目录标记为只读，已被目标表显式点名写入' }
+
+            Add-Row -Type 'bios' -Key $key -Label $label -Group $group -Field $field `
+                -Current $curText -Target $target -Apply $apply -Values $values -Default $defaultText `
+                -Risky ([bool]($risk -ieq 'high')) -Verdict $verdict -Note ($noteParts -join '；') -Catalog `
+                -Risk $risk -Menu $menu -DataType $dataType -Bounds $bounds -State ([string]$st.State) `
+                -Curated $curated -ReadOnly $readOnly -Configured $configured
+            continue
+        }
 
         # BootOrder 是复合只读行：USB 归 Hard Disk 类，不参与写入
         if ($field -eq 'BootOrder') {
@@ -839,10 +1111,146 @@ function Invoke-Apply {
     }
 }
 
+# ---- 目录模式：清单来源 ----
+
+# -CatalogPath：用指定目录 + 目标表重建清单 bios/groups（Get-ActiveManifest 未暴露 catalog 覆盖参数，故用同一组 helper 重建）
+function Set-CatalogOverride {
+    param($Manifest, [string]$CatalogPath)
+    if ([string]::IsNullOrWhiteSpace($CatalogPath)) { return $Manifest }
+    if (-not (Test-Path -LiteralPath $CatalogPath -PathType Leaf)) { throw "catalog 文件不存在：$CatalogPath" }
+    $catalog = Read-RfBiosProfileJson -Path $CatalogPath -Label '品牌 BIOS 属性目录'
+
+    $resolvedTarget = $TargetPath
+    if ([string]::IsNullOrWhiteSpace($resolvedTarget)) {
+        $base = [IO.Path]::GetFileName($CatalogPath)
+        if ($base -imatch '\.catalog\.json$') { $base = $base -ireplace '\.catalog\.json$', '' }
+        $cand = Join-Path ([IO.Path]::GetDirectoryName($CatalogPath)) ($base + '.targets.default.json')
+        if (Test-Path -LiteralPath $cand -PathType Leaf) { $resolvedTarget = $cand }
+    }
+    $targets = $null
+    if (-not [string]::IsNullOrWhiteSpace($resolvedTarget)) { $targets = Read-BiosTargetTable -Path $resolvedTarget }
+
+    $bios = @()
+    $unsupported = @()
+    foreach ($row in @(Merge-BiosCatalogWithTargets -Catalog $catalog -Targets $targets)) {
+        if ([string]$row.status -ieq 'unknown-field') {
+            $unsupported += [pscustomobject]@{ key = [string]$row.key; label = [string]$row.label; status = 'unknown-field'; reason = ('目标表字段不在品牌属性目录内：' + [string]$row.field) }
+        } else {
+            $bios += $row
+        }
+    }
+    $groups = @()
+    if (Test-PropPresent $catalog 'groups') {
+        foreach ($g in @($catalog.groups)) { if ($null -ne $g) { $groups += $g } }
+    }
+
+    $Manifest.bios = $bios
+    $Manifest.unsupported = $unsupported
+    if (Test-PropPresent $Manifest 'groups') { $Manifest.groups = $groups } else { $Manifest | Add-Member -NotePropertyName groups -NotePropertyValue $groups }
+    return $Manifest
+}
+
+# -ListCatalog：离线输出品牌属性目录（不连接设备、不需要 -User/-Pass）
+function Invoke-ListCatalog {
+    param([string]$BrandName)
+    $manifest = Get-ActiveManifest -Brand $BrandName -TargetPath $TargetPath
+    $manifest = Set-CatalogOverride -Manifest $manifest -CatalogPath $CatalogPath
+
+    $groups = @()
+    if (Test-PropPresent $manifest 'groups') {
+        foreach ($g in @($manifest.groups)) { if ($null -ne $g) { $groups += $g } }
+    }
+
+    $items = @()
+    foreach ($it in @($manifest.bios)) {
+        if (Test-CatalogItemSelected -Item $it -ItemFilter $script:ItemFilter -GroupFilter $script:GroupFilter -RiskMaxRank $script:RiskMaxRank) { $items += $it }
+    }
+    $items = @(Sort-BiosCatalogItems -Items $items -Groups $groups)
+
+    $rows = @()
+    foreach ($it in $items) {
+        $values = @()
+        if (Test-PropPresent $it 'values') { foreach ($v in @($it.values)) { if ($null -ne $v) { $values += [string]$v } } }
+        $readOnly = $false
+        if (Test-PropPresent $it 'readonly') { $readOnly = [bool]$it.readonly }
+        $curated = $false
+        if (Test-PropPresent $it 'curated') { $curated = [bool]$it.curated }
+        $configured = [bool](Get-BoolOrDefault $it 'configured' $false)
+        $prio = $null
+        if ($null -ne $it.priority) { $prio = [int]$it.priority }
+        $bounds = $null
+        if (Test-PropPresent $it 'bounds') { $bounds = $it.bounds }
+        $rows += [ordered]@{
+            key        = [string]$it.key
+            label      = [string]$it.label
+            field      = [string]$it.field
+            group      = [string]$it.group
+            menu       = Get-TextOrDefault $it 'menu'
+            dataType   = Get-TextOrDefault $it 'type'
+            risk       = Get-TextOrDefault $it 'risk'
+            values     = @($values)
+            bounds     = $bounds
+            readonly   = $readOnly
+            curated    = $curated
+            priority   = $prio
+            target     = [string]$it.target
+            configured = $configured
+            note       = Get-TextOrDefault $it 'note'
+        }
+    }
+
+    if ($script:Json) {
+        $payload = [ordered]@{
+            success = $true
+            action  = 'ListCatalog'
+            code    = 0
+            brand   = $BrandName
+            count   = @($rows).Count
+            groups  = @($groups)
+            rows    = @($rows)
+        }
+        Write-Output ($payload | ConvertTo-Json -Depth 10 -Compress)
+        return
+    }
+
+    Write-Host ("=== 品牌属性目录（{0}）：{1} 项 ===" -f $BrandName, @($rows).Count)
+    $byGroup = @{}
+    foreach ($r in $rows) {
+        $g = [string]$r.group
+        if ([string]::IsNullOrWhiteSpace($g)) { $g = 'BIOS' }
+        if (-not $byGroup.ContainsKey($g)) { $byGroup[$g] = @() }
+        $byGroup[$g] += $r
+    }
+    foreach ($g in $groups) {
+        $gk = [string]$g.key
+        if (-not $byGroup.ContainsKey($gk)) { continue }
+        Write-Host ("[{0}] {1}" -f $gk, [string]$g.name)
+        foreach ($r in @($byGroup[$gk])) {
+            $mark = ''
+            if ($r.curated) { $mark += '*' }
+            if ($r.readonly) { $mark += '只读' }
+            Write-Host ("  {0} {1}（{2}） risk={3} 目标={4} {5}" -f $mark, [string]$r.label, [string]$r.field, [string]$r.risk, [string]$r.target, [string]$r.note)
+        }
+    }
+}
+
 # ---- 主流程 ----
 
 try {
     if ($RebootTimeoutSec -le 0) { throw '参数 -RebootTimeoutSec 必须大于 0' }
+
+    # 目录模式过滤条件（-Items/-Groups/-RiskMax）
+    $script:ItemFilter = @(ConvertTo-FilterList -Text $Items)
+    $script:GroupFilter = @(ConvertTo-FilterList -Text $Groups)
+    $script:RiskMaxRank = Get-RiskRank -Risk $RiskMax
+
+    # -ListCatalog：离线列目录（不连接设备，不需要 -User/-Pass）
+    if ($ListCatalog) {
+        $listBrand = 'XorcoreBMC'
+        if (-not [string]::IsNullOrWhiteSpace($Brand)) { $listBrand = $Brand }
+        Invoke-ListCatalog -BrandName $listBrand
+        exit 0
+    }
 
     $isApply = ($Action -eq 'Apply')
     # Apply 参数/备份护栏：备份不存在时直接失败，不连接、不写入
@@ -883,20 +1291,35 @@ try {
     }
     Write-Info ("已连接 {0}（认证方式：{1}）" -f $script:Base, $script:AuthMode)
 
-    # 2b) 显式 -Brand：与自动识别不同时按指定品牌重新解析资源（Preview v1 以 H3C 清单为准）
+    # 2b) 显式 -Brand：与自动识别不同时按指定品牌重新解析资源
     if (-not [string]::IsNullOrWhiteSpace($Brand)) {
         $null = Resolve-RfActiveBrand -Brand $Brand
     }
+    # 目录模式：非 H3C/未知品牌走品牌属性目录；H3C 保持 Legacy 清单（零差异）
+    $activeBrand = ''
+    if (Test-PropPresent $script:RfRes 'Brand') { $activeBrand = [string]$script:RfRes.Brand }
+    $catalogMode = (-not [string]::IsNullOrWhiteSpace($activeBrand)) -and ($activeBrand -ine 'H3C') -and ($activeBrand -ine 'Unknown')
 
     $script:serverOut = Get-SysInfo
     Write-Info ("服务器：SN {0} / {1} / BIOS {2}" -f $script:serverOut.serialNumber, $script:serverOut.model, $script:serverOut.biosVersion)
 
     # 3) 清单（单一事实源）
-    $manifestPath = Resolve-ManifestPath -Path (Join-Path 'scripts' 'bios-targets.json')
-    $manifest = Get-Manifest -Path $manifestPath
+    if ($catalogMode) {
+        $manifest = Get-ActiveManifest -Brand $activeBrand -TargetPath $TargetPath
+        $manifest = Set-CatalogOverride -Manifest $manifest -CatalogPath $CatalogPath
+        if (Test-PropPresent $manifest 'groups') {
+            foreach ($g in @($manifest.groups)) { if ($null -ne $g) { $script:GroupOut += $g } }
+        }
+    } else {
+        if (-not [string]::IsNullOrWhiteSpace($TargetPath) -or -not [string]::IsNullOrWhiteSpace($CatalogPath)) {
+            $null = $script:WarnList.Add('-TargetPath/-CatalogPath 仅对目录模式（非 H3C 品牌）生效，已忽略')
+        }
+        $manifestPath = Resolve-ManifestPath -Path (Join-Path 'scripts' 'bios-targets.json')
+        $manifest = Get-Manifest -Path $manifestPath
+    }
 
     # 4) 构建 catalog 并合并目标配置
-    Build-Catalog -Manifest $manifest -Config $config
+    Build-Catalog -Manifest $manifest -Config $config -IsCatalog $catalogMode
 
     # 5) Apply：非 -Json 且未 -Yes 时交互确认；-Json 视为自动化场景不交互
     if ($isApply -and -not $Yes -and -not $Json) {

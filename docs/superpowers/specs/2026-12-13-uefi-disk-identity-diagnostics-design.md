@@ -159,7 +159,7 @@ FirPE 官方把工具产生的内容放在 U 盘的 `X:\FirPE\` 根下——日�
 - `backup.c` 内新增静态取根函数 `backup_root(char* out, int cap)`：
   先调 `FindFirpeSubDir("Backup", out, cap)`，成功（返回 1 且 `out[0] != '\0'`）时 out 已是 `X:\FirPE\Backup` 绝对路径，直接返回；
   失败则回退到原逻辑：保留为独立静态辅助函数 `exe_dir_backup_root`（`GetModuleFileNameA` → 去文件名 → 拼宏 `BACKUP_ROOT`（值仍为 `"backup"`，现仅作回退目录名））。
-- `manifest_path`/`bak_log_err`，以及 `BackupCreate`/`BackupSnapshotBootVars`/`BackupFinalize`/`BackupList`/`BackupRestore`/`BackupDelete` 中所有原 `exe_backup_root(...)` 调用改为 `backup_root(...)`（共 6 处调用点）。
+- `manifest_path`（`BackupList` 经它间接取根）、`bak_log_err`、`BackupCreate`、`BackupFinalize`、`BackupRestore`、`BackupDelete` 中所有原 `exe_backup_root(...)` 调用改为 `backup_root(...)`（共 6 处调用点）。
 - 保证契约不变：out 始终非空、始终为绝对路径或至少 `BACKUP_ROOT`，不引入空串。
 
 ### 9.3 影响文件

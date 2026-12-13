@@ -736,6 +736,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private void TabMain_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (TabMain.SelectedIndex == 1) { TrySyncFromView(); }
+        // 只刷新数据，不改 BackupTab 选中项：保留用户上次看的页签（列表 / 恢复结果）
         if (TabMain.SelectedIndex == 2) { RefreshBackupList(); }
     }
 
@@ -890,6 +891,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 Growl.Error("恢复失败：详见运行日志。");
                 break;
         }
+
+        // 结果一律可见：切到「恢复结果」页签（各结束分支——通过 / 失败 / 无改动 / 被停止——都走这里）
+        BackupTab.SelectedIndex = 1;
     }
 
     // ---------------- 凭据管理入口 ----------------

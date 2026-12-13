@@ -14,7 +14,10 @@ public static class ArgsBuilder
 
     /// <summary>装配参数串：<c>["-Batch","D1","-Yes"]</c> → <c>-Batch 'D1' -Yes</c>（含元字符才加引号）。</summary>
     public static string JoinArgs(IReadOnlyList<string> args)
-        => string.Join(" ", args.Select(a => a.IndexOfAny(PsMetaChars) >= 0 ? "'" + a.Replace("'", "''") + "'" : a));
+        => string.Join(" ", args.Select(a => a.IndexOfAny(PsMetaChars) >= 0 ? Quote(a) : a));
+
+    /// <summary>单引号包裹并翻倍内部单引号（PowerShell 字符串字面量）。</summary>
+    public static string Quote(string value) => "'" + value.Replace("'", "''") + "'";
 
     /// <summary>常用基础参数：批量/多选/预览/跳过交互（-Yes 必传，否则 GUI 调脚本会卡在交互提示）。</summary>
     public static IReadOnlyList<string> Base(int? dev, IReadOnlyList<int> devs, string batch, bool dryRun)

@@ -31,7 +31,8 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
-    /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId (-Set key=val 可多次 | -JsonFile &lt;path&gt;) [-Force] -Yes -OutDir [-BackupFile] [-BackupDir] [IpmiArgs]</c>。
+    /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId [-Set 'k=v','k2=v2' | -JsonFile &lt;path&gt;] [-Force] -Yes -OutDir [-BackupFile] [-BackupDir] [IpmiArgs]</c>。
+    /// <c>-Set</c> 只出现一次，多条目合并为 PS 数组字面量（脚本 <c>[string[]]$Set</c>）。
     /// <paramref name="backupDir"/> 非空时传 <c>-BackupDir</c>（IPMI 写前 EEPROM 整块镜像备份目录；仅 IPMI 模式使用）。</summary>
     public static string Set(string baseUrl, string user, string pass, int deviceId, IReadOnlyList<string>? setItems,
         string? jsonFile, bool force, bool yes, string outDir, string? backupFile, IpmiOptions? ipmi = null,
@@ -40,21 +41,37 @@ public static class FruArgsBuilder
         var a = Common(baseUrl, user, pass);
         a.Add("-Action"); a.Add("Set");
         a.Add("-DeviceId"); a.Add(deviceId.ToString());
-        if (setItems != null)
+
+        var tail = new List<string>();
+        if (!string.IsNullOrEmpty(jsonFile)) { tail.Add("-JsonFile"); tail.Add(jsonFile); }
+        if (force) tail.Add("-Force");
+        if (yes) tail.Add("-Yes");
+        tail.Add("-OutDir"); tail.Add(outDir);
+        if (!string.IsNullOrEmpty(backupFile)) { tail.Add("-BackupFile"); tail.Add(backupFile); }
+        if (!string.IsNullOrEmpty(backupDir)) { tail.Add("-BackupDir"); tail.Add(backupDir); }
+        tail.AddRange(IpmiArgs(ipmi));
+
+        var parts = new List<string> { ArgsBuilder.JoinArgs(a) };
+        var setSegment = SetSegment(setItems);
+        if (setSegment != null) { parts.Add(setSegment); }
+        if (tail.Count > 0) { parts.Add(ArgsBuilder.JoinArgs(tail)); }
+        return string.Join(" ", parts);
+    }
+
+    /// <summary>
+    /// <c>-Set</c> 段：多个 key=val 合并为**单个** <c>-Set</c> + PowerShell 数组字面量
+    /// （<c>-Set 'a=1','b=2'</c>），因脚本 <c>[string[]]$Set</c> 重复传参会绑定失败。
+    /// 空条目跳过；无条目返回 null（不输出 -Set）。
+    /// </summary>
+    private static string? SetSegment(IReadOnlyList<string>? setItems)
+    {
+        if (setItems == null) { return null; }
+        var quoted = new List<string>();
+        foreach (var item in setItems)
         {
-            foreach (var item in setItems)
-            {
-                if (!string.IsNullOrEmpty(item)) { a.Add("-Set"); a.Add(item); }
-            }
+            if (!string.IsNullOrEmpty(item)) { quoted.Add(ArgsBuilder.Quote(item)); }
         }
-        if (!string.IsNullOrEmpty(jsonFile)) { a.Add("-JsonFile"); a.Add(jsonFile); }
-        if (force) a.Add("-Force");
-        if (yes) a.Add("-Yes");
-        a.Add("-OutDir"); a.Add(outDir);
-        if (!string.IsNullOrEmpty(backupFile)) { a.Add("-BackupFile"); a.Add(backupFile); }
-        if (!string.IsNullOrEmpty(backupDir)) { a.Add("-BackupDir"); a.Add(backupDir); }
-        a.AddRange(IpmiArgs(ipmi));
-        return ArgsBuilder.JoinArgs(a);
+        return quoted.Count == 0 ? null : "-Set " + string.Join(",", quoted);
     }
 
     /// <summary>

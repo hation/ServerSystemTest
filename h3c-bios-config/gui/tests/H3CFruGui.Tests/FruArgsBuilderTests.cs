@@ -58,12 +58,12 @@ public class FruArgsBuilderTests
     [Fact]
     public void Set_MultipleSetItems_EachEmitted()
     {
+        // 脚本 [string[]]$Set 重复传参会绑定失败，故多条目合并为单个 -Set 的 PS 数组字面量
         var s = FruArgsBuilder.Set("https://10.0.0.10", "admin", "pwd 123", 0,
             new[] { "asset_tag=ASSET-001", "product_serial_number=SN123", "" }, null, force: true, yes: true, @"C:\out", null);
-        Assert.Contains("-Set asset_tag=ASSET-001", s);
-        Assert.Contains("-Set product_serial_number=SN123", s);
+        Assert.Contains("-Set 'asset_tag=ASSET-001','product_serial_number=SN123'", s);
         // 空项跳过
-        Assert.Equal(2, CountOccurrences(s, "-Set "));
+        Assert.Equal(1, CountOccurrences(s, "-Set "));
     }
 
     [Fact]

@@ -480,7 +480,8 @@ static int EnumerateExistingPartitions(void)
 }
 
 /* v31 纯格式化：拼一条物理盘身份诊断行到 out（无副作用，便于自检断言）。
- * model/serial/style 为 NULL 时按空串处理。返回写入字符数（不含结尾 '\0'）。 */
+ * model/serial/style 为 NULL 时按空串处理。
+ * 返回值语义：直接透传 snprintf 结果（正常为写入字符数，截断时为所需长度）。 */
 static int FormatDiskInfoLine(char* out, int cap, int drv,
                               const char* model, const char* serial,
                               unsigned long long sizeBytes, int removable, int bus,
@@ -499,27 +500,38 @@ static int FormatDiskInfoLine(char* out, int cap, int drv,
 }
 
 /* v31 从 STORAGE_DEVICE_DESCRIPTOR 原始缓冲按偏移取字符串：
- * 偏移须非 0、< Size(@4) 且 < 实际回传字节数；按 NUL 收尾并截断到缓冲末尾，
- * 去尾部空白（空格/CR/LF）。src 越界或为空 → 输出空串。不依赖结构体字段名。 */
+ * 偏移须非 0、< Size(@4) 且 < 实际回传字节数；按 NUL 收尾并截断到缓冲末尾。
+ * 逐字符做白名单清洗——仅保留可打印 ASCII(0x20..0x7E)；遇 <0x20、0x7F、或 '"'
+ * 一律替换为 '.'（替换而非丢弃，避免相邻 token 粘连；同时防止控制字节混入日志、
+ * 防止 '"' 破坏 model="…" 字段定界）。清洗后再去尾部空白（空格/CR/LF）。
+ * src 越界或为空 → 输出空串。不依赖结构体字段名。 */
 static void DiskStrAt(const unsigned char* buf, int bufLen, unsigned int off,
                       unsigned int size, char* dst, int dstCap)
 {
     int i = 0;
     unsigned int lim;
-    const char* p;
+    const unsigned char* p;
 
     if (!dst || dstCap <= 0) return;
     dst[0] = '\0';
     if (off == 0 || off >= size || off >= (unsigned int)bufLen) return;
-    p = (const char*)(buf + off);
+    p = buf + off;
     lim = (unsigned int)bufLen - off;   /* 该偏移起可用字节上界 */
     while (i < dstCap - 1 && (unsigned int)i < lim && p[i] != '\0') {
-        dst[i] = p[i];
+        unsigned char c = p[i];
+        dst[i] = (c >= 0x20 && c <= 0x7E && c != '"') ? (char)c : '.';
         i++;
     }
     dst[i] = '\0';
     while (i > 0 && (dst[i - 1] == ' ' || dst[i - 1] == '\r' || dst[i - 1] == '\n'))
         dst[--i] = '\0';
+}
+
+/* v31 安全取盘号对应的型号缓存：索引须落在 [0,128)，越界返回空串，
+ * 供 GptPart/FsSig 行复用，避免未来越界访问。 */
+static const char* DiskModelAt(int drv)
+{
+    return (drv >= 0 && drv < 128) ? g_diskModel[drv] : "";
 }
 
 /* v31 -uefitest 诊断：只读遍历 \\.\PhysicalDrive0..127，打印每块可见物理盘身份
@@ -1381,7 +1393,7 @@ int RunUefiSelfTest(const char* outPath)
                 i, g_exGptParts[i].Disk,
                 (unsigned long long)g_exGptParts[i].StartOffset,
                 gstr, kind, is_ms, is_linux,
-                g_diskModel[g_exGptParts[i].Disk]);
+                DiskModelAt(g_exGptParts[i].Disk));
     }
 
     /* V30 逐 Linux 分区原始内容证据（只读；证明判据结论的来源） */
@@ -1406,7 +1418,7 @@ int RunUefiSelfTest(const char* outPath)
                 rdA ? "ok" : "fail",
                 (mask & FSIG_EXT4) ? 1 : 0, (mask & FSIG_XFS) ? 1 : 0,
                 (mask & FSIG_BTRFS) ? 1 : 0, (mask & FSIG_LVM2) ? 1 : 0,
-                empty, probe, g_diskModel[g_exGptParts[i].Disk]);
+                empty, probe, DiskModelAt(g_exGptParts[i].Disk));
     }
 
     fprintf(f, "\n== Real MBR disks ==\n");

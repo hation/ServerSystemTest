@@ -133,3 +133,18 @@
 - Task 5 未产出截图（本机无备份数据，`20261212-T5-restore.png` 不存在，`Test-Path` = False）。
 - `gui\.trae\tmp-uia\01-initial.png`、`02-after-modify.png` 为用户既有文件，未被改动，**不清理**。
 - `%TEMP%` 临时目录：`fru-gui-1.14.0-verify`（本轮校验用，校验后已删）、`fru-head-check`（整支复查用，已删）、`fru-pack-1.14.0`（本轮打包用，用毕 `git worktree remove --force` 移除）。截至交付记录成稿时三者 `Test-Path` 均为 False。
+
+## 8. 窗口居中的二次修正（2026-12-13）
+
+- **现象**：用户实际运行的是旧部署 `C:\h3c-fru-gui\H3C-FRU-Gui.exe`（VERSION 1.13.4，exe 时间 2026/12/12 10:58:40），实测窗口 `(0,0) 853x501`，仍在左上角。§1 问题 7 的修复只做到「装不下才缩、缩后按工作区居中」：本机工作区 1280x752 DIP、设计尺寸 1180x800，高度被钳到 752 后 `Top=0`，表现为**水平居中但垂直贴顶**（实测 `(50,0) 1180x752`）——用户判定仍不算居中。
+- **改动**（`9ef6daf`，唯一代码改动，`FitToScreen`）：新增 `private const double EdgeMargin = 24;`（DIP），可用上限改为 `Math.Max(MinWidth, wa.Width - 2 * EdgeMargin)` / `Math.Max(MinHeight, wa.Height - 2 * EdgeMargin)`，窗口尺寸取「设计尺寸」与「上限」的较小值；居中算式保持 `Left = wa.Left + (wa.Width - Width) / 2; Top = wa.Top + (wa.Height - Height) / 2;`。未改 XAML、未改 `WindowStartupLocation`、未引新依赖。
+- **实测**（`GetWindowRect` + `Screen.PrimaryScreen.WorkingArea`，本机 150% 缩放，工作区 1280x752 DIP）：
+
+  | 产物 | Left | Top | 宽 | 高 | 中心偏差 | 四周留白 |
+  |---|---|---|---|---|---|---|
+  | 仓库 bin（Release） | 50 | 24 | 1180 | 704 | dx 0 / dy 0 | 左 50 / 右 50 / 上 24 / 下 24 |
+  | `C:\h3c-fru-gui\H3C-FRU-Gui.exe` | 50 | 24 | 1180 | 704 | dx 0 / dy 0 | 左 50 / 右 50 / 上 24 / 下 24 |
+
+  高度 704 = 752 − 2×24，`Top=24`，四周均有留白，视觉居中。
+- **产物刷新**：版本号不变（仍 1.14.0），覆盖未交付的旧包——`dist\h3c-fru-gui.zip` 与 `dist\h3c-fru-gui-v1.14.0.zip` 均从 HEAD（`9ef6daf`）的临时 worktree（`%TEMP%\fru-pack-1.14.0b`）重新打包（两个 zip 大小 70,148,935 B、SHA256 一致），仓库 `gui\src\H3CFruGui\bin\Release\net8.0-windows\win-x64\publish\` 与 `dist\h3c-fru-gui\` 同步刷新（exe 与包内一致，VERSION=1.14.0，`scripts\H3C-FRU.ps1` 含 `$assetOnlyFru`）。
+- **部署**：用户实际运行目录 `C:\h3c-fru-gui\` 已就地覆盖 exe + `VERSION` + `scripts\` + `tools\`（VERSION 1.13.4 → 1.14.0，exe 时间 2026/12/13 17:49:06），`backups\`（2 个文件）与 `out\`（11 个文件）原样保留，未清空整个目录。

@@ -1101,18 +1101,18 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                 descp = desc;
             }
             it.iSubItem = 1; it.pszText = (LPSTR)descp;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
 
             /* 列2：归属 */
             it.iSubItem = 2; it.pszText = (LPSTR)family_text(e->Family);
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
 
             /* 列3：引导文件（1=存在 0=缺失 其它=未知） */
             if (e->FileExists == 1)      filetext = CN_FILE_EXISTS;
             else if (e->FileExists == 0) filetext = CN_FILE_MISSING;
             else                         filetext = CN_FILE_UNKNOWN;
             it.iSubItem = 3; it.pszText = (LPSTR)filetext;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
 
             /* 列4：判定文本先拷到本地缓冲（GBK 字符串与 it.pszText 生命周期解耦） */
             v = verdict_text(e);
@@ -1121,7 +1121,7 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             memcpy(vstr, v, n);
             vstr[n] = '\0';
             it.iSubItem = 4; it.pszText = vstr;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
 
             if (e->Deletable) deleteCount++;
 
@@ -1270,14 +1270,14 @@ static LRESULT CALLBACK RestorePickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             it.iItem = i; it.iSubItem = 0; it.pszText = g_restoreEntries[i].Dir;
             SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
             it.iSubItem = 1; it.pszText = g_restoreEntries[i].Date;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
             off = 0;
             for (j = 0; j < 16 && off < (int)sizeof(guid) - 3; j++)
                 off += sprintf(guid + off, "%02x",
                                (unsigned)g_restoreEntries[i].EspGuid[j]);
             guid[off] = '\0';
             it.iSubItem = 2; it.pszText = guid;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
             off = 0;
             for (j = 0; j < g_restoreEntries[i].BootNumCount &&
                         off < (int)sizeof(nums) - 16; j++) {
@@ -1287,11 +1287,11 @@ static LRESULT CALLBACK RestorePickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             }
             nums[off] = '\0';
             it.iSubItem = 3; it.pszText = nums;
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
             it.iSubItem = 4;
             it.pszText = (LPSTR)(g_restoreEntries[i].HasKylinFiles
                                      ? CN_HAS_FILES : CN_SNAPSHOT_ONLY);
-            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
         }
 
         btn = CreateWindowExA(0, "BUTTON", CN_RESTORE,

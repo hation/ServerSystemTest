@@ -737,7 +737,7 @@ static int ProbeLinuxVolumeFlag(void)
  * Deletable/BlockReason（只读，绝不写固件变量/分区/文件）。
  * enumOk=0 → SystemExists 一律 -1、Deletable=0（宁漏不删）。
  * Windows 族不探测 SystemExists（保持 -1，防 BitLocker 误判）；
- * 仅 Kylin 族探测（分区表 Linux 类型 GUID 为权威信号 + 卷标志附加正信号）。
+ * 仅 Kylin 族探测：启动项自身证据 > Linux 分区原始内容证据（超级块签名）> 类型标签。
  * 返回 0 成功。 */
 int UefiClassifyEntries(UefiCleanResult* out, int enumOk)
 {
@@ -761,19 +761,32 @@ int UefiClassifyEntries(UefiCleanResult* out, int enumOk)
         else if (strcmp(e->VolCheck, "missing") == 0) e->FileExists = 0;
         else                                          e->FileExists = -1;
 
-        /* SystemExists：默认 -1，仅 Kylin 族在 enumOk=1 时探测 */
+        /* SystemExists：默认 -1，仅 Kylin 族在 enumOk=1 时探测。
+         * 优先级：启动项自身证据 > 分区内容证据 > 类型标签（类型标签只用于挑选待探分区）。 */
         e->SystemExists = -1;
         if (e->Family == 2 && enumOk) {
             int j;
-            e->SystemExists = 0;
-            /* 权威信号：现存分区表含 Linux 文件系统类型 GUID */
-            for (j = 0; j < g_exGptCount; j++) {
-                if (memcmp(g_exGptParts[j].TypeGuid, LINUX_GPT_GUID, 16) == 0) {
-                    e->SystemExists = 1;
-                    break;
+            /* §3.4 启动项自身证据：引用的分区已不存在、或引导执行程序确证缺失 → 已无处可引导 */
+            if (e->Verdict == 2 || e->FileMissing == 1) {
+                e->SystemExists = 0;
+            } else {
+                /* §3.3 内容证据：逐 linuxfs/linuxlvm 分区读原始超级块签名，三态聚合 */
+                int nLinux = 0, anyPresent = 0, anyUnknown = 0;
+                for (j = 0; j < g_exGptCount; j++) {
+                    int ms0 = 0, lx0 = 0, pr;
+                    const char* k = gpt_kind_name(g_exGptParts[j].TypeGuid, &ms0, &lx0);
+                    if (strcmp(k, "linuxfs") != 0 && strcmp(k, "linuxlvm") != 0) continue;
+                    nLinux++;
+                    pr = ProbeLinuxFsSignature(g_exGptParts[j].Disk,
+                                               g_exGptParts[j].StartOffset);
+                    if (pr == 1) anyPresent = 1;
+                    else if (pr == -1) anyUnknown = 1;
                 }
+                if (nLinux == 0)          e->SystemExists = 0;
+                else if (anyPresent)      e->SystemExists = 1;
+                else if (anyUnknown)      e->SystemExists = -1;
+                else                      e->SystemExists = 0;
             }
-            /* 附加正信号：任一已挂载卷存在 Linux 卷标志 */
             if (e->SystemExists != 1 && ProbeLinuxVolumeFlag() == 1)
                 e->SystemExists = 1;
         }
@@ -1420,7 +1433,7 @@ int RunUefiSelfTest(const char* outPath)
             PFN_FindFirstVolumeA sv1 = pFindFirstVolumeA;
             PFN_FindNextVolumeA   sv2 = pFindNextVolumeA;
             PFN_FindVolumeClose   sv3 = pFindVolumeClose;
-            int ckA, ckB, ckC, ckD, ckE, ckF, ckG;
+            int ckA, ckB, ckC, ckD, ckE, ckF, ckG, ckA2, ckA3;
 
             pFindFirstVolumeA = NULL;
             pFindNextVolumeA  = NULL;
@@ -1429,35 +1442,74 @@ int RunUefiSelfTest(const char* outPath)
             memset(&kg, 0, sizeof(kg));
             ParseLoadOption(g_synthG, (int)sizeof(g_synthG), &kg);   /* Kylin 样例 */
 
-            /* A：Kylin FileExists=1 + 分区表含 Linux 类型 → 禁删 kylin_has_system */
+            /* A：Kylin FileExists=1 + 存在"有文件系统的"Linux 分区 → 禁删 kylin_has_system */
             u = kg;
             strcpy(u.VolCheck, "exists");
             g_exGptCount = 1;
             memcpy(g_exGptParts[0].TypeGuid, LINUX_GPT_GUID, 16);
             g_exGptParts[0].Disk = 9999;
             g_exGptParts[0].StartOffset = 0;
+            g_sysProbeOverride = 1;                 /* 强制命中内容证据 */
             memset(&cls, 0, sizeof(cls));
             cls.EntryCount = 1;
             cls.Entries[0] = u;
             UefiClassifyEntries(&cls, 1);
+            g_sysProbeOverride = -1;
             fprintf(f, "classifyA_kylin_hassys: deletable=%d reason=%s\n",
                     cls.Entries[0].Deletable, cls.Entries[0].BlockReason);
             ckA = (cls.Entries[0].Deletable == 0 &&
                    strcmp(cls.Entries[0].BlockReason, "kylin_has_system") == 0);
 
-            /* B：Kylin FileExists=1 + 分区表无 Linux 类型（TypeGuid 全 0）→ 可删 ok */
+            /* B：Kylin FileExists=1 + Linux 分区内容确证为空（EMPTY）→ 可删 ok */
             g_exGptCount = 1;
-            memset(g_exGptParts[0].TypeGuid, 0, 16);
+            memcpy(g_exGptParts[0].TypeGuid, LINUX_GPT_GUID, 16);
             g_exGptParts[0].Disk = 9999;
             g_exGptParts[0].StartOffset = 0;
+            g_sysProbeOverride = 0;                 /* 强制 EMPTY */
             memset(&cls, 0, sizeof(cls));
             cls.EntryCount = 1;
             cls.Entries[0] = u;
             UefiClassifyEntries(&cls, 1);
+            g_sysProbeOverride = -1;
             fprintf(f, "classifyB_kylin_nosys: deletable=%d reason=%s\n",
                     cls.Entries[0].Deletable, cls.Entries[0].BlockReason);
             ckB = (cls.Entries[0].Deletable == 1 &&
                    strcmp(cls.Entries[0].BlockReason, "ok") == 0);
+
+            /* A2：Kylin 分区已不存在(Verdict=2) —— 自身证据须压过"活着的内容证据"(override=1) */
+            u = kg;
+            u.Verdict = 2;                          /* 引用的分区已不存在 */
+            g_exGptCount = 1;
+            memcpy(g_exGptParts[0].TypeGuid, LINUX_GPT_GUID, 16);
+            g_exGptParts[0].Disk = 9999;
+            g_exGptParts[0].StartOffset = 0;
+            g_sysProbeOverride = 1;
+            memset(&cls, 0, sizeof(cls));
+            cls.EntryCount = 1;
+            cls.Entries[0] = u;
+            UefiClassifyEntries(&cls, 1);
+            g_sysProbeOverride = -1;
+            fprintf(f, "classifyA2_kylin_selfevidence: sys=%d deletable=%d reason=%s\n",
+                    cls.Entries[0].SystemExists, cls.Entries[0].Deletable,
+                    cls.Entries[0].BlockReason);
+            ckA2 = (cls.Entries[0].SystemExists == 0);
+
+            /* A3：Kylin 分区不可读（Disk=9999, 真实探测）→ 保守保留 cannot_confirm */
+            u = kg;
+            strcpy(u.VolCheck, "exists");
+            g_exGptCount = 1;
+            memcpy(g_exGptParts[0].TypeGuid, LINUX_GPT_GUID, 16);
+            g_exGptParts[0].Disk = 9999;
+            g_exGptParts[0].StartOffset = 0;
+            g_sysProbeOverride = -1;                /* 真实探测（必然读失败） */
+            memset(&cls, 0, sizeof(cls));
+            cls.EntryCount = 1;
+            cls.Entries[0] = u;
+            UefiClassifyEntries(&cls, 1);
+            fprintf(f, "classifyA3_kylin_unreadable: sys=%d deletable=%d reason=%s\n",
+                    cls.Entries[0].SystemExists, cls.Entries[0].Deletable,
+                    cls.Entries[0].BlockReason);
+            ckA3 = (cls.Entries[0].SystemExists == -1 && cls.Entries[0].Deletable == 0);
 
             /* C：Kylin FileExists=1 + enumOk=0 → 禁删 cannot_confirm */
             memset(&cls, 0, sizeof(cls));
@@ -1533,7 +1585,7 @@ int RunUefiSelfTest(const char* outPath)
             pFindVolumeClose  = sv3;
 
             fprintf(f, "classify_synth_allok=%d\n",
-                    (ckA && ckB && ckC && ckD && ckE && ckF && ckG) ? 1 : 0);
+                    (ckA && ckB && ckC && ckD && ckE && ckF && ckG && ckA2 && ckA3) ? 1 : 0);
         }
 
         fprintf(f, "verdict_synth_allok=%d\n",

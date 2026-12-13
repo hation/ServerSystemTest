@@ -1,0 +1,68 @@
+<UserControl x:Class="ServerTools.Gui.Wpf.ConnectionPanel"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:hc="https://handyorg.github.io/handycontrol"
+             FontSize="{StaticResource FontSize.Body}">
+  <!-- 共享「连接参数」面板：只有 UI 与事件，脚本执行/存储/日志/网络全部留在各 app。
+       Padding 归零：留白交给子元素 Margin，与 FRU 现有连接卡一致。
+       行 2 用 WrapPanel：780 宽登录窗口下按钮放不下时自动换行，不被裁切。 -->
+  <hc:Card Header="连接参数" Padding="0" Margin="{StaticResource Spacing.XS}">
+    <Grid>
+      <Grid.RowDefinitions>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+        <RowDefinition Height="Auto"/>
+      </Grid.RowDefinitions>
+
+      <!-- 行 0：HDM 地址 + 扫描 BMC + 设置本机IP -->
+      <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+        <TextBlock Text="HDM 地址" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:ComboBox x:Name="HostBox" IsEditable="True" Width="230" MinWidth="120"
+                     VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
+                     KeyDown="HostBox_KeyDown" SelectionChanged="HostBox_SelectionChanged"/>
+        <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="96" Height="34" Click="Scan_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
+                Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.XS}"/>
+      </StackPanel>
+
+      <!-- 行 1：用户名 + 密码 + 保存凭据 -->
+      <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+        <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center"
+                    Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center"
+                        Margin="{StaticResource Spacing.XS}"/>
+        <CheckBox x:Name="SaveCredCheck" Content="保存凭据" IsChecked="True"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+      </StackPanel>
+
+      <!-- 行 2：连接 / 清除登录状态 / 日志 / 可选凭据按钮 -->
+      <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+        <Button x:Name="ConnectBtn" Content="连接" Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                MinWidth="120" Height="34" Click="Connect_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="ClearSessionBtn" Content="清除登录状态" Style="{StaticResource ButtonDanger}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="LogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
+                Width="90" Height="34" Click="Log_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="SaveCredBtn" Content="保存当前 HDM 密码" Style="{StaticResource ButtonDefault}"
+                Height="34" Visibility="Collapsed" Click="SaveCredential_Click"
+                Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="DeleteCredBtn" Content="删除已存密码" Style="{StaticResource ButtonDefault}"
+                Height="34" Visibility="Collapsed" Click="DeleteCredential_Click"
+                Margin="{StaticResource Spacing.XS}"/>
+      </WrapPanel>
+
+      <!-- 行 3：空态提示 -->
+      <TextBlock Grid.Row="3" x:Name="HostHint" Text="输入 HDM 地址后回车可加入记忆列表"
+                 FontSize="{StaticResource FontSize.Caption}"
+                 Foreground="{DynamicResource ThirdlyTextBrush}"
+                 TextWrapping="Wrap" Margin="{StaticResource Spacing.XS}"/>
+    </Grid>
+  </hc:Card>
+</UserControl>

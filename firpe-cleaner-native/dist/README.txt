@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v29
+FirPE Disk Cleaner (Native x86/x64) v30
 =======================================
 
 IMPORTANT USAGE:
@@ -19,6 +19,25 @@ Use:
 - NOTE: there is no fonts\ folder anymore. The app no longer depends
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
+
+v30 changes (reliable Kylin/Linux system detection):
+- The "is the Kylin system still present?" verdict no longer trusts the
+  GPT partition TYPE label alone. It now reads the RAW partition content
+  and looks for real on-disk file system signatures at the partition start:
+  ext2/3/4 magic 0xEF53 (offset 0x438), XFS "XFSB" (offset 0x0), btrfs
+  "_BHRfS_M" (offset 0x10040) and LVM2 PV "LABELONE" (offset 0x200). All
+  reads are read-only and 4096-byte aligned; nothing is ever written.
+- A boot entry's own evidence wins: if its referenced partition no longer
+  exists, or the boot executable it points to is confirmed missing, the
+  entry is treated as having no system even if a Linux partition is present.
+- Conservative by design: if a Linux partition cannot be read, or its content
+  is non-zero but matches no known signature (e.g. f2fs/LUKS/bcachefs), the
+  result is "unknown" and the entry is KEPT, never deleted. Only a partition
+  that reads back as all-zero is treated as "no system".
+- -uefitest now also prints one "FsSig[...]" line per Linux partition
+  (read status, each signature hit, empty flag and the final probe verdict),
+  so the target machine's log shows exactly which evidence produced the
+  verdict. The deletion gate semantics are unchanged.
 
 v29 changes (diagnostics + friendlier boot-entry picker):
 - -uefitest (read-only self test) now also dumps real data: the type

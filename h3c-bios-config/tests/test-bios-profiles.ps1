@@ -180,4 +180,16 @@ $lenovoNet = @($lenovo.bmc_network)
 Assert-Equal ([string]$lenovoNet[0].key) 'bmc_ip_source'
 Assert-Equal (@($lenovo.bios).Count -gt 0) $true -Msg 'Lenovo 至少有一个已确认映射（Processors_CStates）'
 
+# ---- 9. 中科可控属性目录（Task 3）：143 项全量、字段唯一、分组与只读标记 ----
+$catPath = Join-Path $profilesDir 'xorcore.catalog.json'
+Assert-Equal (Test-Path -LiteralPath $catPath -PathType Leaf) $true -Msg ('缺少属性目录：' + $catPath)
+$cat = Read-JsonFile $catPath
+Assert-Equal ($null -ne $cat) $true -Msg '属性目录解析失败'
+Assert-Equal (@($cat.items | Where-Object { [string]$_.field -eq 'IOMMU' }).Count) 1 -Msg '目录中 IOMMU 应唯一（重名属性按 field 去重）'
+$catGroups = @($cat.groups | ForEach-Object { [string]$_.key })
+Assert-Equal ($catGroups -contains 'perf') $true -Msg '目录缺少 perf 分组'
+$catFields = @($cat.items | ForEach-Object { [string]$_.field } | Sort-Object -Unique)
+Assert-Equal $catFields.Count 143 -Msg '目录应覆盖 143 个唯一属性'
+Assert-Equal (@($cat.items | Where-Object { $_.readonly -eq $true }).Count -gt 0) $true -Msg '目录应标出只读项'
+
 Write-Output 'PASS: test-bios-profiles.ps1 全部通过'

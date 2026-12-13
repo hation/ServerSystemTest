@@ -116,6 +116,11 @@ public partial class LocalIpDialog : HandyControl.Controls.Window
         {
             AdapterBox.SelectedIndex = -1;
             UpdateInfo();
+            LoadBackupState();
+            if (_ethernetOnly)
+            {
+                SetStatus("未发现有线以太网卡（已按以太网过滤），请检查网线/驱动。", true);
+            }
         }
     }
 

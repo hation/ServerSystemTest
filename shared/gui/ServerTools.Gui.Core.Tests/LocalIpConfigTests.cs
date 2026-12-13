@@ -1,3 +1,4 @@
+using System.Net.NetworkInformation;
 using ServerTools.Gui.Core;
 
 namespace ServerTools.Gui.Core.Tests;
@@ -326,5 +327,53 @@ public sealed class LocalIpConfigTests
         var adapters = new[] { Adapter(id: "Eth0", ipv4: "10.0.0.5", prefix: 24) };
         Assert.NotNull(LocalIpConfig.FindAdapter(adapters, "eth0"));
         Assert.Null(LocalIpConfig.FindAdapter(adapters, "missing"));
+    }
+
+    // ──────────────────────── 以太网判定（纯函数） ────────────────────────
+
+    [Fact]
+    public void IsEthernetType_OnlyEthernetAndGigabitEthernet()
+    {
+        Assert.True(LocalIpConfig.IsEthernetType(NetworkInterfaceType.Ethernet));
+        Assert.True(LocalIpConfig.IsEthernetType(NetworkInterfaceType.GigabitEthernet));
+        Assert.False(LocalIpConfig.IsEthernetType(NetworkInterfaceType.Wireless80211));
+        Assert.False(LocalIpConfig.IsEthernetType(NetworkInterfaceType.Loopback));
+        Assert.False(LocalIpConfig.IsEthernetType(NetworkInterfaceType.Tunnel));
+        Assert.False(LocalIpConfig.IsEthernetType(NetworkInterfaceType.Ppp));
+    }
+
+    /// <summary>物理有线卡（含 USB 网卡）：描述无虚拟网卡标记 → 视为有线以太网卡。</summary>
+    [Theory]
+    [InlineData("Ethernet", "Intel(R) I210 Gigabit Network Connection")]
+    [InlineData("以太网 2", "Intel(R) I210 Gigabit Network Connection")]
+    [InlineData("以太网", "ASIX AX88179 USB 3.0 to Gigabit Ethernet Adapter")]
+    [InlineData("Ethernet 3", "Realtek PCIe GbE Family Controller")]
+    public void IsEthernetName_PhysicalAndUsbAdapters_ReturnsTrue(string name, string description)
+        => Assert.True(LocalIpConfig.IsEthernetName(name, description));
+
+    /// <summary>虚拟/软件网卡：即便类型是 Ethernet，连接名或描述命中标记也必须排除。</summary>
+    [Theory]
+    [InlineData("vEthernet (Default Switch)", "Hyper-V Virtual Ethernet Adapter")]
+    [InlineData("TAP-Windows Adapter V9", "TAP-Windows Adapter V9")]
+    [InlineData("Ethernet", "Microsoft Network Adapter Multiplexor Driver")]
+    [InlineData("Loopback Pseudo-Interface 1", "Loopback")]
+    [InlineData("WireGuard Tunnel", "WireGuard Tunnel")]
+    [InlineData("Tailscale", "Tailscale Tunnel")]
+    [InlineData("ZeroTier One [123]", "ZeroTier Virtual Port")]
+    [InlineData("vEthernet (WSL)", "WSL")]
+    [InlineData("VMware Network Adapter VMnet8", "VMware Virtual Ethernet Adapter")]
+    [InlineData("VirtualBox Host-Only Network", "VirtualBox Host-Only Ethernet Adapter")]
+    [InlineData("Wi-Fi Direct Virtual Adapter", "Wi-Fi Direct")]
+    [InlineData("以太网 4", "虚拟网卡测试")]
+    [InlineData("蓝牙网络连接", "Bluetooth Device (PAN)")]
+    [InlineData("Ethernet 5", "Sangfor SSL VPN CS Support System VNIC")]
+    public void IsEthernetName_VirtualAdapters_ReturnsFalse(string name, string description)
+        => Assert.False(LocalIpConfig.IsEthernetName(name, description));
+
+    [Fact]
+    public void IsEthernetName_EmptyInputs_DoNotThrow()
+    {
+        Assert.True(LocalIpConfig.IsEthernetName("", ""));
+        Assert.True(LocalIpConfig.IsEthernetName(null!, null!));
     }
 }

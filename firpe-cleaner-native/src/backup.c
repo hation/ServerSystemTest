@@ -2,7 +2,8 @@
  * 纯文件操作；不直接调用任何固件变量 API（GetFirmwareEnvironmentVariableA/
  * SetFirmwareEnvironmentVariableA 等一律不出现），固件写回由调用方回调驱动。
  * 日志字符串纯 ASCII；源码注释中文。
- * 路径约定：备份区根 = <exe>\backup\；备份目录 = <exe>\backup\bak-YYYYMMDD-HHMMSS\。
+ * 路径约定：备份区根 = X:\FirPE\Backup（沿用 FirPE 约定；扫盘失败回退 <exe>\backup）；
+ * 备份目录 = 该根下 bak-YYYYMMDD-HHMMSS\。
  * espVol 形如 \\?\Volume{GUID}\（自带尾斜杠），拼子路径直接 espVol+"EFI\kylin"，
  * 不得出现双反斜杠；espVol 空串/NULL 按"无卷"容错。 */
 #include <windows.h>
@@ -10,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "backup.h"
+#include "driver.h"
 
 /* ---------- 内部工具 ---------- */
 
@@ -30,8 +32,8 @@ static int ensure_dir(const char* p)
     return GetLastError() == ERROR_ALREADY_EXISTS;
 }
 
-/* 取 exe 同目录下的 backup 根（绝对路径） */
-static void exe_backup_root(char* out, int cap)
+/* 回退：取 exe 同目录下的 backup 根（绝对路径） */
+static void exe_dir_backup_root(char* out, int cap)
 {
     char exe[MAX_PATH];
     DWORD len = GetModuleFileNameA(NULL, exe, MAX_PATH);
@@ -41,15 +43,23 @@ static void exe_backup_root(char* out, int cap)
     snprintf(out, (size_t)cap, "%s\\%s", exe, BACKUP_ROOT);
 }
 
-/* manifest 绝对路径：<exe>\backup\manifest.txt */
+/* 备份区根：优先 FirPE 约定 X:\FirPE\Backup（扫盘 A..Z 定位/创建，与 Log/Drivers 同根）；
+ * 扫盘失败回退 exe 同目录 <exe>\backup。out 始终非空。 */
+static void backup_root(char* out, int cap)
+{
+    if (FindFirpeSubDir("Backup", out, cap) == 1 && out[0] != '\0') return;
+    exe_dir_backup_root(out, cap);
+}
+
+/* manifest 绝对路径：备份根（默认 X:\FirPE\Backup，回退 <exe>\backup）\manifest.txt */
 static void manifest_path(char* out, int cap)
 {
     char root[MAX_PATH];
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
     snprintf(out, (size_t)cap, "%s\\manifest.txt", root);
 }
 
-/* ASCII 错误日志：追加到 <exe>\backup\backup.log（记录 GetLastError，供排查） */
+/* ASCII 错误日志：追加到 备份根（默认 X:\FirPE\Backup，回退 <exe>\backup）\backup.log（记录 GetLastError，供排查） */
 static void bak_log_err(const char* what)
 {
     char root[MAX_PATH];
@@ -57,7 +67,7 @@ static void bak_log_err(const char* what)
     char line[512];
     SYSTEMTIME st;
     DWORD err = GetLastError();
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
     snprintf(p, sizeof(p), "%s\\backup.log", root);
     GetLocalTime(&st);
     snprintf(line, sizeof(line), "[%02u:%02u:%02u] %s (err=%lu)\r\n",
@@ -178,7 +188,7 @@ int BackupCreate(const unsigned char* espGuid, const unsigned short* nums, int c
     int i;
     FILE* f;
 
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
     if (!ensure_dir(root)) return -1;
 
     make_bak_dir_name(dir, sizeof(dir));
@@ -312,7 +322,7 @@ int BackupFinalize(const char* bakDir, const unsigned char* espGuid,
     int i;
     FILE* f;
 
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
     if (!ensure_dir(root)) return -1;
     manifest_path(mpath, sizeof(mpath));
 
@@ -445,7 +455,7 @@ int BackupRestore(const BackupEntry* be, const char* espVol,
     int i;
 
     if (!be) return -1;
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
     snprintf(dpath, sizeof(dpath), "%s\\%s", root, be->Dir);
 
     /* 1) 固件变量：逐条读 bin → 回调写回 */
@@ -512,7 +522,7 @@ int BackupRestore(const BackupEntry* be, const char* espVol,
     return fail ? -1 : 0;
 }
 
-/* 删除一个备份：先读 manifest 保留行 → 递归删 <exe>\backup\<Dir> → 重写 manifest。
+/* 删除一个备份：先读 manifest 保留行 → 递归删 备份根\<Dir> → 重写 manifest。
  * 读失败时目录未删即返回 -1，目录删除与清单去行要么都成功要么都失败。
  * 返回 0 成功。 */
 int BackupDelete(const BackupEntry* be)
@@ -527,7 +537,7 @@ int BackupDelete(const BackupEntry* be)
     int i;
 
     if (!be) return -1;
-    exe_backup_root(root, sizeof(root));
+    backup_root(root, sizeof(root));
 
     /* 1) 先读 manifest：跳过 Dir 段 == be->Dir 的行，其余保留进内存。
      *    读失败 → 返回 -1，此时尚未删目录（先读后删，目录删除与清单去行语义一致）。 */

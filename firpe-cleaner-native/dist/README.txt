@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v31
+FirPE Disk Cleaner (Native x86/x64) v32
 =======================================
 
 IMPORTANT USAGE:
@@ -19,6 +19,18 @@ Use:
 - NOTE: there is no fonts\ folder anymore. The app no longer depends
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
+
+v32 changes (backup location follows the FirPE convention):
+
+- Backups now go to the U-disk FirPE convention directory X:\FirPE\Backup
+  (the same root as FirPE\Log and FirPE\Drivers), instead of a "backup\"
+  folder next to the exe. If the U-disk FirPE root cannot be located or
+  created, it falls back to <exe>\backup exactly as before, so backups
+  are still written next to the exe on a machine where the scan fails.
+- Backup layout is unchanged: each backup is a bak-YYYYMMDD-HHMMSS\
+  folder and the manifest file is still manifest.txt. The restored /
+  deleted content and the "Restore Backup..." / "Delete Selected
+  Backup" flows are identical to the previous version.
 
 v31 changes (physical disk identity diagnostics + GUI force-delete):
 

@@ -8,7 +8,7 @@
 
 /* One manifest entry (one backup session). */
 typedef struct {
-    char Dir[MAX_PATH];          /* backup dir name (e.g. bak-20261212-120000, without backup\ prefix) */
+    char Dir[MAX_PATH];          /* backup dir name (e.g. bak-20261212-120000, without the backup root prefix) */
     char Date[32];               /* YYYYMMDD-HHMMSS */
     unsigned char EspGuid[16];   /* ESP partition GUID (byte order = manifest big-endian hex parse result) */
     unsigned short BootNums[64]; /* boot entry numbers in this backup */
@@ -16,7 +16,8 @@ typedef struct {
     int HasKylinFiles;           /* 1=kylin files backed up 0=firmware var snapshot only */
 } BackupEntry;
 
-/* Create <exe>\backup\bak-<ts>\ + info.txt; fill bakDirOut with absolute path. 0 ok, negative fail. */
+/* Create bak-<ts>\ + info.txt under the backup root (default X:\FirPE\Backup,
+ * fallback <exe>\backup\); fill bakDirOut with absolute path. 0 ok, negative fail. */
 int BackupCreate(const unsigned char* espGuid, const unsigned short* nums, int count,
                 char* bakDirOut, int bakCap);
 

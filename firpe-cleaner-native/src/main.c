@@ -11,17 +11,58 @@
 #include "disks.h"
 #include "diskpart.h"
 #include "driver.h"
+#include "uefi_clean.h"
+#include "backup.h"
+
+/* V28：TCC 无 commctrl.h，补勾选对话框所需通知码常量与 NMLISTVIEW 结构。
+ * 数值以本机 comctl32 实测为准（临时验证程序 test_nm 输出）：状态（勾选框）
+ * 变化时先发 LVN_ITEMCHANGING=-100(0xFFFFFF9C)，父窗口 WM_NOTIFY 返回 TRUE
+ * 可否决该变化（实测：返回 TRUE 后状态保持不变、且不再发后续通知）；
+ * 变化已生效后再发 LVN_ITEMCHANGED=-101；插入项时多发 LVN_INSERTITEM=-102。 */
+#ifndef LVN_ITEMCHANGING
+#define LVN_ITEMCHANGING ((UINT)0xFFFFFF9C)
+#endif
+#ifndef _tagNMLISTVIEW
+#define _tagNMLISTVIEW
+typedef struct tagNMLISTVIEW {
+    NMHDR  hdr;
+    int    iItem;
+    int    iSubItem;
+    UINT   uNewState;
+    UINT   uOldState;
+    UINT   uChanged;
+    POINT  ptAction;
+    LPARAM lParam;
+} NMLISTVIEW;
+#endif
+
+/* TCC 缺的另两个 ListView 消息/标志（权威值，与 comctl32 全版本一致） */
+#ifndef LVM_GETNEXTITEM
+#define LVM_GETNEXTITEM (LVM_FIRST + 0x0C)   /* 0x100C：按标志找下一项 */
+#endif
+#ifndef LVNI_SELECTED
+#define LVNI_SELECTED 0x0002
+#endif
+#ifndef LVM_DELETEITEM
+#define LVM_DELETEITEM (LVM_FIRST + 0x08)    /* 0x1008：删除单项 */
+#endif
+#ifndef LVS_SINGLESEL
+#define LVS_SINGLESEL 0x0004                 /* 单行高亮选择（不影响勾选框状态） */
+#endif
 
 /* 控件 ID */
 #define IDC_LISTVIEW 101
 #define IDC_STATUS   102
 #define IDC_CLEAN    103
 #define IDC_LOGBOX   104
+#define IDC_CLEANBOOT 105   /* 「清理残留启动项」按钮 */
 
 /* 自定义消息：worker 线程清理完成，通知主线程更新结果 */
 #define WM_APP_CLEAN_DONE (WM_APP + 1)
 /* 自定义消息：驱动自愈 worker 线程完成，通知主线程更新状态 */
 #define WM_APP_DRIVER_DONE (WM_APP + 2)
+/* 自定义消息：UEFI 启动项只读枚举 worker 线程完成，通知主线程弹窗/更新 */
+#define WM_APP_UEFI_DONE (WM_APP + 3)
 
 /* 窗口类与标题（ASCII） */
 #define APP_TITLE   "FirPE Disk Cleaner"
@@ -46,6 +87,67 @@
 #define CN_REBOOT_RETRY "\xD6\xD8\xC6\xF4\x46\x69\x72\x50\x45\xBA\xF3\xD6\xD8\xCA\xD4" /* 重启FirPE后重试 */
 #define CN_NO_DISK_HINT "\xCE\xB4\xD5\xD2\xB5\xBD\xB4\xC5\xC5\xCC\xA3\xAC\xB3\xA2\xCA\xD4\xBD\xAB\xC7\xFD\xB6\xAF\xB7\xC5\xC8\xEB\x64\x72\x69\x76\x65\x72\x73\xCE\xC4\xBC\xFE\xBC\xD0\xBB\xF2\xD6\xD8\xC6\xF4\x46\x69\x72\x50\x45" /* 未找到磁盘，尝试将驱动放入drivers文件夹或重启FirPE */
 
+/* 清理残留 UEFI 启动项相关文案（GBK 字节转义，字节值已用 .NET GBK 936 实测核对） */
+#define CN_CLEANBOOT     "\xC7\xE5\xC0\xED\xB2\xD0\xC1\xF4\xC6\xF4\xB6\xAF\xCF\xEE" /* 清理残留启动项 */
+#define CN_UEFI_DETECTING "\xD5\xFD\xD4\xDA\xBC\xEC\xB2\xE2\xC6\xF4\xB6\xAF\xCF\xEE" /* 正在检测启动项 */
+#define CN_UEFI_CLEANING "\xD5\xFD\xD4\xDA\xC7\xE5\xC0\xED\xC6\xF4\xB6\xAF\xCF\xEE" /* 正在清理启动项 */
+#define CN_UEFI_NONE     "\xCE\xB4\xB7\xA2\xCF\xD6\xCE\xDE\xD0\xA7\xC6\xF4\xB6\xAF\xCF\xEE" /* 未发现无效启动项 */
+#define CN_UEFI_FOUND    "\xBC\xEC\xB2\xE2\xB5\xBD" /* 检测到 */
+#define CN_UEFI_FOUND2   "\xB8\xF6\xCE\xDE\xD0\xA7\xC6\xF4\xB6\xAF\xCF\xEE" /* 个无效启动项 */
+#define CN_UEFI_CONFIRM  "\xCA\xC7\xB7\xF1\xC9\xBE\xB3\xFD\xD5\xE2\xD0\xA9\xCE\xDE\xD0\xA7\xC6\xF4\xB6\xAF\xCF\xEE\xA3\xBF" /* 是否删除这些无效启动项？ */
+#define CN_UEFI_DELETED  "\xD2\xD1\xC7\xE5\xC0\xED" /* 已清理 */
+#define CN_UEFI_GE       "\xB8\xF6" /* 个 */
+#define CN_UEFI_DEGRADED "\xCE\xDE\xB7\xA8\xD4\xDA\xB1\xBE\xBB\xB7\xBE\xB3\xC9\xBE\xB3\xFD\xA3\xAC\xC7\xEB\xD6\xD8\xC6\xF4\xBD\xF8" "BIOS/UEFI" "\xC9\xE8\xD6\xC3\xC9\xBE\xB3\xFD" /* 无法在本环境删除，请重启进BIOS/UEFI设置删除 */
+#define CN_UEFI_NOT_UEFI "\xB7\xC7" "UEFI" "\xBB\xB7\xBE\xB3\xCE\xDE\xD0\xE8\xC7\xE5\xC0\xED" /* 非UEFI环境无需清理 */
+
+/* V27：麒麟(Kylin)系统引导项优先清理相关文案（GBK 字节转义，字节值已用 .NET GBK 936 实测核对） */
+#define CN_KYLIN_COUNT   "\xB8\xF6\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xD2\xFD\xB5\xBC\xCF\xEE" /* 个麒麟系统引导项 */
+#define CN_KYLIN_CONFIRM "\xC9\xBE\xB3\xFD\xBA\xF3\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xBD\xAB\xCE\xDE\xB7\xA8\xB4\xD3 UEFI \xC6\xF4\xB6\xAF\xA3\xACWindows \xB2\xBB\xCA\xDC\xD3\xB0\xCF\xEC\xA1\xA3\xCA\xC7\xB7\xF1\xC9\xBE\xB3\xFD\xA3\xBF" /* 删除后麒麟系统将无法从 UEFI 启动，Windows 不受影响。是否删除？ */
+#define CN_KYLIN_CLEANING "\xD5\xFD\xD4\xDA\xC7\xE5\xC0\xED\xF7\xE8\xF7\xEB\xD2\xFD\xB5\xBC\xCF\xEE" /* 正在清理麒麟引导项 */
+
+/* V28：勾选式删除 + 备份/恢复对话框文案（GBK 字节转义，字节值已用 .NET GBK 936 实测核对） */
+#define CN_BOOT_ENTRY      "\xD2\xFD\xB5\xBC\xCF\xEE" /* 引导项 */
+#define CN_DESC            "\xC3\xE8\xCA\xF6" /* 描述 */
+#define CN_SYSTEM          "\xCF\xB5\xCD\xB3" /* 系统 */
+#define CN_VERDICT         "\xC5\xD0\xB6\xA8" /* 判定 */
+#define CN_VER_OK          "\xBF\xC9\xC9\xBE\xB3\xFD" /* 可删除 */
+#define CN_VER_WIN_SYS     "\x57\x69\x6E\x64\x6F\x77\x73\x20\xD3\xD0\xCF\xB5\xCD\xB3" /* Windows 有系统 */
+#define CN_VER_KYLIN_SYS   "\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xB4\xE6\xD4\xDA" /* 麒麟系统存在 */
+#define CN_VER_UNSURE      "\xCE\xDE\xB7\xA8\xC8\xB7\xC8\xCF" /* 无法确认 */
+#define CN_VER_BOOTCURRENT "\xB5\xB1\xC7\xB0\xD2\xFD\xB5\xBC\xCF\xEE\xA3\xAC\xB1\xA3\xBB\xA4" /* 当前引导项，保护 */
+#define CN_VER_UNKNOWN_SYS "\xCF\xB5\xCD\xB3\xB9\xE9\xCA\xF4\xCE\xB4\xD6\xAA" /* 系统归属未知 */
+#define CN_FAM_UNKNOWN     "\xCE\xB4\xD6\xAA" /* 未知 */
+#define CN_FAM_WIN         "\x57\x69\x6E\x64\x6F\x77\x73" /* Windows */
+#define CN_FAM_KYLIN       "\xF7\xE8\xF7\xEB" /* 麒麟 */
+#define CN_PICKER_TITLE    "\xB9\xB4\xD1\xA1\xD2\xAA\xC9\xBE\xB3\xFD\xB5\xC4\xD2\xFD\xB5\xBC\xCF\xEE" /* 勾选要删除的引导项 */
+#define CN_PICKER_HINT     "\xA3\xA8\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xD2\xD1\xB2\xBB\xB4\xE6\xD4\xDA\xCA\xB1\xBF\xC9\xC9\xBE\xA3\xA9" /* （麒麟系统已不存在时可删） */
+#define CN_RESTORE_BTN     "\xBB\xD6\xB8\xB4\xB1\xB8\xB7\xDD\xA1\xAD" /* 恢复备份… */
+#define CN_DELETE_CHECKED  "\xC9\xBE\xB3\xFD\xB9\xB4\xD1\xA1" /* 删除勾选 */
+#define CN_CANCEL          "\xC8\xA1\xCF\xFB" /* 取消 */
+#define CN_BACKING         "\xB1\xB8\xB7\xDD\xD6\xD0\xA1\xAD" /* 备份中… */
+#define CN_BACKED          "\xB1\xB8\xB7\xDD\xCD\xEA\xB3\xC9" /* 备份完成 */
+#define CN_RESTORING       "\xBB\xD6\xB8\xB4\xD6\xD0\xA1\xAD" /* 恢复中… */
+#define CN_RESTORED        "\xD2\xD1\xBB\xD6\xB8\xB4" /* 已恢复 */
+#define CN_DELETE_BACKUP   "\xC9\xBE\xB3\xFD\xB1\xB8\xB7\xDD" /* 删除备份 */
+#define CN_NO_BACKUP       "\xCE\xDE\xBF\xC9\xD3\xC3\xB1\xB8\xB7\xDD" /* 无可用备份 */
+#define CN_BACKUP_DIR_UNWRITABLE "\xB1\xB8\xB7\xDD\xC4\xBF\xC2\xBC\xB2\xBB\xBF\xC9\xD0\xB4" /* 备份目录不可写 */
+#define CN_NO_RESTORABLE   "\xB1\xBE\xB4\xCE\xCE\xDE\xB1\xB8\xB7\xDD\xBF\xC9\xBB\xD6\xB8\xB4" /* 本次无备份可恢复 */
+#define CN_CONFIRM_DELETE  "\xC8\xB7\xC8\xCF\xC9\xBE\xB3\xFD\xA3\xBF" /* 确认删除？ */
+#define CN_ESP_MOVE_FAILED "\xD2\xFD\xB5\xBC\xCE\xC4\xBC\xFE\xCE\xB4\xC4\xDC\xD2\xC6\xB6\xAF\xB5\xBD\xB1\xB8\xB7\xDD\xC7\xF8\xA3\xAC\xBF\xC9\xC4\xDC\x20\x45\x53\x50\x20\xBE\xED\xB2\xBB\xBF\xC9\xB7\xC3\xCE\xCA" /* 引导文件未能移动到备份区，可能 ESP 卷不可访问 */
+#define CN_ESP_INACCESSIBLE "\x45\x53\x50\x20\xBE\xED\xB2\xBB\xBF\xC9\xB7\xC3\xCE\xCA\xA3\xAC\xBD\xF6\xBB\xD6\xB8\xB4\xD2\xFD\xB5\xBC\xCF\xEE" /* ESP 卷不可访问，仅恢复引导项 */
+#define CN_DELETE_BACKUP_CONFIRM "\xC9\xBE\xB3\xFD\xB1\xB8\xB7\xDD\xBA\xF3\xB2\xBB\xBF\xC9\xBB\xD6\xB8\xB4\xA3\xAC\xCA\xC7\xB7\xF1\xBC\xCC\xD0\xF8\xA3\xBF" /* 删除备份后不可恢复，是否继续？ */
+#define CN_DELETE_NOT_ALL  "\xD2\xFD\xB5\xBC\xCF\xEE\xCE\xB4\xC8\xAB\xC9\xBE\xA3\xAC\x45\x53\x50\x20\xCE\xC4\xBC\xFE\xCE\xB4\xB4\xA5\xC5\xF6" /* 引导项未全删，ESP 文件未触碰 */
+#define CN_FILES_STAY      "\xD4\xAD\xCE\xC4\xBC\xFE\xC8\xD4\xD4\xDA\x20\x45\x53\x50\xA3\xAC\xBF\xC9\xBA\xF3\xD0\xF8\xB4\xA6\xC0\xED\xBB\xF2\xBB\xD6\xB8\xB4" /* 原文件仍在 ESP，可后续处理或恢复 */
+#define CN_HAS_FILES       "\xBA\xAC\xCE\xC4\xBC\xFE" /* 含文件 */
+#define CN_SNAPSHOT_ONLY   "\xBD\xF6\xBF\xEC\xD5\xD5" /* 仅快照 */
+#define CN_WILL_BACKUP     "\xBD\xAB\xB0\xD1\xF7\xE8\xF7\xEB\xD2\xFD\xB5\xBC\xCE\xC4\xBC\xFE\xB1\xB8\xB7\xDD\xB5\xBD\x20\x55\x20\xC5\xCC\xB1\xB8\xB7\xDD\xC7\xF8\xA3\xAC\x57\x69\x6E\x64\x6F\x77\x73\x20\xB2\xBB\xCA\xDC\xD3\xB0\xCF\xEC" /* 将把麒麟引导文件备份到 U 盘备份区，Windows 不受影响 */
+#define CN_BACKUP_NAME     "\xB1\xB8\xB7\xDD\xC3\xFB" /* 备份名 */
+#define CN_TIME            "\xCA\xB1\xBC\xE4" /* 时间 */
+#define CN_SRC_GUID        "\xC0\xB4\xD4\xB4\x20\x47\x55\x49\x44" /* 来源 GUID */
+#define CN_RESTORE         "\xBB\xD6\xB8\xB4" /* 恢复 */
+#define CN_DELETE_SELECTED "\xC9\xBE\xB3\xFD\xCB\xF9\xD1\xA1\xB1\xB8\xB7\xDD" /* 删除所选备份 */
+#define CN_DELETE_HEAD     "\xBC\xB4\xBD\xAB\xC9\xBE\xB3\xFD\xD2\xD4\xCF\xC2\xD2\xFD\xB5\xBC\xCF\xEE\xA3\xBA" /* 即将删除以下引导项： */
+
 /* 全局句柄 */
 static HINSTANCE g_hInst;
 static HWND      g_mainWnd;
@@ -53,6 +155,7 @@ HWND g_logBox;                    /* 公共：AppendLog 追加文本用 */
 static HWND      g_listView;
 static HWND      g_statusBar;
 static HWND      g_cleanBtn;
+static HWND      g_cleanBootBtn;   /* 「清理残留启动项」按钮 */
 static HFONT     g_uiFont;
 static HFONT     g_logFont;   /* 日志框字体：优先 SimSun（中文），回退 Fixedsys */
 static int       g_lvtest;        /* -lvtest 模式：窗口建好后 dump ListView 文本到 lvtest.txt 并退出 */
@@ -73,6 +176,13 @@ static int        g_cleanNumCount;
 static int         g_selfHealActive;   /* 1=自愈线程运行中 */
 static int         g_selfHealTried;    /* 1=本次会话已尝试过自愈（防 0 盘循环重试） */
 static DriverSelfHealResult g_selfHealResult;
+
+/* UEFI 启动项清理状态：g_uefiResult 由 WorkerUefi 线程只读枚举写完后再
+ * PostMessage(WM_APP_UEFI_DONE) 通知主线程读取，主线程读取时无竞态；
+ * UefiCleanupInvalid 在主线程同步执行（弹窗/删除均在主线程） */
+static UefiCleanResult g_uefiResult;    /* WorkerUefi 填充的枚举/清理结果 */
+static int            g_uefiBusy;       /* 1=UEFI 检测/清理进行中，防重入 */
+static int            g_uefiAuto;       /* 本次是否为清盘后自动触发 */
 
 /* U 盘日志目录缓存：首次探测成功即缓存，后续 AppendLog 直接用
  * （避免每次写日志都做盘符扫描+目录检查）；探测失败不缓存，
@@ -370,8 +480,10 @@ static void LayoutControls(HWND hwnd)
     int y_mid = y_log - 40;
 
     MoveWindow(g_listView,  10, 10, W - 20, y_mid - 20, TRUE);
-    MoveWindow(g_statusBar, 10, y_mid, W - 120, 30, TRUE);
+    MoveWindow(g_statusBar, 10, y_mid, W - 320, 30, TRUE);
     MoveWindow(g_cleanBtn,  W - 100, y_mid, 90, 30, TRUE);
+    /* 「清理残留启动项」按钮放在「清除」按钮左侧（宽度 190，右端留 10px 间隔） */
+    MoveWindow(g_cleanBootBtn, W - 300, y_mid, 190, 30, TRUE);
     MoveWindow(g_logBox,    10, y_log, W - 20, 120, TRUE);
 }
 
@@ -390,6 +502,10 @@ static void CreateControls(HWND hwnd)
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         0, 0, 0, 0, hwnd, (HMENU)IDC_CLEAN, g_hInst, NULL);
     if (!g_cleanBtn) BootLog("M2F CleanBtn failed");
+    g_cleanBootBtn = CreateWindowExA(0, "BUTTON", CN_CLEANBOOT,
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+        0, 0, 0, 0, hwnd, (HMENU)IDC_CLEANBOOT, g_hInst, NULL);
+    if (!g_cleanBootBtn) BootLog("M2F CleanBootBtn failed");
     g_logBox = CreateWindowExA(0, "EDIT", "",
         WS_CHILD | WS_VISIBLE | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL
         | WS_VSCROLL | WS_HSCROLL,
@@ -415,26 +531,27 @@ static void CreateControls(HWND hwnd)
     SendMessageA(g_listView, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
         (LPARAM)(LVS_EX_GRIDLINES | LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT));
 
-    /* 7 列标题（中文，GBK 字节转义——LVM_INSERTCOLUMNA 是 ANSI 消息，
+    /* 8 列标题（中文，GBK 字节转义——LVM_INSERTCOLUMNA 是 ANSI 消息，
      * 源码 UTF-8 的中文不能直接传，必须用 GBK 字节串，与 diskpart.c
      * 的 CN_* 常量同风格；字节值已用 .NET GBK 936 实测）：
-     *   硬盘=D3B2C5CC 型号=D0CDBAC5 总线=D7DCCFDF
+     *   硬盘=D3B2C5CC 型号=D0CDBAC5 序列号=D0F2C1D0BAC5 总线=D7DCCFDF
      *   总容量GB=D7DCC8DDC1BF 4742 剩余GB=CA53D3E04742
      *   状态=D7B4CCAC 盘状态=C5CC D7B4CCAC
-     * 列宽：硬盘列 150（容纳 "PhysicalDrive10" 完整显示），型号 130。 */
-    static const char* const colTitles[7] = {
+     * 列宽：硬盘列 150（容纳 "PhysicalDrive10" 完整显示），型号 130，序列号 140。 */
+    static const char* const colTitles[8] = {
         "\xD3\xB2\xC5\xCC",                        /* 硬盘 */
         "\xD0\xCD\xBA\xC5",                        /* 型号 */
+        "\xD0\xF2\xC1\xD0\xBA\xC5",                /* 序列号 */
         "\xD7\xDC\xCF\xDF",                        /* 总线 */
         "\xD7\xDC\xC8\xDD\xC1\xBF\x47\x42",        /* 总容量GB */
         "\xCA\xA3\xD3\xE0\x47\x42",                /* 剩余GB */
         "\xD7\xB4\xCC\xAC",                        /* 状态 */
         "\xC5\xCC\xD7\xB4\xCC\xAC",                /* 盘状态 */
     };
-    static const int colWidths[7] = { 150, 130, 70, 80, 80, 160, 70 };
+    static const int colWidths[8] = { 150, 130, 140, 70, 80, 80, 150, 70 };
     LVCOLUMNA lc;
     int i;
-    for (i = 0; i < 7; i++) {
+    for (i = 0; i < 8; i++) {
         memset(&lc, 0, sizeof(lc));
         lc.mask     = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
         lc.fmt      = LVCFMT_LEFT;
@@ -455,6 +572,7 @@ static void CreateControls(HWND hwnd)
     SendMessageA(g_listView,  WM_SETFONT, (WPARAM)g_uiFont, TRUE);
     SendMessageA(g_statusBar, WM_SETFONT, (WPARAM)g_logFont, TRUE);
     SendMessageA(g_cleanBtn,  WM_SETFONT, (WPARAM)g_logFont, TRUE);
+    SendMessageA(g_cleanBootBtn, WM_SETFONT, (WPARAM)g_logFont, TRUE);
     SendMessageA(g_logBox,    WM_SETFONT, (WPARAM)g_logFont, TRUE);
     {
         HWND hdr = (HWND)SendMessageA(g_listView, LVM_GETHEADER, 0, 0);
@@ -612,22 +730,24 @@ static void PopulateDiskList(void)
         item.pszText  = buf;
         SendMessageA(g_listView, LVM_INSERTITEMA, (WPARAM)i, (LPARAM)&item);
 
-        /* 子列：Model / Bus / Size GB / Free GB / Status */
+        /* 子列：Model / Serial / Bus / Size GB / Free GB / Status */
         set_subitem(i, 1, g_disks[i].Model);
-        set_subitem(i, 2, g_disks[i].Bus);
+        if (g_disks[i].Serial[0]) set_subitem(i, 2, g_disks[i].Serial);
+        else                      set_subitem(i, 2, "-");
+        set_subitem(i, 3, g_disks[i].Bus);
         sprintf(buf, "%d", (int)g_disks[i].SizeGB);
-        set_subitem(i, 3, buf);
+        set_subitem(i, 4, buf);
         if (g_disks[i].FreeGB < 0) {
-            set_subitem(i, 4, "-");
+            set_subitem(i, 5, "-");
         } else {
             sprintf(buf, "%d", (int)g_disks[i].FreeGB);
-            set_subitem(i, 4, buf);
+            set_subitem(i, 5, buf);
         }
-        set_subitem(i, 5, g_disks[i].Status);
+        set_subitem(i, 6, g_disks[i].Status);
         /* State 列：Online / Offline / -（unknown） */
-        if (g_disks[i].Online == 1)      set_subitem(i, 6, "Online");
-        else if (g_disks[i].Online == 0) set_subitem(i, 6, "Offline");
-        else                             set_subitem(i, 6, "-");
+        if (g_disks[i].Online == 1)      set_subitem(i, 7, "Online");
+        else if (g_disks[i].Online == 0) set_subitem(i, 7, "Offline");
+        else                             set_subitem(i, 7, "-");
 
         /* 默认全选：仅可清盘勾选（排除盘不勾；安全兜底见 OnCleanClicked） */
         if (!g_disks[i].IsExcluded) {
@@ -742,6 +862,762 @@ static void OnCleanClicked(void)
     }
 }
 
+/* ===== 清理残留 UEFI 启动项（Task 5）===== */
+
+/* UEFI 检测 worker 线程：只读枚举 + 判定，绝不在此删除；
+ * 完成后 PostMessage(WM_APP_UEFI_DONE) 通知主线程（弹窗全在主线程） */
+static DWORD WINAPI WorkerUefi(LPVOID p)
+{
+    (void)p;
+    UefiScanEntries(&g_uefiResult);              /* 只读：枚举 + 判定 */
+    PostMessage(g_mainWnd, WM_APP_UEFI_DONE, (WPARAM)g_uefiAuto, 0);
+    return 0;
+}
+
+/* 启动一次 UEFI 启动项检测（autoMode=1 表示清盘成功后自动触发）。
+ * 仅做只读枚举；删除动作在 OnUefiDone 主线程内经用户确认后执行。 */
+static void StartUefiCleanup(int autoMode)
+{
+    char buf[256];
+    HANDLE h;
+
+    if (g_uefiBusy) return;                      /* 防重入：进行中忽略重复点击 */
+    if (g_cleaning) return;                      /* 清盘进行中让位，避免并发固件操作 */
+    g_uefiBusy = 1;
+    g_uefiAuto = autoMode;
+    EnableWindow(g_cleanBootBtn, FALSE);
+    SetWindowTextA(g_statusBar, CN_UEFI_DETECTING);
+
+    if (autoMode)
+        AppendLog("UEFI auto scan after clean: detecting invalid boot entries");
+    else
+        AppendLog("UEFI scan boot entries by user request");
+    sprintf(buf, "U UefiScanEntries start (auto=%d)", autoMode);
+    BootLog(buf);
+
+    h = CreateThread(NULL, 0, WorkerUefi, NULL, 0, NULL);
+    if (!h) {
+        g_uefiBusy = 0;
+        EnableWindow(g_cleanBootBtn, TRUE);
+        SetWindowTextA(g_statusBar, CN_FAILED);
+        AppendLog("Failed to start uefi worker thread.");
+        BootLog("U7F thread create failed");
+        return;
+    }
+    CloseHandle(h);                              /* 线程句柄不等待，直接释放 */
+}
+
+/* ===== V28：勾选式删除 + 备份/恢复对话框（Task 3）===== */
+
+/* 勾选/恢复对话框窗口类与控件 ID（独立窗口，ID 空间与主窗口不冲突） */
+#define PICKER_CLASS  "FirpeBootPickerClass"
+#define RESTORE_CLASS "FirpeBackupRestoreClass"
+#define IDD_PICKER_LIST    201
+#define IDD_PICKER_RESTORE 202
+#define IDD_PICKER_DELETE  203
+#define IDD_RESTORE_LIST   211
+#define IDD_RESTORE_DO     212
+#define IDD_RESTORE_DEL    213
+
+/* 勾选对话框上下文：结果与勾选集合（对话框销毁后由 BootPicker 继续消费） */
+typedef struct {
+    UefiBootEntry* sel[64];    /* 勾选行指针（指向 g_uefiResult.Entries） */
+    unsigned short nums[64];   /* 勾选行 BootNumber */
+    int nsel;
+    int result;                /* 0=取消/关闭 1=删除勾选 2=恢复备份… */
+    HWND lv;                   /* 对话框内 ListView 句柄 */
+} BootPickerCtx;
+static BootPickerCtx g_pickerCtx;
+
+/* 恢复对话框列表数据（对话框打开期间有效） */
+static BackupEntry g_restoreEntries[64];
+static int g_restoreCount;
+
+/* 递归删除目录树（清理半成品备份目录：manifest 未写时直接删目录） */
+static void delete_dir_tree(const char* dir)
+{
+    char pat[MAX_PATH], p[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE h;
+
+    sprintf(pat, "%s\\*", dir);
+    h = FindFirstFileA(pat, &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(fd.cFileName, ".") != 0 && strcmp(fd.cFileName, "..") != 0) {
+            sprintf(p, "%s\\%s", dir, fd.cFileName);
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                delete_dir_tree(p);
+                RemoveDirectoryA(p);
+            } else {
+                SetFileAttributesA(p, FILE_ATTRIBUTE_NORMAL);
+                DeleteFileA(p);
+            }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    RemoveDirectoryA(dir);
+}
+
+/* 判定列文本（按 BlockReason 映射，ASCII 值见 uefi_clean.h） */
+static const char* verdict_text(const UefiBootEntry* e)
+{
+    if (e->Deletable) return CN_VER_OK;
+    if (strcmp(e->BlockReason, "bootcurrent") == 0)        return CN_VER_BOOTCURRENT;
+    if (strcmp(e->BlockReason, "windows_has_system") == 0) return CN_VER_WIN_SYS;
+    if (strcmp(e->BlockReason, "kylin_has_system") == 0)   return CN_VER_KYLIN_SYS;
+    if (strcmp(e->BlockReason, "unknown_system") == 0)     return CN_VER_UNKNOWN_SYS;
+    return CN_VER_UNSURE;   /* ok / cannot_confirm 兜底 */
+}
+
+/* 系统列文本（Family：0=Other 1=Windows 2=Kylin） */
+static const char* family_text(int fam)
+{
+    if (fam == 1) return CN_FAM_WIN;
+    if (fam == 2) return CN_FAM_KYLIN;
+    return CN_FAM_UNKNOWN;
+}
+
+/* 模态循环：禁用父窗口，循环取消息；对话框窗口销毁即退出并恢复父窗口 */
+static void RunModalLoop(HWND hDlg, HWND parent)
+{
+    MSG msg;
+
+    EnableWindow(parent, FALSE);
+    while (GetMessageA(&msg, NULL, 0, 0) > 0) {
+        if (!IsWindow(hDlg)) break;
+        if (!IsDialogMessageA(hDlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageA(&msg);
+        }
+    }
+    EnableWindow(parent, TRUE);
+    SetActiveWindow(parent);
+}
+
+/* 创建对话框窗口：以父窗口为基准居中（自建窗口类，无 .rc 资源） */
+static HWND CreateDlgFrame(HWND parent, int w, int h,
+                           const char* cls, const char* title)
+{
+    HWND hw;
+    RECT pr, dr;
+
+    GetWindowRect(parent, &pr);
+    dr.left = pr.left + (pr.right - pr.left - w) / 2;
+    dr.top  = pr.top + (pr.bottom - pr.top - h) / 3;
+    hw = CreateWindowExA(WS_EX_DLGMODALFRAME, cls, title,
+                         WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE,
+                         dr.left, dr.top, w, h, parent, NULL, g_hInst, NULL);
+    return hw;
+}
+
+/* 对话框通用：给控件设字体 */
+static void dlg_font(HWND ctl)
+{
+    SendMessageA(ctl, WM_SETFONT, (WPARAM)g_logFont, TRUE);
+}
+
+/* 勾选对话框窗口过程 */
+static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HWND lv, btn;
+        LVCOLUMNA col;
+        LVITEMA it;
+        int i;
+
+        lv = CreateWindowExA(0, WC_LISTVIEWA, "",
+            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | WS_VSCROLL,
+            10, 10, 700, 290, hwnd, (HMENU)(INT_PTR)IDD_PICKER_LIST, g_hInst, NULL);
+        if (!lv) break;
+        g_pickerCtx.lv = lv;
+        dlg_font(lv);
+        SendMessageA(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+            (LPARAM)(LVS_EX_GRIDLINES | LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT));
+        memset(&col, 0, sizeof(col));
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        col.cx = 90;  col.pszText = (LPSTR)CN_BOOT_ENTRY; col.iSubItem = 0;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 0, (LPARAM)&col);
+        col.cx = 250; col.pszText = (LPSTR)CN_DESC;        col.iSubItem = 1;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 1, (LPARAM)&col);
+        col.cx = 70;  col.pszText = (LPSTR)CN_SYSTEM;      col.iSubItem = 2;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 2, (LPARAM)&col);
+        col.cx = 150; col.pszText = (LPSTR)CN_VERDICT;     col.iSubItem = 3;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 3, (LPARAM)&col);
+
+        for (i = 0; i < g_uefiResult.EntryCount; i++) {
+            UefiBootEntry* e = &g_uefiResult.Entries[i];
+            char num[16], vstr[80];
+            const char* v;
+            size_t n;
+
+            memset(&it, 0, sizeof(it));
+            it.mask = LVIF_TEXT;
+            sprintf(num, "Boot%04X", (unsigned)e->BootNumber);
+            it.pszText = num; it.iItem = i; it.iSubItem = 0;
+            SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
+            it.iSubItem = 1; it.pszText = e->Description[0] ? e->Description : "-";
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            it.iSubItem = 2; it.pszText = (LPSTR)family_text(e->Family);
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            /* 判定列文本先拷到本地缓冲（GBK 字符串与 it.pszText 生命周期解耦） */
+            v = verdict_text(e);
+            n = strlen(v);
+            if (n > sizeof(vstr) - 1) n = sizeof(vstr) - 1;
+            memcpy(vstr, v, n);
+            vstr[n] = '\0';
+            it.iSubItem = 3; it.pszText = vstr;
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            /* 禁删行：清勾选态（显示无勾选框）——TCC 无 ListView_SetItemState
+             * 宏，直接发 LVM_SETITEMSTATE */
+            if (!e->Deletable) {
+                LVITEMA sit;
+                memset(&sit, 0, sizeof(sit));
+                sit.mask = LVIF_STATE;
+                sit.state = 0;
+                sit.stateMask = LVIS_STATEIMAGEMASK;
+                SendMessageA(lv, LVM_SETITEMSTATE, (WPARAM)i, (LPARAM)&sit);
+            }
+        }
+
+        btn = CreateWindowExA(0, "BUTTON", CN_RESTORE_BTN,
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            10, 312, 110, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_RESTORE, g_hInst, NULL);
+        dlg_font(btn);
+        btn = CreateWindowExA(0, "BUTTON", CN_DELETE_CHECKED,
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            480, 312, 130, 30, hwnd, (HMENU)(INT_PTR)IDD_PICKER_DELETE, g_hInst, NULL);
+        dlg_font(btn);
+        btn = CreateWindowExA(0, "BUTTON", CN_CANCEL,
+            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+            625, 312, 85, 30, hwnd, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
+        dlg_font(btn);
+        /* 默认按钮=取消（回车/聚焦先落取消，宁漏不删）；「删除勾选」为普通按钮 */
+        break;
+    }
+
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDD_PICKER_DELETE) {
+            int i, n = 0;
+            for (i = 0; i < g_uefiResult.EntryCount && n < 64; i++) {
+                LRESULT st = SendMessageA(g_pickerCtx.lv, LVM_GETITEMSTATE,
+                                          (WPARAM)i, (LPARAM)LVIS_STATEIMAGEMASK);
+                if (((st >> 12) & 0xF) == 2) {   /* 勾选态（state image 2） */
+                    g_pickerCtx.sel[n] = &g_uefiResult.Entries[i];
+                    g_pickerCtx.nums[n] = g_uefiResult.Entries[i].BootNumber;
+                    n++;
+                }
+            }
+            g_pickerCtx.nsel = n;
+            g_pickerCtx.result = (n > 0) ? 1 : 0;   /* 未勾选视为取消（宁漏不删） */
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        if (LOWORD(wp) == IDD_PICKER_RESTORE) {
+            g_pickerCtx.result = 2;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            g_pickerCtx.result = 0;
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+
+    case WM_NOTIFY:
+        if (((NMHDR*)lp)->code == LVN_ITEMCHANGING) {
+            NMLISTVIEW* nm = (NMLISTVIEW*)lp;
+            if (nm->uOldState & LVIS_STATEIMAGEMASK ||
+                nm->uNewState & LVIS_STATEIMAGEMASK) {
+                int oldImg = (int)((nm->uOldState >> 12) & 0xF);
+                int newImg = (int)((nm->uNewState >> 12) & 0xF);
+                int row = nm->iItem;
+                int ok = 0;
+                if (oldImg != newImg) {
+                    if (oldImg == 0) {
+                        ok = (newImg == 1); /* 仅放行行插入/初始化置未勾选；
+                                              * 隐藏(0)直跳勾选(2)一律拒绝 */
+                    } else if (oldImg == 1 && newImg == 0) {
+                        ok = 1;   /* 程序初始化隐藏勾选框（禁删行置灰） */
+                    } else if (row >= 0 && row < g_uefiResult.EntryCount &&
+                               g_uefiResult.Entries[row].Deletable &&
+                               (newImg == 1 || newImg == 2)) {
+                        ok = 1;   /* 可勾行：仅允许 未勾选↔勾选 */
+                    }
+                }
+                if (!ok) {
+                    SetWindowLongPtrA(hwnd, DWLP_MSGRESULT, TRUE);
+                    return TRUE;   /* 拒绝：禁删行不可勾选，也拒绝其他非法状态变化 */
+                }
+            }
+        }
+        break;
+
+    case WM_CLOSE:
+        g_pickerCtx.result = 0;
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+/* 恢复对话框窗口过程 */
+static LRESULT CALLBACK RestorePickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_CREATE: {
+        HWND lv, btn;
+        LVCOLUMNA col;
+        LVITEMA it;
+        int n, i;
+
+        lv = CreateWindowExA(0, WC_LISTVIEWA, "",
+            WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_SINGLESEL | WS_VSCROLL,
+            10, 10, 700, 290, hwnd, (HMENU)(INT_PTR)IDD_RESTORE_LIST, g_hInst, NULL);
+        if (!lv) break;
+        dlg_font(lv);
+        SetWindowLongPtrA(hwnd, GWLP_USERDATA, (LONG_PTR)lv);
+        SendMessageA(lv, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
+            (LPARAM)(LVS_EX_GRIDLINES | LVS_EX_FULLROWSELECT));
+        memset(&col, 0, sizeof(col));
+        col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+        col.cx = 130; col.pszText = (LPSTR)CN_BACKUP_NAME; col.iSubItem = 0;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 0, (LPARAM)&col);
+        col.cx = 150; col.pszText = (LPSTR)CN_TIME;        col.iSubItem = 1;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 1, (LPARAM)&col);
+        col.cx = 180; col.pszText = (LPSTR)CN_SRC_GUID;    col.iSubItem = 2;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 2, (LPARAM)&col);
+        col.cx = 120; col.pszText = (LPSTR)CN_BOOT_ENTRY;  col.iSubItem = 3;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 3, (LPARAM)&col);
+        col.cx = 70;  col.pszText = (LPSTR)CN_HAS_FILES;   col.iSubItem = 4;
+        SendMessageA(lv, LVM_INSERTCOLUMNA, 4, (LPARAM)&col);
+
+        n = BackupList(g_restoreEntries, 64);
+        if (n < 0) n = 0;
+        g_restoreCount = n;
+        for (i = 0; i < n; i++) {
+            char guid[64], nums[128];
+            int j, off;
+
+            memset(&it, 0, sizeof(it));
+            it.mask = LVIF_TEXT;
+            it.iItem = i; it.iSubItem = 0; it.pszText = g_restoreEntries[i].Dir;
+            SendMessageA(lv, LVM_INSERTITEMA, 0, (LPARAM)&it);
+            it.iSubItem = 1; it.pszText = g_restoreEntries[i].Date;
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            off = 0;
+            for (j = 0; j < 16 && off < (int)sizeof(guid) - 3; j++)
+                off += sprintf(guid + off, "%02x",
+                               (unsigned)g_restoreEntries[i].EspGuid[j]);
+            guid[off] = '\0';
+            it.iSubItem = 2; it.pszText = guid;
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            off = 0;
+            for (j = 0; j < g_restoreEntries[i].BootNumCount &&
+                        off < (int)sizeof(nums) - 16; j++) {
+                off += sprintf(nums + off, "Boot%04X%s",
+                               (unsigned)g_restoreEntries[i].BootNums[j],
+                               (j + 1 < g_restoreEntries[i].BootNumCount) ? "," : "");
+            }
+            nums[off] = '\0';
+            it.iSubItem = 3; it.pszText = nums;
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+            it.iSubItem = 4;
+            it.pszText = (LPSTR)(g_restoreEntries[i].HasKylinFiles
+                                     ? CN_HAS_FILES : CN_SNAPSHOT_ONLY);
+            SendMessageA(lv, LVM_SETITEMTEXTA, 0, (LPARAM)&it);
+        }
+
+        btn = CreateWindowExA(0, "BUTTON", CN_RESTORE,
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            10, 312, 100, 30, hwnd, (HMENU)(INT_PTR)IDD_RESTORE_DO, g_hInst, NULL);
+        dlg_font(btn);
+        btn = CreateWindowExA(0, "BUTTON", CN_DELETE_SELECTED,
+            WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+            120, 312, 130, 30, hwnd, (HMENU)(INT_PTR)IDD_RESTORE_DEL, g_hInst, NULL);
+        dlg_font(btn);
+        btn = CreateWindowExA(0, "BUTTON", CN_CANCEL,
+            WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON,
+            625, 312, 85, 30, hwnd, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
+        dlg_font(btn);
+
+        if (n <= 0) {
+            /* 无可用备份：保留窗口（仅可取消），禁用恢复/删除 */
+            EnableWindow(GetDlgItem(hwnd, IDD_RESTORE_DO), FALSE);
+            EnableWindow(GetDlgItem(hwnd, IDD_RESTORE_DEL), FALSE);
+            MessageBoxA(hwnd, CN_NO_BACKUP, CN_CLEANBOOT, MB_OK | MB_ICONINFORMATION);
+        }
+        break;
+    }
+
+    case WM_COMMAND:
+        if (LOWORD(wp) == IDD_RESTORE_DO) {
+            HWND lv = (HWND)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+            char volPath[MAX_PATH];
+            BackupEntry* be;
+            int row, rc;
+
+            row = (int)SendMessageA(lv, LVM_GETNEXTITEM,
+                                    (WPARAM)-1, (LPARAM)LVNI_SELECTED);
+            if (row < 0 || row >= g_restoreCount) break;
+            be = &g_restoreEntries[row];
+            volPath[0] = '\0';
+            /* ESP 卷定位失败 → 空串，仅恢复引导项（文件部分不触碰） */
+            if (FindPartitionVolByGuid(be->EspGuid, volPath,
+                                       (int)sizeof(volPath)) != 1)
+                volPath[0] = '\0';
+            SetWindowTextA(g_statusBar, CN_RESTORING);
+            rc = BackupRestore(be, volPath, UefiRestoreBootVar, UefiRestoreBootOrder);
+            if (rc == 0) {
+                SetWindowTextA(g_statusBar, CN_RESTORED);
+                if (volPath[0]) {
+                    MessageBoxA(hwnd, CN_RESTORED, CN_CLEANBOOT,
+                                MB_OK | MB_ICONINFORMATION);
+                } else {
+                    MessageBoxA(hwnd, CN_RESTORED "\n" CN_ESP_INACCESSIBLE,
+                                CN_CLEANBOOT, MB_OK | MB_ICONINFORMATION);
+                }
+                AppendLog("B3 restore ok.");
+            } else {
+                SetWindowTextA(g_statusBar, CN_FAILED);
+                MessageBoxA(hwnd, CN_FAILED, CN_CLEANBOOT, MB_OK | MB_ICONERROR);
+                AppendLog("B3 restore failed (firmware var or file).");
+            }
+            return 0;
+        }
+        if (LOWORD(wp) == IDD_RESTORE_DEL) {
+            HWND lv = (HWND)GetWindowLongPtrA(hwnd, GWLP_USERDATA);
+            int row, j;
+
+            row = (int)SendMessageA(lv, LVM_GETNEXTITEM,
+                                    (WPARAM)-1, (LPARAM)LVNI_SELECTED);
+            if (row < 0 || row >= g_restoreCount) break;
+            if (MessageBoxA(hwnd, CN_DELETE_BACKUP_CONFIRM, CN_CLEANBOOT,
+                            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
+                break;
+            if (BackupDelete(&g_restoreEntries[row]) == 0) {
+                SendMessageA(lv, LVM_DELETEITEM, (WPARAM)row, 0);
+                for (j = row; j < g_restoreCount - 1; j++)
+                    g_restoreEntries[j] = g_restoreEntries[j + 1];
+                g_restoreCount--;
+                AppendLog("B3 backup deleted.");
+            } else {
+                MessageBoxA(hwnd, CN_FAILED, CN_CLEANBOOT, MB_OK | MB_ICONERROR);
+                AppendLog("B3 backup delete failed.");
+            }
+            return 0;
+        }
+        if (LOWORD(wp) == IDCANCEL) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+/* 执行勾选删除编排：快照 → 删引导项 → 全删成功才移 ESP 文件 → 写清单。
+ * 固件删失败即中止并清 bakDir（宁漏不删）。全部在主线程同步执行。 */
+static void ExecuteBootDeletion(HWND parent, UefiBootEntry* sel[], int nsel)
+{
+    char buf[512];
+    char bakDir[MAX_PATH];
+    char volPath[MAX_PATH];
+    unsigned short nums[64];
+    unsigned char raws[64][256];
+    int lens[64];
+    const unsigned char* ptrs[64];
+    unsigned char bo[1024];
+    const unsigned char* bootOrder = NULL;
+    int bootOrderLen = 0;
+    int i, hasKylin = 0, hasFiles = 0;
+    const unsigned char* espGuid = NULL;
+
+    if (nsel <= 0 || nsel > 64) return;
+
+    /* 0) 二次确认：列出将删项 + 备份提示（宁漏不删：默认按钮=否） */
+    {
+        char msg[4096];
+        int off = 0;
+        off += sprintf(msg + off, CN_DELETE_HEAD "\n\n");
+        for (i = 0; i < nsel && off < 3600; i++) {
+            off += sprintf(msg + off, "Boot%04X  %s\n",
+                           (unsigned)sel[i]->BootNumber,
+                           sel[i]->Description[0] ? sel[i]->Description : "-");
+        }
+        off += sprintf(msg + off, "\n" CN_WILL_BACKUP "\n\n" CN_CONFIRM_DELETE);
+        if (MessageBoxA(parent, msg, CN_CLEANBOOT,
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            SetWindowTextA(g_statusBar, CN_READY);
+            AppendLog("V28 delete cancelled at confirm.");
+            return;
+        }
+    }
+
+    /* 1) 收集编号 + 取麒麟族 ESP 分区 GUID（多个不同 GUID 以第一个为准） */
+    for (i = 0; i < nsel; i++) {
+        nums[i] = sel[i]->BootNumber;
+        if (sel[i]->Family == 2) {
+            hasKylin = 1;
+            if (!espGuid) {
+                espGuid = sel[i]->Signature;
+            } else if (memcmp(espGuid, sel[i]->Signature, 16) != 0) {
+                AppendLog("B1 multiple kylin ESP GUIDs differ, using first.");
+            }
+        }
+    }
+
+    /* 2) BackupCreate：建备份目录（含 info.txt）。失败即中止 */
+    if (BackupCreate(espGuid, nums, nsel, bakDir, (int)sizeof(bakDir)) != 0) {
+        MessageBoxA(parent, CN_BACKUP_DIR_UNWRITABLE, CN_CLEANBOOT,
+                    MB_OK | MB_ICONWARNING);
+        SetWindowTextA(g_statusBar, CN_FAILED);
+        AppendLog("B1 backup dir create failed, abort.");
+        return;
+    }
+    sprintf(buf, "B1 backup dir: %s", bakDir);
+    AppendLog(buf);
+
+    /* 3) 快照固件变量：逐条读回 Boot#### 原始字节（读失败则跳过该条）；
+     *    BootOrder 读失败 → bootOrder=NULL。只读固件，绝不写。 */
+    SetWindowTextA(g_statusBar, CN_BACKING);
+    for (i = 0; i < nsel; i++) {
+        char name[16];
+        lens[i] = 0;
+        ptrs[i] = raws[i];
+        sprintf(name, "Boot%04X", (unsigned)sel[i]->BootNumber);
+        if (UefiReadFwVar(name, raws[i], (int)sizeof(raws[i]), &lens[i]) != 0 ||
+            lens[i] <= 0) {
+            lens[i] = 0;
+            sprintf(buf, "B1 snapshot skip %s", name);
+            AppendLog(buf);
+        }
+    }
+    if (UefiReadFwVar("BootOrder", bo, (int)sizeof(bo), &bootOrderLen) == 0 &&
+        bootOrderLen > 0) {
+        bootOrder = bo;
+    } else {
+        bootOrderLen = 0;
+    }
+    /* 快照落盘失败（U 盘满/只读/介质拔出等）→ 在删固件之前中止：
+     * 清半成品备份目录（manifest 未写）、提示失败，固件变量未动 */
+    if (BackupSnapshotBootVars(bakDir, nums, ptrs, lens, nsel,
+                               bootOrder, bootOrderLen) != 0) {
+        delete_dir_tree(bakDir);
+        SetWindowTextA(g_statusBar, CN_FAILED);
+        MessageBoxA(parent, CN_BACKUP_DIR_UNWRITABLE, CN_CLEANBOOT,
+                    MB_OK | MB_ICONWARNING);
+        AppendLog("B1 snapshot write failed, abort before firmware delete, backup dir removed.");
+        return;   /* 固件变量未动，引导项未删 */
+    }
+
+    /* 4) 删引导项（主线程同步，含回读校验与 BootOrder 维护） */
+    BootLog("V28 UefiCleanupBootNums start");
+    UefiCleanupBootNums(&g_uefiResult, nums, nsel);
+    BootLog("V28 UefiCleanupBootNums done");
+
+    /* 5) 全删成功才继续；固件删失败 → 中止并清 bakDir（manifest 未写，直接删目录） */
+    if (g_uefiResult.Degraded || g_uefiResult.FailedCount > 0) {
+        char msg[1024];
+        delete_dir_tree(bakDir);
+        sprintf(msg, CN_UEFI_DELETED "%d" CN_UEFI_GE " / " CN_FAILED "%d"
+                     "\n\n" CN_DELETE_NOT_ALL,
+                g_uefiResult.DeletedCount, g_uefiResult.FailedCount);
+        MessageBoxA(parent, msg, CN_CLEANBOOT, MB_OK | MB_ICONWARNING);
+        SetWindowTextA(g_statusBar, CN_FAILED);
+        AppendLog("B1 abort: firmware delete not all done, ESP files untouched, backup dir removed.");
+        return;
+    }
+
+    /* 6) 移 ESP 文件（仅当勾选项含麒麟族；GUID 定位失败 → 跳过移文件步骤） */
+    if (hasKylin) {
+        if (FindPartitionVolByGuid(espGuid, volPath, (int)sizeof(volPath))) {
+            int cnt = BackupCopyKylinFiles(bakDir, volPath);
+            if (cnt < 0) {
+                /* 移文件失败：不写 manifest、清 bakDir，原文件仍在 ESP */
+                MessageBoxA(parent, CN_FILES_STAY, CN_CLEANBOOT,
+                            MB_OK | MB_ICONWARNING);
+                SetWindowTextA(g_statusBar, CN_FAILED);
+                delete_dir_tree(bakDir);
+                AppendLog("B1 copy kylin files failed, backup dir removed, files remain in ESP.");
+                return;
+            }
+            hasFiles = (cnt > 0) ? 1 : 0;
+            if (BackupRemoveKylinFiles(volPath) != 0) {
+                /* 删除原文件失败不阻断：原文件仍在 ESP 可后续处理 */
+                AppendLog("B1 remove kylin files failed, files remain in ESP (not fatal).");
+            }
+        } else {
+            AppendLog("B1 esp guid partition not found, ESP file move skipped.");
+        }
+    }
+
+    /* 7) 写清单（manifest）收尾。失败：不删 bakDir（ESP 文件已移入其中）、
+     * 不回滚固件，仅记日志并提示备份目录位置（ASCII 提示可嵌 GBK 标题） */
+    if (BackupFinalize(bakDir, espGuid, nums, nsel, hasFiles) != 0) {
+        char note[512];
+        AppendLog("B1 manifest write failed, backup kept at bakdir.");
+        sprintf(note, "Manifest write failed. Backup files kept in: %s", bakDir);
+        MessageBoxA(parent, note, CN_CLEANBOOT, MB_OK | MB_ICONWARNING);
+    }
+
+    /* 8) 结果弹窗（hasfiles==0 时追加 ESP 不可访问说明） */
+    SetWindowTextA(g_statusBar, CN_DONE);
+    if (g_uefiResult.FailedCount == 0) {
+        sprintf(buf, CN_UEFI_DELETED "%d" CN_UEFI_GE, g_uefiResult.DeletedCount);
+        if (!hasFiles && hasKylin) {   /* 仅勾选过麒麟族才可能移过文件 */
+            strcat(buf, "\n");
+            strcat(buf, CN_ESP_MOVE_FAILED);
+        }
+        MessageBoxA(parent, buf, CN_CLEANBOOT, MB_OK | MB_ICONINFORMATION);
+    } else {
+        sprintf(buf, CN_UEFI_DELETED "%d" CN_UEFI_GE " / " CN_FAILED "%d",
+                g_uefiResult.DeletedCount, g_uefiResult.FailedCount);
+        MessageBoxA(parent, buf, CN_CLEANBOOT, MB_OK | MB_ICONWARNING);
+    }
+    AppendLog("B1 execute boot deletion done.");
+}
+
+/* 打开恢复备份对话框（模态）：列出全部备份，恢复/删除所选 */
+static void RestorePicker(HWND parent)
+{
+    HWND hDlg;
+
+    hDlg = CreateDlgFrame(parent, 720, 360, RESTORE_CLASS, CN_RESTORE_BTN);
+    if (!hDlg) {
+        AppendLog("V28 restore picker create failed.");
+        return;
+    }
+    RunModalLoop(hDlg, parent);
+}
+
+/* 打开勾选对话框（模态）。按用户动作分派：删除勾选 → ExecuteBootDeletion；
+ * 恢复备份… → RestorePicker；取消 → 状态就绪。 */
+static void BootPicker(HWND parent)
+{
+    HWND hDlg;
+
+    memset(&g_pickerCtx, 0, sizeof(g_pickerCtx));
+    hDlg = CreateDlgFrame(parent, 720, 360, PICKER_CLASS,
+                          CN_PICKER_TITLE CN_PICKER_HINT);
+    if (!hDlg) {
+        AppendLog("V28 boot picker create failed.");
+        return;
+    }
+    RunModalLoop(hDlg, parent);
+    if (g_pickerCtx.result == 1) {
+        ExecuteBootDeletion(parent, g_pickerCtx.sel, g_pickerCtx.nsel);
+    } else if (g_pickerCtx.result == 2) {
+        RestorePicker(parent);
+    } else {
+        SetWindowTextA(g_statusBar, CN_READY);
+        AppendLog("V28 boot picker cancelled.");
+    }
+}
+
+/* UEFI 检测完成（WM_APP_UEFI_DONE）：恢复按钮，按结果弹窗。
+ * 无无效项→只记日志/状态；有无效项→列清单确认后删除；降级→列清单+指引进 BIOS。 */
+static void OnUefiDone(void)
+{
+    char buf[512];
+    int i;
+
+    g_uefiBusy = 0;
+    EnableWindow(g_cleanBootBtn, TRUE);
+
+    if (!g_uefiResult.IsUefi) {
+        SetWindowTextA(g_statusBar, CN_UEFI_NOT_UEFI);
+        AppendLog("Not UEFI environment; no firmware boot entries to clean.");
+        return;
+    }
+
+    /* 降级态：固件只读/不可写，只能列清单 + 指引进 BIOS，绝不删除 */
+    if (g_uefiResult.Degraded) {
+        char msg[8192];
+        int off = 0;
+        SetWindowTextA(g_statusBar, CN_UEFI_DEGRADED);
+        off += sprintf(msg + off, CN_UEFI_DEGRADED ":\n\n");
+        for (i = 0; i < g_uefiResult.EntryCount && off < 7000; i++) {
+            UefiBootEntry* e = &g_uefiResult.Entries[i];
+            off += sprintf(msg + off, "Boot%04X  %s%s\n",
+                           (unsigned)e->BootNumber,
+                           e->Description[0] ? e->Description : "-",
+                           e->IsBootCurrent ? "  (BootCurrent)" : "");
+        }
+        MessageBoxA(g_mainWnd, msg, CN_CLEANBOOT, MB_OK | MB_ICONWARNING);
+        AppendLog("UEFI degraded: listed boot entries, deleted nothing.");
+        return;
+    }
+
+    /* V28：勾选式删除——打开勾选对话框（数据已在 g_uefiResult，分类由
+     * UefiClassifyEntries 在扫描中完成）。麒麟无系统可删 / Windows 有系统
+     * 禁删（禁删行置灰无勾选框）；勾选结果走「备份→删引导项→移 ESP 文件→
+     * 写清单」编排。用户结果统一 return；无任何条目时自然落到下方
+     * InvalidCount==0 分支（只记日志不弹框）。 */
+    if (g_uefiResult.EntryCount > 0) {
+        BootPicker(g_mainWnd);
+        return;
+    }
+
+    /* 无无效项：只记日志/状态栏，不弹框 */
+    if (g_uefiResult.InvalidCount == 0) {
+        SetWindowTextA(g_statusBar, CN_UEFI_NONE);
+        AppendLog("No invalid boot entries found.");
+        return;
+    }
+
+    /* 有无效项：逐条列出 + 二次确认，确认后在主线程同步删除 */
+    {
+        char msg[8192];
+        int off = 0;
+        off += sprintf(msg + off, CN_UEFI_FOUND "%d" CN_UEFI_FOUND2 ":\n\n",
+                       g_uefiResult.InvalidCount);
+        for (i = 0; i < g_uefiResult.EntryCount && off < 7000; i++) {
+            UefiBootEntry* e = &g_uefiResult.Entries[i];
+            if (e->Verdict != 2) continue;       /* 仅列无效项 */
+            off += sprintf(msg + off, "Boot%04X  %s\n",
+                           (unsigned)e->BootNumber,
+                           e->Description[0] ? e->Description : "-");
+        }
+        off += sprintf(msg + off, "\n" CN_UEFI_CONFIRM);
+
+        if (MessageBoxA(g_mainWnd, msg, CN_CLEANBOOT,
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            SetWindowTextA(g_statusBar, CN_READY);
+            AppendLog("UEFI clean cancelled by user.");
+            return;
+        }
+
+        AppendLog("UEFI user confirmed; deleting invalid boot entries.");
+        BootLog("U7 UefiCleanupInvalid start");
+        SetWindowTextA(g_statusBar, CN_UEFI_CLEANING);
+        UefiCleanupInvalid(&g_uefiResult);       /* 主线程同步：删除 + 回读校验 */
+        BootLog("U7 UefiCleanupInvalid done");
+
+        if (g_uefiResult.Degraded) {
+            SetWindowTextA(g_statusBar, CN_UEFI_DEGRADED);
+            MessageBoxA(g_mainWnd, CN_UEFI_DEGRADED, CN_CLEANBOOT,
+                        MB_OK | MB_ICONWARNING);
+        } else if (g_uefiResult.FailedCount == 0) {
+            SetWindowTextA(g_statusBar, CN_DONE);
+            sprintf(buf, CN_UEFI_DELETED "%d" CN_UEFI_GE,
+                    g_uefiResult.DeletedCount);
+            MessageBoxA(g_mainWnd, buf, CN_CLEANBOOT, MB_OK | MB_ICONINFORMATION);
+        } else {
+            SetWindowTextA(g_statusBar, CN_FAILED);
+            sprintf(buf, CN_UEFI_DELETED "%d" CN_UEFI_GE " / " CN_FAILED "%d",
+                    g_uefiResult.DeletedCount, g_uefiResult.FailedCount);
+            MessageBoxA(g_mainWnd, buf, CN_CLEANBOOT, MB_OK | MB_ICONWARNING);
+        }
+    }
+}
+
 /* 清理完成（WM_APP_CLEAN_DONE）：恢复 UI 并按结果更新状态/日志/弹窗 */
 static void OnCleanDone(void)
 {
@@ -763,6 +1639,8 @@ static void OnCleanDone(void)
         MessageBoxA(g_mainWnd,
             "\xB4\xC5\xC5\xCC\xD2\xD1\xC7\xE5\xC0\xED\xA3\xAC\xD7\xBC\xB1\xB8\xD6\xD8\xD7\xB0\xCF\xB5\xCD\xB3",
             "FirPE Disk Cleaner", MB_OK | MB_ICONINFORMATION);
+        /* 清盘成功后自动「检测并列出」无效 UEFI 启动项（只读枚举；删除仍需用户确认） */
+        StartUefiCleanup(1);
     } else {
         SetWindowTextA(g_statusBar, CN_FAILED);
         for (i = 0; i < g_cleanResult.FailureCount; i++) {
@@ -923,10 +1801,16 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPara
         if (LOWORD(wParam) == IDC_CLEAN) {
             if (g_cleaning) return 0;   /* 清理中忽略重复点击 */
             OnCleanClicked();
+        } else if (LOWORD(wParam) == IDC_CLEANBOOT) {
+            if (g_uefiBusy || g_cleaning) return 0;   /* UEFI 检测/清理中或清盘中忽略 */
+            StartUefiCleanup(0);
         }
         return 0;
     case WM_APP_CLEAN_DONE:
         OnCleanDone();
+        return 0;
+    case WM_APP_UEFI_DONE:
+        OnUefiDone();
         return 0;
     case WM_APP_DRIVER_DONE:
         OnDriverDone();
@@ -1373,6 +2257,30 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         return 0;
     }
 
+    /* -uefitest：UEFI 固件探测只读自检（绝不写固件变量） */
+    if (lpCmdLine && strstr(lpCmdLine, "-uefitest")) {
+        char path[MAX_PATH];
+        make_exe_dir_path(path, "uefi-test.txt");
+        RunUefiSelfTest(path);
+        BootLog("M0 uefitest mode done");
+        return 0;
+    }
+
+    /* -ueficlean：真实清理无效 UEFI 启动项（会删除固件启动项，切勿在本机运行！）。
+     * 只读枚举 → 仅当确有无效项才删除 → 汇总结果写日志。 */
+    if (lpCmdLine && strstr(lpCmdLine, "-ueficlean")) {
+        UefiCleanResult r;
+        char buf[512];
+        UefiScanEntries(&r);
+        if (r.InvalidCount > 0)
+            UefiCleanupInvalid(&r);
+        sprintf(buf, "invalid=%d deleted=%d failed=%d degraded=%d",
+                r.InvalidCount, r.DeletedCount, r.FailedCount, r.Degraded);
+        AppendLog(buf);
+        BootLog("M0 uficlean mode done");
+        return 0;
+    }
+
     /* -lvtest：GUI 数据链路验证模式（见 DumpListViewToFile） */
     if (lpCmdLine && strstr(lpCmdLine, "-lvtest"))
         g_lvtest = 1;
@@ -1402,6 +2310,14 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine
         BootLog("M0F RegisterClass failed");
         return 1;
     }
+
+    /* 注册勾选/恢复对话框窗口类（V28，无 .rc 资源，自建窗口 + 模态循环） */
+    wc.lpfnWndProc   = BootPickerProc;
+    wc.lpszClassName = PICKER_CLASS;
+    RegisterClassA(&wc);
+    wc.lpfnWndProc   = RestorePickerProc;
+    wc.lpszClassName = RESTORE_CLASS;
+    RegisterClassA(&wc);
 
     /* 创建主窗口：客户区正好 900x580 */
     RECT rc = { 0, 0, APP_WIDTH, APP_HEIGHT };

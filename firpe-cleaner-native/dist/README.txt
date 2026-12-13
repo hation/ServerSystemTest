@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v22
+FirPE Disk Cleaner (Native x86/x64) v28
 =======================================
 
 IMPORTANT USAGE:
@@ -19,6 +19,154 @@ Use:
 - NOTE: there is no fonts\ folder anymore. The app no longer depends
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
+
+v28 changes (checkbox-based boot-entry deletion with backup + restore):
+- The "Clean Stale Boot Entries" button now opens a CHECKBOX dialog that
+  lists every UEFI boot entry with four columns: entry / description /
+  system / verdict. Each entry is pre-judged for deletability:
+  * Windows family entries whose boot file exists are ALWAYS protected
+    ("Windows 有系统") - Windows is never deletable, even when the Windows
+    volume cannot be found (BitLocker / encrypted volume shows "无法确认"
+    and is still protected).
+  * Kylin (Kylin Linux) family entries are deletable only when the scan
+    confirms the Kylin system is no longer present; otherwise they are
+    protected ("麒麟系统存在").
+  * The current boot entry (BootCurrent) is never deletable.
+  * Any entry whose ownership cannot be decided is protected
+    ("无法确认").
+- Only the entries the user checks are deleted (nothing is auto-deleted
+  anymore). Protected entries show no checkbox and cannot be checked.
+- Deleting the checked Kylin entries works in this fixed order:
+  1) SNAPSHOT - the raw Boot#### / BootOrder bytes of every checked entry
+     are read back from firmware and written to the backup folder
+     "backup\" next to the exe (on the FirPE USB drive),
+  2) DELETE - the checked boot entries are removed from firmware NVRAM
+     (each deletion is read back and verified; on any failure the whole
+     run stops, the backup folder is cleaned and the ESP is untouched),
+  3) MOVE - only after ALL entries are deleted, the Kylin boot files are
+     moved out of the ESP \EFI\kylin\ folder into the backup folder,
+  4) a manifest is written into the backup folder.
+- If the backup folder cannot be created or written, nothing is deleted.
+  If the boot files cannot be moved, the run is aborted, the firmware
+  entries are NOT rolled back and the original files remain on the ESP -
+  you can re-run or use the restore button later.
+- "Restore Backup..." button: lists every backup (name / time / source
+  GUID / boot entries / contains files). Restoring writes the boot entries
+  back to firmware and, when the ESP is reachable, copies the Kylin boot
+  files back to \EFI\kylin\. If the ESP is not mounted, only the boot
+  entries are restored (the dialog says so).
+- "Delete Selected Backup" removes a backup folder permanently after
+  confirmation. Backups are never deleted automatically - you clear them
+  manually.
+- Only these are ever touched: the firmware NVRAM variables (Boot#### /
+  BootOrder), the ESP \EFI\kylin\ subtree, and the backup\ folder on the
+  USB drive. Windows boot files (\EFI\Microsoft\) and any Windows volume
+  are never touched. Windows is never deletable.
+
+v27 changes (directly remove Kylin boot entries):
+- The "Clean Stale Boot Entries" button now REMOVES the Kylin (Kylin
+  Linux) boot entries directly. On the target machine these are Boot000B
+  ("Kylin Linux Advanced Server") and Boot000C ("Kylin Grubx64...").
+  Because Windows and Kylin share the same ESP, the old scan judged those
+  entries valid (their .efi files still exist on the shared ESP) and
+  never removed them - that is why v26 could not clean them.
+- When the scan finishes, if any Kylin entry is found (description
+  contains "Kylin"/"kylin" or the boot path contains "\EFI\kylin\"), the
+  tool lists them and asks for confirmation (default button "No") before
+  deleting. The confirmation warns that after deletion Kylin can no
+  longer be started from UEFI while Windows is NOT affected. The current
+  boot entry (BootCurrent) is never collected for deletion.
+- If no Kylin entry is found, the previous "invalid entries" flow still
+  applies; nothing changed there.
+- Every deletion is read back and verified, and the entry number is
+  removed from BootOrder. The same safety gates as before apply: the
+  current boot entry is never deleted, and only firmware NVRAM variables
+  are written - no partition and no file is ever touched.
+- The per-entry selection (checkbox) feature is planned for a later
+  version; this version removes all Kylin entries that are found.
+
+v26 changes (fix: boot-file check always skipped on the target machine):
+- ROOT CAUSE: the volume lookup used to verify a boot file never worked,
+  so every entry with a Hard Drive node reported "filecheck=skip" and
+  stale entries (like a deleted Kylin boot entry) were never classified.
+  Two bugs were found and fixed:
+  * A volume path returned by the volume enumeration ("\\?\Volume{GUID}\",
+    with a trailing backslash) failed to open with CreateFileA on some
+    systems (ERROR_PATH_NOT_FOUND). The lookup now retries once without
+    the trailing backslash before giving up, so the volume can still be
+    matched by (disk, byte offset) and the boot file checked.
+  * The IOCTL constant used to query volume disk extents was audited and
+    verified against a real machine (0x00560000 is correct for the
+    volmgr driver on Windows 11 26100; the Function field is 0, not 3).
+- The read-only self test now also prints "volfind_real: ..." which
+  actually locates the mounted volume of the first real GPT partition on
+  the machine, proving the volume-lookup path works end to end (verified
+  on the dev machine: found the ESP volume at offset 1048576).
+- No entry is ever deleted based on this new lookup unless the boot file
+  is definitively not found (FILE_NOT_FOUND / PATH_NOT_FOUND); any other
+  failure still results in "skip" (never delete on a guess).
+
+v25 changes (safer boot-file existence check for stale UEFI entries):
+- The .efi boot-file existence check now only marks an entry as "missing"
+  when the file is definitely not found (ERROR_FILE_NOT_FOUND /
+  ERROR_PATH_NOT_FOUND). Any other failure (access denied, media error,
+  etc.) skips the check, so an entry is never deleted on a wrong verdict.
+- Boot file paths that contain non-ASCII characters (decoded as "?" for
+  diagnostics) are skipped from the file check - they can never be proven
+  missing and are kept (never delete on a guess).
+- Only a FilePath device-path node that directly follows the Hard Drive
+  node is used for the boot-file check; multi-segment media paths are
+  skipped so the wrong volume can never be checked.
+- If the disk/partition enumeration hits its internal limit, the scan
+  now logs it and refuses to classify ANY entry (all become "unknown"),
+  instead of silently dropping real partitions that could then look
+  missing.
+- Right before deleting each entry, the tool re-judges it against a
+  freshly re-enumerated partition set; only entries that are STILL
+  confirmed invalid are deleted (never delete on stale scan data).
+- The built-in read-only self test gained one more assertion: a path with
+  non-ASCII bytes must end as "skip" (never "missing") and the entry must
+  stay valid. All self-test assertions pass (verdict_synth_allok=1).
+
+v24 changes (fix: stale UEFI boot entries were never detected):
+- Fixed a bug where the stale-boot-entry scan always reported "no
+  entries to clean" even when stale entries existed. The Hard Drive
+  device-path node was matched with the wrong type (0x03/0x01); per the
+  UEFI spec it is a Media node with Type=0x04 / SubType=0x01. Because of
+  this, every real Boot#### was parsed as having no HD node and was left
+  as "unknown" (never deletable). Both the parser and the built-in self
+  test (which used the same wrong constant) are corrected.
+- Fixed the DRIVE_LAYOUT_INFORMATION_EX layout used to enumerate existing
+  partitions, so GPT partition signatures are now collected correctly
+  (the previous wrong layout could mis-classify entries).
+- Fixed a false "disk enumeration failed" (enumOk=0) on disks that report
+  zero partitions (a 48-byte layout header is now accepted).
+- -uefitest now also prints, per entry, the raw variable bytes (hex), the
+  FilePathListLength, the device-path node trace (Type/SubType/Length)
+  and the decoded .efi path, to verify the real firmware layout on a
+  target machine (read-only, never writes a firmware variable).
+
+v23 changes (clean up stale UEFI boot entries):
+- New Chinese button (Clean Stale Boot Entries, control ID 105) that
+  removes UEFI boot entries (Boot####) pointing to a partition which was
+  just wiped or no longer exists. Valid entries, entries with no HD
+  device-path node (network/PXE/UEFI Shell) and entries that cannot be
+  classified (unknown, e.g. disk enumeration failed) are NEVER deleted;
+  the current boot entry (BootCurrent) is never deleted.
+- After a successful disk clean the tool automatically runs one read-only
+  scan and, only if invalid entries are found, lists them and asks for
+  confirmation (default button "No") before deleting them; the button
+  can also be clicked on its own at any time. If none are found, no
+  popup is shown.
+- Every deletion is read back and verified. If a firmware variable cannot
+  be read or written (degraded mode), only the full boot-entry list is
+  printed and the tool tells you to delete the stale entry manually in
+  the BIOS/UEFI setup instead.
+- Only firmware NVRAM variables (Boot####/BootOrder) are written - no
+  partition and no file is ever touched.
+- New diagnostic switches: -uefitest (read-only self test, never writes
+  a firmware variable) and -ueficlean (real cleanup, deletes only when an
+  invalid entry is found).
 
 v22 changes:
 - The "Clean Disks" button is now the Chinese "清除" button.
@@ -134,8 +282,10 @@ v15 changes (garbled text / broken UI on FirPE - ROOT CAUSE FIX):
   font. On a stripped FirPE there is no font dependency left to fail.
 
 Features:
-- Lists disks in 7 columns: Disk / Model / Bus / Size GB / Free GB /
-  Status / State. The State column shows Online/Offline per disk
+- Lists disks in 8 columns: Disk / Model / Serial / Bus / Size GB / Free GB /
+  Status / State. The Serial column shows the device serial number reported
+  by the firmware (STORAGE_DEVICE_DESCRIPTOR SerialNumberOffset; "-" if the
+  device reports none). The State column shows Online/Offline per disk
   (parsed from diskpart "list disk"; "-" if diskpart is not available).
   Cleanable ones are checked by default.
   USB / removable / CD-DVD / <1GB disks are auto-excluded (never
@@ -179,3 +329,13 @@ Diagnostic modes (run with a command line argument):
   internal self-tests for the diskpart script generation, output
   parsing, driver folder probing, disk online-state parsing and log
   ASCII filtering. They do not touch any real disk.
+- -uefitest: read-only self test of UEFI boot entries. It detects the
+  UEFI environment, enumerates BootOrder/Boot#### and classifies each
+  entry (valid/invalid/unknown), and also asserts the EFI_LOAD_OPTION
+  parser on synthetic samples. Result is written to uefi-test.txt and the
+  tool exits. It NEVER writes a firmware variable.
+- -ueficlean: real cleanup of invalid UEFI boot entries. It enumerates
+  first and deletes only if an invalid entry is found (BootCurrent is
+  protected; valid and unclassified entries are kept). It writes only
+  firmware variables, never any disk - but do not run it on a machine you
+  do not intend to modify.

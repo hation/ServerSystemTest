@@ -12,7 +12,7 @@ $dist = "$root\dist"
 New-Item -ItemType Directory -Force $dist | Out-Null
 
 # 后续业务模块（磁盘枚举、diskpart 清理、驱动自愈）在此列表追加
-$sources = @("$src\main.c", "$src\disks.c", "$src\diskpart.c", "$src\driver.c")
+$sources = @("$src\main.c", "$src\disks.c", "$src\diskpart.c", "$src\driver.c", "$src\uefi_clean.c", "$src\backup.c")
 # comctl32/advapi32/gdi32 缺导入库，用 .def 文件作为链接输入生成
 # （gdi32：AddFontResourceExA 加载自带字体用，v14 新增）
 $defs    = @("$src\comctl32.def", "$src\advapi32.def", "$tcc\lib\gdi32.def")

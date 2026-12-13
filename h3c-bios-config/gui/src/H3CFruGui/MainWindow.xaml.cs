@@ -166,26 +166,39 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         StageText.Text = "运行中";
         BatchText.Text = _batch;
 
-        _proc = ProcessRunner.StartPs1(scriptPath, args,
-            onOutput: AppendLog,   // 后台线程回调：内部打码 + Dispatcher 调度
-            onExit: code =>
-            {
-                // 用户直关窗口时 App 会先 StopTask，Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
-                try
+        try
+        {
+            _proc = ProcessRunner.StartPs1(scriptPath, args,
+                onOutput: AppendLog,   // 后台线程回调：内部打码 + Dispatcher 调度
+                onExit: code =>
                 {
-                    Dispatcher.Invoke(() =>
+                    // 用户直关窗口时 App 会先 StopTask，Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
+                    try
                     {
-                        AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
-                        SetRunning(false);
-                        StageText.Text = "完成";
-                        ProgressBar.Value = 1;
-                        ProgressText.Text = "100%";
-                        onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
-                    });
-                }
-                catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
-                catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
-            });
+                        Dispatcher.Invoke(() =>
+                        {
+                            AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
+                            SetRunning(false);
+                            StageText.Text = "完成";
+                            ProgressBar.Value = 1;
+                            ProgressText.Text = "100%";
+                            onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
+                        });
+                    }
+                    catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+                    catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+                });
+        }
+        catch (Exception ex)
+        {
+            // 起进程失败必须立刻解锁，否则 SetRunning(true) 锁住的输入与「切换连接」会一直卡死
+            SetRunning(false);
+            StageText.Text = "失败";
+            ProgressBar.Value = 0;
+            ProgressText.Text = "0%";
+            Growl.Error("启动任务失败：" + ex.Message);
+            return;
+        }
         StartProgressTimer(outDir, milestones ?? ViewMilestones);
     }
 
@@ -200,6 +213,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     internal void AppendLog(string line)
     {
         var safe = LogRedactor.RedactLine(line);
+        // 直关窗口杀进程时，被杀进程的最后输出可能在 Dispatcher 关闭中到达：直接丢弃，避免后台线程抛异常
+        if (Dispatcher.HasShutdownStarted) { return; }
         Dispatcher.Invoke(() =>
         {
             LogBox.AppendText(safe + Environment.NewLine);

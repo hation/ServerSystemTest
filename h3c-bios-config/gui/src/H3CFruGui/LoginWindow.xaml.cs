@@ -79,6 +79,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.HostCommitted += (_, host) => RememberHost(host);
         Conn.HostSelectionChanged += (_, host) => FillCredentials(host);
 
+        // 关闭登录页即退出应用（预期语义）：仍有子进程时先杀进程树；不弹确认框阻塞退出。
+        // 用代码订阅而非 XAML 属性，避免绑定到 HandyControl.Controls.Window 可能隐藏的同名事件。
+        Closing += OnClosing;
+
         // 主题重建时保留窗口位置（登录页已在屏幕中央显示过才有实际 Left/Top）
         if (state is not null)
         {
@@ -135,16 +139,22 @@ public partial class LoginWindow : HandyControl.Controls.Window
         _state = null;
     }
 
-    /// <summary>登录页状态快照（App 主题重建时回填）。</summary>
-    internal FruLoginState CaptureState() => new(
-        Host: Conn.HostText, User: Conn.UserName, Pass: Conn.Password,
-        DeviceId: (int)DeviceIdBox.Value,
-        IpmiEnabled: EnableIpmiCheck.IsChecked == true,
-        IpmiPreferred: PreferredIpmiCheck.IsChecked == true,
-        IpmiTool: IpmiToolBox.Text ?? "",
-        IpmiPort: (int)IpmiPortBox.Value,
-        Left: Left, Top: Top, Width: Width,
-        Status: StatusText.Text, StatusIsError: _statusIsError, Log: _log.ToString());
+    /// <summary>登录页状态快照（App 主题重建时回填）。
+    /// 若本实例尚未 Show 过（未消费构造时传入的快照），直接原样返回该快照：
+    /// 隐藏状态下连续换肤不会把控件值（还是空白）当成状态，导致地址/账号/IPMI/日志被清空。</summary>
+    internal FruLoginState CaptureState()
+    {
+        if (!_initialized && _state is { } pending) { return pending; }
+        return new FruLoginState(
+            Host: Conn.HostText, User: Conn.UserName, Pass: Conn.Password,
+            DeviceId: (int)DeviceIdBox.Value,
+            IpmiEnabled: EnableIpmiCheck.IsChecked == true,
+            IpmiPreferred: PreferredIpmiCheck.IsChecked == true,
+            IpmiTool: IpmiToolBox.Text ?? "",
+            IpmiPort: (int)IpmiPortBox.Value,
+            Left: Left, Top: Top, Width: Width,
+            Status: StatusText.Text, StatusIsError: _statusIsError, Log: _log.ToString());
+    }
 
     /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
     private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
@@ -433,7 +443,6 @@ public partial class LoginWindow : HandyControl.Controls.Window
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
                     catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
                 });
-            StartProgressTimer(outDir, milestones);
         }
         catch (Exception ex)
         {
@@ -443,10 +452,20 @@ public partial class LoginWindow : HandyControl.Controls.Window
             ProgressBar.Value = 0;
             SetStatus("启动任务失败：" + ex.Message, error: true);
             Growl.Error("启动任务失败：" + ex.Message);
+            return;
         }
+        // 放在 try 外：即使计时器启动异常也不会走到上面的 catch 把 _proc 置 null 而留下孤儿进程
+        StartProgressTimer(outDir, milestones);
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e)
+    {
+        if (_proc == null) return;
+        try { _proc.Kill(entireProcessTree: true); } catch { /* 已退出则忽略 */ }
+    }
+
+    /// <summary>登录页正在关闭（含应用退出）：仍有子进程在跑则立即杀掉，避免脚本被孤立继续操作设备。</summary>
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
         if (_proc == null) return;
         try { _proc.Kill(entireProcessTree: true); } catch { /* 已退出则忽略 */ }
@@ -456,6 +475,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private void AppendLog(string line)
     {
         var safe = LogRedactor.RedactLine(line);
+        // 直关登录页杀进程时，被杀进程的最后输出可能在 Dispatcher 关闭中到达：直接丢弃
+        if (Dispatcher.HasShutdownStarted) { return; }
         Dispatcher.Invoke(() => _log.AppendLine(safe));
     }
 

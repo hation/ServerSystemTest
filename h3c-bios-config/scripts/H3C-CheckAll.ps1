@@ -198,7 +198,10 @@ try {
     }
 
     # ---- 5. manifest.bios 逐项判定 ----
+    # 目录合并会为未在目标表点名的项生成 target 为空的行：这类行没有目标值，不参与核对
+    $unconfiguredCount = 0
     foreach ($item in @($manifest.bios)) {
+        if ([string]::IsNullOrWhiteSpace([string]$item.target)) { $unconfiguredCount++; continue }
         $field = [string]$item.field
         $target = [string]$item.target
         $mode = if ($null -ne $item.mode) { [string]$item.mode } else { 'change' }
@@ -268,6 +271,9 @@ try {
 
         Add-CheckRow -Category $rowCategory -Item $item.key -Field $field -Expected $target `
             -Actual $actualShow -Pending $pendingShow -Verdict $verdict -Note ($noteParts -join '；')
+    }
+    if ($unconfiguredCount -gt 0) {
+        Write-Host ("（另有 {0} 项未在目标表配置目标值，已跳过核对；需要在目标表中点名并给出 target 才会核对/写入）" -f $unconfiguredCount)
     }
 
     # ---- 6. 内置确认项（设计 2.1，不在清单中，仅核对；含 C-State 属性名 bug 修复）----

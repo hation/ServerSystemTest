@@ -1380,7 +1380,7 @@ function Read-BiosTargetTable {
 # 目录（属性元数据）+ 目标表（用户点名/取值）→ 合并行。
 # 行字段：key,label,field,target,mode,status,group,risk,type,values,bounds,readonly,curated,priority,configured,note,menu。
 # 规则（设计 §7.4 / §8）：
-#   1. 目标表按 field 大小写不敏感匹配；apply=true 的行 mode=change，未点名 / apply=false 的行 mode=confirm（target 为空）；
+#   1. 目标表按 field 大小写不敏感匹配；apply=true 且给了非空 target 的行 mode=change；未点名 / apply=false / 未给 target 的行 mode=confirm（不可写）；
 #   2. 同字段重复：目标相同合并为一行（apply 取或、group/note 取首个非空），目标不同整批拒绝；
 #   3. 目标表中不在目录内的字段以 status=unknown-field 的行返回，由 Get-ActiveManifest 分流到 unsupported（不产生 bios 行、不静默丢弃）；
 #   4. 档位覆盖冲突：目标表写入 ApplicationProfileConfiguration（值非 Manual Mode）时，禁止同批写入其它 group='perf' 且 curated 的项 → 整批拒绝。
@@ -1472,7 +1472,7 @@ function Merge-BiosCatalogWithTargets {
         $mode = 'confirm'
         if ($null -ne $t) {
             $target = [string]$t.target
-            if ($t.apply) { $mode = 'change' }
+            if ($t.apply -and -not [string]::IsNullOrWhiteSpace($target)) { $mode = 'change' }
         }
         $status = [string](Get-JsonPropertyValue -Object $ci -Name 'status')
         if ([string]::IsNullOrWhiteSpace($status)) { $status = 'mapped' }

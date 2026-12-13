@@ -174,6 +174,7 @@ try {
     #    needs-confirm（品牌映射待确认）无条件不写入，即便 -IncludeConfirm。
     $writeRows = @($plan | Where-Object {
         $_.Action -eq 'change' `
+            -and -not [string]::IsNullOrWhiteSpace([string]$_.Target) `
             -and -not ($null -ne $_.Current -and $_.Current -ieq $_.Target) `
             -and ([string]$_.Status -ne 'needs-confirm') `
             -and ($_.Mode -ne 'confirm' -or $IncludeConfirm)
@@ -193,6 +194,10 @@ try {
         $needsConfirmCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]$_.Status -eq 'needs-confirm' }).Count
         if ($needsConfirmCount -gt 0) {
             Write-Host ("（另有 {0} 项品牌映射待确认（needs-confirm），无论 -IncludeConfirm 均不写入）" -f $needsConfirmCount)
+        }
+        $noTargetCount = @($plan | Where-Object { $_.Action -eq 'change' -and [string]::IsNullOrWhiteSpace([string]$_.Target) -and [string]$_.Status -ne 'needs-confirm' }).Count
+        if ($noTargetCount -gt 0) {
+            Write-Host ("（另有 {0} 项未配置目标值（target 为空），无论 -IncludeConfirm 均不写入）" -f $noTargetCount)
         }
         if (-not (Read-YesNo -Prompt '确认执行上述修改？(Y/N)')) {
             Write-Host '已取消'
@@ -250,6 +255,14 @@ try {
                 结果 = '跳过'; 说明 = '品牌映射待确认（needs-confirm），即使 -IncludeConfirm 也不写入'
             }
             Write-Host ("[BIOS] {0}：品牌映射待确认，跳过不写入" -f $row.Field)
+            continue
+        }
+        if ([string]::IsNullOrWhiteSpace([string]$row.Target)) {
+            # 目标表未点名/未给 target（目录合并出的空目标行）：无目标值，即便 -IncludeConfirm 也不写入
+            $results += [pscustomobject]@{
+                类型 = 'BIOS'; 字段 = $row.Field; 当前值 = $row.Current; 目标值 = $row.Target
+                结果 = '跳过'; 说明 = '未配置目标值（target 为空），即使 -IncludeConfirm 也不写入'
+            }
             continue
         }
         if ($row.Mode -eq 'confirm' -and -not $IncludeConfirm) {

@@ -364,4 +364,74 @@ Assert-Equal $h3cIgnoredTarget.Mode 'Legacy' -Msg 'H3C 传 -TargetPath 应忽略
 Assert-Equal @($h3cIgnoredTarget.bios).Count $h3cRowCount -Msg 'H3C 传 -TargetPath 不应改变行数'
 Assert-Equal ($null -ne $h3cIgnoredTarget.PSObject.Properties['groups']) $false -Msg 'H3C 传 -TargetPath 不应挂 groups'
 
+# ---- 17. 修复轮 1：apply=false/0 的点名行不得 mode=change ----
+$tmpOff = Join-Path $env:TEMP ('bios-targets-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    foreach ($applyRaw in @('false', 'False', '0')) {
+        $offDoc = @{ items = @(@{ field = 'IOMMU'; target = 'Enabled'; apply = $applyRaw }) }
+        [IO.File]::WriteAllText($tmpOff, ($offDoc | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+        $mOff = Get-ActiveManifest -Brand 'XorcoreBMC' -TargetPath $tmpOff
+        $offRow = @($mOff.bios | Where-Object { [string]$_.field -eq 'IOMMU' })
+        Assert-Equal $offRow.Count 1 -Msg ('apply=' + $applyRaw + ' 不应改变目录行数')
+        Assert-Equal ([string]$offRow[0].mode) 'confirm' -Msg ('apply=' + $applyRaw + ' 的点名行不得 mode=change')
+        Assert-Equal $offRow[0].configured $true -Msg ('apply=' + $applyRaw + ' 仍应记为已点名')
+    }
+} finally {
+    Remove-Item -LiteralPath $tmpOff -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 18. 修复轮 1：点名但没给 target 的行不得 mode=change ----
+$tmpNoTarget = Join-Path $env:TEMP ('bios-targets-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    $noTargetDoc = @{ items = @(@{ field = 'IOMMU'; apply = $true }) }
+    [IO.File]::WriteAllText($tmpNoTarget, ($noTargetDoc | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    $mNoTarget = Get-ActiveManifest -Brand 'XorcoreBMC' -TargetPath $tmpNoTarget
+    $noTargetRow = @($mNoTarget.bios | Where-Object { [string]$_.field -eq 'IOMMU' })
+    Assert-Equal $noTargetRow.Count 1 -Msg '空 target 不应改变目录行数'
+    Assert-Equal ([string]$noTargetRow[0].target) '' -Msg '未给 target 的行 target 应为空'
+    Assert-Equal ([string]$noTargetRow[0].mode) 'confirm' -Msg '未给 target 的点名行不得 mode=change'
+} finally {
+    Remove-Item -LiteralPath $tmpNoTarget -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 19. 修复轮 1：相似字段名不误配（IOMMUenable ≠ IOMMU）----
+$tmpSimilar = Join-Path $env:TEMP ('bios-targets-' + [guid]::NewGuid().ToString('N') + '.json')
+try {
+    $similarDoc = @{ items = @(@{ field = 'IOMMUenable'; target = 'Enabled'; apply = $true }) }
+    [IO.File]::WriteAllText($tmpSimilar, ($similarDoc | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    $mSimilar = Get-ActiveManifest -Brand 'XorcoreBMC' -TargetPath $tmpSimilar
+    $simUnknown = @($mSimilar.unsupported | Where-Object { [string]$_.status -eq 'unknown-field' })
+    Assert-Equal $simUnknown.Count 1 -Msg '相似字段名应作为未知字段（一种）'
+    Assert-Equal ([string]$simUnknown[0].key) 'IOMMUenable' -Msg '未知字段应为 IOMMUenable'
+    $simIommu = @($mSimilar.bios | Where-Object { [string]$_.field -eq 'IOMMU' })[0]
+    Assert-Equal $simIommu.configured $false -Msg '相似字段名不应把目录 IOMMU 标为已配置'
+    Assert-Equal ([string]$simIommu.mode) 'confirm' -Msg '相似字段名不应把目录 IOMMU 置为 mode=change'
+} finally {
+    Remove-Item -LiteralPath $tmpSimilar -Force -ErrorAction SilentlyContinue
+}
+
+# ---- 20. 修复轮 1：默认目标表导成 CSV（BOM + 大小写混合 + 空行）后仍 21 行全 apply=true/mode=change ----
+$tmpCsvDefault = Join-Path $env:TEMP ('bios-targets-' + [guid]::NewGuid().ToString('N') + '.csv')
+try {
+    $csvLines = @('field,target,apply')
+    $i = 0
+    foreach ($ti in $tDefaultItems) {
+        $i++
+        $applyText = if ($i % 3 -eq 1) { 'TRUE' } elseif ($i % 3 -eq 2) { 'True' } else { 'true' }
+        $csvLines += ('{0},{1},{2}' -f [string]$ti.field, [string]$ti.target, $applyText)
+    }
+    $csvDefaultText = ($csvLines -join "`r`n") + "`r`n`r`n"
+    [IO.File]::WriteAllText($tmpCsvDefault, $csvDefaultText, (New-Object System.Text.UTF8Encoding($true)))
+    $tCsvDefault = Read-BiosTargetTable -Path $tmpCsvDefault
+    $tCsvDefaultItems = @($tCsvDefault.items)
+    Assert-Equal $tCsvDefaultItems.Count 21 -Msg '快照 CSV 应解析出 21 行（空行被忽略）'
+    Assert-Equal (@($tCsvDefaultItems | Where-Object { $_.apply -ne $true }).Count) 0 -Msg '快照 CSV 的 apply 应全为真（大小写兼容）'
+    $mCsvDefault = Merge-BiosCatalogWithTargets -Catalog $cat -Targets $tCsvDefault
+    $mCsvDefaultRows = @($mCsvDefault)
+    Assert-Equal $mCsvDefaultRows.Count 143 -Msg '快照 CSV 合并后应仍是 143 行'
+    Assert-Equal (@($mCsvDefaultRows | Where-Object { [string]$_.mode -eq 'change' }).Count) 21 -Msg '快照 CSV 合并后应有 21 行 mode=change'
+} finally {
+    Remove-Item -LiteralPath $tmpCsvDefault -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: test-bios-profiles.ps1 全部通过'

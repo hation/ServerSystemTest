@@ -163,6 +163,11 @@ typedef struct tagNMLISTVIEW {
 #define CN_HDR_FAMILY      "\xB9\xE9\xCA\xF4" /* 归属 */
 #define CN_HDR_BOOTFILE    "\xD2\xFD\xB5\xBC\xCE\xC4\xBC\xFE" /* 引导文件 */
 
+/* V31：勾选对话框「强制删除」开关文案（GBK 字节转义，字节值已用 .NET GBK 936 实测回读核对） */
+#define CN_FORCE_CHK       "\xC7\xBF\xD6\xC6\xC9\xBE\xB3\xFD\xA3\xA8\xBA\xF6\xC2\xD4\xA1\xB0\xBC\xEC\xB2\xE2\xB5\xBD\xCF\xB5\xCD\xB3\xA1\xB1\xB1\xA3\xBB\xA4\xA3\xA9" /* 强制删除（忽略“检测到系统”保护） */
+#define CN_FORCE_PREFIX    "\xA1\xBE\xC7\xBF\xD6\xC6\xA1\xBF" /* 【强制】 */
+#define CN_FORCE_CONFIRM_HEAD "\xC7\xBF\xD6\xC6\xC9\xBE\xB3\xFD\xA3\xBA\xCB\xF9\xD1\xA1\xB0\xFC\xBA\xAC\xB1\xBB\xCF\xB5\xCD\xB3\xB1\xA3\xBB\xA4\xB5\xC4\xCF\xEE\xC4\xBF\xA3\xAC\xC9\xBE\xB3\xFD\xBA\xF3\xB6\xD4\xD3\xA6\xB2\xD9\xD7\xF7\xCF\xB5\xCD\xB3\xBF\xC9\xC4\xDC\xCE\xDE\xB7\xA8\xC6\xF4\xB6\xAF\xA3\xBB\xB1\xBE\xB2\xD9\xD7\xF7\xD2\xD1\xCF\xC8\xB1\xB8\xB7\xDD\xA3\xAC\xBF\xC9\xD3\xC3\xA1\xB0\xBB\xD6\xB8\xB4\xB1\xB8\xB7\xDD\xA1\xB1\xCD\xEA\xC8\xAB\xBB\xB9\xD4\xAD\xA1\xA3\xC8\xB7\xC8\xCF\xC7\xBF\xD6\xC6\xC9\xBE\xB3\xFD\xA3\xBF" /* 强制删除：所选包含被系统保护的项目，删除后对应操作系统可能无法启动；本操作已先备份，可用“恢复备份”完全还原。确认强制删除？ */
+
 /* 全局句柄 */
 static HINSTANCE g_hInst;
 static HWND      g_mainWnd;
@@ -930,6 +935,7 @@ static void StartUefiCleanup(int autoMode)
 #define IDD_PICKER_LIST    201
 #define IDD_PICKER_RESTORE 202
 #define IDD_PICKER_DELETE  203
+#define IDD_PICKER_FORCE   204
 #define IDD_RESTORE_LIST   211
 #define IDD_RESTORE_DO     212
 #define IDD_RESTORE_DEL    213
@@ -941,8 +947,16 @@ typedef struct {
     int nsel;
     int result;                /* 0=取消/关闭 1=删除勾选 2=恢复备份… */
     HWND lv;                   /* 对话框内 ListView 句柄 */
+    HWND forceChk;             /* 「强制删除」复选框句柄（V31） */
+    HWND sumText;              /* 底部汇总 STATIC 句柄（V31，供刷新） */
 } BootPickerCtx;
 static BootPickerCtx g_pickerCtx;
+
+/* V31：勾选对话框「强制删除」开关状态；对话框 WM_CREATE 置 0。
+ * g_pickerRefreshing 为重入保护：picker_refresh 程序性改动勾选态时置 1，
+ * 令 LVN_ITEMCHANGING 放行（尤其勾选态 2→0 隐藏，正常路径会被否决）。 */
+static int g_pickerForce;
+static int g_pickerRefreshing;
 
 /* 恢复对话框列表数据（对话框打开期间有效） */
 static BackupEntry g_restoreEntries[64];
@@ -1034,16 +1048,94 @@ static void dlg_font(HWND ctl)
     SendMessageA(ctl, WM_SETFONT, (WPARAM)g_logFont, TRUE);
 }
 
+/* V31：行是否可勾选——越界→0；Deletable→1；否则仅当开启「强制删除」
+ * 且该行非当前引导项（BootCurrent 始终硬保护）→1。 */
+static int picker_row_selectable(int row)
+{
+    UefiBootEntry* e;
+    if (row < 0 || row >= g_uefiResult.EntryCount) return 0;
+    e = &g_uefiResult.Entries[row];
+    if (e->Deletable) return 1;
+    return (g_pickerForce && !e->IsBootCurrent) ? 1 : 0;
+}
+
+/* V31：按「强制删除」开关状态刷新勾选框可见性/勾选态、判定列文本与汇总。
+ * 不重建列表；程序性状态变更用 g_pickerRefreshing 保护（见其注释）。 */
+static void picker_refresh(HWND hwnd)
+{
+    LVITEMA sit;
+    LVITEMA it;
+    int i, selectableCount = 0;
+    char sumbuf[64];
+
+    (void)hwnd;
+    g_pickerRefreshing = 1;
+
+    for (i = 0; i < g_uefiResult.EntryCount; i++) {
+        UefiBootEntry* e = &g_uefiResult.Entries[i];
+        int selrow = picker_row_selectable(i);
+        char vstr[96];
+
+        if (selrow) selectableCount++;
+
+        if (selrow) {
+            LRESULT st = SendMessageA(g_pickerCtx.lv, LVM_GETITEMSTATE,
+                                      (WPARAM)i, (LPARAM)LVIS_STATEIMAGEMASK);
+            int img = (int)((st >> 12) & 0xF);
+            if (img == 0) {   /* 当前隐藏 → 显示为未勾选（state image 1） */
+                memset(&sit, 0, sizeof(sit));
+                sit.mask = LVIF_STATE;
+                sit.state = 1 << 12;
+                sit.stateMask = LVIS_STATEIMAGEMASK;
+                SendMessageA(g_pickerCtx.lv, LVM_SETITEMSTATE, (WPARAM)i, (LPARAM)&sit);
+            }
+            /* 已是 1/2 → 保留其勾选态，勿清掉用户已勾的 Deletable 行 */
+        } else {
+            memset(&sit, 0, sizeof(sit));
+            sit.mask = LVIF_STATE;
+            sit.state = 0;    /* 隐藏勾选框 */
+            sit.stateMask = LVIS_STATEIMAGEMASK;
+            SendMessageA(g_pickerCtx.lv, LVM_SETITEMSTATE, (WPARAM)i, (LPARAM)&sit);
+        }
+
+        /* 判定列：强制解锁行（非 Deletable 但可勾）加【强制】前缀 */
+        if (selrow && !e->Deletable) {
+            sprintf(vstr, "%s%s", CN_FORCE_PREFIX, verdict_text(e));
+        } else {
+            size_t n = strlen(verdict_text(e));
+            if (n > sizeof(vstr) - 1) n = sizeof(vstr) - 1;
+            memcpy(vstr, verdict_text(e), n);
+            vstr[n] = '\0';
+        }
+        memset(&it, 0, sizeof(it));
+        it.mask = LVIF_TEXT;
+        it.iItem = i;
+        it.iSubItem = 4;
+        it.pszText = vstr;
+        SendMessageA(g_pickerCtx.lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
+    }
+
+    /* 汇总：共 N 项，可删除 M 项（M=当前可勾选行数，随开关重算） */
+    sprintf(sumbuf, "%s%d%s%d%s", CN_SUM_PRE, g_uefiResult.EntryCount,
+            CN_SUM_MID, selectableCount, CN_SUM_SUF);
+    if (g_pickerCtx.sumText) SetWindowTextA(g_pickerCtx.sumText, sumbuf);
+
+    g_pickerRefreshing = 0;
+}
+
 /* 勾选对话框窗口过程 */
 static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg) {
     case WM_CREATE: {
-        HWND lv, btn, hint, sum;
+        HWND lv, btn, hint, sum, chk;
         LVCOLUMNA col;
         LVITEMA it;
         int i, deleteCount = 0;
         char sumbuf[64];
+
+        g_pickerForce = 0;       /* 每次打开勾选对话框默认关闭「强制删除」 */
+        g_pickerRefreshing = 0;
 
         /* 顶部提示行（宋体渲染，置 ListView 上方） */
         hint = CreateWindowExA(0, "STATIC", CN_PICKER_HINT2,
@@ -1119,11 +1211,11 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             it.iSubItem = 4; it.pszText = vstr;
             SendMessageA(lv, LVM_SETITEMTEXTA, (WPARAM)i, (LPARAM)&it);
 
-            if (e->Deletable) deleteCount++;
+            if (picker_row_selectable(i)) deleteCount++;
 
-            /* 禁删行：清勾选态（显示无勾选框）——TCC 无 ListView_SetItemState
+            /* 不可勾选行：清勾选态（显示无勾选框）——TCC 无 ListView_SetItemState
              * 宏，直接发 LVM_SETITEMSTATE */
-            if (!e->Deletable) {
+            if (!picker_row_selectable(i)) {
                 LVITEMA sit;
                 memset(&sit, 0, sizeof(sit));
                 sit.mask = LVIF_STATE;
@@ -1133,13 +1225,21 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             }
         }
 
-        /* 底部统计：共 N 项，可删除 M 项（M=Deletable 为真的条数） */
+        /* 底部统计：共 N 项，可删除 M 项（M=当前可勾选行数） */
         sprintf(sumbuf, "%s%d%s%d%s", CN_SUM_PRE, g_uefiResult.EntryCount,
                 CN_SUM_MID, deleteCount, CN_SUM_SUF);
         sum = CreateWindowExA(0, "STATIC", sumbuf,
             WS_CHILD | WS_VISIBLE,
             10, 296, 700, 18, hwnd, NULL, g_hInst, NULL);
         dlg_font(sum);
+        g_pickerCtx.sumText = sum;
+
+        /* 中段「强制删除」复选框（置于两侧按钮间空位，默认未勾选） */
+        chk = CreateWindowExA(0, "BUTTON", CN_FORCE_CHK,
+            WS_CHILD | WS_VISIBLE | BS_AUTOCHECKBOX,
+            130, 320, 340, 26, hwnd, (HMENU)(INT_PTR)IDD_PICKER_FORCE, g_hInst, NULL);
+        dlg_font(chk);
+        g_pickerCtx.forceChk = chk;
 
         btn = CreateWindowExA(0, "BUTTON", CN_RESTORE_BTN,
             WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
@@ -1174,6 +1274,14 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             DestroyWindow(hwnd);
             return 0;
         }
+        if (LOWORD(wp) == IDD_PICKER_FORCE &&
+            (HIWORD(wp) == BN_CLICKED || HIWORD(wp) == BN_DOUBLECLICKED)) {
+            HWND chk = lp ? (HWND)lp : g_pickerCtx.forceChk;
+            g_pickerForce =
+                (SendMessageA(chk, BM_GETCHECK, 0, 0) == BST_CHECKED) ? 1 : 0;
+            picker_refresh(hwnd);
+            return 0;
+        }
         if (LOWORD(wp) == IDD_PICKER_RESTORE) {
             g_pickerCtx.result = 2;
             DestroyWindow(hwnd);
@@ -1189,6 +1297,7 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
     case WM_NOTIFY:
         if (((NMHDR*)lp)->code == LVN_ITEMCHANGING) {
             NMLISTVIEW* nm = (NMLISTVIEW*)lp;
+            if (g_pickerRefreshing) break;   /* 刷新期程序性状态变更：一律放行 */
             if (nm->uOldState & LVIS_STATEIMAGEMASK ||
                 nm->uNewState & LVIS_STATEIMAGEMASK) {
                 int oldImg = (int)((nm->uOldState >> 12) & 0xF);
@@ -1200,16 +1309,15 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
                         ok = (newImg == 1); /* 仅放行行插入/初始化置未勾选；
                                               * 隐藏(0)直跳勾选(2)一律拒绝 */
                     } else if (oldImg == 1 && newImg == 0) {
-                        ok = 1;   /* 程序初始化隐藏勾选框（禁删行置灰） */
-                    } else if (row >= 0 && row < g_uefiResult.EntryCount &&
-                               g_uefiResult.Entries[row].Deletable &&
+                        ok = 1;   /* 程序初始化隐藏勾选框（不可勾行置灰） */
+                    } else if (picker_row_selectable(row) &&
                                (newImg == 1 || newImg == 2)) {
                         ok = 1;   /* 可勾行：仅允许 未勾选↔勾选 */
                     }
                 }
                 if (!ok) {
                     SetWindowLongPtrA(hwnd, DWLP_MSGRESULT, TRUE);
-                    return TRUE;   /* 拒绝：禁删行不可勾选，也拒绝其他非法状态变化 */
+                    return TRUE;   /* 拒绝：不可勾行不可勾选，也拒绝其他非法状态变化 */
                 }
             }
         }
@@ -1396,7 +1504,7 @@ static void ExecuteBootDeletion(HWND parent, UefiBootEntry* sel[], int nsel)
     unsigned char bo[1024];
     const unsigned char* bootOrder = NULL;
     int bootOrderLen = 0;
-    int i, hasKylin = 0, hasFiles = 0;
+    int i, hasKylin = 0, hasFiles = 0, anyProtected = 0;
     const unsigned char* espGuid = NULL;
 
     if (nsel <= 0 || nsel > 64) return;
@@ -1417,6 +1525,20 @@ static void ExecuteBootDeletion(HWND parent, UefiBootEntry* sel[], int nsel)
             SetWindowTextA(g_statusBar, CN_READY);
             AppendLog("V28 delete cancelled at confirm.");
             return;
+        }
+    }
+
+    /* 0b) 强制删除增强确认（V31）：所选含被系统保护项（Deletable==0）时再弹一次
+     *     更强警告（默认否）；未确认则中止，不备份不删除。 */
+    for (i = 0; i < nsel; i++) {
+        if (!sel[i]->Deletable) { anyProtected = 1; break; }
+    }
+    if (anyProtected) {
+        if (MessageBoxA(parent, CN_FORCE_CONFIRM_HEAD, CN_CLEANBOOT,
+                        MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+            SetWindowTextA(g_statusBar, CN_READY);
+            AppendLog("V31 force delete cancelled at force confirm.");
+            return;   /* 不备份不删除 */
         }
     }
 

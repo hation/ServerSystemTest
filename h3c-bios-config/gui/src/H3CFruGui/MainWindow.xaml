@@ -242,9 +242,10 @@
                         <DataGridTemplateColumn Header="状态" Width="1*">
                           <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                              <TextBlock Text="只读" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
+                              <TextBlock VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="只读"/>
                                     <Setter Property="Foreground" Value="{DynamicResource ThirdlyTextBrush}"/>
                                     <Style.Triggers>
                                       <DataTrigger Binding="{Binding IsEditable}" Value="True">
@@ -376,9 +377,10 @@
                         <DataGridTemplateColumn Header="类型" Width="90">
                           <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
-                              <TextBlock Text="字段备份" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
+                              <TextBlock VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}">
                                 <TextBlock.Style>
                                   <Style TargetType="TextBlock">
+                                    <Setter Property="Text" Value="字段备份"/>
                                     <Setter Property="Foreground" Value="{DynamicResource InfoBrush}"/>
                                     <Style.Triggers>
                                       <DataTrigger Binding="{Binding Type}" Value="Image">

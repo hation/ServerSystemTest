@@ -1253,15 +1253,314 @@ function Read-RfBiosProfileJson {
     return $obj
 }
 
+# ===== BIOS 属性目录 × 用户目标表（设计 §7.4 / §8）=====
+
+# 归一化目标表 apply 取值：缺省 true；兼容布尔与 true/True/1/yes 与 false/False/0/no；
+# 其它取值直接报错（不静默猜测，避免 "False" 被误判为真）。
+function ConvertTo-BiosApplyFlag {
+    param([AllowNull()]$Value, [string]$Context = '')
+    if ($null -eq $Value) { return $true }
+    if ($Value -is [bool]) { return $Value }
+    if ($Value -is [int] -or $Value -is [long] -or $Value -is [double] -or $Value -is [decimal]) { return ([double]$Value -ne 0) }
+    $s = ([string]$Value).Trim()
+    if ($s -eq '') { return $true }
+    if ($s -imatch '^(1|true|yes|y)$') { return $true }
+    if ($s -imatch '^(0|false|no|n)$') { return $false }
+    $prefix = ''
+    if (-not [string]::IsNullOrWhiteSpace($Context)) { $prefix = $Context + ' ' }
+    throw ("{0}apply 取值非法：{1}（仅支持 true/false/1/0）" -f $prefix, $s)
+}
+
+# 解析品牌 BIOS 属性目录路径：scripts/bios-profiles/<brand>.catalog.json（文件名大小写不敏感）。
+# 品牌名与文件名不一致时（如 XorcoreBMC ↔ xorcore.catalog.json），按 profile 的 biosMapFile 基名反查。
+# 文件不存在返回 $null（调用方据此回退现有语义行）。
+function Get-BiosCatalogPath {
+    param([string]$Brand)
+
+    if ([string]::IsNullOrWhiteSpace($Brand)) { return $null }
+    $name = $Brand.Trim()
+    $profilesDir = Join-Path $script:RfBrandLibDir 'bios-profiles'
+    if (-not (Test-Path -LiteralPath $profilesDir -PathType Container)) { return $null }
+
+    $bases = New-Object System.Collections.ArrayList
+    [void]$bases.Add($name)
+    $canonical = ConvertTo-RfBrandName -Name $name
+    if (-not [string]::IsNullOrWhiteSpace($canonical) -and $canonical -ine $name) { [void]$bases.Add($canonical) }
+    $profile = Get-RfBrandProfile -Brand $name
+    $mapFile = [string](Get-JsonPropertyValue -Object $profile -Name 'biosMapFile')
+    if (-not [string]::IsNullOrWhiteSpace($mapFile)) {
+        if ($mapFile -imatch '\.map\.json$') { [void]$bases.Add(($mapFile -ireplace '\.map\.json$', '')) }
+        else { [void]$bases.Add([System.IO.Path]::GetFileNameWithoutExtension($mapFile)) }
+    }
+
+    foreach ($b in $bases) {
+        $candidate = [string]$b
+        if ([string]::IsNullOrWhiteSpace($candidate)) { continue }
+        if ($candidate -match '[\\/\*\?\:\|\<\>"]') { continue }
+        $p = Resolve-RfBrandFilePath -Directory $profilesDir -Name $candidate -Extension '.catalog.json'
+        if ($null -ne $p) { return $p }
+    }
+    return $null
+}
+
+# 读取用户目标表（CSV 或 JSON），统一为 { brand; version; items=[{field,target,apply,group,note}] }。
+# CSV：UTF-8 BOM/中文/引号内逗号/空行均可；JSON：按 items[]。
+# apply 缺省 true（见 ConvertTo-BiosApplyFlag）；空 field 整行的空记录跳过，其余缺 field 视为非法行直接报错。
+function Read-BiosTargetTable {
+    param([string]$Path)
+
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw 'Read-BiosTargetTable：缺少 -Path（目标表 .csv / .json）'
+    }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw ("目标表不存在：{0}" -f $Path)
+    }
+
+    $brand = ''
+    $version = 0
+    $rawItems = @()
+    $ext = [System.IO.Path]::GetExtension($Path)
+    if ($ext -ieq '.json') {
+        $doc = $null
+        try {
+            $doc = (Get-Content -LiteralPath $Path -Raw -Encoding UTF8) | ConvertFrom-Json
+        } catch {
+            throw ("目标表 JSON 解析失败：{0}（{1}）" -f $Path, $_.Exception.Message)
+        }
+        if ($null -eq $doc) { throw ("目标表内容为空：{0}" -f $Path) }
+        $brand = [string](Get-JsonPropertyValue -Object $doc -Name 'brand')
+        $rawVersion = Get-JsonPropertyValue -Object $doc -Name 'version'
+        if ($null -ne $rawVersion) { $version = [int]$rawVersion }
+        $rawItems = @(Get-JsonPropertyValue -Object $doc -Name 'items')
+    } elseif ($ext -ieq '.csv') {
+        try {
+            $rawItems = @(Import-Csv -LiteralPath $Path -Encoding UTF8)
+        } catch {
+            throw ("目标表 CSV 解析失败：{0}（{1}）" -f $Path, $_.Exception.Message)
+        }
+    } else {
+        throw ("目标表扩展名不受支持（仅 .csv / .json）：{0}" -f $Path)
+    }
+
+    $items = New-Object System.Collections.ArrayList
+    $rowNo = 0
+    foreach ($raw in $rawItems) {
+        if ($null -eq $raw) { continue }
+        $rowNo++
+        $field = [string](Get-JsonPropertyValue -Object $raw -Name 'field')
+        if ([string]::IsNullOrWhiteSpace($field)) {
+            $allEmpty = $true
+            foreach ($p in $raw.PSObject.Properties) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$p.Value)) { $allEmpty = $false; break }
+            }
+            if ($allEmpty) { continue }
+            throw ("目标表第 {0} 行缺少 field：{1}" -f $rowNo, $Path)
+        }
+        $apply = $true
+        $applyRaw = Get-JsonPropertyValue -Object $raw -Name 'apply'
+        if ($null -ne $applyRaw) {
+            $apply = ConvertTo-BiosApplyFlag -Value $applyRaw -Context ('目标表第 ' + $rowNo + ' 行 field=' + $field)
+        }
+        [void]$items.Add([pscustomobject]@{
+            field  = $field.Trim()
+            target = [string](Get-JsonPropertyValue -Object $raw -Name 'target')
+            apply  = $apply
+            group  = [string](Get-JsonPropertyValue -Object $raw -Name 'group')
+            note   = [string](Get-JsonPropertyValue -Object $raw -Name 'note')
+        })
+    }
+
+    return [pscustomobject]@{
+        brand   = $brand
+        version = $version
+        items   = @($items.ToArray())
+    }
+}
+
+# 目录（属性元数据）+ 目标表（用户点名/取值）→ 合并行。
+# 行字段：key,label,field,target,mode,status,group,risk,type,values,bounds,readonly,curated,priority,configured,note,menu。
+# 规则（设计 §7.4 / §8）：
+#   1. 目标表按 field 大小写不敏感匹配；apply=true 的行 mode=change，未点名 / apply=false 的行 mode=confirm（target 为空）；
+#   2. 同字段重复：目标相同合并为一行（apply 取或、group/note 取首个非空），目标不同整批拒绝；
+#   3. 目标表中不在目录内的字段以 status=unknown-field 的行返回，由 Get-ActiveManifest 分流到 unsupported（不产生 bios 行、不静默丢弃）；
+#   4. 档位覆盖冲突：目标表写入 ApplicationProfileConfiguration（值非 Manual Mode）时，禁止同批写入其它 group='perf' 且 curated 的项 → 整批拒绝。
+#      说明文档未列明"受档位覆盖的项"清单，故采用回退规则（同批任意 group='perf' 且 curated=true 的其它项即视为冲突）。
+function Merge-BiosCatalogWithTargets {
+    param($Catalog, $Targets)
+
+    if ($null -eq $Catalog) { throw 'Merge-BiosCatalogWithTargets：缺少 -Catalog（品牌属性目录）' }
+    $catalogItems = @(Get-JsonPropertyValue -Object $Catalog -Name 'items')
+    $targetItems = @()
+    if ($null -ne $Targets) { $targetItems = @(Get-JsonPropertyValue -Object $Targets -Name 'items') }
+
+    # ---- 目录字段索引（小写 field → 目录项）----
+    $catByField = @{}
+    foreach ($ci in $catalogItems) {
+        if ($null -eq $ci) { continue }
+        $f = [string](Get-JsonPropertyValue -Object $ci -Name 'field')
+        if ([string]::IsNullOrWhiteSpace($f)) { continue }
+        $catByField[$f.Trim().ToLowerInvariant()] = $ci
+    }
+
+    # ---- 目标表去重排序 + 同字段冲突检测 ----
+    $order = New-Object System.Collections.ArrayList
+    $byField = @{}
+    $rowNo = 0
+    foreach ($ti in $targetItems) {
+        if ($null -eq $ti) { continue }
+        $rowNo++
+        $f = [string](Get-JsonPropertyValue -Object $ti -Name 'field')
+        if ([string]::IsNullOrWhiteSpace($f)) { continue }
+        $f = $f.Trim()
+        $key = $f.ToLowerInvariant()
+        $apply = $true
+        $applyRaw = Get-JsonPropertyValue -Object $ti -Name 'apply'
+        if ($null -ne $applyRaw) {
+            $apply = ConvertTo-BiosApplyFlag -Value $applyRaw -Context ('目标表第 ' + $rowNo + ' 行 field=' + $f)
+        }
+        $target = [string](Get-JsonPropertyValue -Object $ti -Name 'target')
+        $group = [string](Get-JsonPropertyValue -Object $ti -Name 'group')
+        $note = [string](Get-JsonPropertyValue -Object $ti -Name 'note')
+
+        if ($byField.ContainsKey($key)) {
+            $prev = $byField[$key]
+            if ($prev.target -ine $target) {
+                throw ("同字段冲突：目标表中 {0} 同时给出不同目标值（{1} / {2}），整批拒绝；请只保留一行" -f $prev.field, $prev.target, $target)
+            }
+            $prev.apply = ($prev.apply -or $apply)
+            if ([string]::IsNullOrWhiteSpace([string]$prev.group) -and -not [string]::IsNullOrWhiteSpace($group)) { $prev.group = $group }
+            if ([string]::IsNullOrWhiteSpace([string]$prev.note) -and -not [string]::IsNullOrWhiteSpace($note)) { $prev.note = $note }
+            continue
+        }
+        $byField[$key] = [pscustomobject]@{ field = $f; target = $target; apply = $apply; group = $group; note = $note }
+        [void]$order.Add($key)
+    }
+
+    # ---- 档位覆盖冲突（回退规则）----
+    $profileKey = 'applicationprofileconfiguration'
+    if ($byField.ContainsKey($profileKey)) {
+        $profileEntry = $byField[$profileKey]
+        $profileTarget = ([string]$profileEntry.target).Trim()
+        if ($profileEntry.apply -and -not [string]::IsNullOrWhiteSpace($profileTarget) -and $profileTarget -ine 'Manual Mode') {
+            $conflicts = @()
+            foreach ($k in $order) {
+                if ($k -eq $profileKey) { continue }
+                $entry = $byField[$k]
+                if (-not $entry.apply) { continue }
+                if (-not $catByField.ContainsKey($k)) { continue }
+                $ci = $catByField[$k]
+                $grp = [string](Get-JsonPropertyValue -Object $ci -Name 'group')
+                $curated = Get-JsonPropertyValue -Object $ci -Name 'curated'
+                if ($grp -ieq 'perf' -and $null -ne $curated -and [bool]$curated) { $conflicts += [string]$entry.field }
+            }
+            if ($conflicts.Count -gt 0) {
+                throw ("档位覆盖冲突：目标表写入 ApplicationProfileConfiguration={0}，同时写入受档位覆盖的 perf 项（{1}），整批拒绝；请置为 Manual Mode 或分批下发" -f $profileTarget, ($conflicts -join '、'))
+            }
+        }
+    }
+
+    # ---- 生成目录行（目录全量；未点名项 configured=false / mode=confirm / target 空）----
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($ci in $catalogItems) {
+        if ($null -eq $ci) { continue }
+        $field = [string](Get-JsonPropertyValue -Object $ci -Name 'field')
+        if ([string]::IsNullOrWhiteSpace($field)) { continue }
+        $t = $null
+        if ($byField.ContainsKey($field.Trim().ToLowerInvariant())) { $t = $byField[$field.Trim().ToLowerInvariant()] }
+
+        $target = ''
+        $mode = 'confirm'
+        if ($null -ne $t) {
+            $target = [string]$t.target
+            if ($t.apply) { $mode = 'change' }
+        }
+        $status = [string](Get-JsonPropertyValue -Object $ci -Name 'status')
+        if ([string]::IsNullOrWhiteSpace($status)) { $status = 'mapped' }
+        $group = [string](Get-JsonPropertyValue -Object $ci -Name 'group')
+        if ([string]::IsNullOrWhiteSpace($group) -and $null -ne $t) { $group = [string]$t.group }
+
+        $values = @()
+        foreach ($v in @(Get-JsonPropertyValue -Object $ci -Name 'values')) {
+            if ($null -ne $v) { $values += $v }
+        }
+        $lowerBound = Get-JsonPropertyValue -Object $ci -Name 'lowerBound'
+        $upperBound = Get-JsonPropertyValue -Object $ci -Name 'upperBound'
+        $bounds = $null
+        if ($null -ne $lowerBound -or $null -ne $upperBound) {
+            $bounds = [pscustomobject]@{ lowerBound = $lowerBound; upperBound = $upperBound }
+        }
+
+        # note：目标表（用户意图）优先，未点名时用目录注记，避免默认模板与目录重复拼接
+        $note = ''
+        if ($null -ne $t -and -not [string]::IsNullOrWhiteSpace([string]$t.note)) { $note = [string]$t.note }
+        else { $note = [string](Get-JsonPropertyValue -Object $ci -Name 'note') }
+
+        $priority = 100
+        $priorityRaw = Get-JsonPropertyValue -Object $ci -Name 'priority'
+        if ($null -ne $priorityRaw) { $priority = [int]$priorityRaw }
+
+        [void]$rows.Add([pscustomobject]@{
+            key        = [string](Get-JsonPropertyValue -Object $ci -Name 'key')
+            label      = [string](Get-JsonPropertyValue -Object $ci -Name 'label')
+            field      = $field
+            target     = $target
+            mode       = $mode
+            status     = $status
+            group      = $group
+            risk       = [string](Get-JsonPropertyValue -Object $ci -Name 'risk')
+            type       = [string](Get-JsonPropertyValue -Object $ci -Name 'type')
+            values     = @($values)
+            bounds     = $bounds
+            readonly   = [bool](Get-JsonPropertyValue -Object $ci -Name 'readonly')
+            curated    = [bool](Get-JsonPropertyValue -Object $ci -Name 'curated')
+            priority   = $priority
+            configured = ($null -ne $t)
+            note       = $note
+            menu       = [string](Get-JsonPropertyValue -Object $ci -Name 'menu')
+        })
+    }
+
+    # ---- 目标表中不在目录内的字段：以 status=unknown-field 的行返回（调用方分流到 unsupported）----
+    foreach ($k in $order) {
+        if ($catByField.ContainsKey($k)) { continue }
+        $t = $byField[$k]
+        [void]$rows.Add([pscustomobject]@{
+            key        = [string]$t.field
+            label      = [string]$t.field
+            field      = [string]$t.field
+            target     = [string]$t.target
+            mode       = 'confirm'
+            status     = 'unknown-field'
+            group      = [string]$t.group
+            risk       = ''
+            type       = ''
+            values     = @()
+            bounds     = $null
+            readonly   = $false
+            curated    = $false
+            priority   = 100
+            configured = $true
+            note       = [string]$t.note
+            menu       = ''
+        })
+    }
+
+    return @($rows.ToArray())
+}
+
 # 统一 manifest 入口：H3C 原样返回 bios-targets.json（Legacy）；非 H3C 把
 # requirements.json + <brand>.map.json 编译成现有 manifest 行（Semantic），
 # 复用 New-BiosPlan / Get-Verdict / CheckAll，不新增并行执行路径。
-# -ManifestPath 仅 H3C 生效；-MapPath 仅非 H3C 生效；误传只提示不抛错。
+# 非 H3C 且存在品牌属性目录（<brand>.catalog.json）时，用"目录 + 目标表"合并结果替换语义行，
+# 并把目录 groups 挂到返回值（GUI 分栏展示）；-TargetPath 缺省用 <brand>.targets.default.json，
+# 该文件不存在则回退现有语义行。
+# -ManifestPath 仅 H3C 生效；-MapPath / -TargetPath 仅非 H3C 生效；误传只提示不抛错。
 function Get-ActiveManifest {
     param(
         [string]$Brand,
         [string]$ManifestPath = '',
-        [string]$MapPath = ''
+        [string]$MapPath = '',
+        [string]$TargetPath = ''
     )
 
     if ([string]::IsNullOrWhiteSpace($Brand)) {
@@ -1274,6 +1573,9 @@ function Get-ActiveManifest {
     if ($brandName -ieq 'H3C') {
         if (-not [string]::IsNullOrWhiteSpace($MapPath)) {
             Write-Warning ("该参数仅对 非 H3C 品牌 生效，已忽略：-MapPath {0}" -f $MapPath)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($TargetPath)) {
+            Write-Warning ("该参数仅对 非 H3C 品牌 生效，已忽略：-TargetPath {0}" -f $TargetPath)
         }
         $path = $ManifestPath
         if ([string]::IsNullOrWhiteSpace($path)) {
@@ -1480,7 +1782,43 @@ function Get-ActiveManifest {
         addressOrigin = 'DHCP'
     })
 
-    return [pscustomobject]@{
+    # ---- 品牌属性目录 + 目标表：存在目录时用合并结果全量替换语义行（设计 §8）----
+    $catalogPath = Get-BiosCatalogPath -Brand $brandName
+    $catalogGroups = $null
+    if ($null -ne $catalogPath) {
+        $catalog = Read-RfBiosProfileJson -Path $catalogPath -Label ('品牌 BIOS 属性目录（' + $brandName + '）')
+        $resolvedTargetPath = $TargetPath
+        if ([string]::IsNullOrWhiteSpace($resolvedTargetPath)) {
+            $catFileBase = [System.IO.Path]::GetFileName($catalogPath)
+            if ($catFileBase -imatch '\.catalog\.json$') { $catFileBase = $catFileBase -ireplace '\.catalog\.json$', '' }
+            $defaultTargetPath = Join-Path (Split-Path -Parent $catalogPath) ($catFileBase + '.targets.default.json')
+            if (Test-Path -LiteralPath $defaultTargetPath -PathType Leaf) { $resolvedTargetPath = $defaultTargetPath }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($resolvedTargetPath)) {
+            $targets = Read-BiosTargetTable -Path $resolvedTargetPath
+            $mergedRows = @(Merge-BiosCatalogWithTargets -Catalog $catalog -Targets $targets)
+            $bios = New-Object System.Collections.ArrayList
+            $unsupported = New-Object System.Collections.ArrayList
+            foreach ($row in $mergedRows) {
+                if ([string]$row.status -ieq 'unknown-field') {
+                    [void]$unsupported.Add([pscustomobject]@{
+                        key    = [string]$row.key
+                        label  = [string]$row.label
+                        status = 'unknown-field'
+                        reason = ('目标表字段不在品牌属性目录内：' + [string]$row.field)
+                    })
+                } else {
+                    [void]$bios.Add($row)
+                }
+            }
+            $catalogGroups = @()
+            foreach ($g in @(Get-JsonPropertyValue -Object $catalog -Name 'groups')) {
+                if ($null -ne $g) { $catalogGroups += $g }
+            }
+        }
+    }
+
+    $result = [pscustomobject]@{
         Mode           = 'Semantic'
         bios           = @($bios.ToArray())
         accounts       = @($accounts.ToArray())
@@ -1488,4 +1826,8 @@ function Get-ActiveManifest {
         bmc_network    = $bmcNetwork
         unsupported    = @($unsupported.ToArray())
     }
+    if ($null -ne $catalogGroups) {
+        $result | Add-Member -NotePropertyName groups -NotePropertyValue $catalogGroups
+    }
+    return $result
 }

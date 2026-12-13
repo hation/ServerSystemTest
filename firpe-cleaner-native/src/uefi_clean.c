@@ -212,6 +212,83 @@ typedef struct {
 static const unsigned char LINUX_GPT_GUID[16] =
     { 0xAF,0x3D,0xC6,0x0F, 0x83,0x84, 0x72,0x47, 0x8E,0x79, 0x3D,0x69,0xD8,0x47,0x7D,0xE4 };
 
+/* ---- V30 原始内容证据：Linux 文件系统/卷签名（只读探测） ---- */
+#define FSIG_EXT4   0x01
+#define FSIG_XFS    0x02
+#define FSIG_BTRFS  0x04
+#define FSIG_LVM2   0x08
+
+/* 自检覆盖位：-1=真实探测；0/1=强制聚合值（不读盘）。全局唯一测试接缝。 */
+static int g_sysProbeOverride = -1;
+
+/* 只读读原始盘：\\.\PhysicalDrive<disk> 的 [offset, offset+len) 读入 buf。
+ * offset 与 len 必须 4096 对齐（非对齐 ReadFile 对物理盘必然失败），
+ * 未对齐或打开/定位/读失败一律返回 0。绝不写盘。 */
+static int ReadDiskBytes(int disk, unsigned long long offset, unsigned char* buf, int len)
+{
+    char dev[32];
+    HANDLE h;
+    LARGE_INTEGER li;
+    DWORD got = 0;
+
+    if (!buf || len <= 0) return 0;
+    if ((len & 0xFFF) != 0 || (offset & 0xFFFULL) != 0ULL) return 0;
+
+    sprintf(dev, "\\\\.\\PhysicalDrive%d", disk);
+    h = CreateFileA(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    li.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) { CloseHandle(h); return 0; }
+    if (!ReadFile(h, buf, (DWORD)len, &got, NULL)) { CloseHandle(h); return 0; }
+    CloseHandle(h);
+    return (int)got;
+}
+
+/* 在探测缓冲里比对已知 Linux 文件系统/卷签名，返回命中位掩码。不读盘。 */
+static int ScanFsSigsInBlocks(const unsigned char* blkA, const unsigned char* blkB, int haveB)
+{
+    int mask = 0;
+    if (!blkA) return 0;
+    if (blkA[0x438] == 0x53 && blkA[0x439] == 0xEF)          mask |= FSIG_EXT4;
+    if (blkA[0] == 'X' && blkA[1] == 'F' &&
+        blkA[2] == 'S' && blkA[3] == 'B')                    mask |= FSIG_XFS;
+    if (memcmp(blkA + 0x200, "LABELONE", 8) == 0)            mask |= FSIG_LVM2;
+    if (haveB && blkB && memcmp(blkB + 0x40, "_BHRfS_M", 8) == 0) mask |= FSIG_BTRFS;
+    return mask;
+}
+
+/* 返回区域 [p, p+n) 是否全为 0。 */
+static int RegionAllZero(const unsigned char* p, int n)
+{
+    int i;
+    for (i = 0; i < n; i++) if (p[i] != 0) return 0;
+    return 1;
+}
+
+/* 单 Linux 分区探测三态（只读）。start 须 4096 对齐（GPT 分区 1MiB 对齐，恒满足）。 */
+static int ProbeLinuxFsSignature(int disk, unsigned long long start)
+{
+    static unsigned char blkA[0x1000];   /* [0, 0x1000)     覆盖 ext4/XFS/LVM2 */
+    static unsigned char blkB[0x1000];   /* [0x10000,0x11000) 覆盖 btrfs */
+    int rdA, rdB, mask;
+
+    if (g_sysProbeOverride != -1) return g_sysProbeOverride;
+    if ((start & 0xFFFULL) != 0ULL) return -1;         /* 非常规对齐 → 保守 */
+
+    rdA = (ReadDiskBytes(disk, start, blkA, 0x1000) == 0x1000);
+    if (!rdA) return -1;                               /* 读不到 → UNKNOWN（保留） */
+
+    rdB = (ReadDiskBytes(disk, start + 0x10000ULL, blkB, 0x1000) == 0x1000);
+    mask = ScanFsSigsInBlocks(blkA, blkB, rdB);
+    if (mask != 0) return 1;                           /* 确证有文件系统 */
+
+    if (!rdB) return -1;                               /* 深区块读不到 → 不能确证为空 */
+    if (RegionAllZero(blkA, 0x1000) && RegionAllZero(blkB, 0x1000))
+        return 0;                                      /* 确证为空 */
+    return -1;                                         /* 非零但不可识别 → 保留 */
+}
+
 /* 将 16 字节小端 GUID 规范化为大写文本（Data1/2/3 小端反转）。
  * out 至少 37 字节（含 '\0'）。仅用于 -uefitest 诊断输出（纯 ASCII）。 */
 static void guid_canon(const unsigned char g[16], char* out)
@@ -1118,6 +1195,30 @@ int RunUefiSelfTest(const char* outPath)
                 gstr, kind, is_ms, is_linux);
     }
 
+    /* V30 逐 Linux 分区原始内容证据（只读；证明判据结论的来源） */
+    fprintf(f, "\n== Linux-partition fs signatures (raw content evidence) ==\n");
+    for (i = 0; i < g_exGptCount; i++) {
+        unsigned char blkA[0x1000];
+        unsigned char blkB[0x1000];
+        int is_ms0, is_lnx0, rdA, rdB, mask, empty, probe;
+        const char* kind0 = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms0, &is_lnx0);
+        if (strcmp(kind0, "linuxfs") != 0 && strcmp(kind0, "linuxlvm") != 0) continue;
+        rdA = (ReadDiskBytes(g_exGptParts[i].Disk, g_exGptParts[i].StartOffset,
+                             blkA, 0x1000) == 0x1000);
+        rdB = (ReadDiskBytes(g_exGptParts[i].Disk,
+                             g_exGptParts[i].StartOffset + 0x10000ULL, blkB, 0x1000) == 0x1000);
+        mask = ScanFsSigsInBlocks(blkA, blkB, rdB);
+        empty = (rdA && rdB && RegionAllZero(blkA, 0x1000) && RegionAllZero(blkB, 0x1000));
+        probe = ProbeLinuxFsSignature(g_exGptParts[i].Disk, g_exGptParts[i].StartOffset);
+        fprintf(f, "FsSig[%d]: disk=%d start=%llu kind=%s read=%s ext4=%d xfs=%d btrfs=%d lvm2=%d empty=%d probe=%d\n",
+                i, g_exGptParts[i].Disk,
+                (unsigned long long)g_exGptParts[i].StartOffset, kind0,
+                rdA ? "ok" : "fail",
+                (mask & FSIG_EXT4) ? 1 : 0, (mask & FSIG_XFS) ? 1 : 0,
+                (mask & FSIG_BTRFS) ? 1 : 0, (mask & FSIG_LVM2) ? 1 : 0,
+                empty, probe);
+    }
+
     fprintf(f, "\n== Real MBR disks ==\n");
     fprintf(f, "MbrDisks=%d\n", g_exMbrCount);
     for (i = 0; i < g_exMbrCount; i++)
@@ -1252,6 +1353,60 @@ int RunUefiSelfTest(const char* outPath)
         fprintf(f, "verdictH_nonascii_path_skip: verdict=%d reason=%s filecheck=%s\n",
                 t.Verdict, t.Reason, t.VolCheck);
         ok8 = (t.Verdict == 1 && t.FileMissing == 0);
+
+        /* ---- V30 fsig 纯函数合成断言（不读盘；验证签名偏移与三态前提）---- */
+        {
+            static unsigned char bA[0x1000];
+            static unsigned char bB[0x1000];
+            int m, r;
+            int ckExt4, ckXfs, ckLvm2, ckBtrfs, ckUnkZero, ckZeroYes, ckZeroNo, ckUnaligned;
+
+            memset(bA, 0, 0x1000); memset(bB, 0, 0x1000);
+            bA[0x438] = 0x53; bA[0x439] = 0xEF;
+            m = ScanFsSigsInBlocks(bA, bB, 1);
+            ckExt4 = ((m & FSIG_EXT4) != 0);
+
+            memset(bA, 0, 0x1000);
+            bA[0]='X'; bA[1]='F'; bA[2]='S'; bA[3]='B';
+            m = ScanFsSigsInBlocks(bA, bB, 1);
+            ckXfs = ((m & FSIG_XFS) != 0);
+
+            memset(bA, 0, 0x1000);
+            memcpy(bA + 0x200, "LABELONE", 8);
+            m = ScanFsSigsInBlocks(bA, bB, 1);
+            ckLvm2 = ((m & FSIG_LVM2) != 0);
+
+            memset(bA, 0, 0x1000); memset(bB, 0, 0x1000);
+            memcpy(bB + 0x40, "_BHRfS_M", 8);
+            m = ScanFsSigsInBlocks(bA, bB, 1);
+            ckBtrfs = ((m & FSIG_BTRFS) != 0);
+
+            /* 非零但不可识别 → 掩码必须为 0（Review Focus 1） */
+            memset(bA, 0, 0x1000); memset(bB, 0, 0x1000);
+            bA[0x10] = 0x7F;
+            m = ScanFsSigsInBlocks(bA, bB, 1);
+            ckUnkZero = (m == 0);
+
+            memset(bA, 0, 0x1000);
+            ckZeroYes = (RegionAllZero(bA, 0x1000) == 1);
+            bA[100] = 1;
+            ckZeroNo  = (RegionAllZero(bA, 0x1000) == 0);
+
+            /* 未对齐偏移必须被拒（不触盘，Review Focus 2） */
+            r = ReadDiskBytes(0, 0x438ULL, bA, 0x1000);
+            ckUnaligned = (r == 0);
+
+            fprintf(f, "fsig_synth_ext4=%d\n", ckExt4);
+            fprintf(f, "fsig_synth_xfs=%d\n", ckXfs);
+            fprintf(f, "fsig_synth_lvm2=%d\n", ckLvm2);
+            fprintf(f, "fsig_synth_btrfs=%d\n", ckBtrfs);
+            fprintf(f, "fsig_synth_unkzero=%d\n", ckUnkZero);
+            fprintf(f, "fsig_synth_zero=%d\n", (ckZeroYes && ckZeroNo) ? 1 : 0);
+            fprintf(f, "fsig_synth_unaligned=%d\n", ckUnaligned);
+            fprintf(f, "fsig_synth_allok=%d\n",
+                    (ckExt4 && ckXfs && ckLvm2 && ckBtrfs && ckUnkZero &&
+                     ckZeroYes && ckZeroNo && ckUnaligned) ? 1 : 0);
+        }
 
         /* ---- V28 classify 合成断言（追加在 verdict_synth_allok 之前）----
          * 直接构造 UefiBootEntry 输入字段（Description/FilePath/VolCheck/IsBootCurrent），

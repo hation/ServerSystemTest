@@ -647,6 +647,15 @@ function Write-ConfigResult {
 
 # ---- catalog 构建 ----
 
+# 账号写入能力（profile capabilities.accountsWrite）：false 时连账号列表都不读，避免向只读账号域发请求
+function Test-RfAccountWriteCapability {
+    if ($null -eq $script:RfRes) { return $true }
+    if (-not (Test-PropPresent $script:RfRes 'Capabilities')) { return $true }
+    $cap = $script:RfRes.Capabilities
+    if (-not (Test-PropPresent $cap 'accountsWrite')) { return $true }
+    return [bool]$cap.accountsWrite
+}
+
 function Build-Catalog {
     param($Manifest, $Config, [bool]$IsCatalog = $false)
 
@@ -677,10 +686,12 @@ function Build-Catalog {
         $null = $script:WarnList.Add("读取 NetworkProtocol 失败：$($_.Exception.Message)")
     }
 
-    # 3) 账号当前列表（只读，不读密码）
+    # 3) 账号当前列表（只读，不读密码）；accountsWrite=false 的品牌连列表都不读（账号行 current 留空）
     $accounts = @()
-    try { $accounts = @(Get-AccountList) } catch {
-        $null = $script:WarnList.Add("账号列表读取失败：$($_.Exception.Message)")
+    if (Test-RfAccountWriteCapability) {
+        try { $accounts = @(Get-AccountList) } catch {
+            $null = $script:WarnList.Add("账号列表读取失败：$($_.Exception.Message)")
+        }
     }
 
     # 4) 目标配置索引（无 -ConfigPath 时全为空）

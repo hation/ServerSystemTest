@@ -12,6 +12,8 @@
 #   7. -Groups 只保留指定分组、-RiskMax 过滤高风险；
 #   8. 目标表拼错字段 → state=unsupported 行 + 未知字段 warning；
 #   9. -CatalogPath 显式目录生效（删 1 项 → 142 行，具判别力），且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
+#  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=false 零账号读取；
+#  11. 首次 BIOS PATCH 412 时客户端重读 ETag 重试，写入不丢行（-FailFirstBiosPatch412）。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
 
@@ -139,6 +141,13 @@ try {
     $badGroup = @($rows | Where-Object { [string]::IsNullOrWhiteSpace([string]$_.group) })
     Assert-Equal $badGroup.Count 0 '目录行 group 不应为空'
     Assert-Equal (@($doc1.groups).Count) 8 'result.groups 应输出 8 个分组'
+
+    # 管理口按“启用的那个”选取（first-enabled）：Mock 品牌模式集合只有 id=1（InterfaceEnabled=true），
+    # 解析阶段应命中 /Managers/1/EthernetInterfaces/1，且网络行仍只有 1 条（接口名来自配置，不变）
+    $log2 = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal (@($log2 | Where-Object { $_ -match '^GET /redfish/v1/Managers/1/EthernetInterfaces/1 200$' }).Count -ge 1) $true '管理口应按启用接口（/EthernetInterfaces/1）解析'
+    $netRows1 = @($doc1.rows | Where-Object { [string]$_.type -eq 'network' })
+    Assert-Equal $netRows1.Count 1 '网络行应仍只有 1 条（bmc_network[0]）'
 
     # 未点名项：mock 未提供的字段 → unavailable；目录只读项 → readonly
     $quiet = @($rows | Where-Object { [string]$_.field -eq 'QuietBoot' })
@@ -284,6 +293,13 @@ try {
         $biosPatches = @($log9 | Select-Object -Skip $logBefore | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' })
         Assert-True ($biosPatches.Count -ge 5) ("Bios/Settings 应发生 ≥5 次成功 PATCH（实际 {0}）" -f $biosPatches.Count)
         Assert-Equal (@($log9 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '无账号配置时不应发账号写请求'
+        # accountsWrite=false：目录构建不得读取账号（账号列表/成员/密码策略均不得出现）
+        # 注：连接阶段 Resolve-RfResources 仍会解析 AccountService 根文档（H3C-Brand-Lib.ps1 既有行为），
+        #     该 1 次 GET /redfish/v1/AccountService 不属于“读账号”，待 Brand-Lib 支持能力门控后再收敛。
+        $log9Apply = @($log9 | Select-Object -Skip $logBefore)
+        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts' }).Count) 0 'accountsWrite=false 时不应读取账号列表'
+        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/[^/]+ ' }).Count) 0 'accountsWrite=false 时不应读取任何账号成员'
+        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/PasswordPolicy' }).Count) 0 'accountsWrite=false 时不应读取密码策略'
 
         # 8.2 带 -ConfigPath（仅账号）：accountsWrite=false 的品牌必须整段跳过，不发任何账号请求
         $accCfg = [ordered]@{
@@ -304,6 +320,54 @@ try {
         }
         $log10 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2)
         Assert-Equal (@($log10 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '账号能力门控：不得发账号写请求'
+
+        # 8.3 类型下发：Integer 项（PXEBootWaitTime=3600）按数值写、枚举项（Bitspersecond=9600）仍按字符串写
+        #     Mock 对 Xorcore 做类型校验：Integer 收字符串 → 400，枚举收数字 → 400，故“已写入”即证明类型正确
+        #     目录里的 PXEBootWaitTime 上界是 5，为写 3600 用临时目录把上界放宽（不改仓库内 catalog）
+        $typeTarget = Join-Path $env:TEMP ('xorcore-type-targets-' + [Guid]::NewGuid().ToString('N') + '.json')
+        $typeCatalog = Join-Path $env:TEMP ('xorcore-type-catalog-' + [Guid]::NewGuid().ToString('N') + '.json')
+        try {
+            $baseDoc = Get-Content -LiteralPath $script:targetPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $typeItems = @($baseDoc.items | ForEach-Object {
+                if ([string]$_.field -eq 'Bitspersecond') {
+                    [pscustomobject]@{ field = 'Bitspersecond'; target = '9600'; apply = $true; group = 'io'; note = '枚举取值必须按字符串下发' }
+                } else { $_ }
+            })
+            $typeItems += [pscustomobject]@{ field = 'PXEBootWaitTime'; target = '3600'; apply = $true; group = 'boot'; note = 'Integer 必须按数值下发' }
+            $typeDoc = [ordered]@{ brand = [string]$baseDoc.brand; version = 1; items = @($typeItems) }
+            [IO.File]::WriteAllText($typeTarget, ($typeDoc | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+
+            $catDoc = Get-Content -LiteralPath (Join-Path $script:rootDir 'scripts\bios-profiles\xorcore.catalog.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($ci in @($catDoc.items)) { if ([string]$ci.field -eq 'PXEBootWaitTime') { $ci.upperBound = 65535 } }
+            [IO.File]::WriteAllText($typeCatalog, ($catDoc | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+
+            $logBefore3 = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+            $rType = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $typeTarget, '-CatalogPath', $typeCatalog, '-BackupPath', $snapPath, '-Yes'))
+            Assert-Equal $rType.ExitCode 0 ("Integer/枚举目标表 Apply 应 exit 0（输出：{0}）" -f $rType.Output)
+            $docType = ConvertFrom-JsonOutput $rType.Output
+            Assert-True ($null -ne $docType) 'Integer/枚举目标表 Apply 应输出单个可解析 JSON 对象'
+            if ($null -ne $docType) {
+                $intRows = @($docType.rows | Where-Object { [string]$_.type -eq 'bios' -and [string]$_.field -eq 'PXEBootWaitTime' })
+                Assert-Equal $intRows.Count 1 '应输出 1 个 PXEBootWaitTime 行'
+                if ($intRows.Count -eq 1) {
+                    Assert-Equal ([string]$intRows[0].dataType) 'Integer' 'PXEBootWaitTime 目录类型应为 Integer'
+                    Assert-Equal ([string]$intRows[0].state) 'change' 'PXEBootWaitTime 目标 3600 与当前 0 不同，state 应为 change'
+                    Assert-Equal ([string]$intRows[0].verdict) '已写入' 'Integer 行应按数值下发并写入成功'
+                }
+                $bpsRows = @($docType.rows | Where-Object { [string]$_.type -eq 'bios' -and [string]$_.field -eq 'Bitspersecond' })
+                Assert-Equal $bpsRows.Count 1 '应输出 1 个 Bitspersecond 行'
+                if ($bpsRows.Count -eq 1) {
+                    Assert-Equal ([string]$bpsRows[0].dataType) 'Enumeration' 'Bitspersecond 目录类型应为 Enumeration'
+                    Assert-Equal ([string]$bpsRows[0].verdict) '已写入' '枚举行应按字符串下发（若被转成数字 Mock 会返回 400）'
+                }
+            }
+            $logType = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore3)
+            Assert-Equal (@($logType | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 400$' }).Count) 0 'Integer/枚举下发不应触发类型 400'
+            Assert-True (@($logType | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' }).Count -ge 2) 'Bios/Settings 应至少 2 次成功 PATCH'
+        } finally {
+            if (Test-Path -LiteralPath $typeTarget -PathType Leaf) { Remove-Item -LiteralPath $typeTarget -Force }
+            if (Test-Path -LiteralPath $typeCatalog -PathType Leaf) { Remove-Item -LiteralPath $typeCatalog -Force }
+        }
     } finally {
         if (Test-Path -LiteralPath $snapPath -PathType Leaf) { Remove-Item -LiteralPath $snapPath -Force }
         if (Test-Path -LiteralPath $accCfgPath -PathType Leaf) { Remove-Item -LiteralPath $accCfgPath -Force }
@@ -312,7 +376,35 @@ try {
     Stop-Mock
 }
 
-# ==== 9. 无目录品牌（HPE）回归：语义缺口项不得误报为 unsupported / 未知字段 ====
+# ==== 9. 首次 BIOS Settings PATCH 返回 412（-FailFirstBiosPatch412）：客户端应重读 ETag 重试，不丢行 ====
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -RequireIfMatch -FailFirstBiosPatch412
+    $snapPath2 = Join-Path $env:TEMP ('xorcore-snap412-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $snapOut = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapPath2 2>&1 | Out-String)
+        Assert-Equal $LASTEXITCODE 0 ("412 用例前置快照应成功（输出：{0}）" -f $snapOut)
+        $logBefore412 = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $r412 = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-BackupPath', $snapPath2, '-Yes'))
+        Assert-Equal $r412.ExitCode 0 ("首次 412 的 Apply 应 exit 0（输出：{0}）" -f $r412.Output)
+        $doc412 = ConvertFrom-JsonOutput $r412.Output
+        Assert-True ($null -ne $doc412) '首次 412 的 Apply 应输出单个可解析 JSON 对象'
+        if ($null -ne $doc412) {
+            $written412 = @($doc412.rows | Where-Object { [string]$_.type -eq 'bios' -and [string]$_.verdict -eq '已写入' })
+            Assert-True ($written412.Count -ge 5) ("首次 412 后仍应写入目标表全部行（实际 {0}）" -f $written412.Count)
+            Assert-Equal (@($written412 | Where-Object { [string]$_.field -eq 'MemoryInterleaving' }).Count) 1 '首次 412 后 MemoryInterleaving 仍应写入'
+        }
+        $log412 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore412)
+        Assert-Equal (@($log412 | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 412$' }).Count) 1 '应发生且仅发生 1 次 412'
+        Assert-True (@($log412 | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' }).Count -ge 5) '412 后重试应全部成功（≥5 次 200）'
+    } finally {
+        if (Test-Path -LiteralPath $snapPath2 -PathType Leaf) { Remove-Item -LiteralPath $snapPath2 -Force }
+    }
+} finally {
+    Stop-Mock
+}
+
+# ==== 10. 无目录品牌（HPE）回归：语义缺口项不得误报为 unsupported / 未知字段 ====
 #     背景：目标表拼错字段的告警语义只应出现在目录模式的目标表校验中；HPE 无目录、无目标表时
 #     不应把语义缺口项（status=unsupported 的映射项）误报成 bios 行或“未知字段”。
 try {

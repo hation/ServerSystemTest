@@ -54,6 +54,7 @@ param(
     [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
     [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown', 'Xorcore')][string]$Brand = '',
     [switch]$FailFirstFruPatch412,
+    [switch]$FailFirstBiosPatch412,
     [switch]$RequireIfMatch,
     [string]$FailDellJobFor = '',
     # 品牌模式测试扩展：仅 Root/Manager 文档暴露的 OEM 键（验证 Resolve-RfResources 的 Manager/Root 识别）；
@@ -196,6 +197,8 @@ $script:XorcoreBiosSample = [ordered]@{
     BootTypeOrder2        = 'PXE'
     BootTypeOrder3        = 'DVDROMDrive'
     BootTypeOrder4        = 'Others'
+    # Integer 属性（注册表 Type=Integer、无枚举值）：用于验证客户端按数值而非字符串下发
+    PXEBootWaitTime       = 0
 }
 $script:XorcoreAllowedValues = [ordered]@{
     BootType              = @('UEFIBoot', 'LegacyBoot')
@@ -226,8 +229,20 @@ function Get-MockXorcoreRegistryDoc {
     param([string]$DocUri = '/redfish/v1/RegistryStore/AttributeRegistries/en/BiosAttributeRegistrySLH2041028.json')
     $attrs = @()
     foreach ($name in $script:XorcoreBiosSample.Keys) {
+        # 注册表形态：枚举项 Type=Enumeration 且带允许值；未登记允许值的项按 Type=Integer、无枚举值返回
+        $allowed = $null
+        if ($script:XorcoreAllowedValues.Contains($name)) { $allowed = @($script:XorcoreAllowedValues[$name]) }
+        if ($null -eq $allowed) {
+            $attrs += [ordered]@{
+                AttributeName = $name
+                DefaultValue  = $script:XorcoreBiosSample[$name]
+                Type          = 'Integer'
+                Value         = @()
+            }
+            continue
+        }
         $vals = @()
-        foreach ($v in @($script:XorcoreAllowedValues[$name])) { $vals += [ordered]@{ ValueName = [string]$v } }
+        foreach ($v in $allowed) { $vals += [ordered]@{ ValueName = [string]$v } }
         $attrs += [ordered]@{
             AttributeName = $name
             DefaultValue  = [string]$script:XorcoreBiosSample[$name]
@@ -570,6 +585,7 @@ function Start-Mock {
         [ValidateSet('Legacy', 'Bmc', 'BmcNoOem', 'BmcMalformed', 'Unknown')][string]$FruGen = 'Legacy',
         [ValidateSet('', 'HPE', 'Dell', 'Huawei', 'Lenovo', 'Inspur', 'Unknown', 'Xorcore')][string]$Brand = '',
         [switch]$FailFirstFruPatch412,
+        [switch]$FailFirstBiosPatch412,
         [switch]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
@@ -603,6 +619,7 @@ function Start-Mock {
         "FruGen=$FruGen",
         "Brand=$Brand",
         "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)",
+        "FailFirstBiosPatch412=$([bool]$FailFirstBiosPatch412)",
         "RequireIfMatch=$([bool]$RequireIfMatch)",
         "FailDellJobFor=$FailDellJobFor",
         "ExtraRootOemKey=$ExtraRootOemKey",
@@ -662,6 +679,7 @@ function Start-Mock {
     $argList += @('-FruGen', $FruGen)
     if (-not [string]::IsNullOrWhiteSpace($Brand)) { $argList += @('-Brand', $Brand) }
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
+    if ($FailFirstBiosPatch412) { $argList += '-FailFirstBiosPatch412' }
     if ($RequireIfMatch) { $argList += '-RequireIfMatch' }
     if (-not [string]::IsNullOrWhiteSpace($FailDellJobFor)) { $argList += @('-FailDellJobFor', $FailDellJobFor) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $argList += @('-ExtraRootOemKey', $ExtraRootOemKey) }
@@ -725,6 +743,7 @@ function Resolve-MockRoute {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [bool]$FailFirstBiosPatch412,
         [bool]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
@@ -886,9 +905,32 @@ function Resolve-MockRoute {
                 if ($null -eq $patch -or $null -eq $patch.Attributes) {
                     return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Attributes 缺失"}}'; Headers = @{}; WriteOp = $false }
                 }
+                # -FailFirstBiosPatch412：首次 BIOS Settings PATCH 故意 412（验证客户端重读 ETag 后重试一次）
+                if ($FailFirstBiosPatch412 -and -not $script:MockFailFirstBiosPatchUsed) {
+                    $script:MockFailFirstBiosPatchUsed = $true
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"首次写入模拟 ETag 过期"}}'; Headers = @{}; WriteOp = $false }
+                }
                 # -RequireIfMatch：If-Match 必须与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
                 if ($RequireIfMatch -and ([string]::IsNullOrWhiteSpace($IfMatchHeader) -or $IfMatchHeader -cne (Get-MockBiosEtag))) {
                     return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
+                }
+                # Xorcore：属性类型校验（Type=Integer 的属性必须收数值；有枚举值的属性必须收字符串）
+                # 用于证明客户端按目录类型下发：Integer 行发字符串 → 400；枚举行发数字 → 400
+                if ($cfg.Brand -eq 'Xorcore') {
+                    foreach ($prop in $patch.Attributes.PSObject.Properties) {
+                        $isNumber = ($prop.Value -is [int] -or $prop.Value -is [long] -or $prop.Value -is [double] -or $prop.Value -is [decimal] -or $prop.Value -is [single])
+                        $enumVals = Get-MockAllowed -Allowed $Db.allowed -Name $prop.Name
+                        $expectType = $null
+                        if ($prop.Name -eq 'PXEBootWaitTime') { $expectType = 'Integer' }
+                        elseif ($null -ne $enumVals -and @($enumVals).Count -gt 0) { $expectType = 'Enumeration' }
+                        if ($null -eq $expectType) { continue }
+                        $typeOk = $true
+                        if ($expectType -eq 'Integer') { $typeOk = $isNumber } else { $typeOk = ($prop.Value -is [string]) }
+                        if (-not $typeOk) {
+                            $errBody = '{"error":{"@Message.ExtendedInfo":[{"Message":"The value ' + $prop.Value + ' for the property ' + $prop.Name + ' must be of type ' + $expectType + '.","MessageId":"Base.1.0.PropertyValueTypeError"}]}}'
+                            return [pscustomobject]@{ Status = 400; Body = $errBody; Headers = @{}; WriteOp = $false }
+                        }
+                    }
                 }
                 # 允许值校验（未登记字段放行，便于品牌属性测试）
                 foreach ($prop in $patch.Attributes.PSObject.Properties) {
@@ -1797,6 +1839,7 @@ function Start-MockServer {
         [string]$FruGen = 'Legacy',
         [string]$Brand = '',
         [bool]$FailFirstFruPatch412,
+        [bool]$FailFirstBiosPatch412,
         [bool]$RequireIfMatch,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
@@ -1816,6 +1859,7 @@ function Start-MockServer {
     $script:MockSessions = @{}
     $script:MockAuthcodes = New-Object System.Collections.ArrayList
     $script:MockFru412Fired = $false
+    $script:MockFailFirstBiosPatchUsed = $false
 
     $listener = New-Object System.Net.HttpListener
     $listener.Prefixes.Add("http://127.0.0.1:$Port/")
@@ -1854,6 +1898,7 @@ function Start-MockServer {
                     $script:MockSessions = @{}
                     $script:MockAuthcodes = New-Object System.Collections.ArrayList
                     $script:MockFru412Fired = $false
+                    $script:MockFailFirstBiosPatchUsed = $false
                     [System.IO.File]::WriteAllText($LogFile, '')
                     $res.StatusCode = 204
                     $res.ContentLength64 = 0
@@ -1890,7 +1935,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
                 $status = $r.Status
                 $body = $r.Body
@@ -1929,7 +1974,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailFirstBiosPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
 } else {
     if (-not $StateFile) { throw '缺少 -StateFile 参数' }
     if (-not $LogFile) { throw '缺少 -LogFile 参数' }
@@ -1940,5 +1985,5 @@ if ($isDotSourced) {
     Initialize-H3CBlowfish
     $AuthMode = $savedAuthMode
     Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
+        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
 }

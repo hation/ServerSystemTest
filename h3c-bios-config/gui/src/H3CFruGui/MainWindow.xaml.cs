@@ -168,15 +168,24 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         _proc = ProcessRunner.StartPs1(scriptPath, args,
             onOutput: AppendLog,   // 后台线程回调：内部打码 + Dispatcher 调度
-            onExit: code => Dispatcher.Invoke(() =>
+            onExit: code =>
             {
-                AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
-                SetRunning(false);
-                StageText.Text = "完成";
-                ProgressBar.Value = 1;
-                ProgressText.Text = "100%";
-                onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
-            }));
+                // 用户直关窗口时 App 会先 StopTask，Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
+                try
+                {
+                    Dispatcher.Invoke(() =>
+                    {
+                        AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
+                        SetRunning(false);
+                        StageText.Text = "完成";
+                        ProgressBar.Value = 1;
+                        ProgressText.Text = "100%";
+                        onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
+                    });
+                }
+                catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+                catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+            });
         StartProgressTimer(outDir, milestones ?? ViewMilestones);
     }
 
@@ -254,6 +263,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _viewSnapshot = new ViewSnapshot(result, ctx.Host, ctx.User, ctx.DeviceId, ctx.Ipmi, SnOf(result), DateTime.Now);
         _pendingContext = null;
         TryCreateLoginSnapshot();
+        UpdateSessionBar();   // 「重新加载」拿到的 SN 可能变化：顶部设备条同步
     }
 
     /// <summary>登录快照备份：与最近备份内容一致则复用（不重复写盘）；异常仅记日志，不弹错。</summary>
@@ -799,6 +809,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         // 连接相关控件已移到登录页：这里只锁本窗口的运行态控件
         StopBtn.IsEnabled = running;
+        // 运行中禁止「切换连接」：否则会关窗但脚本仍在跑（可能并发写同一台 FRU）
+        SwitchConnBtn.IsEnabled = !running;
         // 修改页：运行中锁编辑区与提交入口，恢复入口按备份可用性联动
         LoadEditBtn.IsEnabled = !running;
         SubmitEditBtn.IsEnabled = !running && _submitEnabled;

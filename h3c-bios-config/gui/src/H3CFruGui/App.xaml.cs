@@ -63,10 +63,16 @@ public partial class App : Application
         MainWindow = main;
     }
 
-    /// <summary>「切换连接」：重新显示登录页（输入保持 Hide 前的值）→ 再关闭主窗口。</summary>
+    /// <summary>「切换连接」：重新显示登录页（输入保持 Hide 前的值）→ 再关闭主窗口。
+    /// 任务运行中直接拒绝：关窗后脚本仍在跑，换台设备再连可能并发写同一台 FRU。</summary>
     private void OnSwitchConnectionRequested(object? sender, EventArgs e)
     {
         var main = _main;
+        if (main is { IsRunning: true })
+        {
+            Growl.Warning("任务运行中不能切换连接，请先停止或等待结束。");
+            return;
+        }
         _main = null;
         if (_login is { } login)
         {
@@ -76,12 +82,14 @@ public partial class App : Application
         main?.Close();
     }
 
-    /// <summary>用户直接关闭主窗口（非切换/重建）→ 登录页一并关闭 → 应用退出。</summary>
+    /// <summary>用户直接关闭主窗口（非切换/重建）→ 先停掉在跑的子进程 → 登录页一并关闭 → 应用退出。</summary>
     private void OnMainClosed(MainWindow closed)
     {
         // 切换连接 / 主题重建时先改 _main 再关旧窗口，这里据此区分「用户关闭」与「程序内替换」
         if (!ReferenceEquals(_main, closed)) { return; }
         _main = null;
+        // 直关窗口时杀掉进程树，避免写入进程被孤立（关窗后没人能停止它）
+        if (closed.IsRunning) { closed.StopTask(); }
         _login?.Close();
     }
 

@@ -14,11 +14,13 @@ using ServerTools.Gui.Wpf;
 namespace H3CFruGui;
 
 /// <summary>
-/// 登录页状态快照：主题切换重建登录页时回填输入与窗口位置（含密码，仅在进程内存中传递，不落盘）。
+/// 登录页状态快照：主题切换重建登录页时回填输入、窗口位置、状态文案与已产生的运行日志
+/// （含密码与日志文本，仅在进程内存中传递，不落盘；日志文本只在重建时整体复制一次）。
 /// </summary>
 internal sealed record FruLoginState(string Host, string User, string Pass, int DeviceId,
     bool IpmiEnabled, bool IpmiPreferred, string IpmiTool, int IpmiPort,
-    double Left, double Top, double Width);
+    double Left, double Top, double Width,
+    string Status, bool StatusIsError, string Log);
 
 /// <summary>
 /// FRU 登录页：承载连接参数（共享 <see cref="ConnectionPanel"/>）、IPMI 配置、凭据管理、目标设备号，
@@ -33,11 +35,15 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private readonly IpmiOptionsStore _ipmiStore = new(Path.Combine(ScriptPaths.AppDataDir, "ipmi.json"));
     private readonly ICredentialStore _credentials = new MemoryCredentialStore();
 
-    private readonly FruLoginState? _state;
+    /// <summary>构造时传入的重建状态；OnLoaded 回填完成后置空（避免日志字符串被第二份引用长期持有）。</summary>
+    private FruLoginState? _state;
     private readonly StringBuilder _log = new();
 
     /// <summary>已按状态/持久化配置完成首次回填（Hide 后再 Show 触发 Loaded 时不再覆盖用户输入）。</summary>
     private bool _initialized;
+
+    /// <summary>StatusText 当前是否错误色（随快照传递给重建后的登录页）。</summary>
+    private bool _statusIsError;
 
     // ---- 运行态（Show / 清除登录状态共用）----
     private Process? _proc;
@@ -118,6 +124,15 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
         _scanRanges = ScanRangesStore.Load(ScriptPaths.ScanRangesPath);
         Conn.FocusHost();
+
+        // 主题重建回填：状态文案（含错误色）与已产生的运行日志（整段复制一次，之后继续追加）
+        if (_state is { } snapshot)
+        {
+            if (!string.IsNullOrEmpty(snapshot.Status)) { SetStatus(snapshot.Status, snapshot.StatusIsError); }
+            if (!string.IsNullOrEmpty(snapshot.Log)) { _log.Append(snapshot.Log); }
+        }
+        // 回填完毕即丢弃快照：日志字符串不再被第二份引用持有（唯一副本是 _log 自身），不随重建累积
+        _state = null;
     }
 
     /// <summary>登录页状态快照（App 主题重建时回填）。</summary>
@@ -128,7 +143,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         IpmiPreferred: PreferredIpmiCheck.IsChecked == true,
         IpmiTool: IpmiToolBox.Text ?? "",
         IpmiPort: (int)IpmiPortBox.Value,
-        Left: Left, Top: Top, Width: Width);
+        Left: Left, Top: Top, Width: Width,
+        Status: StatusText.Text, StatusIsError: _statusIsError, Log: _log.ToString());
 
     /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
     private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
@@ -396,17 +412,38 @@ public partial class LoginWindow : HandyControl.Controls.Window
         SetRunning(true);
         StageText.Text = "运行中";
 
-        _proc = ProcessRunner.StartPs1(scriptPath, args,
-            onOutput: AppendLog,
-            onExit: code => Dispatcher.Invoke(() =>
-            {
-                AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
-                SetRunning(false);
-                StageText.Text = "完成";
-                ProgressBar.Value = 1;
-                onCompleted(outDir);
-            }));
-        StartProgressTimer(outDir, milestones);
+        try
+        {
+            _proc = ProcessRunner.StartPs1(scriptPath, args,
+                onOutput: AppendLog,
+                onExit: code =>
+                {
+                    // 用户直关登录页时应用会退出、Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
+                    try
+                    {
+                        Dispatcher.Invoke(() =>
+                        {
+                            AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
+                            SetRunning(false);
+                            StageText.Text = "完成";
+                            ProgressBar.Value = 1;
+                            onCompleted(outDir);
+                        });
+                    }
+                    catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+                    catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+                });
+            StartProgressTimer(outDir, milestones);
+        }
+        catch (Exception ex)
+        {
+            // 起进程失败必须立刻解锁，否则 SetRunning(true) 已锁住的面板/按钮会永久卡死
+            SetRunning(false);
+            StageText.Text = "失败";
+            ProgressBar.Value = 0;
+            SetStatus("启动任务失败：" + ex.Message, error: true);
+            Growl.Error("启动任务失败：" + ex.Message);
+        }
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e)
@@ -463,6 +500,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private void SetRunning(bool running)
     {
         Conn.SetBusy(running);
+        // 运行中也允许查看日志（与主窗口一致）：SetBusy 会一并禁用，这里再单独放开
+        Conn.SetLogEnabled(true);
         StopBtn.IsEnabled = running;
         DeviceIdBox.IsEnabled = !running;
         EnableIpmiCheck.IsEnabled = !running;
@@ -482,6 +521,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
     /// <summary>状态文案：失败用 DangerBrush，其余次要文字色。</summary>
     private void SetStatus(string text, bool error)
     {
+        _statusIsError = error;
         StatusText.Text = text;
         StatusText.Foreground = error
             ? (TryFindResource("DangerBrush") as Brush ?? Brushes.Red)

@@ -37,26 +37,36 @@
     <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
                         ShowCredentialButtons="True" ConnectButtonText="连接并查看"/>
 
-    <!-- IPMI 配置（文案沿用原主窗口那张卡） -->
-    <hc:Card Grid.Row="2" Margin="{StaticResource Spacing.XS}" Padding="0"
-             Header="IPMI 配置（仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish）">
-      <StackPanel Orientation="Horizontal">
-        <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
-                  VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-        <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
-                  VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
-                  ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
-        <TextBlock Text="ipmitool" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-        <hc:TextBox x:Name="IpmiToolBox" Width="240" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
-                    IsReadOnly="True" ToolTip="留空自动选择本工具目录 tools\ipmitool.exe"/>
-        <Button x:Name="BrowseIpmiBtn" Content="浏览…" Height="32" Click="BrowseIpmi_Click"
-                Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
-        <Button x:Name="ClearIpmiBtn" Content="清除" Height="32" Click="ClearIpmi_Click"
-                Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
-        <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-        <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
-                          VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-      </StackPanel>
+    <!-- IPMI 配置：卡头只留短标题（长解释下沉到卡内一行说明），
+         控件行用 WrapPanel：780 宽下放不下时自动换行，SizeToContent=Height 会自适应高度，不横向裁切。 -->
+    <hc:Card Grid.Row="2" Margin="{StaticResource Spacing.XS}" Padding="0" Header="IPMI 配置">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <WrapPanel Grid.Row="0" Orientation="Horizontal">
+          <CheckBox x:Name="EnableIpmiCheck" Content="启用 IPMI" IsChecked="True"
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+          <CheckBox x:Name="PreferredIpmiCheck" Content="优先使用 ipmitool"
+                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
+                    ToolTip="H3C Web/Redfish 设备也强制走 ipmitool（默认关闭，H3C 设备保持 Web/Redfish 通道）"/>
+          <hc:TextBox x:Name="IpmiToolBox" Width="150" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"
+                      IsReadOnly="True" ToolTip="ipmitool.exe 路径；留空自动选择本工具目录 tools\ipmitool.exe"/>
+          <Button x:Name="BrowseIpmiBtn" Content="浏览…" Width="72" Height="32" Click="BrowseIpmi_Click"
+                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+          <Button x:Name="ClearIpmiBtn" Content="清除" Width="64" Height="32" Click="ClearIpmi_Click"
+                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+          <TextBlock Text="端口" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+          <hc:NumericUpDown x:Name="IpmiPortBox" Value="623" Minimum="1" Maximum="65535" Width="80"
+                            VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
+        </WrapPanel>
+        <TextBlock Grid.Row="1" TextWrapping="Wrap"
+                   FontSize="{StaticResource FontSize.Caption}"
+                   Foreground="{DynamicResource ThirdlyTextBrush}"
+                   Margin="{StaticResource Spacing.XS}"
+                   Text="仅资产标签可写的 Redfish 设备勾选启用后自动用 ipmitool 写入；H3C 设备走 Web/Redfish。"/>
+      </Grid>
     </hc:Card>
 
     <!-- 目标设备（FRU 专有） -->

@@ -170,6 +170,9 @@ public partial class ConnectionPanel : UserControl
         UpdateCredentialButtonsVisibility();
     }
 
+    /// <summary>单独控制「日志」按钮可用性（任务运行中仍允许查看日志；<see cref="SetBusy"/> 之后调用可覆盖其结果）。</summary>
+    public void SetLogEnabled(bool enabled) => LogBtn.IsEnabled = enabled;
+
     /// <summary>把焦点放到地址框（登录页显示时调用）。</summary>
     public void FocusHost() => HostBox.Focus();
 

@@ -108,14 +108,10 @@ typedef struct tagNMLISTVIEW {
 /* V28：勾选式删除 + 备份/恢复对话框文案（GBK 字节转义，字节值已用 .NET GBK 936 实测核对） */
 #define CN_BOOT_ENTRY      "\xD2\xFD\xB5\xBC\xCF\xEE" /* 引导项 */
 #define CN_DESC            "\xC3\xE8\xCA\xF6" /* 描述 */
-#define CN_SYSTEM          "\xCF\xB5\xCD\xB3" /* 系统 */
 #define CN_VERDICT         "\xC5\xD0\xB6\xA8" /* 判定 */
 #define CN_VER_OK          "\xBF\xC9\xC9\xBE\xB3\xFD" /* 可删除 */
-#define CN_VER_WIN_SYS     "\x57\x69\x6E\x64\x6F\x77\x73\x20\xD3\xD0\xCF\xB5\xCD\xB3" /* Windows 有系统 */
-#define CN_VER_KYLIN_SYS   "\xF7\xE8\xF7\xEB\xCF\xB5\xCD\xB3\xB4\xE6\xD4\xDA" /* 麒麟系统存在 */
 #define CN_VER_UNSURE      "\xCE\xDE\xB7\xA8\xC8\xB7\xC8\xCF" /* 无法确认 */
 #define CN_VER_BOOTCURRENT "\xB5\xB1\xC7\xB0\xD2\xFD\xB5\xBC\xCF\xEE\xA3\xAC\xB1\xA3\xBB\xA4" /* 当前引导项，保护 */
-#define CN_VER_UNKNOWN_SYS "\xCF\xB5\xCD\xB3\xB9\xE9\xCA\xF4\xCE\xB4\xD6\xAA" /* 系统归属未知 */
 #define CN_FAM_UNKNOWN     "\xCE\xB4\xD6\xAA" /* 未知 */
 #define CN_FAM_WIN         "\x57\x69\x6E\x64\x6F\x77\x73" /* Windows */
 #define CN_FAM_KYLIN       "\xF7\xE8\xF7\xEB" /* 麒麟 */

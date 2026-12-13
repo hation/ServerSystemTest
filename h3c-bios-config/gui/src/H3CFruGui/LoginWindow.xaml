@@ -20,7 +20,6 @@
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <!-- 标题 -->
@@ -100,16 +99,11 @@
       </Grid>
     </hc:Card>
 
-    <!-- 状态（失败红色 / 其余次要文字色） -->
-    <TextBlock Grid.Row="5" x:Name="StatusText" Text="请输入 HDM 地址与用户名后连接。"
+    <!-- 状态（失败红色 / 其余次要文字色）：默认文案同时承担「密码留空走免密」的提示，
+         原先独立的「简要说明」行已删除（登录页总高需在 704 工作区内留足余量）。 -->
+    <TextBlock Grid.Row="5" x:Name="StatusText"
+               Text="请输入 HDM 地址与用户名后连接；密码留空则复用上次登录状态。"
                TextWrapping="Wrap" Foreground="{DynamicResource SecondaryTextBrush}"
                Margin="{StaticResource Spacing.S}"/>
-
-    <!-- 简要说明（不超过两行） -->
-    <TextBlock Grid.Row="6" TextWrapping="Wrap"
-               FontSize="{StaticResource FontSize.Caption}"
-               Foreground="{DynamicResource ThirdlyTextBrush}"
-               Margin="{StaticResource Spacing.XS}"
-               Text="密码留空则复用上次登录状态（无缓存会提示认证失败）；「日志」按钮可查看打码后的运行日志。"/>
   </Grid>
 </hc:Window>

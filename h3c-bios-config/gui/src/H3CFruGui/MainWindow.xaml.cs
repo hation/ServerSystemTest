@@ -705,10 +705,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
         RestoreBtn.IsEnabled = !IsRunning && !string.IsNullOrEmpty(_lastBackupFile);
 
-        // 结果一律可见：自动展开底部明细区并停在「提交结果」页签（内容仍是实际结果，不伪造）
-        DiffExpander.IsExpanded = true;
-        DiffTab.SelectedIndex = 1;
-        DiffToggleBtn.Content = "收起明细";
+        // 结果一律可见：切到「提交结果」页签（内容仍是实际结果，不伪造）
+        EditTab.SelectedIndex = 2;
     }
 
     /// <summary>恢复入口（修改页「从备份恢复」）：跳转备份/恢复页并选中最近提交的备份，随后直接弹出恢复确认。</summary>
@@ -939,6 +937,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                             $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
                             $"    修改工具：{FruResult.ToolLabel(result.Mode)}" +
                             $"    可编辑字段：{_editRows.Count(r => r.IsEditable)} 项";
+        // 字段表刷新后先回到「字段编辑」；提交成功后 ParseSetResult 会再切到「提交结果」（顺序安全）
+        EditTab.SelectedIndex = 0;
         RefreshEditState();
     }
 
@@ -968,18 +968,15 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _submitEnabled = _editRows.Count > 0 && _diffs.Count > 0 && _overlong.Count == 0;
         SubmitEditBtn.IsEnabled = !IsRunning && _submitEnabled;
 
-        // 动作卡常驻的改动入口：折叠时也能看到「改动 N 项」，并据此决定明细开关可用性
+        // 动作卡常驻的改动入口：无改动也可查看空态，入口不禁用（信息不藏匿）
         DiffSummaryText.Text = $"改动 {_diffs.Count} 项";
-        DiffToggleBtn.IsEnabled = _diffs.Count > 0;
-        DiffToggleBtn.Content = DiffExpander.IsExpanded ? "收起明细" : "展开明细";
+        DiffViewBtn.IsEnabled = true;
     }
 
-    /// <summary>动作卡「展开明细 / 收起明细」：切换底部明细区，展开时定位到「改动明细」页签。</summary>
-    private void DiffToggle_Click(object sender, RoutedEventArgs e)
+    /// <summary>动作卡「查看改动」：切到「改动明细」页签（标题常驻，字段表与明细互斥显示）。</summary>
+    private void DiffView_Click(object sender, RoutedEventArgs e)
     {
-        DiffExpander.IsExpanded = !DiffExpander.IsExpanded;
-        if (DiffExpander.IsExpanded) { DiffTab.SelectedIndex = 0; }
-        DiffToggleBtn.Content = DiffExpander.IsExpanded ? "收起明细" : "展开明细";
+        EditTab.SelectedIndex = 1;
     }
 
     /// <summary>清空修改页上一轮编辑/结果态（加载新值前调用，防误提交旧数据）。</summary>
@@ -1002,6 +999,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         WrittenGrid.ItemsSource = null;
         EmptyWrittenHint.Visibility = Visibility.Visible;
         SkippedTagHint.Visibility = Visibility.Collapsed;
+        // 清空上一轮残留的改动计数与结果页签选择（重新加载后从「字段编辑」开始）
+        DiffSummaryText.Text = "改动 0 项";
+        EditTab.SelectedIndex = 0;
     }
 
     // ---------------- 进度：ProgressScanner 驱动（milestones 决定显示段数；result.json 出现即 1.0） ----------------

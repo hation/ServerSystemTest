@@ -1038,13 +1038,19 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         app.ApplyTheme(!app.IsDarkTheme);   // 换肤会重建主窗口（新窗口按新主题渲染，即时生效）
     }
 
+    // 工作区四周留白（DIP），避免窗口钳到工作区尺寸后视觉上贴顶/贴边。
+    private const double EdgeMargin = 24;
+
     // SystemParameters.WorkArea 已是布局 DIP（WPF 已按屏幕 DPI 换算），不能再除 GetDpiForWindow 的 scale：
     // 二次换算会把 1180x800 的设计尺寸缩到工作区大小，居中后 Left/Top 归零，窗口贴到 (0,0)。
     private void FitToScreen()
     {
         var wa = SystemParameters.WorkArea;
-        if (Width > wa.Width) Width = wa.Width;
-        if (Height > wa.Height) Height = wa.Height;
+        // 可用上限扣掉四周留白，窗口取「设计尺寸」与「上限」的较小值，保证四周都有空隙。
+        var maxWidth = Math.Max(MinWidth, wa.Width - 2 * EdgeMargin);
+        var maxHeight = Math.Max(MinHeight, wa.Height - 2 * EdgeMargin);
+        if (Width > maxWidth) Width = maxWidth;
+        if (Height > maxHeight) Height = maxHeight;
         // 收窄后显式居中（WindowStartupLocation 只在初始 Show 时按原始尺寸居中）
         Left = wa.Left + (wa.Width - Width) / 2;
         Top = wa.Top + (wa.Height - Height) / 2;

@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v28
+FirPE Disk Cleaner (Native x86/x64) v29
 =======================================
 
 IMPORTANT USAGE:
@@ -19,6 +19,26 @@ Use:
 - NOTE: there is no fonts\ folder anymore. The app no longer depends
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
+
+v29 changes (diagnostics + friendlier boot-entry picker):
+- -uefitest (read-only self test) now also dumps real data: the type
+  GUID and kind (esp / msr / basic / recovery / linuxfs / linuxlvm /
+  linuxswap) of every existing GPT partition, the MBR disk signatures,
+  a volume-level Linux system probe (matched volume / reason), the
+  per-entry boot classification (family / file / sys / deletable /
+  reason) and a friendly summary table. It is still purely read-only -
+  it never writes a firmware variable.
+- The checkbox dialog is friendlier: it now shows 5 columns
+  (entry / description / ownership / boot file / verdict). An empty
+  description shows "(UEFI built-in entry)"; firmware built-in entries
+  have their description prefixed with "[固件]"; the verdict column uses
+  plain Chinese; a hint line sits at the top and the footer shows
+  "共 N 项，可删除 M 项". The deletion gate semantics are unchanged.
+- Fix: the sub-column text was previously written using the wrong row
+  index (always 0), so every row but the first showed mis-aligned or
+  blank cell content. It is now written by row index (this covers both
+  the boot and the restore dialogs). The deletion gate semantics are
+  unchanged.
 
 v28 changes (checkbox-based boot-entry deletion with backup + restore):
 - The "Clean Stale Boot Entries" button now opens a CHECKBOX dialog that

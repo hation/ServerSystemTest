@@ -215,10 +215,10 @@
                              Foreground="{DynamicResource DangerBrush}" Visibility="Collapsed"
                              Margin="{StaticResource Spacing.S}"/>
                   <Grid Grid.Row="2">
-                    <!-- 去掉定高：填满页签剩余空间，只在列表内部滚动 -->
+                    <!-- 不设 MinHeight：提示行（Auto）占多少，表格就从 * 行让多少，数学上不会顶出页签 -->
                     <DataGrid x:Name="EditGrid" AutoGenerateColumns="False" HeadersVisibility="Column"
                               GridLinesVisibility="None" AlternationCount="2" SelectionMode="Single"
-                              MinHeight="120" Margin="{StaticResource Spacing.XS}">
+                              Margin="{StaticResource Spacing.XS}">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*" IsReadOnly="True"/>
                         <DataGridTextColumn Header="当前值" Binding="{Binding OldValue}" Width="3*" IsReadOnly="True"/>
@@ -288,7 +288,7 @@
                     <DataGrid x:Name="DiffGrid" IsReadOnly="True" AutoGenerateColumns="False"
                               HeadersVisibility="Column" GridLinesVisibility="None"
                               AlternationCount="2" SelectionMode="Single"
-                              MinHeight="120" Margin="{StaticResource Spacing.XS}">
+                              Margin="{StaticResource Spacing.XS}">
                       <DataGrid.Columns>
                         <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                         <DataGridTextColumn Header="旧值" Binding="{Binding OldValue}" Width="3*"/>
@@ -336,7 +336,7 @@
                       <DataGrid x:Name="WrittenGrid" IsReadOnly="True" AutoGenerateColumns="False"
                                 HeadersVisibility="Column" GridLinesVisibility="None"
                                 AlternationCount="2" SelectionMode="Single"
-                                MinHeight="120" Margin="{StaticResource Spacing.XS}">
+                                Margin="{StaticResource Spacing.XS}">
                         <DataGrid.Columns>
                           <DataGridTextColumn Header="字段" Binding="{Binding Label}" Width="2*"/>
                           <DataGridTextColumn Header="旧值" Binding="{Binding OldValue}" Width="3*"/>

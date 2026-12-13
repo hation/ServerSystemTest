@@ -15,8 +15,8 @@
 #         -Base https://10.0.0.10 -User admin -Pass <pwd> -Action Show
 #   导出原始 JSON：
 #     ... -Action Show -Json
-#   批量设置（可多次 -Set，或 -JsonFile 指定 JSON 对象；键可用友好键或 API 键）：
-#     ... -Action Set -DeviceId 0 -Set product_serial_number=ABC123 -Set asset_tag=ASSET-001 -Force
+#   批量设置（-Set 用数组写法一次传多个，或 -JsonFile 指定 JSON 对象；键可用友好键或 API 键）：
+#     ... -Action Set -DeviceId 0 -Set 'product_serial_number=ABC123','asset_tag=ASSET-001' -Force
 #   交互式逐字段修改（回车保留当前值）：
 #     ... -Action Interactive -DeviceId 0
 #

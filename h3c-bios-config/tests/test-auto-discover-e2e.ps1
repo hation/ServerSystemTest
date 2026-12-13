@@ -45,16 +45,16 @@ $expectedContracts = @{
         Defaults     = (@("''", "'admin'", '<none>', '<none>', "'Show'", '@()', '<none>', '-1', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '623', '<none>', '<none>', '<none>', '<none>') -join ',')
     }
     'H3C-Apply-All.ps1' = @{
-        Params       = 'Base,User,Pass,AdminPassword,TaobaoPassword,PasswordFile,Confirm,NoReboot,IncludeConfirm,OutCsv,ManifestPath,MemoryInterleave,Brand,MapPath'
-        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String,System.String,System.String,System.String'
-        ValidateSets = '<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,Socket|Die,<none>,<none>'
-        Defaults     = (@('<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'", '<none>', '<none>', '<none>') -join ',')
+        Params       = 'Base,User,Pass,AdminPassword,TaobaoPassword,PasswordFile,Confirm,NoReboot,IncludeConfirm,OutCsv,ManifestPath,MemoryInterleave,Brand,MapPath,TargetPath,AllowNeedsConfirm'
+        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String,System.String,System.String,System.String,System.String,System.Management.Automation.SwitchParameter'
+        ValidateSets = '<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,Socket|Die,<none>,<none>,<none>,<none>'
+        Defaults     = (@('<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'", '<none>', '<none>', '<none>', "''", '<none>') -join ',')
     }
     'H3C-CheckAll.ps1' = @{
-        Params       = 'Base,User,Pass,PasswordFile,OutCsv,ManifestPath,MemoryInterleave,Brand,MapPath'
-        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String'
-        ValidateSets = '<none>,<none>,<none>,<none>,<none>,<none>,Socket|Die,<none>,<none>'
-        Defaults     = (@('<none>', '<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'", '<none>', '<none>', '<none>') -join ',')
+        Params       = 'Base,User,Pass,PasswordFile,OutCsv,ManifestPath,MemoryInterleave,Brand,MapPath,TargetPath,AllowNeedsConfirm'
+        Types        = 'System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.String,System.Management.Automation.SwitchParameter'
+        ValidateSets = '<none>,<none>,<none>,<none>,<none>,<none>,Socket|Die,<none>,<none>,<none>,<none>'
+        Defaults     = (@('<none>', '<none>', '<none>', '<none>', '<none>', "'scripts/bios-targets.json'", '<none>', '<none>', '<none>', "''", '<none>') -join ',')
     }
     'H3C-Step.ps1' = @{
         Params       = 'Base,User,Pass,AdminPassword,TaobaoPassword,PasswordFile,ManifestPath,MemoryInterleave,Brand,MapPath'

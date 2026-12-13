@@ -448,15 +448,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
         if (result.Success)
         {
-            Status = "Success";
-            StatusBadge.Text = "已连接";
-            FieldGrid.ItemsSource = result.Fields;
-            EmptyFieldHint.Visibility = result.Fields.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
-            var meta = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
-                       $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
-                       $"    修改工具：{FruResult.ToolLabel(result.Mode)}";
-            if (result.DeviceId >= 0) { meta += $"    设备号：{result.DeviceId}"; }
-            MetaText.Text = meta;
+            RenderViewPage(result);
             Growl.Success($"连接成功，已加载 {result.Fields.Count} 项 FRU 字段。报告已导出到 out\\{Batch}。");
             StoreViewSnapshot(result);
         }
@@ -466,6 +458,20 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             StatusBadge.Text = "连接失败";
             Growl.Error("连接失败，请检查 HDM 地址/用户名/密码（密码留空时确认本机已保存登录状态），详见运行日志。");
         }
+    }
+
+    /// <summary>用结果重绘查看页字段表（连接成功 / 提交写入成功后同步最新值共用）。</summary>
+    private void RenderViewPage(FruResult result)
+    {
+        FieldGrid.ItemsSource = result.Fields;
+        EmptyFieldHint.Visibility = result.Fields.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        var meta = $"设备品牌：{(string.IsNullOrEmpty(result.Vendor) ? "未知" : result.Vendor)}" +
+                   $"    认证模式：{(string.IsNullOrEmpty(result.Mode) ? "未知" : result.Mode)}" +
+                   $"    修改工具：{FruResult.ToolLabel(result.Mode)}";
+        if (result.DeviceId >= 0) { meta += $"    设备号：{result.DeviceId}"; }
+        MetaText.Text = meta;
+        Status = "Success";
+        StatusBadge.Text = "已连接";
     }
 
     private void Stop_Click(object sender, RoutedEventArgs e) => StopTask();
@@ -656,9 +662,13 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 EditStatusBadge.Text = "校验通过";
                 EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
                 Growl.Success("FRU 已更新，回读校验通过。");
-                RenderFields(result);   // 刷新为写入后的当前值，保持编辑区与实际一致
+                // 回读未返回字段时不重绘编辑区（保留现有编辑行，避免清空用户输入）
+                if (result.Fields.Count > 0) { RenderFields(result); }   // 刷新为写入后的当前值，保持编辑区与实际一致
+                else { EditResultMeta.Text += "（回读未返回字段，可点「重新加载」刷新）"; }
                 _loadedSn = SnOf(result);   // SN 可能被改写，与编辑区同步（N/A 视为空，回退 host）
                 UpdateViewSnapshot(result);
+                RenderViewPage(result);   // 查看页同步为写入后的最新值（此前只更新快照未重绘）
+                AppendLog("修改页与查看页已同步为写入后的最新值。");
                 break;
             case "failed":
                 EditStatus = "Failed";

@@ -849,16 +849,24 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 RestoreResultMeta.Text = $"恢复完成，回读校验通过（{result.Fields.Count} 项字段）。";
                 Growl.Success("备份已恢复，回读校验通过。");
                 if (result.SkippedAssetTag) { RestoreResultMeta.Text += "（备份中资产标签为空，已跳过该字段）"; }
-                // 恢复也是成功写入：有回读字段时两页与快照一起同步；无回读则全部保持原样（无回读 = 状态不变）
+                // 恢复也是成功写入：有回读字段时两页、快照与加载上下文一起同步；无回读则失效快照、两页保持原样
                 if (result.Fields.Count > 0)
                 {
                     RenderFields(result);   // 修改页刷新为回读后的当前值（旧值与可编辑集随之更新）
+                    // 同步加载上下文：未加载过修改页就直接恢复时，避免 Submit_Click 误判“连接参数已变更”
+                    _loadedHost = FruArgsBuilder.NormalizeHost(HostBox.Text?.Trim() ?? "");
+                    _loadedDeviceId = (int)DeviceIdBox.Value;
                     _loadedSn = SnOf(result);   // SN 可能被改写，与回读结果同步（N/A 视为空，回退 host）
                     UpdateViewSnapshot(result);
                     RenderViewPage(result);   // 查看页同步为恢复后的最新值
                     AppendLog("恢复后修改页与查看页已同步为最新值。");
                 }
-                else { AppendLog("恢复成功但未返回字段：两页保留原样，可点「重新加载」刷新。"); }
+                else
+                {
+                    _viewSnapshot = null;   // 无回读时失效快照，避免切页时以恢复前旧快照渲染并显示“已同步”
+                    RestoreResultMeta.Text += "（回读未返回字段，可点「重新加载」刷新）";
+                    AppendLog("恢复成功但未返回字段：两页保留原样，可点「重新加载」刷新。");
+                }
                 break;
             case "failed":
                 RestoreStatus = "Failed";

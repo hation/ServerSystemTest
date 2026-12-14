@@ -3120,9 +3120,13 @@ function Get-FruInfo {
         return (Merge-IpmiFruValues -Fru $null -FruId $ipmiFruId -DeviceName (Get-IpmiFruDeviceName -FruId $ipmiFruId))
     }
     if ($script:FruAuthMode -eq 'RedfishBmc') {
-        # IPMI 写入模式：设备号交给 IPMI 通道读 EEPROM 实际值，设备名取 fru print 段头
+        # IPMI 写入模式：保留 Redfish FruInfo 的只读字段（如 product.configuration_model，EEPROM 里没有），
+        # 12 个映射字段由 IPMI 通道按设备号覆盖；设备号/设备名也按目标设备改写（FruInfo 只描述伪设备 0）
         if ($script:FruWriteMode -eq 'Ipmi') {
-            return (Merge-IpmiFruValues -Fru $null -FruId $ipmiFruId -DeviceName (Get-IpmiFruDeviceName -FruId $ipmiFruId))
+            $one = Get-RedfishFru
+            $one.device.id = $ipmiFruId
+            $one.device.name = Get-IpmiFruDeviceName -FruId $ipmiFruId
+            return (Merge-IpmiFruValues -Fru $one -FruId $ipmiFruId -DeviceName $one.device.name)
         }
         if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
         return (Get-RedfishFru)

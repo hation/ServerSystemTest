@@ -11,6 +11,10 @@
 #   4. -DeviceId 9 -Action Show（Ruling-1 子进程断言）：result.deviceId=9、deviceName='RISERA'、
 #      fields.board_serial_number 来自设备 9
 #   5. 非 IPMI 网页 mock（Legacy）：-Action List 返回 1 个设备，id/name 来自 /api/fru
+#   6. CLI 端到端 Set：-Action Set -DeviceId 9 → 设备 9 被写、设备 0 镜像不变、result 带 deviceId/deviceName
+#   7. -DeviceId 越界（300）→ 直接报「DeviceId 超出范围」，不连设备
+#   8. 单设备（只留设备 9）时 fru-devices-<ts>.json 仍为 JSON 数组
+#   9. -Action List -Json 的 stdout 是对象 {success,action,vendor,mode,devices}（spec §5.5）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -68,6 +72,53 @@ function Get-ResultFieldValue {
     return $null
 }
 
+# 从 mock 状态文件取某设备的镜像（base64 / ASCII 文本），用于断言设备侧到底写了哪台设备
+function Get-StateDeviceImageB64 {
+    param([string]$Path, [int]$Id)
+    $s = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    foreach ($d in @($s.devices)) {
+        if ($null -ne $d -and [int]$d.id -eq $Id) { return [string]$d.image }
+    }
+    return ''
+}
+
+function Get-StateDeviceImageText {
+    param([string]$Path, [int]$Id)
+    $b64 = Get-StateDeviceImageB64 -Path $Path -Id $Id
+    if ([string]::IsNullOrWhiteSpace($b64)) { return '' }
+    return [Text.Encoding]::ASCII.GetString([Convert]::FromBase64String($b64))
+}
+
+function Assert-ThrowsMessage {
+    param($Result, [string]$Pattern, [string]$Msg)
+    Assert-Equal ([bool]($Result.ExitCode -ne 0)) $true -Msg ("{0}（应非 0 退出，实际 exit={1}；输出：{2}）" -f $Msg, $Result.ExitCode, $Result.Output)
+    Assert-Equal ([bool]($Result.Output -match $Pattern)) $true -Msg ("{0}（输出应匹配 {1}，实际：{2}）" -f $Msg, $Pattern, $Result.Output)
+}
+
+# ==== 0. -DeviceId 越界在连设备前被拒绝（-1 是缺省语义，不得报错）====
+Write-Output '=== 0. -DeviceId 越界校验 ==='
+$outDirBad = Join-Path $env:TEMP ('fru-list-badid-' + [guid]::NewGuid().ToString('N'))
+try {
+    # 目标不可达也无所谓：校验发生在 Connect-HDM 之前
+    $r = Invoke-FruScript @('-Base', 'https://127.0.0.1:1', '-User', 'admin', '-Pass', 'admin', '-Action', 'Show',
+                            '-DeviceId', '300', '-Yes', '-OutDir', $outDirBad)
+    Assert-ThrowsMessage -Result $r -Pattern 'DeviceId 超出范围' -Msg '-DeviceId 300 应报范围错误'
+    Assert-Equal ([bool]($r.Output -match '未找到设备')) $false -Msg ("-DeviceId 300 不应出现「未找到设备」的矛盾消息（输出：$($r.Output)）")
+    $res = Read-Result -OutDir $outDirBad
+    Assert-Equal $res.Body.success $false -Msg '越界 DeviceId 的 result.success 应为 false'
+} finally {
+    Remove-Item -Recurse -Force $outDirBad -ErrorAction SilentlyContinue
+}
+
+# ==== 2c. RedfishBmc + Ipmi 分支保留 Redfish FruInfo 作为基底（configuration_model 不丢）====
+# 说明：mock 的 FruInfo 里 ConfigrationModel 恒为 ''，无法用端到端断言区分「保留」与「丢失」，
+# 故此处锁定源码契约：该分支必须以 Redfish FruInfo（-Fru $one）为基底并把设备号交给 IPMI 通道（-FruId）。
+Write-Output '=== 2c. RedfishBmc+Ipmi 保留 Redfish 基底（源码契约）==='
+$libPath = Join-Path $script:rootDir 'scripts\H3C-Redfish-Lib.ps1'
+$libText = [IO.File]::ReadAllText($libPath, [Text.Encoding]::UTF8)
+Assert-Equal ([bool]($libText -match '(?s)Merge-IpmiFruValues -Fru \$one -FruId \$ipmiFruId')) $true -Msg 'RedfishBmc+Ipmi 分支应以 Redfish FruInfo 为基底并传 -FruId（否则 configuration_model 丢失）'
+Assert-Equal ([bool]($libText -match '(?s)\$one = Get-RedfishFru\s*\$one\.device\.id = \$ipmiFruId')) $true -Msg 'RedfishBmc+Ipmi 分支应改写设备号（FruInfo 只描述伪设备 0）'
+
 # ==== 1./2. IPMI 路径：-Action List -Json -OutDir ====
 Write-Output '=== 1/2. IPMI 路径 -Action List ==='
 $tempDir1 = New-TempDir
@@ -102,6 +153,17 @@ try {
         Assert-Equal ([bool]($devices[1].PSObject.Properties.Name -contains $key)) $true -Msg ("devices[1] 缺少契约键 {0}" -f $key)
     }
 
+    # ==== 9. -Json stdout 为对象 {success,action,vendor,mode,devices}（spec §5.5）====
+    $stdoutObj = $null
+    try { $stdoutObj = ($r.Output.Trim() | ConvertFrom-Json) } catch { $stdoutObj = $null }
+    Assert-Equal ($null -ne $stdoutObj) $true -Msg ("-Action List -Json 的 stdout 应可解析为 JSON（实际：$($r.Output)）")
+    Assert-Equal $stdoutObj.success $true -Msg 'List stdout.success 应为 true'
+    Assert-Equal ([string]$stdoutObj.action) 'List' -Msg ("List stdout.action 应为 List（实际：$($stdoutObj.action)）")
+    Assert-Equal ([string]$stdoutObj.mode) 'Ipmi' -Msg ("List stdout.mode 应为 Ipmi（实际：$($stdoutObj.mode)）")
+    Assert-Equal (@($stdoutObj.devices).Count) 2 -Msg ("List stdout.devices 应为 2 项（实际：$((@($stdoutObj.devices)).Count)）")
+    Assert-Equal ([string](@($stdoutObj.devices)[1].name)) 'RISERA' -Msg 'List stdout.devices[1].name 应为 RISERA'
+    Assert-Equal ([bool]($stdoutObj.PSObject.Properties.Name -contains 'vendor')) $true -Msg 'List stdout 应含 vendor 字段'
+
     # ==== 2. fru-devices-<ts>.json 内容与 result.devices 一致 ====
     $devFiles = @(Get-ChildItem -LiteralPath $outDirList -Filter 'fru-devices-*.json' -File)
     Assert-Equal $devFiles.Count 1 -Msg ("-OutDir 应生成 1 个 fru-devices-<ts>.json（实际：$($devFiles.Count)）")
@@ -122,6 +184,75 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirList -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tempDir1 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 8. 单设备（只留设备 9）时 fru-devices-<ts>.json 仍为 JSON 数组 ====
+Write-Output '=== 8. 单设备 List：fru-devices 文件仍为数组 ==='
+$tempDir8 = New-TempDir
+$statePath8 = Join-Path $tempDir8 'ipmi-state.json'
+$outDirSolo = Join-Path $env:TEMP ('fru-list-solo-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -FruGen Bmc
+$env:MOCK_IPMI_STATE = $statePath8
+[IO.File]::WriteAllText($statePath8, (New-MockIpmiStateJson -Devices @(
+    @{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera }
+)), (New-Object System.Text.UTF8Encoding($false)))
+try {
+    # 只留设备 9 时设备 0 不存在：IPMI 会话初始化会按 -DeviceId 校验设备存在性，
+    # 因此这里带 -DeviceId 9（List 本身不选中设备，仅借用它通过通道初始化）。
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'List', '-DeviceId', '9', '-Json',
+                            '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDirSolo)
+    Assert-Equal $r.ExitCode 0 -Msg ("单设备 -Action List 应成功（输出：$($r.Output)）")
+    $res = Read-Result -OutDir $outDirSolo
+    $devices = @($res.Body.devices)
+    Assert-Equal $devices.Count 1 -Msg ("单设备 List devices 应为 1 项（实际：$($devices.Count)）")
+    Assert-Equal ([int]$devices[0].id) 9 -Msg '单设备 List devices[0].id 应为 9'
+    $devFiles = @(Get-ChildItem -LiteralPath $outDirSolo -Filter 'fru-devices-*.json' -File)
+    Assert-Equal $devFiles.Count 1 -Msg '单设备也应生成 1 个 fru-devices-<ts>.json'
+    $rawSolo = [IO.File]::ReadAllText($devFiles[0].FullName, [Text.Encoding]::UTF8)
+    # PS 5.1 的 ConvertTo-Json -InputObject @(单元素) 仍是数组；这里锁定该形状不退化成对象
+    Assert-Equal ([bool]($rawSolo.TrimStart().StartsWith('['))) $true -Msg ("单设备时 fru-devices 文件仍应为数组（实际：$rawSolo）")
+    $soloItems = @(($rawSolo | ConvertFrom-Json) | ForEach-Object { $_ })
+    Assert-Equal $soloItems.Count 1 -Msg ("单设备 fru-devices 文件应含 1 项（实际：$($soloItems.Count)）")
+    Assert-Equal ([string]$soloItems[0].name) 'RISERA' -Msg '单设备 fru-devices 文件 name 应为 RISERA'
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDirSolo -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir8 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 6. CLI 端到端 Set：-Action Set -DeviceId 9 必须写设备 9（不得串到设备 0）====
+Write-Output '=== 6. CLI Set -DeviceId 9 ==='
+$tempDir6 = New-TempDir
+$statePath6 = Join-Path $tempDir6 'ipmi-state.json'
+$outDirSet9 = Join-Path $env:TEMP ('fru-list-set9-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -FruGen Bmc
+$env:MOCK_IPMI_STATE = $statePath6
+[IO.File]::WriteAllText($statePath6, (New-MockIpmiStateJson -Devices @(
+    @{ Id = 0; Name = 'Builtin FRU Device'; Image = $script:imgBuiltin },
+    @{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera }
+)), (New-Object System.Text.UTF8Encoding($false)))
+try {
+    $dev0B64Before = Get-StateDeviceImageB64 -Path $statePath6 -Id 0
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '9',
+                            '-Set', 'board_product_name=SET-DEV9', '-IpmiTool', $script:mockCmd, '-Yes', '-Json', '-OutDir', $outDirSet9)
+    Assert-Equal $r.ExitCode 0 -Msg ("-Action Set -DeviceId 9 应成功（输出：$($r.Output)）")
+    $res = Read-Result -OutDir $outDirSet9
+    Assert-Equal $res.Body.action 'Set' -Msg ("Set result.action 应为 Set（实际：$($res.Body.action)）")
+    Assert-Equal $res.Body.success $true -Msg 'Set result.success 应为 true'
+    Assert-Equal $res.Body.verify 'passed' -Msg ("Set result.verify 应为 passed（实际：$($res.Body.verify)）")
+    Assert-Equal ([int]$res.Body.deviceId) 9 -Msg ("Set result.deviceId 应为 9（实际：$($res.Body.deviceId)）")
+    Assert-Equal ([string]$res.Body.deviceName) 'RISERA' -Msg ("Set result.deviceName 应为 RISERA（实际：$($res.Body.deviceName)）")
+    $text9 = Get-StateDeviceImageText -Path $statePath6 -Id 9
+    Assert-Equal ([bool]($text9 -match 'SET-DEV9')) $true -Msg '设备 9 镜像应含写入值 SET-DEV9'
+    $text0 = Get-StateDeviceImageText -Path $statePath6 -Id 0
+    Assert-Equal ([bool]($text0 -match 'SET-DEV9')) $false -Msg '设备 0 镜像不应含 SET-DEV9（设备号必须透传）'
+    Assert-Equal (Get-StateDeviceImageB64 -Path $statePath6 -Id 0) $dev0B64Before -Msg '写设备 9 不应改动设备 0 镜像'
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDirSet9 -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir6 -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ==== 3. Show -Json：result.deviceName='Builtin FRU Device'；非 List 时 devices 为空数组 ====

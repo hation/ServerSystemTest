@@ -241,6 +241,12 @@ if ($OutDir) {
     Write-FruProgress -Stage 'connect'
 }
 try {
+    # 0. 参数校验：-DeviceId 合法域为 -1（不指定，语义等价设备 0）或 0-255（ipmitool 设备号为 1 字节）；
+    #    越界在此直接拒绝，避免连上设备后先由 ipmitool 报范围错、再报「未找到设备」的自相矛盾消息
+    if ($DeviceId -lt -1 -or $DeviceId -gt 255) {
+        throw ("DeviceId 超出范围（-1 或 0-255）：{0}" -f $DeviceId)
+    }
+
     # 1. 密码补全（-Yes 门控：无密码时不再交互，直接报错，避免 GUI 子进程挂起）
     if (-not $Pass) { $Pass = Get-LocalPassword -Username $User -PasswordFile $PasswordFile }
     if (-not $Pass -and -not $Yes) { $Pass = Get-PlainText (Read-Host -AsSecureString -Prompt 'HDM 密码') }
@@ -343,9 +349,11 @@ try {
                 $devJson = ConvertTo-Json -InputObject @($devices) -Depth 6
                 [IO.File]::WriteAllText((Join-Path $OutDir ("fru-devices-$ts.json")), $devJson, (New-Object System.Text.UTF8Encoding($true)))
             }
+            # result.json 与 -Json stdout 是同一个对象（spec §5.5：{success,action,vendor,mode,devices}）；
+            # fru-devices-<ts>.json 只落盘 devices 数组（与 result.devices 一致）
+            $listBody = New-FruResultBody -Success $true -Action 'List' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -Devices $devices
             if ($Json) {
-                if (-not $OutDir) { $devJson = ConvertTo-Json -InputObject @($devices) -Depth 6 }
-                Write-Output $devJson
+                Write-Output ($listBody | ConvertTo-Json -Depth 6)
             } else {
                 foreach ($d in @($devices)) {
                     Write-Host ("=== FRU 设备 id={0}，{1} ===" -f $d.id, $d.name)
@@ -354,7 +362,7 @@ try {
                 }
             }
             Write-FruProgress -Stage 'done'
-            Write-FruResult (New-FruResultBody -Success $true -Action 'List' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -Devices $devices)
+            Write-FruResult $listBody
             return
         }
 
@@ -435,7 +443,8 @@ try {
 
         # 5. Set / Interactive：定位设备并读取当前 payload
         Write-FruProgress -Stage 'query'
-        $frus = @(Get-FruInfo)
+        # 指定设备号时直接按设备号取（Ipmi 模式必须如此，否则恒返回设备 0 → Select-FruDevice 找不到设备 9）
+        $frus = if ($DeviceId -ge 0) { @(Get-FruInfo -DeviceId $DeviceId) } else { @(Get-FruInfo) }
         $fru = Select-FruDevice -Frus $frus -DeviceId $DeviceId
         $original = New-FruPayload -Fru $fru
         $script:IpmiSn = Get-FruSn -Fru $fru
@@ -589,7 +598,9 @@ try {
         if ($script:IpmiLastBackup) { $backupFileAbs = [IO.Path]::GetFullPath([string]$script:IpmiLastBackup) }
 
         Write-FruProgress -Stage 'verify'
-        $after = Select-FruDevice -Frus @(Get-FruInfo) -DeviceId $DeviceId
+        # 回读同样按设备号取（Ipmi 模式下 Get-FruInfo 不带设备号恒为设备 0，会误报「未找到设备 ID」）
+        $afterFrus = if ($DeviceId -ge 0) { @(Get-FruInfo -DeviceId $DeviceId) } else { @(Get-FruInfo) }
+        $after = Select-FruDevice -Frus $afterFrus -DeviceId $DeviceId
         $mismatch = @()
         foreach ($d in $diffs) {
             $got = Get-FruFieldValue -Fru $after -Path $script:FruFields[$d.Key].Path

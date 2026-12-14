@@ -179,6 +179,21 @@ public class FruArgsBuilderTests
         Assert.Throws<ArgumentException>(() => FruArgsBuilder.MigrateIdentity(new[] { "", "  " }, false, @"C:\out"));
     }
 
+    [Fact]
+    public void MigrateIdentity_NullList_Throws()
+    {
+        // null 与空列表同语义：GUI 保证非空，抛 ArgumentException 暴露编程错误（不能 NRE）
+        Assert.Throws<ArgumentException>(() => FruArgsBuilder.MigrateIdentity(null!, apply: true, @"C:\out"));
+    }
+
+    [Fact]
+    public void MigrateIdentity_PathWithSpace_Quoted()
+    {
+        // 空格路径必须整体单引号包裹（ArgsBuilder.Quote），否则 PowerShell 会拆成两个位置参数
+        var s = FruArgsBuilder.MigrateIdentity(new[] { @"C:\my backups\a", @"C:\b2" }, apply: false, @"C:\out\M5");
+        Assert.Equal(@"-Action Migrate -BackupDir 'C:\my backups\a','C:\b2' -Json -OutDir C:\out\M5", s);
+    }
+
     // ---- Redact ----
     [Theory]
     [InlineData("-Pass 'a b c'", "-Pass ***")]

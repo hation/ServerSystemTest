@@ -94,6 +94,47 @@ public class FruMigrateResultTests
     }
 
     [Fact]
+    public void Parse_ConflictsAndUnassignedNotArray_TreatedAsEmpty()
+    {
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """
+            { "success": true, "conflicts": "oops", "unassigned": { "file": "a.bin" } }
+            """);
+        var r = FruMigrateResult.Parse(path);
+        Assert.True(r.Success);
+        Assert.Equal(0, r.ConflictCount);
+        Assert.Equal(0, r.UnassignedCount);
+        Assert.Empty(r.ConflictSerials);
+        Assert.Empty(r.UnassignedFiles);
+    }
+
+    [Fact]
+    public void Parse_ConflictWithoutSerial_CountedButListEmpty()
+    {
+        // 脚本对无 SN 的冲突用 file:<name> 作索引键，serial 为空串：计数保留、序列号列表为空
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """
+            {
+              "success": true,
+              "conflicts": [ { "serial": "", "dirs": ["C:\\b1"], "files": ["a.json", "b.json"] } ]
+            }
+            """);
+        var r = FruMigrateResult.Parse(path);
+        Assert.Equal(1, r.ConflictCount);
+        Assert.Empty(r.ConflictSerials);
+    }
+
+    [Fact]
+    public void Parse_ReportPathNotString_DefaultsToEmpty()
+    {
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """{ "success": true, "reportPath": 12345 }""");
+        var r = FruMigrateResult.Parse(path);
+        Assert.True(r.Success);
+        Assert.Equal("", r.ReportPath);
+    }
+
+    [Fact]
     public void Parse_MissingFile_ReturnsDefault()
     {
         using var dir = new TempDir();

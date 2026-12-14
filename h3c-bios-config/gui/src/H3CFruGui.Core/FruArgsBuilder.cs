@@ -141,6 +141,7 @@ public static class FruArgsBuilder
     /// （H3C-Fru-Identity.ps1）。<c>-BackupDir</c> 是脚本 <c>[string[]]</c> 参数，必须拼成
     /// 单引号 + 逗号的数组字面量（不能重复传参）；默认 dry-run，仅 <paramref name="apply"/> 时追加 <c>-Apply</c>。
     /// 空白目录跳过；目录全为空 → <see cref="ArgumentException"/>（GUI 已保证非空，抛错暴露编程错误）。
+    /// 注意：目录路径不得含逗号 —— 脚本按逗号归一化 CLI 传参（<c>Split(',')</c>），含逗号会被拆成多段。
     /// </summary>
     public static string MigrateIdentity(IReadOnlyList<string> dirs, bool apply, string outDir)
     {

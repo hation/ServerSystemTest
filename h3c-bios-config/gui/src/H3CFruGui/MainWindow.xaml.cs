@@ -1193,8 +1193,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     /// <summary>
     /// 「迁移旧备份」：把 backups\（及存在的 <see cref="LegacyBackupRoot"/>）里的存量备份一次性登记进身份链。
-    /// 流程：脚本存在性检查 → dry-run（<c>-Action Migrate -Json -OutDir &lt;本次新建&gt;</c>，零写盘：不建目录、
-    /// 不写注册表/sidecar/报告）→ 摘要 + 报告路径确认 → <c>-Apply</c> → 成功提示 + 刷新列表。
+    /// 流程：脚本存在性检查 → 目录存在性检查 → dry-run（<c>-Action Migrate -Json -OutDir &lt;本次新建&gt;</c>，
+    /// 不写备份目录、注册表、sidecar 与报告，仍会写本次 outDir 下的 result.json）→ 摘要 + 报告路径确认
+    /// → <c>-Apply</c> → 成功提示 + 刷新列表。
     /// 迁移只登记身份链并写 sidecar 元数据，绝不移动/改名/删除任何备份文件；不需要 HDM 连接参数。
     /// </summary>
     private void MigrateOldBackups()
@@ -1203,6 +1204,13 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (!File.Exists(ScriptPaths.IdentityScript))
         {
             Growl.Error($"未找到脚本 {ScriptPaths.IdentityScript}（部署时与 exe 旁挂）。");
+            return;
+        }
+        // 全新安装时 backups\ 尚未创建（首次提交备份才建）：这是「还没有备份可迁移」而非失败，用 Info 而非 Error
+        if (!Directory.Exists(ScriptPaths.BackupRoot) && !Directory.Exists(LegacyBackupRoot))
+        {
+            Growl.Info("没有可迁移的备份目录（尚未产生备份）");
+            AppendLog("没有可迁移的备份目录（尚未产生备份），已跳过迁移。");
             return;
         }
 
@@ -1242,6 +1250,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         AppendLog($"迁移预演：扫描 {result.Scanned} 个备份，可登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
                   $"冲突 {result.ConflictCount} 个，未归属 {result.UnassignedCount} 个。");
+        if (result.ConflictCount > 0 && result.ConflictSerials.Count == 0)
+        {
+            AppendLog("（冲突项无序列号，详见报告）");
+        }
         var report = string.IsNullOrWhiteSpace(result.ReportPath) ? "（预演不生成报告）" : result.ReportPath;
         var text =
             $"扫描 {result.Scanned} 个备份：可登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
@@ -1261,7 +1273,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     }
 
     /// <summary>-Apply 结束：成功 → Growl.Success 摘要 + 报告路径 + 冲突/未归属明细入日志 + 刷新备份列表；
-    /// 失败 → 展示脚本 reason（冲突与未归属属数据状态，脚本仍返回 success=true）。</summary>
+    /// 失败 → 展示脚本 reason 并**同样刷新列表**（脚本逐候选写盘，异常/中途停止可能已部分登记），
+    /// 冲突与未归属属数据状态（脚本仍返回 success=true）。</summary>
     private void ParseMigrateApplied(string outDir)
     {
         var result = FruMigrateResult.Parse(Path.Combine(outDir, "result.json"));
@@ -1270,6 +1283,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             var reason = string.IsNullOrWhiteSpace(result.Reason) ? "详见运行日志。" : result.Reason;
             Growl.Error("迁移失败：" + reason);
             AppendLog($"迁移旧备份失败：{reason}");
+            RefreshBackupList();
             return;
         }
 
@@ -1281,6 +1295,11 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         if (result.ConflictSerials.Count > 0)
         {
             AppendLog("存在冲突序列号（需人工处理）：" + string.Join("、", result.ConflictSerials));
+        }
+        else if (result.ConflictCount > 0)
+        {
+            // 脚本对无 SN 的冲突用 file:<name> 作索引键（serial 为空串）：计数有值但序列号列表为空
+            AppendLog("（冲突项无序列号，详见报告）");
         }
         if (result.UnassignedFiles.Count > 0)
         {

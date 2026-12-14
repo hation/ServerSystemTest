@@ -12,8 +12,19 @@ public enum BackupType
     Image,
 }
 
-/// <summary>备份条目：Host/Time/Type 从文件名解析（字段 <c>&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;-backup.json</c>，镜像 <c>FRU-&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;.bin</c>；ident 为 SN 或规范化 host）。</summary>
-public record BackupEntry(string Path, string FileName, string Host, DateTime Time, BackupType Type);
+/// <summary>
+/// 备份条目：Host/Time/Type 从文件名解析（字段 <c>&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;-backup.json</c>，镜像
+/// <c>FRU-&lt;ident&gt;-&lt;yyyyMMddHHmmss&gt;.bin</c> 或 <c>FRU-&lt;SN|NOSN&gt;-dev&lt;id&gt;[-&lt;name&gt;]-&lt;ts&gt;.bin</c>；ident 为 SN 或规范化 host）。
+/// <see cref="IdentityId"/> / <see cref="DeviceLabel"/> 由 <see cref="BackupManager.List(string?)"/> 按 sidecar → 注册表 → 文件名填充。
+/// </summary>
+public record BackupEntry(string Path, string FileName, string Host, DateTime Time, BackupType Type)
+{
+    /// <summary>所属身份（<c>fru-identity.json</c> 的 identityId）；无 sidecar/注册表记录时 null。</summary>
+    public string? IdentityId { get; init; }
+
+    /// <summary>设备标签：<c>设备名(ID)</c>，缺设备名用 <c>设备 n</c>，都缺为空串。</summary>
+    public string DeviceLabel { get; init; } = "";
+}
 
 /// <summary>
 /// 备份文件管理：<see cref="List"/> 扫 <c>backupRoot</c> 下 .json/.bin 备份；
@@ -28,9 +39,17 @@ public class BackupManager
     private static readonly Regex FieldFileNameRegex = new(
         @"^(?<host>.+)-(?<ts>\d{14})-backup\.json$", RegexOptions.Compiled);
 
-    /// <summary>IPMI 镜像：<c>FRU-&lt;ident&gt;-&lt;ts&gt;.bin</c>（脚本 Backup-IpmiFruImage 自动产出）。</summary>
+    /// <summary>IPMI 镜像：<c>FRU-&lt;ident&gt;-&lt;ts&gt;.bin</c>（脚本 Backup-IpmiFruImage 旧命名）。</summary>
     private static readonly Regex FruImageFileNameRegex = new(
         @"^FRU-(?<host>.+)-(?<ts>\d{14})\.bin$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// 设备号感知的新镜像命名：<c>FRU-&lt;SN|NOSN&gt;-dev&lt;id&gt;[-&lt;name&gt;]-&lt;ts&gt;.bin</c>
+    /// （脚本 H3C-IpmiFru.ps1 <c>Backup-IpmiFruImage</c> 产出；名称段为空或占位名 System 时整段省略）。
+    /// 必须先于 <see cref="FruImageFileNameRegex"/> 匹配，否则贪婪的旧正则会把 <c>SN-dev9-RISERA</c> 整体当 host。
+    /// </summary>
+    private static readonly Regex DeviceImageFileNameRegex = new(
+        @"^FRU-(?<host>.+?)-dev(?<id>\d+)(?:-(?<name>.+?))?-?(?<ts>\d{14})\.bin$", RegexOptions.Compiled);
 
     /// <summary>旧 GUI 命名 <c>&lt;ident&gt;-&lt;ts&gt;-backup.bin</c>（仅解析兼容，不再产出）。</summary>
     private static readonly Regex LegacyImageFileNameRegex = new(
@@ -56,14 +75,20 @@ public class BackupManager
             ? $"FRU-{SnPart(ident)}-{ts}.bin"
             : $"{SnPart(ident)}-{ts}-backup.json";
 
-    /// <summary>列出全部备份（按时间倒序）；目录缺失/为空 → 空列表；损坏字段备份 JSON 与命名不合规文件跳过。</summary>
-    public IReadOnlyList<BackupEntry> List()
+    /// <summary>
+    /// 列出全部备份（按时间倒序）；目录缺失/为空 → 空列表；损坏字段备份 JSON 与命名不合规文件跳过。
+    /// 每条填 <see cref="BackupEntry.IdentityId"/> 与 <see cref="BackupEntry.DeviceLabel"/>（sidecar 优先、注册表次之、
+    /// 新命名镜像再用文件名里的设备段兜底）。<paramref name="currentIdentityId"/> 非空时，属于该身份的条目排最前
+    /// （各自内部仍按时间倒序）；null 等价旧行为。
+    /// </summary>
+    public IReadOnlyList<BackupEntry> List(string? currentIdentityId = null)
     {
         if (string.IsNullOrEmpty(_backupRoot) || !Directory.Exists(_backupRoot))
         {
             return Array.Empty<BackupEntry>();
         }
 
+        var store = new FruIdentityStore(_backupRoot);
         var entries = new List<BackupEntry>();
         foreach (var file in Directory.EnumerateFiles(_backupRoot)
                      .Where(f => f.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ||
@@ -72,9 +97,15 @@ public class BackupManager
             var entry = TryParseEntry(file);
             if (entry is null) { continue; }
             if (entry.Type == BackupType.Field && !IsValidJson(file)) { continue; }
-            entries.Add(entry);
+            entries.Add(WithIdentity(entry, store));
         }
-        return entries.OrderByDescending(e => e.Time).ThenBy(e => e.FileName, StringComparer.Ordinal).ToArray();
+
+        return entries
+            .OrderByDescending(e => !string.IsNullOrEmpty(currentIdentityId) &&
+                                    string.Equals(e.IdentityId, currentIdentityId, StringComparison.Ordinal))
+            .ThenByDescending(e => e.Time)
+            .ThenBy(e => e.FileName, StringComparer.Ordinal)
+            .ToArray();
     }
 
     /// <summary>
@@ -243,13 +274,24 @@ public class BackupManager
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    /// <summary>按文件名解析条目；命名不合规或时间戳无法解析 → null。</summary>
-    private static BackupEntry? TryParseEntry(string file)
+    /// <summary>按文件名解析条目；命名不合规或时间戳无法解析 → null（身份判定复用同一套命名，保证列表与归属口径一致）。</summary>
+    internal static BackupEntry? TryParseEntry(string file)
     {
         var name = Path.GetFileName(file);
 
         var m = FieldFileNameRegex.Match(name);
         if (m.Success) { return BuildEntry(file, name, m, BackupType.Field); }
+
+        m = DeviceImageFileNameRegex.Match(name);
+        if (m.Success)
+        {
+            var entry = BuildEntry(file, name, m, BackupType.Image);
+            if (entry is null) { return null; }
+            var deviceId = int.TryParse(m.Groups["id"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var id)
+                ? id
+                : -1;
+            return entry with { DeviceLabel = DeviceLabelOf(deviceId, m.Groups["name"].Value) };
+        }
 
         m = FruImageFileNameRegex.Match(name);
         if (m.Success) { return BuildEntry(file, name, m, BackupType.Image); }
@@ -258,6 +300,33 @@ public class BackupManager
         if (m.Success) { return BuildEntry(file, name, m, BackupType.Image); }
 
         return null;
+    }
+
+    /// <summary>按 sidecar（<c>.meta.json</c> → <c>.json</c> → 换扩展名）→ 注册表 <c>backups[]</c> 填身份与设备标签。</summary>
+    private static BackupEntry WithIdentity(BackupEntry entry, FruIdentityStore store)
+    {
+        var meta = store.TryReadMeta(entry.Path);
+        var registered = store.TryReadRegisteredBackup(entry.Path);
+
+        var identityId = !string.IsNullOrWhiteSpace(meta?.IdentityId) ? meta!.IdentityId
+            : !string.IsNullOrWhiteSpace(registered?.IdentityId) ? registered!.IdentityId
+            : null;
+
+        var deviceId = meta is { DeviceId: >= 0 } ? meta.DeviceId : registered?.DeviceId ?? -1;
+        var deviceName = !string.IsNullOrWhiteSpace(meta?.DeviceName) ? meta!.DeviceName
+            : !string.IsNullOrWhiteSpace(registered?.DeviceName) ? registered!.DeviceName
+            : "";
+
+        var label = DeviceLabelOf(deviceId, deviceName);
+        return entry with { IdentityId = identityId, DeviceLabel = label.Length > 0 ? label : entry.DeviceLabel };
+    }
+
+    /// <summary>设备标签：<c>设备名(ID)</c>；缺设备名用 <c>设备 n</c>；设备名和设备号都缺 → 空串。</summary>
+    internal static string DeviceLabelOf(int deviceId, string? deviceName)
+    {
+        var name = (deviceName ?? "").Trim();
+        if (name.Length > 0) { return deviceId >= 0 ? $"{name}({deviceId})" : name; }
+        return deviceId >= 0 ? $"设备 {deviceId}" : "";
     }
 
     private static BackupEntry? BuildEntry(string file, string name, Match m, BackupType type)

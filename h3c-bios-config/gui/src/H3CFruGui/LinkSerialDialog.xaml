@@ -1,0 +1,27 @@
+﻿<hc:Window x:Class="H3CFruGui.LinkSerialDialog"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="选择要关联的旧序列号"
+           Width="560" SizeToContent="Height"
+           WindowStartupLocation="CenterOwner"
+           ShowInTaskbar="False" ResizeMode="NoResize"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <StackPanel Margin="{StaticResource Spacing.L}">
+    <TextBlock x:Name="HintText" TextWrapping="Wrap"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.XS}"/>
+    <ListBox x:Name="SerialList" Height="180" DisplayMemberPath="Display"
+             Margin="{StaticResource Spacing.S}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right"
+                Margin="{StaticResource Spacing.S}">
+      <Button Content="取消" Width="90" Height="32" Click="Cancel_Click"
+              Style="{StaticResource ButtonDefault}"
+              Margin="{StaticResource Spacing.XS}"/>
+      <Button Content="下一步" Width="90" Height="32" Click="Ok_Click"
+              Style="{StaticResource ButtonPrimary}"
+              Margin="{StaticResource Spacing.XS}"/>
+    </StackPanel>
+  </StackPanel>
+</hc:Window>

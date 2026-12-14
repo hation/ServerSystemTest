@@ -167,6 +167,122 @@ public class BackupManagerTests
         finally { Directory.Delete(dir, true); }
     }
 
+    // ---------------- 设备号感知命名（FRU-<SN|NOSN>-dev<id>[-<name>]-<ts>.bin） ----------------
+
+    [Fact]
+    public void List_ParsesDeviceNamedImage()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "FRU-SN12345-dev9-RISERA-20261207120000.bin"), new byte[] { 1 });
+            File.WriteAllBytes(Path.Combine(dir, "FRU-SN12345-dev9-20261207120000.bin"), new byte[] { 1 });   // 无名段
+            var list = new BackupManager(dir).List();
+            Assert.Equal(2, list.Count);
+
+            var named = list.Single(e => e.FileName == "FRU-SN12345-dev9-RISERA-20261207120000.bin");
+            Assert.Equal(BackupType.Image, named.Type);
+            Assert.Equal("SN12345", named.Host);                 // Host 只取 ident，不能把 -dev9-RISERA 当 host
+            Assert.Equal("RISERA(9)", named.DeviceLabel);
+            Assert.Null(named.IdentityId);                        // 无 sidecar / 注册表
+
+            var unnamed = list.Single(e => e.FileName == "FRU-SN12345-dev9-20261207120000.bin");
+            Assert.Equal("SN12345", unnamed.Host);
+            Assert.Equal("设备 9", unnamed.DeviceLabel);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void List_DeviceLabelAndIdentity_ComeFromSidecarFirst()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var bin = Path.Combine(dir, "FRU-SN12345-dev9-RISERA-20261207120000.bin");
+            File.WriteAllBytes(bin, new byte[] { 1 });
+            File.WriteAllText(bin + ".json",
+                "{\"serialAtBackup\":\"SN12345\",\"deviceId\":9,\"deviceName\":\"RISERA\",\"identityId\":\"id-9\"}",
+                new System.Text.UTF8Encoding(true));
+
+            var entry = Assert.Single(new BackupManager(dir).List());
+            Assert.Equal("id-9", entry.IdentityId);
+            Assert.Equal("RISERA(9)", entry.DeviceLabel);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void List_IdentityFallsBackToRegistry()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            const string name = "FRU-SN12345-dev9-RISERA-20261207120000.bin";
+            File.WriteAllBytes(Path.Combine(dir, name), new byte[] { 1 });
+            File.WriteAllText(Path.Combine(dir, FruIdentityStore.RegistryFileName),
+                "{\"schemaVersion\":1,\"devices\":[],\"backups\":[{\"file\":\"" + name +
+                "\",\"identityId\":\"id-9\",\"serialAtBackup\":\"SN12345\",\"deviceId\":9,\"deviceName\":\"RISERA\"}]}",
+                new System.Text.UTF8Encoding(true));
+
+            var entry = Assert.Single(new BackupManager(dir).List());
+            Assert.Equal("id-9", entry.IdentityId);
+            Assert.Equal("RISERA(9)", entry.DeviceLabel);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void List_WithCurrentIdentity_PutsMatchedEntriesFirst()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            WriteImageWithIdentity(dir, "FRU-SN1-dev9-A-20261214120000.bin", "id-1");
+            WriteImageWithIdentity(dir, "FRU-SN2-dev9-B-20261213120000.bin", "id-2");
+            WriteImageWithIdentity(dir, "FRU-SN3-dev9-B-20261212120000.bin", "id-2");
+
+            var all = new BackupManager(dir).List();
+            Assert.Equal(3, all.Count);
+            Assert.Equal("FRU-SN1-dev9-A-20261214120000.bin", all[0].FileName);   // 无当前身份 → 时间倒序
+
+            var sorted = new BackupManager(dir).List("id-2");
+            Assert.Equal(3, sorted.Count);                                        // 不丢条目
+            Assert.Equal("FRU-SN2-dev9-B-20261213120000.bin", sorted[0].FileName); // 匹配身份优先（内部仍时间倒序）
+            Assert.Equal("FRU-SN3-dev9-B-20261212120000.bin", sorted[1].FileName);
+            Assert.Equal("FRU-SN1-dev9-A-20261214120000.bin", sorted[2].FileName);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void List_LegacyNamesStillParse()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            File.WriteAllBytes(Path.Combine(dir, "FRU-10.1.1.1-20261207120000.bin"), new byte[] { 1 });
+            File.WriteAllBytes(Path.Combine(dir, "10.1.1.1-20261207120000-backup.bin"), new byte[] { 1 });
+            File.WriteAllText(Path.Combine(dir, "SN12345-20261207120000-backup.json"), "{\"sn\":\"SN12345\"}");
+
+            var list = new BackupManager(dir).List();
+            Assert.Equal(3, list.Count);
+            Assert.Equal("SN12345", list.Single(e => e.Type == BackupType.Field).Host);
+            Assert.All(list.Where(e => e.Type == BackupType.Image), e => Assert.Equal("10.1.1.1", e.Host));
+            Assert.All(list, e => Assert.Equal("", e.DeviceLabel));     // 旧命名无设备号/设备名
+            Assert.All(list, e => Assert.Null(e.IdentityId));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    private static void WriteImageWithIdentity(string dir, string name, string identityId)
+    {
+        var bin = Path.Combine(dir, name);
+        File.WriteAllBytes(bin, new byte[] { 1 });
+        File.WriteAllText(bin + ".json", "{\"identityId\":\"" + identityId + "\"}",
+            new System.Text.UTF8Encoding(true));
+    }
+
     [Fact]
     public void IsSameHost_FieldBackup_UsesSnField()
     {

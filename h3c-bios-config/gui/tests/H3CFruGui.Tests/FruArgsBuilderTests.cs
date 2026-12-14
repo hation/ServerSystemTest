@@ -128,6 +128,16 @@ public class FruArgsBuilderTests
         Assert.Equal(@"-User admin -Action List -Json -Yes -OutDir C:\out", s);
     }
 
+    // ---- LinkOldSerial（H3C-Fru-Identity.ps1 -Action Link）----
+    [Fact]
+    public void LinkOldSerial_AssemblesFixedOrder()
+    {
+        // -Yes 必须传（否则脚本 Read-Host 交互挂起）；-Json 保证 stdout 纯 JSON；-Force 绝不出现
+        var s = FruArgsBuilder.LinkOldSerial(@"C:\bak", "id-1", "OLD SN1", @"C:\out\L1");
+        Assert.Equal(@"-Action Link -BackupDir C:\bak -IdentityId id-1 -OldSerial 'OLD SN1' -Yes -Json -OutDir C:\out\L1", s);
+        Assert.DoesNotContain("-Force", s);
+    }
+
     // ---- Redact ----
     [Theory]
     [InlineData("-Pass 'a b c'", "-Pass ***")]

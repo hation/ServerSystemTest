@@ -19,6 +19,9 @@ public static class ScriptPaths
     /// <summary>H3C-Discover.ps1（BMC 自动嗅探）：exe 同级 scripts\H3C-Discover.ps1。</summary>
     public static string DiscoverScript => Locator.Locate("scripts/H3C-Discover.ps1")!;
 
+    /// <summary>H3C-Fru-Identity.ps1（FRU 身份链 / 备份归属）：exe 同级 scripts\H3C-Fru-Identity.ps1。</summary>
+    public static string IdentityScript => Locator.Locate("scripts/H3C-Fru-Identity.ps1")!;
+
     /// <summary>H3C-SessionCache.ps1（HDM 登录状态管理）：exe 同级 scripts\H3C-SessionCache.ps1。</summary>
     public static string SessionCacheScript => Locator.Locate("scripts/H3C-SessionCache.ps1")!;
 

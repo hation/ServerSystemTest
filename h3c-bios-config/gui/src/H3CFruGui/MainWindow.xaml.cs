@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -119,6 +120,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>镜像恢复场景进度段：连接→查询→恢复→完成（restore 阶段下标 5；字段恢复复用 <see cref="EditMilestones"/>）。</summary>
     private static readonly (string Label, int StageIdx)[] RestoreMilestones =
         { ("连接中", 0), ("查询中", 1), ("恢复中", 5), ("完成", 6) };
+
+    /// <summary>关联旧备份进度段：脚本无进度文件，只有「关联中 → 完成」两段。</summary>
+    private static readonly (string Label, int StageIdx)[] LinkMilestones =
+        { ("关联中", 0), ("完成", 6) };
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -854,10 +859,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void RefreshBackup_Click(object sender, RoutedEventArgs e) => RefreshBackupList();
 
-    /// <summary>刷新备份列表：空状态引导 + 选中清理（ItemsSource 重置后旧选中失效，防误恢复已删文件）。</summary>
+    /// <summary>刷新备份列表：按当前身份排序（匹配的排最前）+ 空状态引导 + 选中清理（ItemsSource 重置后旧选中失效，防误恢复已删文件）。</summary>
     private void RefreshBackupList()
     {
-        var entries = _backupManager.List();
+        var entries = _backupManager.List(CurrentIdentityId());
         BackupGrid.ItemsSource = entries.Count > 0 ? entries : null;
         EmptyBackupHint.Visibility = entries.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         BackupCountText.Text = entries.Count > 0
@@ -865,6 +870,45 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             : "登录或修改 FRU 会自动生成备份；尚无备份";
         _selectedBackup = null;
         UpdateRestoreSelection();
+    }
+
+    /// <summary>当前设备身份（只读；注册表缺失/当前设备未登记 → null）。每次新建 store：GUI 刷新时重新读一次注册表。</summary>
+    private string? CurrentIdentityId()
+        => new FruIdentityStore(ScriptPaths.BackupRoot)
+            .ResolveCurrentIdentityId(TrustedSn(), CurrentDeviceId, CurrentDeviceName(), _session.Host);
+
+    /// <summary>当前设备的可信 SN：查看快照属于当前连接与当前设备时才取用（与恢复校验同一口径），否则空串。</summary>
+    private string TrustedSn()
+    {
+        var host = FruArgsBuilder.NormalizeHost(_session.Host);
+        if (host.Length > 0 && string.Equals(host, _loadedHost, StringComparison.Ordinal)) { return _loadedSn; }
+
+        var snapshot = _viewSnapshot;
+        if (snapshot is not null && snapshot.DeviceId == CurrentDeviceId &&
+            string.Equals(FruArgsBuilder.NormalizeHost(snapshot.Host), host, StringComparison.Ordinal))
+        {
+            return snapshot.Sn;
+        }
+        return "";
+    }
+
+    /// <summary>当前设备名：查看结果里的设备名优先（权威），其次顶部下拉枚举值；都未知 → 空串。</summary>
+    private string CurrentDeviceName()
+    {
+        var snapshot = _viewSnapshot;
+        if (snapshot is not null && snapshot.DeviceId == CurrentDeviceId &&
+            !string.IsNullOrWhiteSpace(snapshot.Result.DeviceName))
+        {
+            return snapshot.Result.DeviceName.Trim();
+        }
+        return (DeviceBox.SelectedItem as FruDeviceInfo)?.Name?.Trim() ?? "";
+    }
+
+    /// <summary>当前设备（名 + 设备号），用于关联旧备份的证据展示。</summary>
+    private string CurrentDeviceLabel()
+    {
+        var name = CurrentDeviceName();
+        return $"{(name.Length > 0 ? name : "设备")}（ID {CurrentDeviceId}）";
     }
 
     private void BackupGrid_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -884,7 +928,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             return;
         }
         var type = entry.Type == BackupType.Image ? "EEPROM 镜像" : "字段备份";
-        RestoreSelText.Text = $"{type}：{entry.FileName}（归属 {entry.Host}，备份于 {entry.Time:yyyy-MM-dd HH:mm:ss}）";
+        var device = string.IsNullOrEmpty(entry.DeviceLabel) ? "" : $"，设备 {entry.DeviceLabel}";
+        RestoreSelText.Text = $"{type}：{entry.FileName}（归属 {entry.Host}{device}，备份于 {entry.Time:yyyy-MM-dd HH:mm:ss}）";
         RestoreExecBtn.IsEnabled = !IsRunning;
     }
 
@@ -895,8 +940,109 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         ExecuteRestore(entry);
     }
 
+    // ---------------- 关联旧备份（H3C-Fru-Identity.ps1 -Action Link） ----------------
+
+    private void LinkOldBackup_Click(object sender, RoutedEventArgs e) => LinkOldBackup();
+
     /// <summary>
-    /// 恢复执行核心（两个入口共用）：跨主机校验（硬性禁止，写入不可撤销）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
+    /// 「关联旧备份」：把未认领的旧 SN 挂到当前设备身份上。
+    /// 流程：<see cref="FruIdentityStore.Unclaimed"/> → 选 SN → 展示证据（设备名/ID、零件号、旧 SN、备份数）→ 确认
+    /// → 起 <c>H3C-Fru-Identity.ps1 -Action Link -Yes -Json -OutDir &lt;本次新建&gt;</c>（异步，UI 线程回填）。
+    /// 只改身份注册表与 sidecar 元数据，不移动/改名/删除任何备份；失败展示脚本 reason，**不自动 -Force**。
+    /// </summary>
+    private void LinkOldBackup()
+    {
+        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        if (!File.Exists(ScriptPaths.IdentityScript))
+        {
+            Growl.Error($"未找到脚本 {ScriptPaths.IdentityScript}（部署时与 exe 旁挂）。");
+            return;
+        }
+
+        var store = new FruIdentityStore(ScriptPaths.BackupRoot);
+        var unclaimed = store.Unclaimed();
+        if (unclaimed.Count == 0)
+        {
+            Growl.Info("没有未关联的旧备份：备份目录里的镜像都已登记在身份链上。");
+            return;
+        }
+
+        var identityId = store.ResolveCurrentIdentityId(TrustedSn(), CurrentDeviceId, CurrentDeviceName(), _session.Host);
+        if (string.IsNullOrEmpty(identityId))
+        {
+            Growl.Warning("当前设备还没有身份记录，请先成功读取一次 FRU（查看页已连接）再关联旧备份。");
+            return;
+        }
+
+        var picked = LinkSerialDialog.Show(unclaimed,
+            $"把旧序列号的备份关联到当前设备 {CurrentDeviceLabel()}。\n" +
+            "关联只追加身份链并改写备份元数据，不移动/改名/删除任何备份。");
+        if (picked is null) { return; }
+
+        var partNumber = _viewSnapshot?.Result.Fields
+            .FirstOrDefault(f => string.Equals(f.Key, "board_part_number", StringComparison.Ordinal))?.Value?.Trim() ?? "";
+        var evidence =
+            $"当前设备：{CurrentDeviceLabel()}\n" +
+            $"零件号：{(partNumber.Length > 0 ? partNumber : "-")}\n" +
+            $"旧序列号：{picked.Serial}（{picked.Count} 个备份，最近 {picked.LastTime:yyyy-MM-dd HH:mm:ss}）\n\n" +
+            "关联只修改身份注册表与备份元数据，不会移动/改名/删除任何备份。确认关联？";
+        if (!ConfirmDialog.Show(evidence, "确认关联")) { return; }
+
+        var batch = "K" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, identityId, picked.Serial, outDir);
+        RunTask(ScriptPaths.IdentityScript, args, outDir,
+            completed => ParseLinkResult(completed, picked.Serial, identityId), LinkMilestones);
+    }
+
+    /// <summary>-Action Link 结束：解析 result.json（ok/reason/conflictIdentityId/linkedBackups）；成功刷新列表，失败展示原因。</summary>
+    private void ParseLinkResult(string outDir, string oldSerial, string identityId)
+    {
+        var (ok, reason, conflict, linked) = ReadLinkResult(Path.Combine(outDir, "result.json"));
+        if (!ok)
+        {
+            var text = string.IsNullOrWhiteSpace(reason) ? "关联失败：详见运行日志。" : reason;
+            if (!string.IsNullOrEmpty(conflict)) { text += $"（冲突身份：{ShortIdentity(conflict)}）"; }
+            Growl.Warning(text);
+            AppendLog($"关联旧备份失败（旧序列号 {oldSerial}）：{text}");
+            return;
+        }
+
+        Growl.Success($"已关联 {linked} 个备份（旧序列号 {oldSerial}）");
+        AppendLog($"已把旧序列号 {oldSerial} 关联到身份 {ShortIdentity(identityId)}，共 {linked} 个备份。");
+        RefreshBackupList();
+    }
+
+    /// <summary>读 -Action Link 的 result.json（去 BOM）；缺失/损坏 → ok=false + 空原因（由调用方给兜底文案）。</summary>
+    private static (bool Ok, string Reason, string Conflict, int Linked) ReadLinkResult(string resultPath)
+    {
+        try
+        {
+            if (!File.Exists(resultPath)) { return (false, "", "", 0); }
+            using var doc = JsonDocument.Parse(File.ReadAllText(resultPath).TrimStart('\uFEFF'));
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) { return (false, "", "", 0); }
+
+            var ok = root.TryGetProperty("ok", out var okEl) && okEl.ValueKind == JsonValueKind.True;
+            var linked = root.TryGetProperty("linkedBackups", out var linkedEl) && linkedEl.TryGetInt32(out var count)
+                ? count
+                : 0;
+            return (ok,
+                root.TryGetProperty("reason", out var reasonEl) && reasonEl.ValueKind == JsonValueKind.String ? reasonEl.GetString() ?? "" : "",
+                root.TryGetProperty("conflictIdentityId", out var conflictEl) && conflictEl.ValueKind == JsonValueKind.String ? conflictEl.GetString() ?? "" : "",
+                linked);
+        }
+        catch (JsonException) { return (false, "", "", 0); }
+        catch (IOException) { return (false, "", "", 0); }
+    }
+
+    /// <summary>身份 ID 的短展示（UUID 只显示前 8 位，避免日志/提示被整串 UUID 撑满）。</summary>
+    private static string ShortIdentity(string identityId)
+        => string.IsNullOrEmpty(identityId) || identityId.Length <= 8 ? identityId : identityId[..8];
+
+    /// <summary>
+    /// 恢复执行核心（两个入口共用）：身份链校验（两侧身份不一致 → 硬性禁止）→ 归属校验（跨主机硬性禁止；
+    /// 同主机但无法确认归属的旧备份 → 默认「否」的确认框）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
     /// 字段备份走 <c>Set -JsonFile &lt;backup&gt; -Force -Yes</c>；镜像走 <c>RestoreImage</c>（要求已启用 IPMI）。
     /// 复用连接参数（地址/账号/密码/IPMI 配置），onExit 读 result.json 展示 verify。
     /// </summary>
@@ -907,16 +1053,46 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var (host, user, pass, ipmi) = conn.Value;
         var deviceId = CurrentDeviceId;
 
-        // 跨主机校验：优先比 SN（唯一）；备份无 sn 或当前 SN 未知时回退 host（写入不可撤销；脚本侧同样硬性拒绝）
+        // 归属校验（写入不可撤销）：身份链优先（identityId 相等），其次 SN，最后回退 host（脚本侧同样硬性拒绝）
         var currentSn = FruArgsBuilder.NormalizeHost(host) == _loadedHost ? _loadedSn : "";
-        if (!_backupManager.IsSameHost(entry.Path, host, currentSn))
+        var store = new FruIdentityStore(ScriptPaths.BackupRoot);
+        var currentIdentityId = CurrentIdentityId();
+        var backupIdentityId = string.IsNullOrEmpty(entry.IdentityId) ? store.ResolveIdentityId(entry.Path) : entry.IdentityId;
+
+        // 两侧身份都有且不同 → 明确是另一台设备，硬性禁止（不提供强制入口）
+        if (!string.IsNullOrEmpty(backupIdentityId) && !string.IsNullOrEmpty(currentIdentityId) &&
+            !string.Equals(backupIdentityId, currentIdentityId, StringComparison.Ordinal))
         {
+            var backupLabel = string.IsNullOrEmpty(entry.DeviceLabel) ? ShortIdentity(backupIdentityId) : entry.DeviceLabel;
             System.Windows.MessageBox.Show(
-                $"备份归属标识 {entry.Host} 与当前连接的设备（{(string.IsNullOrEmpty(currentSn) ? FruArgsBuilder.NormalizeHost(host) : currentSn)}）不一致。" +
-                "跨主机恢复会把 A 机的 FRU 身份字段写入 B 机，已禁止执行。",
-                "跨主机恢复已禁止", MessageBoxButton.OK, MessageBoxImage.Warning);
-            Growl.Error("备份归属与当前设备不一致，已禁止跨主机恢复。");
+                $"该备份属于另一台设备（{backupLabel}），当前设备是 {CurrentDeviceLabel()}。" +
+                "跨设备恢复会把 A 机的 FRU 身份字段写入 B 机，已禁止执行；" +
+                "若确认是同一块板，请先用「关联旧备份」把旧序列号关联到当前设备。",
+                "跨设备恢复已禁止", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Growl.Error("备份身份与当前设备不一致，已禁止跨设备恢复。");
             return;
+        }
+
+        if (!store.IsSameDevice(entry.Path, currentIdentityId, currentSn))
+        {
+            if (!_backupManager.IsSameHost(entry.Path, host, currentSn))
+            {
+                System.Windows.MessageBox.Show(
+                    $"备份归属标识 {entry.Host} 与当前连接的设备（{(string.IsNullOrEmpty(currentSn) ? FruArgsBuilder.NormalizeHost(host) : currentSn)}）不一致。" +
+                    "跨主机恢复会把 A 机的 FRU 身份字段写入 B 机，已禁止执行。",
+                    "跨主机恢复已禁止", MessageBoxButton.OK, MessageBoxImage.Warning);
+                Growl.Error("备份归属与当前设备不一致，已禁止跨主机恢复。");
+                return;
+            }
+
+            // 同主机但无法确认归属（旧备份无身份 / sidecar 缺失）：默认「否」，用户明确选择才继续
+            var answer = System.Windows.MessageBox.Show(
+                $"旧备份，无法确认归属：{entry.FileName}\n" +
+                $"备份归属标识 {entry.Host}，当前设备 {CurrentDeviceLabel()}（{(string.IsNullOrEmpty(currentSn) ? "SN 未知" : currentSn)}）。\n\n" +
+                "该备份没有身份记录，可能是其它设备遗留的备份；恢复会覆盖当前 FRU 字段且不可撤销。\n" +
+                "若确认属于本设备，可先点「关联旧备份」建立关联；仍要继续恢复吗？",
+                "旧备份，无法确认归属", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+            if (answer != MessageBoxResult.Yes) { return; }
         }
 
         // 镜像恢复依赖 IPMI 写入通道（脚本侧同样拒绝）；未启用时先提示启用
@@ -1135,8 +1311,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         SubmitEditBtn.IsEnabled = !running && _submitEnabled;
         EditGrid.IsEnabled = !running;
         RestoreBtn.IsEnabled = !running && !string.IsNullOrEmpty(_lastBackupFile);
-        // 备份/恢复页：运行中锁列表刷新 / 恢复
+        // 备份/恢复页：运行中锁列表刷新 / 关联旧备份 / 恢复
         RefreshBackupBtn.IsEnabled = !running;
+        LinkBackupBtn.IsEnabled = !running;
         RestoreExecBtn.IsEnabled = !running && _selectedBackup != null;
         // 顶部设备条：运行中不许刷新设备/切换设备（切换会触发只读 Show，与当前任务并发）
         RefreshDeviceBtn.IsEnabled = !running && !_deviceListRefreshing;

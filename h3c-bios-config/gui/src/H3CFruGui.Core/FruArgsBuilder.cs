@@ -118,6 +118,24 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
+    /// <summary>
+    /// 关联旧备份：<c>-Action Link -BackupDir &lt;root&gt; -IdentityId &lt;id&gt; -OldSerial &lt;sn&gt; -Yes -Json -OutDir &lt;dir&gt;</c>
+    /// （H3C-Fru-Identity.ps1）。<c>-Yes</c> 恒传避免 Read-Host 挂起；<c>-Force</c> **绝不自动追加**
+    /// （证据不符时把脚本 reason 展示给用户）。
+    /// </summary>
+    public static string LinkOldSerial(string backupRoot, string identityId, string oldSerial, string outDir)
+    {
+        var a = new List<string>();
+        a.Add("-Action"); a.Add("Link");
+        a.Add("-BackupDir"); a.Add(backupRoot);
+        a.Add("-IdentityId"); a.Add(identityId);
+        a.Add("-OldSerial"); a.Add(oldSerial);
+        a.Add("-Yes");
+        a.Add("-Json");
+        a.Add("-OutDir"); a.Add(outDir);
+        return ArgsBuilder.JoinArgs(a);
+    }
+
     /// <summary>清除登录状态（全部清空）：<c>-Action Clear -Json -OutDir &lt;dir&gt;</c>。</summary>
     public static string SessionCacheClear(string outDir)
     {

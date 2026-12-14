@@ -209,6 +209,7 @@ function Get-IpmiFruDeviceSize {
 # 执行 fru print（不带设备号）枚举全部 FRU 设备，按输出段解析出 id/name 与 6 个常用字段。
 # 段头格式：'FRU Device Description : <name> (ID <id>)'（部分设备带 ', LUN <n>'）；
 # 段内字段标签复用 $script:IpmiPrintLabels；无字段段仍返回该设备（字段为 ''）。
+# 输出契约：逐个输出 0..n 个设备对象（单设备时是单个对象，不强制数组），调用方用 @() 包裹。
 function Get-IpmiFruDeviceList {
     $r = Invoke-IpmiTool -Arguments @('fru', 'print')
     if ($r.ExitCode -ne 0) {
@@ -256,8 +257,9 @@ function Get-IpmiFruDeviceList {
     if ($list.Count -eq 0) {
         throw ("解析 IPMI FRU 设备列表失败：未找到任何设备段。输出预览：{0}" -f (Get-IpmiPreview $r.Output))
     }
-    # 返回值始终是数组（单设备也不折叠成裸对象）：调用方直接赋值使用，不要再套 @()
-    return , $list.ToArray()
+    # 常规输出契约：逐个输出 0..n 个设备对象（单设备时就是单个对象），
+    # 调用方统一用 @(Get-IpmiFruDeviceList) 包裹以保证数组语义。
+    return $list.ToArray()
 }
 
 # 取指定设备名（fru print 段头里的描述）；会话内缓存设备列表。
@@ -266,9 +268,9 @@ function Get-IpmiFruDeviceList {
 function Get-IpmiFruDeviceName {
     param([int]$FruId = 0)
     if ($null -eq $script:IpmiDeviceListCache) {
-        $enumerated = $null
         try {
-            $enumerated = Get-IpmiFruDeviceList
+            # 用 @() 包裹，缓存始终是数组（包括只有 1 台设备的情况）
+            $enumerated = @(Get-IpmiFruDeviceList)
         } catch {
             return 'System'
         }

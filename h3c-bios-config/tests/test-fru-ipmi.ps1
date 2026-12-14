@@ -17,7 +17,7 @@
 #   3i. Reset/Initialize-IpmiFruSession 清空设备列表缓存
 #   3j. 非 0 设备号的字段写入被拒绝（不写设备 0、不产生 fru write）
 #   3k. 值未变化跳过写入（提前返回 13 键 payload，不备份不写入）
-#   3l. 单设备枚举仍返回数组
+#   3l. 单设备枚举用 @() 包裹语义正确（Count=1、索引取到设备）
 #   7. 入口脚本子进程：-NoIpmi 拒绝非资产标签字段
 #  7r. 入口脚本子进程：-RestoreImage 按 -DeviceId 恢复到目标设备
 #  7b. 无可用 FRU 会话（BmcMalformed）+ IPMI 兜底 Show
@@ -178,9 +178,8 @@ try {
     Assert-Equal (@($writable | Where-Object { $_ -eq 'configuration_model' }).Count) 0 -Msg '可写键不应含 configuration_model'
 
     Write-Output '=== 3a. Get-IpmiFruDeviceList 多设备枚举 ==='
-    # 返回值恒为数组（单设备也不折叠），直接赋值使用
-    $devices = Get-IpmiFruDeviceList
-    Assert-Equal ([bool]($devices -is [array])) $true -Msg '枚举结果应为数组'
+    # 常规输出契约：函数输出 0..n 个对象，调用方统一用 @() 包裹
+    $devices = @(Get-IpmiFruDeviceList)
     Assert-Equal $devices.Count 3 -Msg "应枚举到 3 个 FRU 设备（实际：$($devices.Count)）"
     Assert-Equal ([int]$devices[0].id) 0 -Msg '第 1 个设备 id 应为 0'
     Assert-Equal $devices[0].name 'Builtin' -Msg '第 1 个设备名应为 Builtin'
@@ -319,13 +318,11 @@ try {
     Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBefore2 -Msg '值未变化时不应写入'
     Assert-Equal (@(Get-ChildItem -LiteralPath $backupDir -Filter '*.bin' -ErrorAction SilentlyContinue).Count) $backupsBefore -Msg '值未变化时不应产生新备份'
 
-    Write-Output '=== 3l. 单设备枚举仍返回数组 ==='
+    Write-Output '=== 3l. 单设备枚举用 @() 包裹语义正确 ==='
     $soloJson = New-MockIpmiStateJson -Devices @(@{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera })
     [IO.File]::WriteAllText($statePath, $soloJson, (New-Object System.Text.UTF8Encoding($false)))
-    $soloList = Get-IpmiFruDeviceList
-    Assert-Equal ([bool]($soloList -is [array])) $true -Msg '单设备枚举结果应为数组'
-    Assert-Equal (@($soloList).Count) 1 -Msg '单设备枚举应返回 1 项'
-    Assert-Equal $soloList[0].name 'RISERA' -Msg '单设备枚举名称应为 RISERA'
+    Assert-Equal (@(Get-IpmiFruDeviceList).Count) 1 -Msg '单设备枚举用 @() 包裹后应为 1 项'
+    Assert-Equal (@(Get-IpmiFruDeviceList)[0].name) 'RISERA' -Msg '单设备枚举名称应为 RISERA'
     New-TestIpmiState -Path $statePath
 } finally {
     $env:MOCK_IPMI_STATE = $null

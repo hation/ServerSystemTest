@@ -19,6 +19,8 @@ $script:IpmiPass = $null
 $script:IpmiBackupDir = $null
 $script:IpmiLastBackup = $null
 $script:IpmiSn = $null
+# 会话内缓存的 fru print 设备列表（Get-IpmiFruDeviceName 用；Reset/Initialize 时清空）
+$script:IpmiDeviceListCache = $null
 
 # 友好键 → ipmitool 字段坐标（IPMI FRU 单字段上限 63 字节，仅支持 ASCII）
 $script:IpmiFieldMap = [ordered]@{
@@ -63,6 +65,7 @@ function Reset-IpmiFruSession {
     $script:IpmiBackupDir = $null
     $script:IpmiLastBackup = $null
     $script:IpmiSn = $null
+    $script:IpmiDeviceListCache = $null
 }
 
 # 查找可用 ipmitool：显式参数 → $env:H3C_IPMITOOL → 包内 tools\ipmitool.exe →
@@ -146,10 +149,11 @@ function Test-IpmiFruValue {
     return $true
 }
 
-# 执行 fru print 0 并解析为 12 个友好键的 ordered 字典（空字段为 ''）。
+# 执行 fru print <FruId> 并解析为 12 个友好键的 ordered 字典（空字段为 ''）。
 # 解析规则：按第一个冒号切分，只去掉冒号后的 1 个分隔空格，其余空格保留，行尾去掉 CR。
 function Get-IpmiFruFields {
-    $r = Invoke-IpmiTool -Arguments @('fru', 'print', '0')
+    param([int]$FruId = 0)
+    $r = Invoke-IpmiTool -Arguments @('fru', 'print', [string]$FruId)
     if ($r.ExitCode -ne 0) {
         throw ("读取 IPMI FRU 失败（ipmitool 退出码 {0}）：{1}" -f $r.ExitCode, (Get-IpmiPreview $r.Output))
     }
@@ -174,10 +178,11 @@ function Get-IpmiFruFields {
     return $fields
 }
 
-# 读取 FRU EEPROM 容量（raw 0x0a 0x10 0x00；前两字节小端）。无法解析返回 $null，不 throw。
+# 读取指定设备 FRU EEPROM 容量（raw 0x0a 0x10 <FruId>；前两字节小端）。无法解析返回 $null，不 throw。
 function Get-IpmiFruDeviceSize {
+    param([int]$FruId = 0)
     try {
-        $r = Invoke-IpmiTool -Arguments @('raw', '0x0a', '0x10', '0x00')
+        $r = Invoke-IpmiTool -Arguments @('raw', '0x0a', '0x10', ('0x{0:x2}' -f $FruId))
         if ($r.ExitCode -ne 0) { return $null }
         $tokens = [regex]::Matches([string]$r.Output, '(?i)\b[0-9a-f]{2}\b')
         if ($tokens.Count -lt 2) { return $null }
@@ -189,6 +194,78 @@ function Get-IpmiFruDeviceSize {
     } catch {
         return $null
     }
+}
+
+# 执行 fru print（不带设备号）枚举全部 FRU 设备，按输出段解析出 id/name 与 6 个常用字段。
+# 段头格式：'FRU Device Description : <name> (ID <id>)'（部分设备带 ', LUN <n>'）；
+# 段内字段标签复用 $script:IpmiPrintLabels；无字段段仍返回该设备（字段为 ''）。
+function Get-IpmiFruDeviceList {
+    $r = Invoke-IpmiTool -Arguments @('fru', 'print')
+    if ($r.ExitCode -ne 0) {
+        throw ("枚举 IPMI FRU 设备失败（ipmitool 退出码 {0}）：{1}" -f $r.ExitCode, (Get-IpmiPreview $r.Output))
+    }
+    $list = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    $headPattern = '^FRU Device Description\s*:\s*(?<name>.*?)\s*\((?:ID\s+(?<id>\d+))(?:,\s*LUN\s+\d+)?\)\s*$'
+    foreach ($line in ([string]$r.Output -split "\r?\n")) {
+        $head = [regex]::Match($line, $headPattern)
+        if ($head.Success) {
+            $current = [pscustomobject]@{
+                id            = [int]$head.Groups['id'].Value
+                name          = [string]$head.Groups['name'].Value
+                boardMfg      = ''
+                boardProduct  = ''
+                boardSerial   = ''
+                productMfg    = ''
+                productName   = ''
+                productSerial = ''
+            }
+            [void]$list.Add($current)
+            continue
+        }
+        if ($null -eq $current) { continue }
+        $idx = $line.IndexOf(':')
+        if ($idx -lt 0) { continue }
+        $label = $line.Substring(0, $idx).Trim()
+        if (-not $script:IpmiPrintLabels.ContainsKey($label)) { continue }
+        $val = $line.Substring($idx + 1)
+        if ($val.StartsWith(' ')) { $val = $val.Substring(1) }
+        $val = $val.TrimEnd("`r")
+        if ($val.Trim().Length -eq 0) { $val = '' }
+        switch ($script:IpmiPrintLabels[$label]) {
+            'board_manufacturer'    { $current.boardMfg = $val }
+            'board_product_name'    { $current.boardProduct = $val }
+            'board_serial_number'   { $current.boardSerial = $val }
+            'product_manufacturer'  { $current.productMfg = $val }
+            'product_name'          { $current.productName = $val }
+            'product_serial_number' { $current.productSerial = $val }
+        }
+    }
+    if ($list.Count -eq 0) {
+        throw ("解析 IPMI FRU 设备列表失败：未找到任何设备段。输出预览：{0}" -f (Get-IpmiPreview $r.Output))
+    }
+    return $list.ToArray()
+}
+
+# 取指定设备名（fru print 段头里的描述）；会话内缓存设备列表。
+# 取不到（设备号不存在 / 名称全空白 / 枚举失败）返回 'System'，不 throw。
+function Get-IpmiFruDeviceName {
+    param([int]$FruId = 0)
+    if ($null -eq $script:IpmiDeviceListCache) {
+        try {
+            $script:IpmiDeviceListCache = @(Get-IpmiFruDeviceList)
+        } catch {
+            $script:IpmiDeviceListCache = @()
+        }
+    }
+    foreach ($d in @($script:IpmiDeviceListCache)) {
+        if ($null -eq $d) { continue }
+        if ([int]$d.id -ne $FruId) { continue }
+        $name = [string]$d.name
+        if ([string]::IsNullOrWhiteSpace($name)) { return 'System' }
+        return $name
+    }
+    return 'System'
 }
 
 # ===== FRU 镜像（EEPROM 二进制）解析与改写 =====
@@ -645,10 +722,15 @@ function Get-IpmiSnPart {
     return $sn
 }
 
-# 整块备份 FRU EEPROM 到 <BackupDir>\FRU-<SN>-<时间戳>.bin（SN 取不到时用主机名）。
+# 整块备份指定设备的 FRU EEPROM 到 <BackupDir>\FRU-<SN>-<时间戳>.bin（SN 取不到时用主机名）。
 # 若可读取设备容量且镜像长度不一致则 throw 中止。返回绝对路径并记录到 $script:IpmiLastBackup。
+# -DeviceName 本任务只作为接口占位（备份命名在后续任务改为带设备号），不参与命名。
 function Backup-IpmiFruImage {
-    param([string]$BackupDir)
+    param(
+        [string]$BackupDir,
+        [int]$FruId = 0,
+        [string]$DeviceName = ''
+    )
     if ([string]::IsNullOrWhiteSpace([string]$script:IpmiTool)) { throw 'IPMI 会话未初始化，无法备份 FRU' }
     if ([string]::IsNullOrWhiteSpace($BackupDir)) {
         $BackupDir = Join-Path (Get-Location) 'fru-backups'
@@ -657,7 +739,7 @@ function Backup-IpmiFruImage {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
     $tmp = Join-Path $env:TEMP ('ipmi-fru-read-' + [guid]::NewGuid().ToString('N') + '.bin')
     try {
-        $r = Invoke-IpmiTool -Arguments @('fru', 'read', '0', $tmp)
+        $r = Invoke-IpmiTool -Arguments @('fru', 'read', [string]$FruId, $tmp)
         if ($r.ExitCode -ne 0) {
             throw ("IPMI FRU 备份读取失败（ipmitool 退出码 {0}）：{1}" -f $r.ExitCode, (Get-IpmiPreview $r.Output))
         }
@@ -665,7 +747,7 @@ function Backup-IpmiFruImage {
             throw 'IPMI FRU 备份读取失败：未生成镜像文件'
         }
         $len = (Get-Item -LiteralPath $tmp).Length
-        $size = Get-IpmiFruDeviceSize
+        $size = Get-IpmiFruDeviceSize -FruId $FruId
         if ($null -ne $size -and $len -ne $size) {
             throw ("IPMI FRU 备份镜像长度 {0} 与设备容量 {1} 不一致，已中止备份" -f $len, $size)
         }
@@ -749,25 +831,28 @@ function Set-IpmiFruField {
     }
 }
 
-# 用镜像整块恢复 FRU EEPROM。校验文件存在，且已知容量时长度必须一致。
+# 用镜像整块恢复指定设备的 FRU EEPROM。校验文件存在，且已知容量时长度必须一致。
 function Restore-IpmiFruImage {
-    param([Parameter(Mandatory = $true)][string]$ImagePath)
+    param(
+        [Parameter(Mandatory = $true)][string]$ImagePath,
+        [int]$FruId = 0
+    )
     if (-not (Test-Path -LiteralPath $ImagePath -PathType Leaf)) {
         throw ("FRU 镜像文件不存在：{0}" -f $ImagePath)
     }
     $len = (Get-Item -LiteralPath $ImagePath).Length
-    $size = Get-IpmiFruDeviceSize
+    $size = Get-IpmiFruDeviceSize -FruId $FruId
     if ($null -ne $size -and $len -ne $size) {
         throw ("FRU 镜像长度 {0} 与设备容量 {1} 不一致，已中止恢复" -f $len, $size)
     }
     $full = [IO.Path]::GetFullPath($ImagePath)
-    $r = Invoke-IpmiTool -Arguments @('fru', 'write', '0', $full)
+    $r = Invoke-IpmiTool -Arguments @('fru', 'write', [string]$FruId, $full)
     if ($r.ExitCode -ne 0) {
         throw ("IPMI FRU 恢复失败（ipmitool 退出码 {0}）：{1}" -f $r.ExitCode, (Get-IpmiPreview $r.Output))
     }
 }
 
-# 初始化 IPMI 会话：解析工具、保存连接参数、用 fru print 0 验证连通性，成功后设置 FruWriteMode='Ipmi'。
+# 初始化 IPMI 会话：解析工具、保存连接参数、用 fru print <FruId> 验证连通性，成功后设置 FruWriteMode='Ipmi'。
 function Initialize-IpmiFruSession {
     param(
         [string]$Tool,
@@ -775,7 +860,8 @@ function Initialize-IpmiFruSession {
         [int]$Port = 623,
         [string]$User,
         [string]$Pass,
-        [string]$BackupDir
+        [string]$BackupDir,
+        [int]$FruId = 0
     )
     $resolved = Resolve-IpmiToolPath -Explicit $Tool
     if ([string]::IsNullOrWhiteSpace([string]$resolved)) {
@@ -788,8 +874,9 @@ function Initialize-IpmiFruSession {
     $script:IpmiPass = $Pass
     $script:IpmiBackupDir = $BackupDir
     $script:IpmiLastBackup = $null
+    $script:IpmiDeviceListCache = $null
     try {
-        $null = Get-IpmiFruFields
+        $null = Get-IpmiFruFields -FruId $FruId
     } catch {
         Reset-IpmiFruSession
         throw
@@ -797,15 +884,22 @@ function Initialize-IpmiFruSession {
     $script:FruWriteMode = 'Ipmi'
 }
 
-# 复制传入 FRU 的结构，用 IPMI EEPROM 实际值覆盖 12 个映射字段；configuration_model 保留原值。
+# 复制传入 FRU 的结构，用指定设备 EEPROM 的实际值覆盖 12 个映射字段；configuration_model 保留原值。
+# -Fru 为 $null 时 device.id 用 -FruId、device.name 用 -DeviceName（为空则 'System'）。
 # IPMI 读取失败时 throw，不静默回退。
 function Merge-IpmiFruValues {
-    param([AllowNull()]$Fru)
-    $fields = Get-IpmiFruFields
+    param(
+        [AllowNull()]$Fru,
+        [int]$FruId = 0,
+        [string]$DeviceName = ''
+    )
+    $fields = Get-IpmiFruFields -FruId $FruId
     $devId = Get-FruFieldValue -Fru $Fru -Path @('device', 'id')
-    if ($null -eq $devId) { $devId = 0 }
+    if ($null -eq $devId) { $devId = $FruId }
     $devName = Get-FruFieldValue -Fru $Fru -Path @('device', 'name')
-    if ($null -eq $devName) { $devName = 'System' }
+    if ($null -eq $devName) {
+        if (-not [string]::IsNullOrWhiteSpace($DeviceName)) { $devName = $DeviceName } else { $devName = 'System' }
+    }
     $cfg = Get-FruFieldValue -Fru $Fru -Path @('product', 'configuration_model')
     if ($null -eq $cfg) { $cfg = '' }
     return [ordered]@{
@@ -859,7 +953,8 @@ function New-IpmiFruPayload {
 function Set-FruInfoIpmi {
     param(
         [AllowNull()]$Fru,
-        [Parameter(Mandatory = $true)][hashtable]$Changes
+        [Parameter(Mandatory = $true)][hashtable]$Changes,
+        [int]$FruId = 0
     )
     if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定修改内容' }
 
@@ -880,7 +975,7 @@ function Set-FruInfoIpmi {
         $normalized[$key] = $val
     }
 
-    $current = Get-IpmiFruFields
+    $current = Get-IpmiFruFields -FruId $FruId
     $effective = [ordered]@{}
     foreach ($key in $script:FruFields.Keys) {
         if (-not $normalized.Contains($key)) { continue }
@@ -892,14 +987,14 @@ function Set-FruInfoIpmi {
         return (New-IpmiFruPayload -Fru $Fru -Fields $current)
     }
 
-    $backup = Backup-IpmiFruImage -BackupDir $script:IpmiBackupDir
+    $backup = Backup-IpmiFruImage -BackupDir $script:IpmiBackupDir -FruId $FruId
     $fixedImage = $null
     try {
         # 部分设备 FRU 头部残留越界偏移（如第三方工具按 2048 字节模板写入后 multirecord=1728），
         # 会让 ipmitool fru edit 直接拒绝。先修复头部（仅清空确认无数据的越界偏移）再写回。
         $fixedImage = Repair-IpmiFruImageHeader -ImagePath $backup
         if ($fixedImage) {
-            $rw = Invoke-IpmiTool -Arguments @('fru', 'write', '0', $fixedImage)
+            $rw = Invoke-IpmiTool -Arguments @('fru', 'write', [string]$FruId, $fixedImage)
             if ($rw.ExitCode -ne 0) {
                 throw ("FRU 头部修复写回失败（ipmitool 退出码 {0}）：{1}" -f $rw.ExitCode, (Get-IpmiPreview $rw.Output))
             }
@@ -908,7 +1003,7 @@ function Set-FruInfoIpmi {
             if (-not $effective.Contains($key)) { continue }
             Set-IpmiFruField -Key $key -Value $effective[$key]
         }
-        $verify = Get-IpmiFruFields
+        $verify = Get-IpmiFruFields -FruId $FruId
         foreach ($key in $effective.Keys) {
             $got = ''
             if ($verify.Contains($key)) { $got = [string]$verify[$key] }
@@ -921,7 +1016,7 @@ function Set-FruInfoIpmi {
         $err = $_.Exception.Message
         $recovery = ''
         try {
-            Restore-IpmiFruImage -ImagePath $backup
+            Restore-IpmiFruImage -ImagePath $backup -FruId $FruId
             $recovery = ("已自动尝试恢复为修改前镜像：{0}" -f $backup)
         } catch {
             $recovery = ("自动恢复失败，需手工恢复：{0}（{1}）" -f $backup, $_.Exception.Message)

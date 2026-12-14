@@ -221,6 +221,9 @@ try {
     #    -Json 时传 -Quiet，避免自动发现提示混入标准输出（保持纯 JSON 可解析）
     Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir) -Quiet:([bool]$Json)
 
+    # IPMI 通道统一设备号：-DeviceId 不传（-1）时为设备 0；后续所有 IPMI 读写/备份/恢复都用它
+    $targetFruId = if ($DeviceId -ge 0) { $DeviceId } else { 0 }
+
     # 3. 建立 FRU 会话：优先 Web 会话，失败回退 Redfish 凭据；
     #    仍失败（网页登录 + /api/fru 404 + FruInfo 不可用）记录 $sessionError，由 IPMI 兜底处理
     $sessionError = $null
@@ -283,7 +286,7 @@ try {
             }
         } else {
             try {
-                Initialize-IpmiFruSession -Tool $ipmiToolPath -Address $ipmiAddress -Port $optIpmiPort -User $ipmiUser -Pass $ipmiPass -BackupDir $BackupDir
+                Initialize-IpmiFruSession -Tool $ipmiToolPath -Address $ipmiAddress -Port $optIpmiPort -User $ipmiUser -Pass $ipmiPass -BackupDir $BackupDir -FruId $targetFruId
                 if (-not $Json) { Write-Host '已启用 IPMI FRU 写入通道（ipmitool）' }
             } catch {
                 if ($null -ne $sessionError) { throw $sessionError }
@@ -315,8 +318,8 @@ try {
             $restoreErr = ''
             $restoreFieldsMap = $null
             try {
-                Restore-IpmiFruImage -ImagePath $RestoreImage
-                $restoreFieldsMap = Get-IpmiFruFields
+                Restore-IpmiFruImage -ImagePath $RestoreImage -FruId $targetFruId
+                $restoreFieldsMap = Get-IpmiFruFields -FruId $targetFruId
             } catch {
                 $restoreOk = $false
                 $restoreErr = $_.Exception.Message

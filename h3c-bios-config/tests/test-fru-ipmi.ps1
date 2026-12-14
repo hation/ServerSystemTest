@@ -308,6 +308,8 @@ try {
     Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 0) $dev0B64 -Msg '设备 0 镜像不应被改动'
     Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 9) $dev9B64 -Msg '设备 9 镜像不应被改动'
     Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBefore -Msg '拒绝时不应发生任何 fru write'
+    Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'SHOULD-NOT-WRITE' } -FruId 999 } '越界 FruId 写入应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '0-255|范围')) $true -Msg ('越界应优先报范围错误而非「后续任务实现」，实际：' + $script:LastThrownMessage)
 
     Write-Output '=== 3k. 值未变化跳过写入（提前返回 13 键 payload）==='
     $writesBefore2 = [int](Read-MockIpmiState -Path $statePath).writeCount

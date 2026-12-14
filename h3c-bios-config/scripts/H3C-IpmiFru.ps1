@@ -187,7 +187,8 @@ function Get-IpmiFruFields {
     return $fields
 }
 
-# 读取指定设备 FRU EEPROM 容量（raw 0x0a 0x10 <FruId>；前两字节小端）。无法解析返回 $null，不 throw。
+# 读取指定设备 FRU EEPROM 容量（raw 0x0a 0x10 <FruId>；前两字节小端）。
+# FruId 越界（非 0-255）会 throw；仅采集/解析失败返回 $null。
 function Get-IpmiFruDeviceSize {
     param([int]$FruId = 0)
     Assert-IpmiFruId -FruId $FruId
@@ -977,6 +978,8 @@ function Set-FruInfoIpmi {
         [int]$FruId = 0
     )
     if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定修改内容' }
+    # 先做范围校验（越界应报「超出范围」而不是「后续任务实现」）；Task 4 删护栏时保留本行
+    Assert-IpmiFruId -FruId $FruId
     # 护栏（Task 4 删除）：本任务的逐字段写入仍走 ipmitool `fru edit 0`（设备 0 硬编码），
     # 非 0 设备号会写到设备 0 再回滚目标设备，必须直接拒绝而不是「看起来成功」。
     if ($FruId -ne 0) {

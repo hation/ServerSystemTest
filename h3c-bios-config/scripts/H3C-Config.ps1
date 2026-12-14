@@ -678,8 +678,10 @@ function Build-Catalog {
 
     # 2) 网络 / 协议当前值
     $eth1 = $null
-    try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch {
-        $null = $script:WarnList.Add("读取 eth1 失败：$($_.Exception.Message)")
+    $ethPath = [string]$script:RfRes.ManagementInterface
+    if ([string]::IsNullOrWhiteSpace($ethPath)) { $ethPath = Get-RfEthPath 'eth1' }
+    try { $eth1 = Get-Rf $ethPath } catch {
+        $null = $script:WarnList.Add("读取管理口失败：$($_.Exception.Message)")
     }
     $np = $null
     try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch {

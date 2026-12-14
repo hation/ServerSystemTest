@@ -329,7 +329,9 @@ try {
         $selectedMgmt = Select-ManagementInterface
     }
     if ($checkMgmtPort) {
-        try { $eth1 = Get-Rf (Get-RfEthPath 'eth1') } catch { $eth1 = $null }
+        $ethPath = [string]$script:RfRes.ManagementInterface
+        if ([string]::IsNullOrWhiteSpace($ethPath)) { $ethPath = Get-RfEthPath 'eth1' }
+        try { $eth1 = Get-Rf $ethPath } catch { $eth1 = $null }
     }
     if ($checkNetProto) {
         try { $np = Get-Rf ((Get-RfManagerPath) + '/NetworkProtocol') } catch { $np = $null }

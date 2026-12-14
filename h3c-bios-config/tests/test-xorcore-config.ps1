@@ -156,6 +156,10 @@ try {
     $netRows1 = @($doc1.rows | Where-Object { [string]$_.type -eq 'network' })
     Assert-Equal $netRows1.Count 1 '网络行应仍只有 1 条（bmc_network[0]）'
 
+    # D3a：Xorcore 只有 /EthernetInterfaces/1，读 eth1 必 404；读当前值应走 ManagementInterface
+    Assert-True ((@($doc1.warnings) -join '|') -notmatch 'eth1') '不应出现读取 eth1 失败的警告'
+    Assert-Equal (@(Get-Content $script:MockLogFile -Encoding UTF8 | Where-Object { $_ -match '^GET /redfish/v1/Managers/1/EthernetInterfaces/eth1 404$' }).Count) 0 'Preview 不应请求不存在的 EthernetInterfaces/eth1'
+
     # 未点名项：mock 未提供的字段 → unavailable；目录只读项 → readonly
     $quiet = @($rows | Where-Object { [string]$_.field -eq 'QuietBoot' })
     Assert-Equal $quiet.Count 1 '应存在 QuietBoot 目录行'

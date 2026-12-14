@@ -1218,6 +1218,11 @@ function Resolve-MockRoute {
         }
         if ($Method -eq 'GET' -and $lower -match ('^' + [regex]::Escape($eiBase.ToLowerInvariant()) + '/[^/]+$')) {
             $id = ($Path -split '/')[-1]
+            # D3a：Xorcore（OpenBMC）真机管理口 Id 为 MAC 派生，只有集合里声明的 id 存在；
+            # 读 eth1 这类写死名字应 404，用于证伪「读到假的管理口」。
+            if ($cfg.Brand -eq 'Xorcore' -and $id -ne '1') {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
             $mac = 'AA:BB:CC:00:11:22'
             if ($cfg.Brand -eq 'HPE') { $mac = 'A0:B1:C2:D3:E4:01' }
             elseif ($cfg.Brand -eq 'Dell') { $mac = 'A0:B1:C2:D3:E4:02' }

@@ -3,10 +3,10 @@
 # 纯函数库：无 param() 块，被 H3C-Redfish-Lib.ps1 在末尾 dot-source。
 #
 # 设计要点：
-#   - 不整块模板写 EEPROM；仅用 ipmitool fru edit 0 field <c|b|p> <0-9> "<value>" 按字段编辑，
-#     由 ipmitool 自行重算区校验和，避免第三方工具用 2048 字节模板覆盖 1152 字节 FRU 产生的乱码。
-#   - 写入前整块 fru read 备份，写入后 fru print 回读校验；任一步失败自动 fru write 恢复。
-#   - configuration_model 在 IPMI 模式下只读。
+#   - 不整块模板写 EEPROM：写入走「fru read 原始镜像 → 本地字段改写（重算区校验和）→ fru write 同长度镜像」，
+#     改写后逐区自检，避免第三方工具用 2048 字节模板覆盖 1152 字节 FRU 产生的乱码。
+#   - 写入前整块 fru read 备份，写入后再 fru read 回读解析并逐键比对；任一步失败自动 fru write 恢复。
+#   - chassis 区与 configuration_model 在 IPMI 模式下只读。
 
 $script:IpmiScriptRoot = $PSScriptRoot
 
@@ -826,28 +826,61 @@ function Repair-IpmiFruImageHeader {
     return $tmp
 }
 
-# 按字段编辑单字段（ipmitool 会自行重算区校验和）。先做值校验。
-function Set-IpmiFruField {
+# 把字段改写一次性写入指定设备的 FRU EEPROM，并回读镜像逐键比对。
+# -BackupImage 为 Backup-IpmiFruImage 产出的原始镜像；流程：读取 → New-IpmiFruPatchedImage →
+# 临时镜像 fru write → 再 fru read → Get-IpmiFruImageValues → 与改写后镜像期望值逐键比对。
+# 任一步失败 throw（回滚由调用方 Set-FruInfoIpmi 负责）；成功返回回读解析出的 12 键 ordered 字典。
+function Set-IpmiFruImageFields {
     param(
-        [Parameter(Mandatory = $true)][string]$Key,
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value
+        [int]$FruId = 0,
+        [Parameter(Mandatory = $true)][hashtable]$Changes,
+        [Parameter(Mandatory = $true)][string]$BackupImage
     )
-    $null = Test-IpmiFruValue -Key $Key -Value $Value
-    if (-not $script:IpmiFieldMap.Contains($Key)) {
-        throw ("未知的 FRU 字段：{0}" -f $Key)
+    Assert-IpmiFruId -FruId $FruId
+    if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定要修改的 FRU 字段' }
+    if (-not (Test-Path -LiteralPath $BackupImage -PathType Leaf)) {
+        throw ("FRU 备份镜像不存在：{0}" -f $BackupImage)
     }
-    $coord = $script:IpmiFieldMap[$Key]
-    $r = Invoke-IpmiTool -Arguments @('fru', 'edit', '0', 'field', $coord.Section, $coord.Index, $Value)
-    if ($r.ExitCode -ne 0) {
-        # ipmitool 在字段长度变化（resize）时会先打印 "String size are not equal, resizing fru..."
-        # 且实际写入成功后仍返回退出码 1（实测收缩字符串必现）。此处回读确认：
-        # 值与目标一致即视为写入成功，避免误报失败并触发不必要的回滚。
-        $cur = $null
-        try { $cur = Get-IpmiFruFields } catch { $cur = $null }
-        $ok = ($null -ne $cur -and $cur.Contains($Key) -and ([string]$cur[$Key] -ceq $Value))
-        if (-not $ok) {
-            throw ("写入 FRU 字段 {0} 失败（ipmitool 退出码 {1}）：{2}" -f $Key, $r.ExitCode, (Get-IpmiPreview $r.Output))
+    $bytes = [IO.File]::ReadAllBytes($BackupImage)
+    $patched = New-IpmiFruPatchedImage -Bytes $bytes -FieldValues $Changes
+    # 期望值取自本地改写后的镜像：回读必须与「打算写入的镜像」逐键一致，而不只是被改字段一致，
+    # 否则设备侧对该镜像任何其它字段的破坏都会被漏掉
+    $expected = Get-IpmiFruImageValues -Bytes $patched
+    $writeFile = Join-Path $env:TEMP ('ipmi-fru-write-' + [guid]::NewGuid().ToString('N') + '.bin')
+    $readFile = Join-Path $env:TEMP ('ipmi-fru-verify-' + [guid]::NewGuid().ToString('N') + '.bin')
+    try {
+        [IO.File]::WriteAllBytes($writeFile, $patched)
+        $w = Invoke-IpmiTool -Arguments @('fru', 'write', [string]$FruId, $writeFile)
+        if ($w.ExitCode -ne 0) {
+            throw ("写入 FRU 镜像失败（ipmitool 退出码 {0}）：{1}" -f $w.ExitCode, (Get-IpmiPreview $w.Output))
         }
+        $r = Invoke-IpmiTool -Arguments @('fru', 'read', [string]$FruId, $readFile)
+        if ($r.ExitCode -ne 0) {
+            throw ("写入后回读 FRU 镜像失败（ipmitool 退出码 {0}）：{1}" -f $r.ExitCode, (Get-IpmiPreview $r.Output))
+        }
+        if (-not (Test-Path -LiteralPath $readFile -PathType Leaf)) {
+            throw '写入后回读 FRU 镜像失败：未生成镜像文件'
+        }
+        # 回读镜像本身解析失败（区校验和/偏移/字段链被破坏）同样属于「回读校验失败」
+        $actual = $null
+        try {
+            $actual = Get-IpmiFruImageValues -Bytes ([IO.File]::ReadAllBytes($readFile))
+        } catch {
+            throw ("回读校验失败：{0}" -f $_.Exception.Message)
+        }
+        foreach ($key in $script:IpmiFieldMap.Keys) {
+            $want = ''
+            if ($expected.Contains($key)) { $want = [string]$expected[$key] }
+            $got = ''
+            if ($actual.Contains($key)) { $got = [string]$actual[$key] }
+            if ($got -cne $want) {
+                throw ("回读校验失败：字段 {0} 期望 '{1}'，实际 '{2}'" -f $key, $want, $got)
+            }
+        }
+        return $actual
+    } finally {
+        if (Test-Path -LiteralPath $writeFile) { Remove-Item -LiteralPath $writeFile -Force -ErrorAction SilentlyContinue }
+        if (Test-Path -LiteralPath $readFile) { Remove-Item -LiteralPath $readFile -Force -ErrorAction SilentlyContinue }
     }
 }
 
@@ -969,24 +1002,19 @@ function New-IpmiFruPayload {
     return $payload
 }
 
-# IPMI 模式下的 FRU 写入：校验 → 忽略未变化项 → 备份 → 按稳定顺序逐字段编辑 → 回读校验；
+# IPMI 模式下的 FRU 写入：校验 → 忽略未变化项 → 备份 → 镜像级改写（fru write + 回读逐键比对）；
 # 任一步失败自动恢复备份镜像，并在错误消息中说明恢复结果。
 function Set-FruInfoIpmi {
     param(
         [AllowNull()]$Fru,
         [Parameter(Mandatory = $true)][hashtable]$Changes,
-        [int]$FruId = 0
+        [int]$FruId = 0,
+        [string]$DeviceName = ''
     )
     if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定修改内容' }
-    # 先做范围校验（越界应报「超出范围」而不是「后续任务实现」）；Task 4 删护栏时保留本行
     Assert-IpmiFruId -FruId $FruId
-    # 护栏（Task 4 删除）：本任务的逐字段写入仍走 ipmitool `fru edit 0`（设备 0 硬编码），
-    # 非 0 设备号会写到设备 0 再回滚目标设备，必须直接拒绝而不是「看起来成功」。
-    if ($FruId -ne 0) {
-        throw ("FRU 设备号 {0} 的字段写入将在后续镜像改写任务实现，当前拒绝以免写错设备" -f $FruId)
-    }
 
-    $normalized = [ordered]@{}
+    $normalized = @{}
     foreach ($rawKey in $Changes.Keys) {
         $key = $null
         foreach ($k in $script:FruFields.Keys) {
@@ -998,15 +1026,19 @@ function Set-FruInfoIpmi {
         if ($key -eq 'configuration_model') {
             throw '字段 configuration_model（配置型号）在 IPMI 模式下只读，无法修改'
         }
+        # 镜像改写只重建 board/product 区，chassis 区字节原样保留：chassis 键必须在任何写入前拒绝
+        if ($key -eq 'chassis_part_number' -or $key -eq 'chassis_serial_number') {
+            throw ("chassis 区不支持写入（只读）：{0}" -f $key)
+        }
         $val = [string]$Changes[$rawKey]
         $null = Test-IpmiFruValue -Key $key -Value $val
         $normalized[$key] = $val
     }
 
     $current = Get-IpmiFruFields -FruId $FruId
-    $effective = [ordered]@{}
+    $effective = @{}
     foreach ($key in $script:FruFields.Keys) {
-        if (-not $normalized.Contains($key)) { continue }
+        if (-not $normalized.ContainsKey($key)) { continue }
         $cur = ''
         if ($current.Contains($key)) { $cur = [string]$current[$key] }
         if ([string]$normalized[$key] -cne $cur) { $effective[$key] = [string]$normalized[$key] }
@@ -1015,30 +1047,9 @@ function Set-FruInfoIpmi {
         return (New-IpmiFruPayload -Fru $Fru -Fields $current)
     }
 
-    $backup = Backup-IpmiFruImage -BackupDir $script:IpmiBackupDir -FruId $FruId
-    $fixedImage = $null
+    $backup = Backup-IpmiFruImage -BackupDir $script:IpmiBackupDir -FruId $FruId -DeviceName $DeviceName
     try {
-        # 部分设备 FRU 头部残留越界偏移（如第三方工具按 2048 字节模板写入后 multirecord=1728），
-        # 会让 ipmitool fru edit 直接拒绝。先修复头部（仅清空确认无数据的越界偏移）再写回。
-        $fixedImage = Repair-IpmiFruImageHeader -ImagePath $backup
-        if ($fixedImage) {
-            $rw = Invoke-IpmiTool -Arguments @('fru', 'write', [string]$FruId, $fixedImage)
-            if ($rw.ExitCode -ne 0) {
-                throw ("FRU 头部修复写回失败（ipmitool 退出码 {0}）：{1}" -f $rw.ExitCode, (Get-IpmiPreview $rw.Output))
-            }
-        }
-        foreach ($key in $script:FruFields.Keys) {
-            if (-not $effective.Contains($key)) { continue }
-            Set-IpmiFruField -Key $key -Value $effective[$key]
-        }
-        $verify = Get-IpmiFruFields -FruId $FruId
-        foreach ($key in $effective.Keys) {
-            $got = ''
-            if ($verify.Contains($key)) { $got = [string]$verify[$key] }
-            if ($got -cne [string]$effective[$key]) {
-                throw ("回读校验失败：字段 {0} 期望 '{1}'，实际 '{2}'" -f $key, $effective[$key], $got)
-            }
-        }
+        $verify = Set-IpmiFruImageFields -FruId $FruId -Changes $effective -BackupImage $backup
         return (New-IpmiFruPayload -Fru $Fru -Fields $verify)
     } catch {
         $err = $_.Exception.Message
@@ -1047,12 +1058,8 @@ function Set-FruInfoIpmi {
             Restore-IpmiFruImage -ImagePath $backup -FruId $FruId
             $recovery = ("已自动尝试恢复为修改前镜像：{0}" -f $backup)
         } catch {
-            $recovery = ("自动恢复失败，需手工恢复：{0}（{1}）" -f $backup, $_.Exception.Message)
+            $recovery = ("已自动尝试恢复失败，需手工恢复：{0}（{1}）" -f $backup, $_.Exception.Message)
         }
         throw ("IPMI FRU 写入失败：{0}；{1}" -f $err, $recovery)
-    } finally {
-        if ($fixedImage -and (Test-Path -LiteralPath $fixedImage)) {
-            Remove-Item -LiteralPath $fixedImage -Force -ErrorAction SilentlyContinue
-        }
     }
 }

@@ -376,7 +376,9 @@ try {
         $original = New-FruPayload -Fru $fru
         $script:IpmiSn = Get-FruSn -Fru $fru
         $selDeviceId = Get-FruFieldValue -Fru $fru -Path @('device', 'id')
-        if ($null -eq $selDeviceId) { $selDeviceId = $DeviceId }
+        if ($null -eq $selDeviceId) { $selDeviceId = $targetFruId }
+        $selDeviceName = Get-FruFieldValue -Fru $fru -Path @('device', 'name')
+        if ($null -eq $selDeviceName) { $selDeviceName = '' }
 
         # 收集修改项：-JsonFile（友好键或 API 键）→ -Set（key=value，可多次）
         $changes = @{}
@@ -518,7 +520,7 @@ try {
         $submit = @{}
         foreach ($d in $diffs) { $submit[$d.Key] = $d.New }
         Write-FruProgress -Stage 'write'
-        $null = Set-FruInfo -Fru $fru -Changes $submit
+        $null = Set-FruInfo -Fru $fru -Changes $submit -FruId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName)
         # IPMI 写入会自动整块备份 EEPROM；result.json 的 backupFile 使用该镜像更有价值。
         if ($script:IpmiLastBackup) { $backupFileAbs = [IO.Path]::GetFullPath([string]$script:IpmiLastBackup) }
 

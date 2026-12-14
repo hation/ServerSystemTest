@@ -2833,10 +2833,13 @@ $script:FruFields = [ordered]@{
     'configuration_model'   = @{ Label = '配置型号';     Path = @('product', 'configuration_model');   Api = 'configuration_model_string' }
 }
 
-# 可写字段：IPMI 12 字段；Redfish FRU（新版 BMC）/标准/OEM 品牌仅资产标签可写；其余（H3C Web）全部字段可写。
+# 可写字段：IPMI 10 字段（board 4 + product 6；chassis 区与 configuration_model 只读）；
+# Redfish FRU（新版 BMC）/标准/OEM 品牌仅资产标签可写；其余（H3C Web）全部字段可写。
 function Get-FruWritableKeys {
     if ($script:FruWriteMode -eq 'Ipmi') {
-        return @($script:FruFields.Keys | Where-Object { $_ -ne 'configuration_model' })
+        return @($script:FruFields.Keys | Where-Object {
+            $_ -ne 'configuration_model' -and $_ -ne 'chassis_part_number' -and $_ -ne 'chassis_serial_number'
+        })
     }
     if ($script:FruAuthMode -eq 'RedfishBmc') { return @('asset_tag') }
     if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') { return @('asset_tag') }
@@ -3307,9 +3310,12 @@ function Set-FruInfoRedfish {
 function Set-FruInfo {
     param(
         [Parameter(Mandatory = $true)][AllowNull()]$Fru,
-        [Parameter(Mandatory = $true)][hashtable]$Changes
+        [Parameter(Mandatory = $true)][hashtable]$Changes,
+        [int]$FruId = 0,
+        [string]$DeviceName = ''
     )
-    if ($script:FruWriteMode -eq 'Ipmi') { return Set-FruInfoIpmi -Fru $Fru -Changes $Changes }
+    # IPMI 写入必须带目标 FRU 设备号，否则会写到设备 0
+    if ($script:FruWriteMode -eq 'Ipmi') { return Set-FruInfoIpmi -Fru $Fru -Changes $Changes -FruId $FruId -DeviceName $DeviceName }
     if ($script:FruAuthMode -eq 'RedfishBmc') { return Set-FruInfoRedfish -Fru $Fru -Changes $Changes }
     if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') { return Set-FruInfoStandard -Fru $Fru -Changes $Changes }
     $payload = New-FruPayload -Fru $Fru

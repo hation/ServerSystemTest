@@ -6,15 +6,18 @@
 #   1. Resolve-IpmiToolPath 显式命中 / 无候选返回 $null；Get-IpmiAddressFromBase
 #   2. Test-IpmiFruValue 中文/超长/空值拒绝，63 字节边界通过
 #   3. Ipmi 模式可写键为 12 个（不含 configuration_model）
-#   3a. Get-IpmiFruDeviceList 枚举 2 个设备，id/name/字段来自各自镜像
+#   3a. Get-IpmiFruDeviceList 枚举 3 个设备（含纯空设备 16=PSU0），id/name/字段来自各自镜像
 #   3b. Get-IpmiFruFields -FruId 按设备读取，设备 0 与 9 互不串（缺省为设备 0）
-#   3c. Get-IpmiFruDeviceSize -FruId 读各设备容量
+#   3c. Get-IpmiFruDeviceSize -FruId 读各设备容量；FruId 越界（非 0-255）拒绝
 #   3d. Get-IpmiFruDeviceName 取设备名，未知 id 返回 System
 #   3e. Backup/Restore-IpmiFruImage 按 -FruId 备份与恢复，不影响其它设备
 #   3f. 备份镜像命名（SN / 非法字符清洗 / 空 SN 回退 host）
 #   3g. stderr 告警不影响解析（$ErrorActionPreference=Stop）
 #   3h. Repair-IpmiFruImageHeader 修复越界 multirecord 偏移
 #   3i. Reset/Initialize-IpmiFruSession 清空设备列表缓存
+#   3j. 非 0 设备号的字段写入被拒绝（不写设备 0、不产生 fru write）
+#   3k. 值未变化跳过写入（提前返回 13 键 payload，不备份不写入）
+#   3l. 单设备枚举仍返回数组
 #   7. 入口脚本子进程：-NoIpmi 拒绝非资产标签字段
 #  7r. 入口脚本子进程：-RestoreImage 按 -DeviceId 恢复到目标设备
 #  7b. 无可用 FRU 会话（BmcMalformed）+ IPMI 兜底 Show
@@ -42,8 +45,9 @@ $script:fruScript = Join-Path $script:rootDir 'scripts\H3C-FRU.ps1'
 $script:mockCmd = Join-Path $script:testRoot 'mock-ipmitool.cmd'
 $script:LastThrownMessage = ''
 
-# 两设备夹具：0=Builtin（192B，chassis/board/product 三区）、9=RISERA（256B，仅 board 区）。
-# boardSerial 刻意取不同值，便于断言两台设备「互不串」。
+# 三设备夹具：0=Builtin（192B，chassis/board/product 三区）、9=RISERA（256B，仅 board 区）、
+# 16=PSU0（256B，仅 8 字节头、无任何区，用于验证「纯空设备」仍能被枚举）。
+# boardSerial 刻意取不同值，便于断言各设备「互不串」。
 $script:imgBuiltin = New-FruImageBytes `
     -Board @{ 0 = 'Inspur'; 1 = 'Builtin'; 2 = 'SN-BUILTIN'; 3 = 'PN-BUILTIN' } `
     -Product @{ 0 = 'Inspur'; 1 = 'Builtin'; 2 = 'PPN-BUILTIN'; 3 = 'V1'; 4 = 'PSN-BUILTIN'; 5 = 'TAG-BUILTIN' } `
@@ -51,6 +55,7 @@ $script:imgBuiltin = New-FruImageBytes `
 $script:imgRisera = New-FruImageBytes `
     -Board @{ 0 = 'Inspur'; 1 = 'RI'; 2 = 'SN-RISERA'; 3 = 'GZRI-03405-102' } `
     -Product $null -Length 256
+$script:imgPsu0 = New-FruImageBytes -Board $null -Product $null -Chassis $null -Length 256
 
 function New-TempDir {
     $d = Join-Path $env:TEMP ('fru-ipmi-test-' + [guid]::NewGuid().ToString('N'))
@@ -77,12 +82,13 @@ function Write-MockIpmiState {
     [IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
 
-# 用 Task 1 夹具生成 mock 状态文件（0=Builtin、9=RISERA），由测试自己落盘到 $env:MOCK_IPMI_STATE
+# 用 Task 1 夹具生成 mock 状态文件（0=Builtin、9=RISERA、16=PSU0），由测试自己落盘到 $env:MOCK_IPMI_STATE
 function New-TestIpmiState {
     param([string]$Path)
     $json = New-MockIpmiStateJson -Devices @(
         @{ Id = 0; Name = 'Builtin'; Image = $script:imgBuiltin },
-        @{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera }
+        @{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera },
+        @{ Id = 16; Name = 'PSU0'; Image = $script:imgPsu0 }
     )
     [IO.File]::WriteAllText($Path, $json, (New-Object System.Text.UTF8Encoding($false)))
 }
@@ -172,8 +178,10 @@ try {
     Assert-Equal (@($writable | Where-Object { $_ -eq 'configuration_model' }).Count) 0 -Msg '可写键不应含 configuration_model'
 
     Write-Output '=== 3a. Get-IpmiFruDeviceList 多设备枚举 ==='
-    $devices = @(Get-IpmiFruDeviceList)
-    Assert-Equal $devices.Count 2 -Msg "应枚举到 2 个 FRU 设备（实际：$($devices.Count)）"
+    # 返回值恒为数组（单设备也不折叠），直接赋值使用
+    $devices = Get-IpmiFruDeviceList
+    Assert-Equal ([bool]($devices -is [array])) $true -Msg '枚举结果应为数组'
+    Assert-Equal $devices.Count 3 -Msg "应枚举到 3 个 FRU 设备（实际：$($devices.Count)）"
     Assert-Equal ([int]$devices[0].id) 0 -Msg '第 1 个设备 id 应为 0'
     Assert-Equal $devices[0].name 'Builtin' -Msg '第 1 个设备名应为 Builtin'
     Assert-Equal $devices[0].boardSerial 'SN-BUILTIN' -Msg '设备 0 boardSerial 应来自其镜像'
@@ -183,6 +191,9 @@ try {
     Assert-Equal $devices[1].boardSerial 'SN-RISERA' -Msg '设备 9 boardSerial 应来自其镜像'
     Assert-Equal $devices[1].boardProduct 'RI' -Msg '设备 9 boardProduct 应来自其镜像'
     Assert-Equal $devices[1].productName '' -Msg '设备 9 无 product 区，productName 应为空'
+    Assert-Equal ([int]$devices[2].id) 16 -Msg '第 3 个设备 id 应为 16'
+    Assert-Equal $devices[2].name 'PSU0' -Msg '第 3 个设备名应为 PSU0'
+    Assert-Equal ($devices[2].boardMfg + $devices[2].boardProduct + $devices[2].boardSerial + $devices[2].productMfg + $devices[2].productName + $devices[2].productSerial) '' -Msg '纯空设备（无任何区）六个字段应全为空串'
 
     Write-Output '=== 3b. Get-IpmiFruFields 按 -FruId 读取（互不串）==='
     $fields9 = Get-IpmiFruFields -FruId 9
@@ -204,6 +215,9 @@ try {
     Assert-Equal (Get-IpmiFruDeviceSize -FruId 0) 192 -Msg '设备 0 容量应为其镜像长度'
     Assert-Equal (Get-IpmiFruDeviceSize -FruId 9) 256 -Msg '设备 9 容量应为其镜像长度'
     Assert-Equal (Get-IpmiFruDeviceSize) 192 -Msg '缺省 FruId 容量应读设备 0'
+    Assert-Throws { Get-IpmiFruDeviceSize -FruId 300 } 'FruId 超出 0-255 应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '0-255|范围')) $true -Msg ('越界消息应说明 0-255 范围，实际：' + $script:LastThrownMessage)
+    Assert-Throws { Get-IpmiFruFields -FruId 256 } 'FruId 256 应 throw'
 
     Write-Output '=== 3d. Get-IpmiFruDeviceName ==='
     Assert-Equal (Get-IpmiFruDeviceName -FruId 9) 'RISERA' -Msg '设备 9 名称应为 RISERA'
@@ -285,6 +299,34 @@ try {
     $script:IpmiDeviceListCache = @()
     Initialize-IpmiFruSession -Tool $script:mockCmd -Address '127.0.0.1' -Port 623 -User admin -Pass admin -BackupDir $backupDir
     Assert-Equal ($null -eq $script:IpmiDeviceListCache) $true -Msg 'Initialize-IpmiFruSession 应清空设备列表缓存'
+
+    Write-Output '=== 3j. 非 0 设备号的字段写入被拒绝 ==='
+    $dev0B64 = Get-MockDeviceImageBase64 -Path $statePath -Id 0
+    $dev9B64 = Get-MockDeviceImageBase64 -Path $statePath -Id 9
+    $writesBefore = [int](Read-MockIpmiState -Path $statePath).writeCount
+    Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'SHOULD-NOT-WRITE' } -FruId 9 } '非 0 设备号写入应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '拒绝')) $true -Msg ('错误消息应说明拒绝，实际：' + $script:LastThrownMessage)
+    Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 0) $dev0B64 -Msg '设备 0 镜像不应被改动'
+    Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 9) $dev9B64 -Msg '设备 9 镜像不应被改动'
+    Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBefore -Msg '拒绝时不应发生任何 fru write'
+
+    Write-Output '=== 3k. 值未变化跳过写入（提前返回 13 键 payload）==='
+    $writesBefore2 = [int](Read-MockIpmiState -Path $statePath).writeCount
+    $backupsBefore = @(Get-ChildItem -LiteralPath $backupDir -Filter '*.bin' -ErrorAction SilentlyContinue).Count
+    $samePayload = Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'Builtin' }
+    Assert-Equal $samePayload.Count 13 -Msg "未变化时返回 payload 应为 13 个 API 键（实际：$($samePayload.Count)）"
+    Assert-Equal ([string]$samePayload[$script:FruFields['product_name'].Api]) 'Builtin' -Msg 'payload 应带当前 product_name'
+    Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBefore2 -Msg '值未变化时不应写入'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $backupDir -Filter '*.bin' -ErrorAction SilentlyContinue).Count) $backupsBefore -Msg '值未变化时不应产生新备份'
+
+    Write-Output '=== 3l. 单设备枚举仍返回数组 ==='
+    $soloJson = New-MockIpmiStateJson -Devices @(@{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera })
+    [IO.File]::WriteAllText($statePath, $soloJson, (New-Object System.Text.UTF8Encoding($false)))
+    $soloList = Get-IpmiFruDeviceList
+    Assert-Equal ([bool]($soloList -is [array])) $true -Msg '单设备枚举结果应为数组'
+    Assert-Equal (@($soloList).Count) 1 -Msg '单设备枚举应返回 1 项'
+    Assert-Equal $soloList[0].name 'RISERA' -Msg '单设备枚举名称应为 RISERA'
+    New-TestIpmiState -Path $statePath
 } finally {
     $env:MOCK_IPMI_STATE = $null
     Stop-Mock

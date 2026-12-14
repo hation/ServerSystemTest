@@ -2,7 +2,7 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 23 组：
+# 覆盖 30 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
@@ -31,6 +31,13 @@
 #      lastHost 非空 → $null、lastHost 为空仍兼容旧调用、真实 SN 命中不受 host 影响、多候选优先完全相同
 #  23. Ruling-21/22：同槽位候选选择在 Register 与 Get 间统一（多候选都取「lastHost 完全相同」那条，不带 host
 #      都落到 lastHost 为空那条）；因主机不兼容新建身份时输出 Verbose 且不产生 Warning
+#  24. 存量备份迁移（Task 7）：dry-run 零写盘；-Apply 写 sidecar/注册表/报告且不改名不删文件、镜像不变；幂等
+#  25. 真实目录形态：FRU-<host>-dev<id>-<ts>.bin 的 SN/零件号取自同名 .txt；.patched 产物不参与迁移
+#  26. 无信息 .bin → 未归属（带原因、不写 sidecar）
+#  27. 旧命名 FRU-<SN>-<ts>.bin → 设备 0（Builtin FRU Device、legacy=true）
+#  28. 跨目录同 SN → 冲突（dry-run 也检测），冲突文件不登记
+#  29. -Action Migrate 子进程：-Json 契约、-OutDir 写 result.json、目录缺失/未指定目录 exit 1 + 中文 stderr
+#  30. 迁移按 SN 复用现有身份（槽位不同也不 throw，备份跟随身份的设备号/设备名）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -850,6 +857,249 @@ try {
         $VerbosePreference = $oldVerbose
     }
     Assert-Equal (@($mixedV2 | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] }).Count) 0 -Msg '有兼容候选时不应输出跳过提示'
+
+    # ---- 24. 存量备份迁移：dry-run 零写盘、-Apply 写 sidecar/注册表/报告、幂等 ----
+    Write-Output '--- 24. 存量备份迁移 dry-run 与 -Apply ---'
+    $txtRisera = @(
+        ' Board Mfg Date        : Tue Apr  8 01:50:00 2025'
+        ' Board Mfg             : Inspur'
+        ' Board Product         : RI'
+        ' Board Serial          : RIR401GN0534A01'
+        ' Board Part Number     : GZRI-03405-102'
+    ) -join [Environment]::NewLine
+    $txtBmc = @(
+        ' Board Mfg Date        : Tue Apr  8 01:50:00 2025'
+        ' Board Mfg             : Inspur'
+        ' Board Product         : BMC'
+        ' Board Serial          : CAR413GK0133B90'
+        ' Board Part Number     : GZBM-01102-101'
+    ) -join [Environment]::NewLine
+    $mig1 = New-TempDir
+    $mig1Name = 'FRU-192.168.1.2-dev9-20261214120000.bin'
+    $mig1Bin = New-TestFile -Dir $mig1 -Name $mig1Name -Bytes ([byte[]](1..16))
+    $null = New-TestFile -Dir $mig1 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $online1 = @([pscustomobject]@{ id = 9; name = 'RISERA'; host = '192.168.1.2'; boardSerial = 'N/A'; productSerial = 'N/A' })
+    $namesBefore1 = @(Get-ChildItem -LiteralPath $mig1 -File | Sort-Object Name | ForEach-Object { $_.Name })
+    $sigBefore1 = @(Get-BinSignature -Dir $mig1)
+    $dry1 = Invoke-FruIdentityMigration -BackupDirs @($mig1) -OnlineDevices $online1
+    Assert-Equal ([int]$dry1.scanned) 1 -Msg 'dry-run 应只扫描 1 个备份文件（.txt 不计入）'
+    Assert-Equal ([int]$dry1.registered) 1 -Msg 'dry-run 应报告预计登记 1 个文件'
+    Assert-Equal ([int]$dry1.skipped) 0
+    Assert-Equal (@($dry1.unassigned).Count) 0
+    Assert-Equal (@($dry1.conflicts).Count) 0
+    Assert-Equal ([string]$dry1.reportPath) '' -Msg 'dry-run 不得写迁移报告'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig1 'fru-identity.json')) $false -Msg 'dry-run 不得写注册表'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $mig1 -File -Filter '*.meta.json').Count) 0 -Msg 'dry-run 不得写 sidecar'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $mig1 -File -Filter '*.md').Count) 0 -Msg 'dry-run 不得写报告文件'
+
+    $apply1 = Invoke-FruIdentityMigration -BackupDirs @($mig1) -OnlineDevices $online1 -Apply
+    Assert-Equal ([int]$apply1.scanned) 1
+    Assert-Equal ([int]$apply1.registered) 1
+    Assert-Equal ([int]$apply1.skipped) 0
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$apply1.reportPath)) $false -Msg '-Apply 应返回报告路径'
+    Assert-Equal (Test-Path -LiteralPath ([string]$apply1.reportPath) -PathType Leaf) $true -Msg '报告文件应落盘'
+    Assert-Equal (([IO.Path]::GetFileName([string]$apply1.reportPath)) -match '^fru-identity-migration-\d{14}\.md$') $true -Msg '报告文件名应为 fru-identity-migration-<ts>.md'
+    $reg1m = Read-RegistryJson -Dir $mig1
+    Assert-Equal ([int]$reg1m.devices.Count) 1
+    $dev1m = @($reg1m.devices)[0]
+    Assert-Equal ([int]$dev1m.deviceId) 9
+    Assert-Equal ([string]$dev1m.deviceName) 'RISERA' -Msg '设备名应取自在线设备枚举'
+    Assert-Equal ([string]$dev1m.lastHost) '192.168.1.2'
+    Assert-Equal ([bool]$dev1m.legacy) $false -Msg '新命名（带 dev<id>）不应标记 legacy'
+    Assert-Equal (@($dev1m.serials).Count) 1
+    Assert-Equal ([string](@($dev1m.serials)[0].value)) 'RIR401GN0534A01' -Msg 'SN 应取自同名 .txt 的 Board Serial'
+    Assert-Equal ([string]$dev1m.boardPartNumber) 'GZRI-03405-102' -Msg 'Board Part Number 应取自同名 .txt'
+    Assert-Equal ([int]$reg1m.backups.Count) 1
+    $bk1m = @($reg1m.backups)[0]
+    Assert-Equal ([string]$bk1m.file) $mig1Name
+    Assert-Equal ([string]$bk1m.identityId) ([string]$dev1m.identityId)
+    Assert-Equal ([string]$bk1m.serialAtBackup) 'RIR401GN0534A01'
+    Assert-Equal ([int]$bk1m.deviceId) 9
+    Assert-Equal ([string]$bk1m.deviceName) 'RISERA'
+    Assert-Equal ([string]$bk1m.host) '192.168.1.2'
+    # sidecar 字段齐全且与注册表一致
+    $meta1Path = $mig1Bin + '.meta.json'
+    Assert-Equal (Test-Path -LiteralPath $meta1Path -PathType Leaf) $true -Msg '-Apply 应写 <file>.meta.json'
+    $meta1Bytes = [IO.File]::ReadAllBytes($meta1Path)
+    Assert-Equal (@($meta1Bytes[0], $meta1Bytes[1], $meta1Bytes[2]) -join ',') '239,187,191' -Msg 'sidecar 应为 UTF-8 带 BOM'
+    $meta1 = [IO.File]::ReadAllText($meta1Path, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$meta1.identityId) ([string]$dev1m.identityId)
+    Assert-Equal ([string]$meta1.serialAtBackup) 'RIR401GN0534A01'
+    Assert-Equal ([int]$meta1.deviceId) 9
+    Assert-Equal ([string]$meta1.deviceName) 'RISERA'
+    Assert-Equal ([string]$meta1.host) '192.168.1.2'
+    Assert-Equal ([string]$meta1.migratedAt -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$') $true -Msg 'sidecar.migratedAt 格式应为 yyyy-MM-ddTHH:mm:ss'
+    $mig1Item = Get-Item -LiteralPath $mig1Bin
+    Assert-Equal ([long]$meta1.length) ([long]$mig1Item.Length)
+    Assert-Equal ([string]$meta1.lastWriteUtc) ([string]$mig1Item.LastWriteTimeUtc.Ticks)
+    Assert-Equal (Test-Path -LiteralPath ([string]$apply1.reportPath) -PathType Leaf) $true
+    $reportText1 = [IO.File]::ReadAllText([string]$apply1.reportPath, [Text.Encoding]::UTF8)
+    Assert-Equal ([string]($reportText1 -like '*存量备份迁移*')) $true -Msg '报告应含标题'
+    Assert-Equal ([string]($reportText1 -like ('*' + $mig1Name + '*'))) $true -Msg '报告应列出被迁移文件'
+    # 不删不改名、镜像内容不变
+    Assert-Equal (@($namesBefore1 | Where-Object { -not (Test-Path -LiteralPath (Join-Path $mig1 $_)) }).Count) 0 -Msg '迁移不得删除或改名任何既有文件'
+    Assert-Equal ((@(Get-BinSignature -Dir $mig1) -join ';')) ($sigBefore1 -join ';') -Msg '.bin 内容与长度不应改变'
+    # 幂等：再跑一次 -Apply
+    $again1 = Invoke-FruIdentityMigration -BackupDirs @($mig1) -OnlineDevices $online1 -Apply
+    Assert-Equal ([int]$again1.registered) 0 -Msg '重复 -Apply 不应重复登记'
+    Assert-Equal ([int]$again1.skipped) 1 -Msg '重复 -Apply 应全部计入 skipped'
+    $reg1mB = Read-RegistryJson -Dir $mig1
+    Assert-Equal ([int]$reg1mB.backups.Count) 1 -Msg '重复 -Apply 不应重复追加 backups'
+    Assert-Equal ([int]$reg1mB.devices.Count) 1 -Msg '重复 -Apply 不应新建身份'
+
+    # ---- 25. 真实目录形态：同名 .txt 补 SN、.patched 产物不参与迁移 ----
+    Write-Output '--- 25. 真实目录形态与 .patched 排除 ---'
+    $mig2 = New-TempDir
+    $null = New-TestFile -Dir $mig2 -Name 'FRU-192.168.1.2-dev9-20261214125305.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig2 -Name 'FRU-192.168.1.2-dev9-20261214125305.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = New-TestFile -Dir $mig2 -Name 'FRU-192.168.1.2-dev15-20261214125546.bin' -Bytes ([byte[]](1..16))
+    $null = New-TestFile -Dir $mig2 -Name 'FRU-192.168.1.2-dev15-20261214125546.txt' -Text ($txtBmc + [Environment]::NewLine)
+    $null = New-TestFile -Dir $mig2 -Name 'FRU-192.168.1.2-dev9-20261214125614.bin.patched.bin' -Bytes ([byte[]](1..8))
+    $online2 = @(
+        [pscustomobject]@{ id = 9; name = 'RISERA'; host = '192.168.1.2' },
+        [pscustomobject]@{ id = 15; name = 'BMC'; host = '192.168.1.2' }
+    )
+    $dry2 = Invoke-FruIdentityMigration -BackupDirs @($mig2) -OnlineDevices $online2
+    Assert-Equal ([int]$dry2.scanned) 2 -Msg '.patched.bin 不应计入扫描结果'
+    Assert-Equal ([int]$dry2.registered) 2
+    $apply2 = Invoke-FruIdentityMigration -BackupDirs @($mig2) -OnlineDevices $online2 -Apply
+    Assert-Equal ([int]$apply2.registered) 2
+    $reg2m = Read-RegistryJson -Dir $mig2
+    Assert-Equal ([int]$reg2m.devices.Count) 2
+    Assert-Equal ([int]$reg2m.backups.Count) 2
+    $dev9m = $null
+    $dev15m = $null
+    foreach ($d in @($reg2m.devices)) {
+        if ($null -eq $d) { continue }
+        if ([int]$d.deviceId -eq 9) { $dev9m = $d }
+        elseif ([int]$d.deviceId -eq 15) { $dev15m = $d }
+    }
+    Assert-Equal ([string]$dev9m.deviceName) 'RISERA'
+    Assert-Equal ([string]$dev15m.deviceName) 'BMC'
+    Assert-Equal ([string](@($dev9m.serials)[0].value)) 'RIR401GN0534A01'
+    Assert-Equal ([string](@($dev15m.serials)[0].value)) 'CAR413GK0133B90'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig2 'FRU-192.168.1.2-dev9-20261214125614.bin.patched.bin.meta.json')) $false -Msg '.patched 产物不应生成 sidecar'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $mig2 -File -Filter '*.meta.json').Count) 2
+
+    # ---- 26. 无信息 .bin → 未归属（不写 sidecar）----
+    Write-Output '--- 26. 无信息 .bin 归入未归属 ---'
+    $mig3 = New-TempDir
+    $null = New-TestFile -Dir $mig3 -Name 'random.bin' -Bytes ([byte[]](9..16))
+    $dry3 = Invoke-FruIdentityMigration -BackupDirs @($mig3)
+    Assert-Equal ([int]$dry3.scanned) 1
+    Assert-Equal ([int]$dry3.registered) 0
+    Assert-Equal (@($dry3.unassigned).Count) 1 -Msg '无法识别命名的 .bin 应进未归属'
+    Assert-Equal ([string](@($dry3.unassigned)[0].file)) 'random.bin'
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string](@($dry3.unassigned)[0].reason))) $false -Msg '未归属条目应带中文原因'
+    $apply3 = Invoke-FruIdentityMigration -BackupDirs @($mig3) -Apply
+    Assert-Equal (@($apply3.unassigned).Count) 1
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig3 'random.bin.meta.json')) $false -Msg '未归属文件不得写 sidecar'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig3 'fru-identity.json')) $false -Msg '无登记项时不应写注册表'
+
+    # ---- 27. 旧命名 FRU-<SN>-<ts>.bin → 设备 0（legacy）----
+    Write-Output '--- 27. 旧命名 SN 备份归入设备 0（legacy）---'
+    $mig4 = New-TempDir
+    $null = New-TestFile -Dir $mig4 -Name 'FRU-SN-LEGACY-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $apply4 = Invoke-FruIdentityMigration -BackupDirs @($mig4) -Apply
+    Assert-Equal ([int]$apply4.registered) 1
+    $reg4m = Read-RegistryJson -Dir $mig4
+    Assert-Equal ([int]$reg4m.devices.Count) 1
+    $dev4m = @($reg4m.devices)[0]
+    Assert-Equal ([bool]$dev4m.legacy) $true -Msg '旧命名迁移应标记 legacy'
+    Assert-Equal ([int]$dev4m.deviceId) 0
+    Assert-Equal ([string]$dev4m.deviceName) 'Builtin FRU Device'
+    Assert-Equal ([string]$dev4m.lastHost) ''
+    Assert-Equal ([string](@($dev4m.serials)[0].value)) 'SN-LEGACY-01'
+    $bk4m = @($reg4m.backups)[0]
+    Assert-Equal ([string]$bk4m.serialAtBackup) 'SN-LEGACY-01'
+    Assert-Equal ([int]$bk4m.deviceId) 0
+    Assert-Equal ([string]$bk4m.deviceName) 'Builtin FRU Device'
+    $again4 = Invoke-FruIdentityMigration -BackupDirs @($mig4) -Apply
+    Assert-Equal ([int]$again4.registered) 0
+    Assert-Equal ([int]$again4.skipped) 1
+
+    # ---- 28. 跨目录同 SN → 冲突且不登记（dry-run 也检测）----
+    Write-Output '--- 28. 跨目录同 SN 冲突 ---'
+    $mig5 = New-TempDir
+    $mig6 = New-TempDir
+    $null = New-TestFile -Dir $mig5 -Name 'FRU-10.0.0.10-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig5 -Name 'FRU-10.0.0.10-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = New-TestFile -Dir $mig6 -Name 'FRU-192.168.1.2-dev9-20261214130000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig6 -Name 'FRU-192.168.1.2-dev9-20261214130000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $dry5 = Invoke-FruIdentityMigration -BackupDirs @($mig5, $mig6)
+    Assert-Equal ([int]$dry5.scanned) 2
+    Assert-Equal (@($dry5.conflicts).Count) 1 -Msg '同一 SN 出现在两个目录应报冲突'
+    Assert-Equal ([string](@($dry5.conflicts)[0].serial)) 'RIR401GN0534A01'
+    Assert-Equal (@((@($dry5.conflicts)[0]).files).Count) 2 -Msg '冲突条目应列出涉及文件'
+    Assert-Equal ([int]$dry5.registered) 0 -Msg '冲突文件不得登记'
+    $apply5 = Invoke-FruIdentityMigration -BackupDirs @($mig5, $mig6) -Apply
+    Assert-Equal (@($apply5.conflicts).Count) 1
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig5 'FRU-10.0.0.10-dev9-20261214120000.bin.meta.json')) $false -Msg '冲突文件不得写 sidecar'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig6 'FRU-192.168.1.2-dev9-20261214130000.bin.meta.json')) $false
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig5 'fru-identity.json')) $false -Msg '冲突时不登记，不写注册表'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig6 'fru-identity.json')) $false
+
+    # ---- 29. -Action Migrate 子进程入口（-Json / -OutDir / 目录缺失）----
+    Write-Output '--- 29. -Action Migrate 子进程入口 ---'
+    $mig7 = New-TempDir
+    $null = New-TestFile -Dir $mig7 -Name 'FRU-192.168.1.2-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig7 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $cli7 = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', $mig7, '-Json')
+    Assert-Equal ([int]$cli7.ExitCode) 0 -Msg ('dry-run 迁移应成功退出，stderr：{0}' -f $cli7.StdErr)
+    $json7 = ConvertFrom-CliJson -Text $cli7.StdOut
+    Assert-Equal ([bool]$json7.success) $true
+    Assert-Equal ([string]$json7.action) 'Migrate'
+    Assert-Equal ([int]$json7.scanned) 1
+    Assert-Equal ([int]$json7.registered) 1
+    Assert-Equal ([int]$json7.skipped) 0
+    Assert-Equal (@($json7.unassigned).Count) 0
+    Assert-Equal (@($json7.conflicts).Count) 0
+    Assert-Equal ([string]$json7.reportPath) ''
+    Assert-Equal ([bool]$json7.apply) $false
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig7 'fru-identity.json')) $false -Msg 'CLI dry-run 不得写盘'
+    # -Apply + -OutDir → result.json 落盘
+    $out7 = New-TempDir
+    $cli7b = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', $mig7, '-Apply', '-Json', '-OutDir', $out7)
+    Assert-Equal ([int]$cli7b.ExitCode) 0 -Msg ('-Apply 应成功退出，stderr：{0}' -f $cli7b.StdErr)
+    $result7 = Join-Path $out7 'result.json'
+    Assert-Equal (Test-Path -LiteralPath $result7 -PathType Leaf) $true -Msg '-OutDir 应生成 result.json'
+    $json7b = [IO.File]::ReadAllText($result7, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([bool]$json7b.apply) $true
+    Assert-Equal ([int]$json7b.registered) 1
+    Assert-Equal (Test-Path -LiteralPath ([string]$json7b.reportPath) -PathType Leaf) $true -Msg '-Apply 应写迁移报告'
+    # 逗号分隔多目录
+    $mig8 = New-TempDir
+    $null = New-TestFile -Dir $mig8 -Name 'FRU-SN-MULTI-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $cli7c = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', ($mig7 + ',' + $mig8), '-Json')
+    Assert-Equal ([int]$cli7c.ExitCode) 0 -Msg ('多目录应成功退出，stderr：{0}' -f $cli7c.StdErr)
+    $json7c = ConvertFrom-CliJson -Text $cli7c.StdOut
+    Assert-Equal ([int]$json7c.scanned) 2 -Msg '逗号分隔的多目录都应被扫描'
+    # 目录全部不存在 → exit 1 + 中文 stderr
+    $missing7 = Join-Path $mig7 'not-exists-dir'
+    $cli7d = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', $missing7, '-Json')
+    Assert-Equal ([int]$cli7d.ExitCode) 1 -Msg '备份目录全部不存在时应 exit 1'
+    Assert-Equal ([string]($cli7d.StdErr -like '*备份目录不存在*')) $true -Msg ('stderr 应含「备份目录不存在」，实际：{0}' -f $cli7d.StdErr)
+    # 未指定 -BackupDir → exit 1
+    $cli7e = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-Json')
+    Assert-Equal ([int]$cli7e.ExitCode) 1 -Msg '未指定 -BackupDir 应 exit 1'
+    Assert-Equal ([string]($cli7e.StdErr -like '*未指定备份目录*')) $true -Msg ('stderr 应含「未指定备份目录」，实际：{0}' -f $cli7e.StdErr)
+
+    # ---- 30. 迁移按 SN 复用现有身份（不因 Ruling-17 throw）----
+    Write-Output '--- 30. 迁移按 SN 复用现有身份 ---'
+    $mig9 = New-TempDir
+    $preId9 = [string](Register-FruIdentityDevice -BackupDir $mig9 -Serial 'SN-REUSE-01' -DeviceId 15 -DeviceName 'PSU1' -Host '192.168.1.2')
+    $null = New-TestFile -Dir $mig9 -Name 'FRU-SN-REUSE-01-dev9-RISERA-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $apply9 = Invoke-FruIdentityMigration -BackupDirs @($mig9) -Apply
+    Assert-Equal ([int]$apply9.registered) 1 -Msg '同 SN 已登记（槽位不同）时应复用身份而不是 throw'
+    $reg9m = Read-RegistryJson -Dir $mig9
+    Assert-Equal ([int]$reg9m.devices.Count) 1 -Msg '不应新建身份'
+    $bk9m = @($reg9m.backups)[0]
+    Assert-Equal ([string]$bk9m.identityId) $preId9
+    Assert-Equal ([int]$bk9m.deviceId) 15 -Msg '备份应跟随身份的设备号（不是文件名里的 9）'
+    Assert-Equal ([string]$bk9m.deviceName) 'PSU1'
+    $meta9m = [IO.File]::ReadAllText((Join-Path $mig9 'FRU-SN-REUSE-01-dev9-RISERA-20261214120000.bin.meta.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$meta9m.identityId) $preId9
+    Assert-Equal ([int]$meta9m.deviceId) 15
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

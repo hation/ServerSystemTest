@@ -22,6 +22,8 @@
 #  17. sidecar 的 <bin>.meta.json 与 *-backup.json 内嵌元数据在关联后改指
 #  18. 写操作 -BackupDir 空白 throw、-File 空白 throw；字段无变化时不轮换 .bak
 #  19. canonical 库加载后不残留 $identity* 变量，且调用方同名参数（-Action）被还原
+#  20. Ruling-16/17：槽位兜底命中时新 SN 入链（无 linkedFrom、幂等）；同一 SN 跨设备 → throw 且注册表不变；
+#      命中身份槽位无效（legacy）→ 正常复用
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -516,7 +518,7 @@ try {
     $idS2 = Register-FruIdentityDevice -BackupDir $dir16 -Serial 'SN-REAL2' -DeviceId 3 -DeviceName 'NIC1'
     Assert-Equal ($idS1 -eq $idS2) $true -Msg '同槽位真实 SN 变化不应新建身份'
     Assert-Equal ([int](Read-RegistryJson -Dir $dir16).devices.Count) 1
-    Assert-Equal ([int]((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir16) -Id $idS1).serials.Count)) 1 -Msg '按槽位复用时不追写 serials（改 SN 走关联动作）'
+    Assert-Equal ([int]((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir16) -Id $idS1).serials.Count)) 2 -Msg '按槽位复用时应把新真实 SN 入链（Ruling-16）'
 
     # ---- 16. 注册表从备份恢复后的写保护（M2）----
     Write-Output '--- 16. 注册表从备份恢复后的写保护 ---'
@@ -602,6 +604,75 @@ try {
     Assert-Equal ([string]($probeResult.StdOut -match 'ACTION=Show')) $true -Msg ('调用方 $Action 应被还原，实际输出：{0}' -f $probeResult.StdOut)
     Assert-Equal ([string]($probeResult.StdOut -match 'FORCE=True')) $true -Msg ('调用方 $Force 应被还原')
     Assert-Equal ([string]($probeResult.StdOut -match 'HASFN=True')) $true -Msg 'canonical 应加载身份库函数'
+
+    # ---- 20. Ruling-16/17：新 SN 入链 与 跨设备 SN 冲突拦截 ----
+    Write-Output '--- 20. 新 SN 入链与跨设备 SN 冲突 ---'
+    $dir20 = New-TempDir
+    $idR1 = Register-FruIdentityDevice -BackupDir $dir20 -Serial 'SN-REAL-1' -DeviceId 9 -DeviceName 'RISERA'
+    $idR2 = Register-FruIdentityDevice -BackupDir $dir20 -Serial 'SN-REAL-2' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ($idR1 -eq $idR2) $true -Msg '同槽位换 SN 应复用同一身份'
+    $reg20 = Read-RegistryJson -Dir $dir20
+    $dev20 = Get-DeviceEntry -Registry $reg20 -Id $idR1
+    Assert-Equal (@($dev20.serials).Count) 2 -Msg '新真实 SN 应追加进 serials'
+    $s20a = Get-SerialEntry -Device $dev20 -Value 'SN-REAL-1'
+    $s20b = Get-SerialEntry -Device $dev20 -Value 'SN-REAL-2'
+    Assert-Equal ($null -ne $s20a) $true -Msg '原 SN 应保留在 serials'
+    Assert-Equal ($null -ne $s20b) $true -Msg '新 SN 应写入 serials'
+    Assert-Equal ([string]$s20b.linkedFrom) '' -Msg '新 currentSerial 入链不应带 linkedFrom'
+    Assert-Equal ([string]$s20b.linkedAt) '' -Msg '新 currentSerial 入链不应带 linkedAt'
+    Assert-Equal ([string]$s20b.firstSeen -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$') $true -Msg 'firstSeen 格式应为 yyyy-MM-ddTHH:mm:ss'
+    Assert-Equal ([string]$dev20.currentSerial) 'SN-REAL-2'
+    # 同 SN 再登记一次 → 幂等，不重复追加
+    $idR2b = Register-FruIdentityDevice -BackupDir $dir20 -Serial 'SN-REAL-2' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ($idR2b -eq $idR1) $true
+    Assert-Equal ([int]((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir20) -Id $idR1).serials.Count)) 2 -Msg '重复登记不应重复追加 serials'
+    # 同槽位第 3 个真实 SN → 再追加一条（共 3 条）
+    $idR3 = Register-FruIdentityDevice -BackupDir $dir20 -Serial 'SN-REAL-3' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ($idR3 -eq $idR1) $true -Msg '同槽位第三次登记仍复用同一身份'
+    $dev20c = Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir20) -Id $idR1
+    Assert-Equal ([int]$dev20c.serials.Count) 3 -Msg 'SN-REAL-3 应追加进 serials'
+    Assert-Equal ($null -ne (Get-SerialEntry -Device $dev20c -Value 'SN-REAL-3')) $true
+    Assert-Equal ([string]$dev20c.currentSerial) 'SN-REAL-3'
+    # Ruling-17：同一真实 SN 出现在另一台设备 → throw 且注册表逐字节不变
+    $dir21 = New-TempDir
+    $null = Register-FruIdentityDevice -BackupDir $dir21 -Serial 'SN-DUP' -DeviceId 9 -DeviceName 'RISERA'
+    $path21 = Join-Path $dir21 'fru-identity.json'
+    $before21 = [IO.File]::ReadAllText($path21, [Text.Encoding]::UTF8)
+    $conflictMsg = ''
+    try { $null = Register-FruIdentityDevice -BackupDir $dir21 -Serial 'SN-DUP' -DeviceId 15 -DeviceName 'BMC' } catch { $conflictMsg = $_.Exception.Message }
+    Assert-Equal ([string]::IsNullOrWhiteSpace($conflictMsg)) $false -Msg '跨设备同 SN 应 throw'
+    Assert-Equal ([string]($conflictMsg -like '*SN-DUP*')) $true -Msg ('错误消息应含 SN，实际：{0}' -f $conflictMsg)
+    Assert-Equal ([string]($conflictMsg -like '*RISERA*')) $true -Msg ('错误消息应含已登记设备名，实际：{0}' -f $conflictMsg)
+    Assert-Equal ([string]($conflictMsg -like '*BMC*')) $true -Msg ('错误消息应含本次设备名，实际：{0}' -f $conflictMsg)
+    Assert-Equal ([string]($conflictMsg -like '*人工核查*')) $true -Msg ('错误消息应提示人工核查，实际：{0}' -f $conflictMsg)
+    Assert-Equal ([IO.File]::ReadAllText($path21, [Text.Encoding]::UTF8) -ceq $before21) $true -Msg '冲突时注册表不应落盘'
+    # 同槽位再登记（两侧槽位一致）→ 正常复用，不 throw
+    $idDupSame = Register-FruIdentityDevice -BackupDir $dir21 -Serial 'SN-DUP' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$idDupSame)) $false -Msg '两侧槽位一致时应正常复用'
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir21).devices.Count) 1
+    # 命中身份槽位无效（legacy / 迁移场景）→ 正常复用，不 throw，并补填槽位
+    $dir22 = New-TempDir
+    $legacyRegistry = [ordered]@{
+        schemaVersion = 1
+        devices       = @([ordered]@{
+                identityId      = 'legacy-id-0001'
+                serials         = @([ordered]@{ value = 'SN-LEGACY'; firstSeen = '2026-12-01T00:00:00' })
+                currentSerial   = 'SN-LEGACY'
+                deviceId        = -1
+                deviceName      = ''
+                boardPartNumber = ''
+                lastHost        = ''
+                legacy          = $true
+            })
+        backups       = @()
+    }
+    [IO.File]::WriteAllText((Join-Path $dir22 'fru-identity.json'), ($legacyRegistry | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($true)))
+    $idLegacy = Register-FruIdentityDevice -BackupDir $dir22 -Serial 'SN-LEGACY' -DeviceId 15 -DeviceName 'BMC'
+    Assert-Equal ([string]$idLegacy) 'legacy-id-0001' -Msg '命中身份槽位无效时应正常复用（不 throw）'
+    $dev22 = Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir22) -Id 'legacy-id-0001'
+    Assert-Equal ([int]$dev22.deviceId) 15 -Msg '复用时应补填 deviceId'
+    Assert-Equal ([string]$dev22.deviceName) 'BMC' -Msg '复用时应补填 deviceName'
+    Assert-Equal ([int]$dev22.serials.Count) 1 -Msg 'SN 已在链上，不应重复追加'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

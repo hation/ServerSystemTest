@@ -211,9 +211,10 @@ function Find-FruIdentityByDevice {
 }
 
 # 登记设备身份：内部 Read→改→Save，返回 identityId 字符串。
-# 匹配顺序：真实 SN 先按 SN 查，未命中再按 deviceId+deviceName 兜底（同一槽位不新建身份）；
+# 匹配顺序：真实 SN 先按 SN 查，未命中再按 deviceId+deviceName 兜底（同一槽位不新建身份，并把该 SN 入链）；
 # 占位 SN（空白/N/A/NOSN/IPv4）跳过 SN 匹配、只按槽位查，且不写入 serials[]（currentSerial 照写）。
 # -Serial 为空白时 throw；占位 SN 且设备号/设备名无效时 throw（无法识别设备）。
+# 真实 SN 命中某身份但两侧槽位都有效却不一致 → throw（同一 SN 出现在两台设备，注册表不落盘）。
 # 注册表刚从备份恢复时输出告警但仍落盘（不阻断，避免备份链断掉）；字段无变化时不保存（不轮换 .bak）。
 function Register-FruIdentityDevice {
     param(
@@ -237,11 +238,31 @@ function Register-FruIdentityDevice {
         Write-Warning ('身份注册表已从备份恢复：{0}' -f $script:FruIdentityWarning)
     }
 
+    $matchedBy = ''
     $hit = $null
-    if (-not $isPlaceholder) { $hit = Find-FruIdentityBySerial -Identity $identity -Serial $Serial }
-    if ($null -eq $hit) { $hit = Find-FruIdentityByDevice -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName }
+    if (-not $isPlaceholder) {
+        $hit = Find-FruIdentityBySerial -Identity $identity -Serial $Serial
+        if ($null -ne $hit) { $matchedBy = 'serial' }
+    }
+    if ($null -eq $hit) {
+        $hit = Find-FruIdentityByDevice -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName
+        if ($null -ne $hit) { $matchedBy = 'device' }
+    }
     if ($null -eq $hit -and $isPlaceholder -and ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName))) {
         throw ('无法识别设备：序列号 {0} 是占位值，不能作为身份键；请提供真实序列号，或同时提供设备号与设备名' -f $Serial)
+    }
+    # Ruling-17：SN 命中某身份，但本次入参与该身份的槽位信息都有效且彼此不一致
+    # → 同一 SN 出现在两台设备上，直接拒绝（注册表不落盘，currentSerial/lastHost 等都不改）。
+    # 两侧槽位一致（同一台设备再登记）或命中身份槽位无效（迁移/legacy）→ 正常复用。
+    if ($matchedBy -eq 'serial') {
+        $hitId = -1
+        try { if ($null -ne $hit.deviceId) { $hitId = [int]$hit.deviceId } } catch { $hitId = -1 }
+        $hitName = [string]$hit.deviceName
+        $inputSlotValid = ($DeviceId -ge 0 -and -not [string]::IsNullOrWhiteSpace($DeviceName))
+        $hitSlotValid = ($hitId -ge 0 -and -not [string]::IsNullOrWhiteSpace($hitName))
+        if ($inputSlotValid -and $hitSlotValid -and ($hitId -ne $DeviceId -or $hitName -ne $DeviceName)) {
+            throw ('序列号 {0} 已登记在设备 {1}(ID {2}) 名下，本次却出现在设备 {3}(ID {4})：同一序列号出现在两台设备，请人工核查后再登记' -f $Serial, $hitName, $hitId, $DeviceName, $DeviceId)
+        }
     }
 
     if ($null -ne $hit) {
@@ -269,6 +290,20 @@ function Register-FruIdentityDevice {
         if (-not [string]::IsNullOrWhiteSpace($BoardPartNumber) -and [string]$hit.boardPartNumber -ne $BoardPartNumber) {
             Set-FruIdentityProperty -Object $hit -Name 'boardPartNumber' -Value ([string]$BoardPartNumber)
             $changed = $true
+        }
+        # Ruling-16：靠槽位兜底命中时把本次真实 SN 也记入身份链（它就是新 currentSerial，
+        # 不是被关联的旧 SN，故不带 linkedFrom/linkedAt）；同值已在链上则不重复追加。
+        if ($matchedBy -eq 'device' -and -not $isPlaceholder) {
+            $serialKnown = $false
+            foreach ($s in @($hit.serials)) {
+                if ($null -eq $s) { continue }
+                if ([string]$s.value -eq $Serial) { $serialKnown = $true; break }
+            }
+            if (-not $serialKnown) {
+                $appendSerial = [pscustomobject]@{ value = [string]$Serial; firstSeen = (Get-FruIdentityNow) }
+                Set-FruIdentityProperty -Object $hit -Name 'serials' -Value (@($hit.serials) + @($appendSerial))
+                $changed = $true
+            }
         }
         if ($changed) { Save-FruIdentityFile -BackupDir $BackupDir -Identity $identity }
         return [string]$hit.identityId

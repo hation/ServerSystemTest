@@ -213,7 +213,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                     try { Dispatcher.Invoke(() => OnDeviceListLoaded(outDir, code, startUtc, runId)); }
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
                     catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
-                    catch (Exception ex) { AppendLog("设备列表回调异常：" + ex.Message); }
+                    catch (Exception ex) { try { AppendLog("设备列表回调异常：" + ex.Message); } catch { /* 关窗竞态下连日志都可能失败 */ } }
                 });
             StartListWatchdog();
         }
@@ -378,9 +378,11 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private void DeviceBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
         if (!IsLoaded || _deviceListUpdating) { return; }
-        // 程序化选中项（重绑下拉 / 运行中回退）即便事件被延后触发也不当作切换
-        if (ReferenceEquals(DeviceBox.SelectedItem, _programmaticSelection)) { return; }
         if (DeviceBox.SelectedItem is not FruDeviceInfo info) { return; }
+        // 程序化选中项（重绑下拉 / 运行中回退）即便事件被延后触发也不当作切换；
+        // 但必须同时满足「就是当前设备号」——否则用户从 B 切回最初那台 A（A 恰是程序化选中项实例）会被误吞，
+        // 出现「下拉显示 A、写入目标仍是 B」的写错设备风险。
+        if (ReferenceEquals(DeviceBox.SelectedItem, _programmaticSelection) && info.Id == CurrentDeviceId) { return; }
 
         UpdateDeviceMeta(info);
         if (info.Id == CurrentDeviceId) { return; }

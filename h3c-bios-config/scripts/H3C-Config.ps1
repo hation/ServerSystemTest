@@ -1183,7 +1183,7 @@ function Invoke-ProtocolWrites {
 # 账号：先关密码复杂度一次，再逐账号按最小长度预校验 + Ensure-Account；密码绝不落结果/日志
 function Invoke-AccountWrites {
     param($Config)
-    # 品牌能力门控：accountsWrite=false（如 Xorcore/OpenBMC 风格）不通过 Redfish 管理账号，整段跳过
+    # 品牌能力门控：accountsWrite=false 的品牌不通过 Redfish 管理账号，整段跳过并提示在 BMC Web 手动维护
     $cap = $null
     if ($null -ne $script:RfRes) { $cap = $script:RfRes.Capabilities }
     if ((Test-PropPresent $cap 'accountsWrite') -and -not [bool]$cap.accountsWrite) {

@@ -2,7 +2,7 @@
 
 以 Redfish 为核心的服务器 BIOS/BMC 配置工具：既覆盖 H3C R4930 G5 的一键核对/一键配置，也支持 Dell、Huawei、Inspur、Lenovo、Sugon、xFusion、H3C、中科可控（XorcoreBMC）等多品牌 BIOS 属性预览与写入。
 
-当前版本：**1.14.0**（见 `VERSION`）。
+当前版本：**1.15.0**（见 `VERSION`）。
 
 ## 目录结构
 
@@ -42,6 +42,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Config.ps1 -List
 | `docs/测试指南.md` | 测试组织、Mock 平台与全量门禁 |
 | `docs/redfish-manual/vendors/README.md` | 分品牌 Redfish 文字版入口与能力矩阵索引 |
 
+## v1.15.0 主要变化
+
+- FRU 新增 `-Action List` 多设备枚举：`devices[]` 固定 8 键，`-OutDir` 另落 `fru-devices-<ts>.json`；`-DeviceId` 贯通 Show/Set/Interactive/List 与 IPMI 库层 `-FruId`。
+- IPMI 写入停用 `ipmitool fru edit`（本机版本会崩溃），改为「`fru read` 镜像 → 本地备份 → 改写 board/product 区 → 自检 → `fru write` → 回读比对，失败自动回滚」；可写字段收窄为 board 4 + product 6（chassis 区只读）。
+- 新增 SN 身份链 `scripts/H3C-Fru-Identity.ps1`：`<备份目录>\fru-identity.json`、`-Action Link` 关联旧 SN、`-Action Migrate` 存量迁移（默认 dry-run，`-Apply` 才写盘，不改名不删除备份）。
+- GUI：主窗口顶部 FRU 设备下拉（`名称（ID n）` + 制造商/序列号 + 「刷新设备」）、切换设备自动只读 Show；备份列表新增「设备」列与「关联旧备份」「迁移旧备份」；改 SN 提交成功后默认提示关联旧备份。
+- `gui/pack-gui.ps1` 打包清单加入 `H3C-Fru-Identity.ps1`（缺它 GUI 的关联/迁移会报找不到脚本）。
+
+详细用法见 `docs/使用手册-命令版.md` 第三节 ⑨ 与第八节 ⑧、`docs/使用手册-详细讲解版.md` 4.9 / 4.10。
+
 ## v1.14.0 主要变化
 
 - 新增中科可控（XorcoreBMC）BIOS 属性目录 `scripts/bios-profiles/xorcore.catalog.json`：143 项、8 组（perf/mem/ras/pcie/boot/io/sec/dbg）。
@@ -56,6 +66,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Config.ps1 -List
 
 ```powershell
 cd h3c-bios-config
-powershell -NoProfile -ExecutionPolicy Bypass -File pack.ps1                  # 产出 dist/h3c-bios-config.zip 与 dist/h3c-bios-config-v1.14.0.zip
+powershell -NoProfile -ExecutionPolicy Bypass -File pack.ps1                  # 产出 dist/h3c-bios-config.zip 与 dist/h3c-bios-config-v1.15.0.zip
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/run-all.ps1         # 全量回归
 ```

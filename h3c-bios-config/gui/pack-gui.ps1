@@ -9,8 +9,9 @@ H3C FRU GUI 发布打包脚本（PowerShell 5.1）
   - 读取 VERSION 文件（语义化版本，如 1.0.0）；
   - dotnet publish 自包含单文件 exe（win-x64，离线零依赖）；
   - 组包 h3c-fru-gui/：exe + scripts/（H3C-FRU.ps1、H3C-Redfish-Lib.ps1、H3C-IpmiFru.ps1、
-    H3C-Discover.ps1、H3C-SessionCache.ps1、H3C-Brand-Lib.ps1，其中 H3C-Redfish-Lib.ps1 与
-    H3C-IpmiFru.ps1 / H3C-Brand-Lib.ps1 被 dot-source，缺一不可）
+    H3C-Discover.ps1、H3C-SessionCache.ps1、H3C-Brand-Lib.ps1、H3C-Fru-Identity.ps1，其中
+    H3C-Redfish-Lib.ps1 与 H3C-IpmiFru.ps1 / H3C-Brand-Lib.ps1 / H3C-Fru-Identity.ps1 被 dot-source，
+    缺一不可；H3C-Fru-Identity.ps1 还承担 GUI「关联旧备份 / 迁移旧备份」子进程入口）
     + scripts\brands\（品牌 profile 与钩子，H3C-Brand-Lib.ps1 按相对路径加载）
     + scripts\bios-profiles\（requirements / 品牌 BIOS 映射 / FRU 映射）
     + scripts\discovery\（共享发现入口 Invoke-HdmDiscovery.ps1，H3C-Discover.ps1 薄包装运行时依赖）
@@ -80,7 +81,7 @@ Copy-Item $exe -Destination (Join-Path $inner 'H3C-FRU-Gui.exe') -Force
 # 包内 VERSION 写本次实际版本（$Version），而不是原样复制 gui/VERSION：
 # 这样 -Version <x.y.z> 手动覆盖时包内版本与 zip 名一致，下方相等断言不会被误触发。
 Set-Content -LiteralPath (Join-Path $inner 'VERSION') -Value $Version -NoNewline -Encoding ASCII
-$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1')
+$scriptFiles = @('H3C-FRU.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-IpmiFru.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1', 'H3C-Fru-Identity.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name
     if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
@@ -103,7 +104,7 @@ New-Item -ItemType Directory -Force -Path (Join-Path $inner 'tools') | Out-Null
 foreach ($name in $toolsFiles) {
     Copy-Item (Join-Path $IpmiToolsSource $name) -Destination (Join-Path $inner ("tools\" + $name)) -Force
 }
-Write-Host '==> 组包完成（exe + scripts/ 6 个 ps1 + brands/ + bios-profiles/ + discovery/ + tools/）'
+Write-Host '==> 组包完成（exe + scripts/ 7 个 ps1 + brands/ + bios-profiles/ + discovery/ + tools/）'
 
 # 4.1 组包后断言：品牌适配层文件必须在 staging 的 scripts\ 下就位（防止清单漏拷）
 $brandsStaged = Join-Path $inner 'scripts\brands'
@@ -162,6 +163,7 @@ $required = @(
     'h3c-fru-gui\scripts\H3C-Discover.ps1',
     'h3c-fru-gui\scripts\H3C-SessionCache.ps1',
     'h3c-fru-gui\scripts\H3C-Brand-Lib.ps1',
+    'h3c-fru-gui\scripts\H3C-Fru-Identity.ps1',
     'h3c-fru-gui\scripts\brands\h3c.brand.json',
     'h3c-fru-gui\scripts\brands\_default.brand.json',
     'h3c-fru-gui\scripts\bios-profiles\requirements.json',
@@ -171,7 +173,7 @@ $required = @(
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
-Write-Host '==> 校验通过：exe、VERSION、scripts/ 6 个 ps1、brands/、bios-profiles/、discovery/ 与 tools/ 齐全'
+Write-Host '==> 校验通过：exe、VERSION、scripts/ 7 个 ps1、brands/、bios-profiles/、discovery/ 与 tools/ 齐全'
 Write-Host ("==> 包内 exe 时间戳（本次构建）：{0}" -f (Get-ZipExeStamp $useZip))
 
 # 7. 清理

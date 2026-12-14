@@ -222,12 +222,17 @@ function Test-FruIdentityHostCompatible {
     return ($hit -ieq $input)
 }
 
-# 按「设备号 + 设备名 + 主机兼容」匹配设备条目（槽位兜底专用）：槽位相同且 host 兼容才算命中；
-# 未命中返回 $null（由调用方新建身份，绝不 throw —— 备份不能被挡）。
-function Find-FruIdentityByDeviceAndHost {
-    param($Identity, [int]$DeviceId, [string]$DeviceName, [string]$HostName)
+# 同槽位候选选择（Ruling-21，Register 与 Get-FruIdentityForDevice 共用，避免两处策略不一致）：
+# 候选 = deviceId+deviceName 完全相同且 host 兼容（Test-FruIdentityHostCompatible 通过）；
+# 多个候选优先 lastHost 与本次 -Host 完全相同（Trim 后 -ieq）的那条，仍多个按注册表顺序取第一条；
+# 无候选返回 $null（由调用方新建身份或判为未知，绝不 throw —— 备份不能被挡）。
+function Select-FruIdentityByDeviceAndHost {
+    # $Host 是 PowerShell 只读自动变量，参数只能另起名并用别名保持 -Host 调用兼容
+    param($Identity, [int]$DeviceId, [string]$DeviceName, [Alias('Host')][string]$HostName)
     if ($null -eq $Identity) { return $null }
     if ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName)) { return $null }
+    $inputHost = ([string]$HostName).Trim()
+    $selected = $null
     foreach ($d in @($Identity.devices)) {
         if ($null -eq $d) { continue }
         $dId = -1
@@ -235,16 +240,18 @@ function Find-FruIdentityByDeviceAndHost {
         if ($dId -ne $DeviceId) { continue }
         if ([string]$d.deviceName -ne $DeviceName) { continue }
         if (-not (Test-FruIdentityHostCompatible -HitHost ([string]$d.lastHost) -InputHost $HostName)) { continue }
-        return $d
+        if (([string]$d.lastHost).Trim() -ieq $inputHost) { return $d }
+        if ($null -eq $selected) { $selected = $d }
     }
-    return $null
+    return $selected
 }
 
 # 登记设备身份：内部 Read→改→Save，返回 identityId 字符串。
 # 匹配顺序：真实 SN 先按 SN 查，未命中再按 deviceId+deviceName+主机兼容兜底（同一台机器的同一槽位不新建
 # 身份，并把该 SN 入链）；占位 SN（空白/N/A/NOSN/IPv4）跳过 SN 匹配、只按槽位查，且不写入 serials[]
 # （currentSerial 照写）。槽位兜底命中身份的 lastHost 非空且与本次 -Host 不同 → 视为另一台机器的同号槽位，
-# 新建身份（不 throw，备份不能被挡）。
+# 新建身份（不 throw，备份不能被挡）；候选选择由 Select-FruIdentityByDeviceAndHost 统一（优先 lastHost 与本次
+# 完全相同的那条），因主机不兼容而新建身份时输出一条 Verbose 留痕（Ruling-22）。
 # -Serial 为空白时 throw；占位 SN 且设备号/设备名无效时 throw（无法识别设备）。
 # 真实 SN 命中某身份但两侧槽位都有效却不一致 → throw（同一 SN 出现在两台设备，注册表不落盘）。
 # 注册表刚从备份恢复时输出告警但仍落盘（不阻断，避免备份链断掉）；字段无变化时不保存（不轮换 .bak）。
@@ -278,8 +285,23 @@ function Register-FruIdentityDevice {
     }
     if ($null -eq $hit) {
         # Ruling-18：槽位兜底必须叠主机兼容判定，否则两台机器的 dev9/RISERA 会被合并成一条身份链
-        $hit = Find-FruIdentityByDeviceAndHost -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName -HostName $LastHost
+        $hit = Select-FruIdentityByDeviceAndHost -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName -Host $LastHost
         if ($null -ne $hit) { $matchedBy = 'device' }
+    }
+    if ($null -eq $hit -and $DeviceId -ge 0 -and -not [string]::IsNullOrWhiteSpace($DeviceName)) {
+        # Ruling-22：同槽位已有身份但因主机不兼容被跳过时留痕（新建身份不可避免，但要提示重名槽位已存在）
+        $skippedHosts = @()
+        foreach ($d in @($identity.devices)) {
+            if ($null -eq $d) { continue }
+            $dId = -1
+            try { if ($null -ne $d.deviceId) { $dId = [int]$d.deviceId } } catch { $dId = -1 }
+            if ($dId -ne $DeviceId) { continue }
+            if ([string]$d.deviceName -ne $DeviceName) { continue }
+            $skippedHosts += ([string]$d.lastHost)
+        }
+        if (@($skippedHosts).Count -gt 0) {
+            Write-Verbose ('同槽位设备 {0}(ID {1}) 已有身份，但主机不兼容（已登记 lastHost={2}，本次 Host={3}），改为新建身份' -f $DeviceName, $DeviceId, ((@($skippedHosts) -join '/')), $LastHost)
+        }
     }
     if ($null -eq $hit -and $isPlaceholder -and ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName))) {
         throw ('无法识别设备：序列号 {0} 是占位值，不能作为身份键；请提供真实序列号，或同时提供设备号与设备名' -f $Serial)
@@ -377,21 +399,9 @@ function Get-FruIdentityForDevice {
     $identity = Read-FruIdentityFile -BackupDir $BackupDir
     $hit = Find-FruIdentityBySerial -Identity $identity -Serial $Serial
     if ($null -ne $hit) { return [string]$hit.identityId }
-    if ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName)) { return $null }
-    $inputHost = ([string]$LastHost).Trim()
-    $fallback = $null
-    foreach ($d in @($identity.devices)) {
-        if ($null -eq $d) { continue }
-        $dId = -1
-        try { if ($null -ne $d.deviceId) { $dId = [int]$d.deviceId } } catch { $dId = -1 }
-        if ($dId -ne $DeviceId) { continue }
-        if ([string]$d.deviceName -ne $DeviceName) { continue }
-        if (-not (Test-FruIdentityHostCompatible -HitHost ([string]$d.lastHost) -InputHost $LastHost)) { continue }
-        # 优先「lastHost 与本次完全相同」的候选；否则记住第一个兼容候选（注册表顺序）作为兜底
-        if (([string]$d.lastHost).Trim() -ieq $inputHost) { return [string]$d.identityId }
-        if ($null -eq $fallback) { $fallback = $d }
-    }
-    if ($null -ne $fallback) { return [string]$fallback.identityId }
+    # 槽位兜底与 Register-FruIdentityDevice 共用同一套候选选择（Ruling-21），避免两处策略不一致
+    $hit = Select-FruIdentityByDeviceAndHost -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName -Host $LastHost
+    if ($null -ne $hit) { return [string]$hit.identityId }
     return $null
 }
 

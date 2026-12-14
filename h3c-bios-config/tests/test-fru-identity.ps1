@@ -2,7 +2,7 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 22 组：
+# 覆盖 23 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
@@ -29,6 +29,8 @@
 #      lastHost 为空可复用并补写、两边都不带 host 视为同机、占位 SN 同样按 host 区分
 #  22. Ruling-20：Get-FruIdentityForDevice 的槽位兜底也按 host 判定 —— 按 host 解析到各自身份、不带 host 且
 #      lastHost 非空 → $null、lastHost 为空仍兼容旧调用、真实 SN 命中不受 host 影响、多候选优先完全相同
+#  23. Ruling-21/22：同槽位候选选择在 Register 与 Get 间统一（多候选都取「lastHost 完全相同」那条，不带 host
+#      都落到 lastHost 为空那条）；因主机不兼容新建身份时输出 Verbose 且不产生 Warning
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -787,6 +789,67 @@ try {
     [IO.File]::WriteAllText((Join-Path $dir28 'fru-identity.json'), ($manualRegistry | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($true)))
     Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir28 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')) 'slot-host-a' -Msg '多个兼容候选时应优先 lastHost 完全相同的那条'
     Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir28 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '172.16.0.1')) 'slot-empty-host' -Msg '没有完全相同候选时取注册表顺序第一个兼容候选'
+
+    # ---- 23. 同槽位候选选择在登记与解析间统一（Ruling-21/22）----
+    Write-Output '--- 23. 同槽位候选选择统一与跳过留痕 ---'
+    $dir29 = New-TempDir
+    $twinRegistry = [ordered]@{
+        schemaVersion = 1
+        devices       = @(
+            [ordered]@{ identityId = 'twin-empty-host'; serials = @(); currentSerial = 'N/A'; deviceId = 9; deviceName = 'RISERA'; boardPartNumber = ''; lastHost = ''; legacy = $true },
+            [ordered]@{ identityId = 'twin-host-a'; serials = @(); currentSerial = 'N/A'; deviceId = 9; deviceName = 'RISERA'; boardPartNumber = ''; lastHost = '10.0.0.10'; legacy = $false }
+        )
+        backups       = @()
+    }
+    [IO.File]::WriteAllText((Join-Path $dir29 'fru-identity.json'), ($twinRegistry | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($true)))
+    # a) 带精确 host：Get 与 Register 必须落到同一条身份（Ruling-21）
+    $getId29 = [string](Get-FruIdentityForDevice -BackupDir $dir29 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')
+    Assert-Equal $getId29 'twin-host-a' -Msg 'Get 多候选应取 lastHost 完全相同的那条'
+    $regId29 = [string](Register-FruIdentityDevice -BackupDir $dir29 -Serial 'SN-TWIN-A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')
+    Assert-Equal $regId29 $getId29 -Msg 'Register 与 Get 的多候选选择应一致（精确 host）'
+    $reg29 = Read-RegistryJson -Dir $dir29
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry $reg29 -Id 'twin-host-a').serials).Count)) 1 -Msg 'Register 应把新 SN 入链到精确 host 那条'
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry $reg29 -Id 'twin-empty-host').serials).Count)) 0 -Msg '另一条身份不应被写入'
+    # b) 不带 host：两条都落到 lastHost 为空那条（Get 命中、Register 复用），ID 必须一致
+    $getId29b = [string](Get-FruIdentityForDevice -BackupDir $dir29 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA')
+    Assert-Equal $getId29b 'twin-empty-host' -Msg 'Get 不带 host 时应落到 lastHost 为空那条（两边都空视为相同）'
+    $regId29b = [string](Register-FruIdentityDevice -BackupDir $dir29 -Serial 'SN-TWIN-B' -DeviceId 9 -DeviceName 'RISERA')
+    Assert-Equal $regId29b $getId29b -Msg 'Register 与 Get 的不带 host 选择应一致（legacy 那条）'
+    $reg29b = Read-RegistryJson -Dir $dir29
+    Assert-Equal ([int]$reg29b.devices.Count) 2 -Msg '不带 host 时不应新建身份'
+    Assert-Equal ([string](Get-DeviceEntry -Registry $reg29b -Id 'twin-empty-host').lastHost) '' -Msg '不带 host 不应补写 lastHost'
+
+    # N9：同槽位被主机不兼容跳过时输出 Verbose（含槽位名/已登记 lastHost/本次 Host），且不产生 Warning
+    # 说明：身份库函数是普通函数（未 CmdletBinding），-Verbose 开关不会改变 $VerbosePreference，故用偏好变量捕获
+    $dir30 = New-TempDir
+    $idV1 = [string](Register-FruIdentityDevice -BackupDir $dir30 -Serial 'SN-V-A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')
+    $oldVerbose = $VerbosePreference
+    $VerbosePreference = 'Continue'
+    try {
+        $mixedV = @(Register-FruIdentityDevice -BackupDir $dir30 -Serial 'SN-V-B' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2' 4>&1)
+    } finally {
+        $VerbosePreference = $oldVerbose
+    }
+    $verboseV = @($mixedV | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] })
+    $warnV = @($mixedV | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    $idsV = @($mixedV | Where-Object { $_ -is [string] })
+    Assert-Equal (@($idsV).Count) 1 -Msg 'Register 仍应只返回 identityId'
+    Assert-Equal ($idsV[0] -ne $idV1) $true -Msg 'host 不兼容应新建身份'
+    Assert-Equal (@($verboseV).Count -ge 1) $true -Msg '主机不兼容跳过同槽位时应输出 Verbose 留痕'
+    $verboseText = (@($verboseV) -join ' ')
+    Assert-Equal ([string]($verboseText -like '*主机*')) $true -Msg ('Verbose 应含「主机」，实际：{0}' -f $verboseText)
+    Assert-Equal ([string]($verboseText -like '*RISERA*')) $true -Msg ('Verbose 应含槽位设备名，实际：{0}' -f $verboseText)
+    Assert-Equal ([string]($verboseText -like '*10.0.0.10*')) $true -Msg ('Verbose 应含被跳过身份的 lastHost，实际：{0}' -f $verboseText)
+    Assert-Equal ([string]($verboseText -like '*192.168.1.2*')) $true -Msg ('Verbose 应含本次 Host，实际：{0}' -f $verboseText)
+    Assert-Equal (@($warnV).Count) 0 -Msg '跳过同槽位不应产生 Warning'
+    # 有兼容候选命中的路径不应输出「跳过」提示
+    $VerbosePreference = 'Continue'
+    try {
+        $mixedV2 = @(Register-FruIdentityDevice -BackupDir $dir30 -Serial 'SN-V-C' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10' 4>&1)
+    } finally {
+        $VerbosePreference = $oldVerbose
+    }
+    Assert-Equal (@($mixedV2 | Where-Object { $_ -is [System.Management.Automation.VerboseRecord] }).Count) 0 -Msg '有兼容候选时不应输出跳过提示'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

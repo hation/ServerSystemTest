@@ -214,6 +214,10 @@ Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $base -FieldValues
     -Msg '全空白值应拒绝' -MessageLike '不能为空'
 Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $base -FieldValues @{ board_serial_number = 'X' } } `
     -Msg '1 字节字段值（长度字节 0xC1 与结束标记冲突）应拒绝' -MessageLike '1 字节'
+$oneByteFields = New-Object System.Collections.Generic.List[byte[]]
+[void]$oneByteFields.Add([byte[]](0x41))
+Assert-Throws -Block { $null = New-IpmiFruImageArea -HeaderBytes ([byte[]](0x01, 0x00, 0x00)) -Fields $oneByteFields } `
+    -Msg '区编码器本身也必须拒绝 1 字节字段（长度字节 0xC1）' -MessageLike '0xC1'
 
 # ==== i) board 区字段不足 ====
 Write-Output '=== i) board 区只有 2 个字段时改 board_part_number ==='
@@ -244,6 +248,24 @@ for ($i = 8; $i -lt ($buggyAreaEnd - 1); $i++) { $buggySum += [int]$buggy[$i] }
 $buggy[$buggyAreaEnd - 1] = [byte]((0x100 - ($buggySum % 0x100)) % 0x100)
 Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $buggy } `
     -Msg '区校验和自洽但字段链被 0xC1 截断时应拒绝' -MessageLike '字段'
+
+# ==== l) 未修改区以 0xFF 填充：只改另一区应成功且未修改区逐字节不变 ====
+Write-Output '=== l) 未修改区 0xFF 填充（只改 product） ==='
+$ffPadded = [byte[]]$base.Clone()
+for ($i = 56; $i -lt 63; $i++) { $ffPadded[$i] = 0xFF }   # board 区 0xC1 之后（偏移 56..62）改为 0xFF 填充
+$ffSum = 0
+for ($i = 8; $i -lt (8 + $boardLen - 1); $i++) { $ffSum += [int]$ffPadded[$i] }
+$ffPadded[8 + $boardLen - 1] = [byte]((0x100 - ($ffSum % 0x100)) % 0x100)
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $ffPadded) $true -Msg '0xFF 填充的镜像完整性校验应通过（填充可为 0x00 或 0xFF）'
+$ffPatched = New-IpmiFruPatchedImage -Bytes $ffPadded -FieldValues @{ product_name = 'BuiltinY' }
+Assert-Equal $ffPatched.Length $ffPadded.Length -Msg '改写后长度应与输入相同'
+Assert-BytesEqual -Actual (Get-ByteSlice -Bytes $ffPatched -Offset 8 -Count $boardLen) `
+    -Expected (Get-ByteSlice -Bytes $ffPadded -Offset 8 -Count $boardLen) `
+    -Msg '未修改的 board 区（0xFF 填充）应逐字节不变'
+$ffValues = Get-IpmiFruImageValues -Bytes $ffPatched
+Assert-Equal $ffValues['product_name'] 'BuiltinY' -Msg '回读 product_name 应为新值'
+Assert-Equal $ffValues['board_serial_number'] 'RIR401GN0534A01' -Msg 'board 字段应不变'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $ffPatched) $true -Msg '改写后完整性校验应通过'
 
 Write-Output 'ALL TESTS PASSED: test-fru-image.ps1'
 exit 0

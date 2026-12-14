@@ -203,6 +203,37 @@ function Copy-IpmiFruImageRange {
     return , $out
 }
 
+# 遍历 FRU 区字段链（0xC0|len + 数据，0xC1 结束），返回 @{ Fields; EndPosition; Ended }。
+# -MaxEnd 为字段数据不得越过的上界：解析区模型时用区尾，完整性自检时用区校验和前一字节。
+# 字段类型不是 8-bit ASCII 或字段数据越界时 throw；不强制要求存在 0xC1（由调用方决定）。
+function Get-IpmiFruAreaFieldChain {
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$Bytes,
+        [Parameter(Mandatory = $true)][int]$Offset,
+        [Parameter(Mandatory = $true)][int]$MaxEnd,
+        [Parameter(Mandatory = $true)][int]$FieldStart,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    $fields = New-Object System.Collections.Generic.List[byte[]]
+    $pos = $Offset + $FieldStart
+    $ended = $false
+    while ($pos -lt $MaxEnd) {
+        $b = [int]$Bytes[$pos]
+        if ($b -eq 0xC1) { $ended = $true; $pos++; break }
+        if (($b -band 0xC0) -ne 0xC0) {
+            throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），字段链不完整" -f $Name, $b)
+        }
+        $fieldLen = $b -band 0x3F
+        $pos++
+        if (($pos + $fieldLen) -gt $MaxEnd) {
+            throw ("FRU {0} 区字段数据越过区尾/区校验和（偏移 {1}，长度 {2}），字段链不完整" -f $Name, $pos, $fieldLen)
+        }
+        [void]$fields.Add((Copy-IpmiFruImageRange -Bytes $Bytes -Offset $pos -Count $fieldLen))
+        $pos += $fieldLen
+    }
+    return [pscustomobject]@{ Fields = $fields; EndPosition = $pos; Ended = $ended }
+}
+
 # 解析单个 FRU 区：校验版本/区长度/区校验和，自 -FieldStart 起读取 0xC0|len 字段直到 0xC1 或区尾。
 # -Limit 为区不得越过的上界（multi 区起始或镜像长度）。board 区额外返回制日期 3 字节（MfgDate）。
 function Get-IpmiFruAreaModel {
@@ -235,22 +266,8 @@ function Get-IpmiFruAreaModel {
     if (($sum % 0x100) -ne 0) {
         throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $Name, $Offset, $areaLen)
     }
-    $fields = New-Object System.Collections.Generic.List[byte[]]
-    $pos = $Offset + $FieldStart
-    while ($pos -lt $areaEnd) {
-        $b = [int]$Bytes[$pos]
-        if ($b -eq 0xC1) { break }
-        if (($b -band 0xC0) -ne 0xC0) {
-            throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），不支持该 FRU 格式" -f $Name, $b)
-        }
-        $fieldLen = $b -band 0x3F
-        $pos++
-        if (($pos + $fieldLen) -gt $areaEnd) {
-            throw ("FRU {0} 区字段数据超出区尾（偏移 {1}，长度 {2}），不支持该 FRU 格式" -f $Name, $pos, $fieldLen)
-        }
-        [void]$fields.Add((Copy-IpmiFruImageRange -Bytes $Bytes -Offset $pos -Count $fieldLen))
-        $pos += $fieldLen
-    }
+    $chain = Get-IpmiFruAreaFieldChain -Bytes $Bytes -Offset $Offset -MaxEnd $areaEnd -FieldStart $FieldStart -Name $Name
+    $fields = $chain.Fields
     if ($Name -eq 'board') {
         return [pscustomobject]@{
             Offset   = $Offset
@@ -361,6 +378,10 @@ function New-IpmiFruImageArea {
     $list = New-Object System.Collections.Generic.List[byte]
     foreach ($b in $HeaderBytes) { $list.Add([byte]$b) }
     foreach ($f in $Fields) {
+        # 长度字节为 0xC0|len：len=1 会编码成 0xC1（区字段结束标记），任何调用路径都必须禁止
+        if ($f.Length -eq 1) {
+            throw ("FRU 字段值 '{0}' 仅 1 字节，长度字节会编码为 0xC1（区字段结束标记），不能写入" -f [Text.Encoding]::ASCII.GetString($f))
+        }
         $list.Add([byte](0xC0 -bor $f.Length))
         foreach ($b in $f) { $list.Add([byte]$b) }
     }
@@ -559,7 +580,8 @@ function Assert-IpmiFruImageIntegrity {
         for ($i = $off; $i -lt $areaEnd; $i++) { $s += [int]$Bytes[$i] }
         if (($s % 0x100) -ne 0) { throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $name, $off, $areaLen) }
     }
-    # 字段级自检：区字段链必须能在区校验和之前读到 0xC1 结束标记，且 0xC1 之后到校验和之前只能是 0x00 填充。
+    # 字段级自检：区字段链必须能在区校验和之前读到 0xC1 结束标记，且 0xC1 之后到校验和之前只能是填充
+    # （0x00 或 0xFF：未修改的区原样复制，设备侧可能用 0xFF 填充；截断残留的是 ASCII/长度字节，仍会被抓）。
     # 用于捕获「1 字节字段编码成 0xC1」这类区校验和仍自洽、但后续字段被静默截断的镜像。
     $fieldStarts = @{ Chassis = 3; Board = 6; Product = 3 }
     foreach ($name in @('Chassis', 'Board', 'Product')) {
@@ -567,27 +589,15 @@ function Assert-IpmiFruImageIntegrity {
         if ($off -eq 0) { continue }
         $areaEnd = $off + ([int]$Bytes[$off + 1] * 8)
         $lastByte = $areaEnd - 1
-        $pos = $off + [int]$fieldStarts[$name]
-        $ended = $false
-        while ($pos -lt $lastByte) {
-            $b = [int]$Bytes[$pos]
-            if ($b -eq 0xC1) { $ended = $true; $pos++; break }
-            if (($b -band 0xC0) -ne 0xC0) {
-                throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），字段链不完整" -f $name, $b)
-            }
-            $fieldLen = $b -band 0x3F
-            $pos++
-            if (($pos + $fieldLen) -gt $lastByte) {
-                throw ("FRU {0} 区字段数据越过区校验和，字段链不完整（缺少 0xC1 结束标记）" -f $name)
-            }
-            $pos += $fieldLen
-        }
-        if (-not $ended) {
+        $chain = Get-IpmiFruAreaFieldChain -Bytes $Bytes -Offset $off -MaxEnd $lastByte `
+            -FieldStart ([int]$fieldStarts[$name]) -Name $name
+        if (-not $chain.Ended) {
             throw ("FRU {0} 区未找到字段结束标记 0xC1，字段解析未覆盖到区校验和前一字节" -f $name)
         }
-        for ($i = $pos; $i -lt $lastByte; $i++) {
-            if ([int]$Bytes[$i] -ne 0x00) {
-                throw ("FRU {0} 区结束标记 0xC1 之后存在非 0x00 数据（偏移 {1}），字段解析未恰好覆盖到区校验和前一字节" -f $name, $i)
+        for ($i = $chain.EndPosition; $i -lt $lastByte; $i++) {
+            $pad = [int]$Bytes[$i]
+            if ($pad -ne 0x00 -and $pad -ne 0xFF) {
+                throw ("FRU {0} 区结束标记 0xC1 之后存在非填充数据 0x{1:X2}（偏移 {2}），字段解析未恰好覆盖到区校验和前一字节" -f $name, $pad, $i)
             }
         }
     }

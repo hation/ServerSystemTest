@@ -304,7 +304,9 @@ try {
                 break
             } catch {
                 $writeError = $_.Exception.Message
-                if ($attempt -lt 2 -and $Body.UseIfMatch -and $writeError -match '412') {
+                if ($attempt -lt 2 -and $Body.UseIfMatch -and $writeError -match 'HTTP 412') {
+                    # 先清空旧头：重取 ETag 失败/为空时不沿用已过期的 If-Match
+                    $headers = @()
                     $etag = ''
                     try { $etag = [string](Get-RfEtag -Path $Body.Path) } catch { $etag = '' }
                     if (-not [string]::IsNullOrWhiteSpace($etag)) { $headers = @('If-Match: ' + $etag) }

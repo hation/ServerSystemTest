@@ -621,5 +621,35 @@ try {
     Remove-Item -LiteralPath $xorTarget -Force -ErrorAction SilentlyContinue
 }
 
+# ==== 8. 412 重试：首次 BIOS PATCH 故意 412 → 重读 ETag 后重试一次成功 ====
+# 判别力：去掉重试逻辑时该行必然落「失败」（412 直接返回，不再重试），本节点即失败
+$retryTarget = Join-Path $env:TEMP ('apply-xor-retry-' + [guid]::NewGuid().ToString('N') + '.json')
+'{ "brand": "XorcoreBMC", "version": 1, "items": [ { "field": "MemoryInterleaving", "target": "Socket", "apply": true } ] }' |
+    Set-Content -LiteralPath $retryTarget -Encoding UTF8
+$retryCsv = ''
+Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch -FailFirstBiosPatch412
+try {
+    $retryCsv = Join-Path $env:TEMP ('apply-xor-retry-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'XorcoreBMC',
+                           '-TargetPath', $retryTarget, '-NoReboot', '-OutCsv', $retryCsv)
+    Assert-Equal $r.ExitCode 0 -Msg '412 重试后应正常退出(0)'
+    Assert-Equal ($r.Output -notmatch 'HTTP 412') $true -Msg ('412 重试后不应留失败文本（输出：' + $r.Output + '）')
+
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    $biosPatch = @($log | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings ' })
+    Assert-Equal $biosPatch.Count 2 -Msg ('应恰好 2 次 BIOS PATCH（首次 412 + 重试 200，实际：' + ($biosPatch -join ' | ') + '）')
+    Assert-Equal ($biosPatch[0] -match ' 412$') $true -Msg ('第一次尝试应为 412（实际：' + $biosPatch[0] + '）')
+    Assert-Equal ($biosPatch[1] -match ' 200$') $true -Msg ('第二次尝试（重试）应为 200（实际：' + $biosPatch[1] + '）')
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '412 重试不应引入 400'
+
+    $retryRow = @(Import-Csv -LiteralPath $retryCsv | Where-Object { $_.字段 -eq 'MemoryInterleaving' })
+    Assert-Equal $retryRow.Count 1 -Msg 'CSV 应含 MemoryInterleaving 行'
+    Assert-Equal $retryRow[0].结果 '成功' -Msg ('412 后重试应成功（说明：' + $retryRow[0].说明 + '）')
+} finally {
+    Stop-Mock
+    if ($retryCsv) { Remove-Item -LiteralPath $retryCsv -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $retryTarget -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: test-apply.ps1 全部通过'
 

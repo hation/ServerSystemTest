@@ -294,6 +294,8 @@ function Get-IpmiFruImageModel {
         Multi    = [int]$Bytes[5] * 8
     }
     $last = -1
+    # 前提：各区按 IPMI 规范顺序排列且不重叠；internal 区只需偏移有序（其内容格式与 board/product 不同，
+    # 本函数不解析，也不参与字段改写），chassis/board/product 由 Get-IpmiFruAreaModel 完整校验。
     foreach ($name in @('Internal', 'Chassis', 'Board', 'Product', 'Multi')) {
         $off = [int]$offsets[$name]
         if ($off -eq 0) { continue }
@@ -390,6 +392,11 @@ function New-IpmiFruPatchedImage {
         }
         $val = [string]$FieldValues[$k]
         $null = Test-IpmiFruValue -Key $key -Value $val
+        # 字段长度字节为 0xC0|len：len=1 时得 0xC1，与 IPMI FRU 的区字段结束标记同值，
+        # 会让后续字段被解析器当作「已结束」而静默吞掉（区校验和仍自洽），必须拒绝。
+        if ([Text.Encoding]::ASCII.GetByteCount($val) -eq 1) {
+            throw ("FRU 字段 {0} 的值 '{1}' 仅 1 字节，与区结束标记 0xC1 冲突（0xC1 是 IPMI FRU 的字段结束标记，不能作为字段长度字节）" -f $key, $val)
+        }
         $wanted[$key] = $val
     }
 
@@ -453,6 +460,8 @@ function New-IpmiFruPatchedImage {
     }
 
     $out = New-Object System.Collections.Generic.List[byte]
+    # 前提：board/product/multi 区在镜像中连续排列（IPMI 规范），故按「区起点 + 区长度」定位；
+    # 未修改的 product 区按原区长度复制，区间若存在填充间隙会由末尾统一补 0xFF。
     if ($boardChanged) {
         $out.AddRange((Copy-IpmiFruImageRange -Bytes $Bytes -Offset 0 -Count $boardOff))
         $out.AddRange($newBoardArea)
@@ -471,7 +480,8 @@ function New-IpmiFruPatchedImage {
     }
 
     if ($out.Count -gt $len) {
-        # 原镜像末尾的填充（0xFF）可被增长吃掉；只要溢出量不超过原尾部填充就裁掉，否则视为超容量
+        # 前提：仅在存在 multi 区时复制尾部；镜像末尾连续 0xFF 视为填充，可被增长吃掉（溢出量不超过填充量时裁剪）。
+        # 若 multi 记录本身以 0xFF 结尾也会被计入可裁剪量，但裁剪后统一补 0xFF，字节会回到同一相对位置。
         $excess = $out.Count - $len
         $trailingFill = 0
         if ($multiOff -gt 0) {
@@ -493,6 +503,12 @@ function New-IpmiFruPatchedImage {
     if ($productOff -gt 0) { $newProductOff = $productOff + $boardDelta }
     $newMultiOff = 0
     if ($multiOff -gt 0) { $newMultiOff = $multiOff + $boardDelta + $productDelta }
+    foreach ($pair in @(@('board', $newBoardOff), @('product', $newProductOff), @('multi', $newMultiOff))) {
+        $offValue = [int]$pair[1]
+        if ($offValue -gt 0 -and ([int]($offValue / 8)) -gt 255) {
+            throw ("FRU {0} 区新偏移 {1} 字节超过头部 1 字节可表示范围（最大 2040 字节）" -f $pair[0], $offValue)
+        }
+    }
     $result[3] = [byte]([int]($newBoardOff / 8))
     $result[4] = [byte]([int]($newProductOff / 8))
     $result[5] = [byte]([int]($newMultiOff / 8))
@@ -527,7 +543,7 @@ function Assert-IpmiFruImageIntegrity {
     foreach ($name in @('Internal', 'Chassis', 'Board', 'Product', 'Multi')) {
         $off = [int]$offsets[$name]
         if ($off -eq 0) { continue }
-        if ($off -lt $last) { throw ("FRU {0} 区偏移 {1} 未按顺序递增" -f $name, $off) }
+        if ($off -lt $last) { throw ("FRU {0} 区偏移 {1} 未按顺序排列（应不小于前一个区）" -f $name, $off) }
         if ($off -ge $len) { throw ("FRU {0} 区偏移 {1} 超出镜像长度 {2}" -f $name, $off, $len) }
         $last = $off
         if ($name -eq 'Multi') { continue }
@@ -542,6 +558,38 @@ function Assert-IpmiFruImageIntegrity {
         $s = 0
         for ($i = $off; $i -lt $areaEnd; $i++) { $s += [int]$Bytes[$i] }
         if (($s % 0x100) -ne 0) { throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $name, $off, $areaLen) }
+    }
+    # 字段级自检：区字段链必须能在区校验和之前读到 0xC1 结束标记，且 0xC1 之后到校验和之前只能是 0x00 填充。
+    # 用于捕获「1 字节字段编码成 0xC1」这类区校验和仍自洽、但后续字段被静默截断的镜像。
+    $fieldStarts = @{ Chassis = 3; Board = 6; Product = 3 }
+    foreach ($name in @('Chassis', 'Board', 'Product')) {
+        $off = [int]$offsets[$name]
+        if ($off -eq 0) { continue }
+        $areaEnd = $off + ([int]$Bytes[$off + 1] * 8)
+        $lastByte = $areaEnd - 1
+        $pos = $off + [int]$fieldStarts[$name]
+        $ended = $false
+        while ($pos -lt $lastByte) {
+            $b = [int]$Bytes[$pos]
+            if ($b -eq 0xC1) { $ended = $true; $pos++; break }
+            if (($b -band 0xC0) -ne 0xC0) {
+                throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），字段链不完整" -f $name, $b)
+            }
+            $fieldLen = $b -band 0x3F
+            $pos++
+            if (($pos + $fieldLen) -gt $lastByte) {
+                throw ("FRU {0} 区字段数据越过区校验和，字段链不完整（缺少 0xC1 结束标记）" -f $name)
+            }
+            $pos += $fieldLen
+        }
+        if (-not $ended) {
+            throw ("FRU {0} 区未找到字段结束标记 0xC1，字段解析未覆盖到区校验和前一字节" -f $name)
+        }
+        for ($i = $pos; $i -lt $lastByte; $i++) {
+            if ([int]$Bytes[$i] -ne 0x00) {
+                throw ("FRU {0} 区结束标记 0xC1 之后存在非 0x00 数据（偏移 {1}），字段解析未恰好覆盖到区校验和前一字节" -f $name, $i)
+            }
+        }
     }
     return $true
 }

@@ -122,7 +122,7 @@ Assert-Equal $short.Length $base.Length -Msg '改写后镜像长度应与输入�
 $shortModel = Get-IpmiFruImageModel -Bytes $short
 Assert-Equal $shortModel.Offsets.Board 8 -Msg 'board 偏移应不变'
 Assert-Equal ([bool]($shortModel.Offsets.Product -lt $productOff)) $true -Msg 'board 区变短后 product 偏移应前移'
-Assert-Equal ([int]$short[4]) ([int]($shortModel.Offsets.Product / 8)) -Msg 'header[4] 应回填新 product 偏移 ÷8'
+Assert-Equal ([int]$short[4]) ([int](([int]$shortModel.Board.Offset + $shortModel.Board.Length) / 8)) -Msg 'header[4] 应等于「board 偏移 + 新 board 区长度」÷8'
 $shortValues = Get-IpmiFruImageValues -Bytes $short
 Assert-Equal $shortValues['board_serial_number'] 'N/A' -Msg '回读 board_serial_number 应为 N/A'
 Assert-Equal $shortValues['board_manufacturer'] 'Inspur' -Msg 'board_manufacturer 应不变'
@@ -137,7 +137,7 @@ $long = New-IpmiFruPatchedImage -Bytes $base -FieldValues @{ board_manufacturer 
 Assert-Equal $long.Length $base.Length -Msg '改写后镜像长度应与输入相同'
 $longModel = Get-IpmiFruImageModel -Bytes $long
 Assert-Equal ([bool]($longModel.Offsets.Product -gt $productOff)) $true -Msg 'board 区变长后 product 偏移应后移'
-Assert-Equal ([int]$long[4]) ([int]($longModel.Offsets.Product / 8)) -Msg 'header[4] 应回填新 product 偏移 ÷8'
+Assert-Equal ([int]$long[4]) ([int](([int]$longModel.Board.Offset + $longModel.Board.Length) / 8)) -Msg 'header[4] 应等于「board 偏移 + 新 board 区长度」÷8'
 $longValues = Get-IpmiFruImageValues -Bytes $long
 Assert-Equal $longValues['board_manufacturer'] 'Inspur Technologies' -Msg '回读 board_manufacturer 应为新值'
 Assert-Equal $longValues['board_serial_number'] 'RIR401GN0534A01' -Msg 'board_serial_number 应不变'
@@ -173,6 +173,16 @@ Assert-Equal $noProdValues['product_manufacturer'] '' -Msg '无 product 区时 p
 Assert-Equal $noProdValues['product_name'] '' -Msg '无 product 区时 product_name 应为空'
 Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $noProdPatched) $true -Msg '改写后完整性校验应通过'
 
+# ==== e2) 目标区不存在时拒绝写入（不得臆造区） ====
+Write-Output '=== e2) 目标区不存在时拒绝写入 ==='
+$noBoard = New-FruImageBytes -Board $null -Product $product -Length 256
+Assert-Equal ([int]$noBoard[3]) 0 -Msg '夹具无 board 区时 header[3] 应为 0'
+Assert-Equal ([int]$noBoard[4]) 1 -Msg '夹具无 board 区时 product 应从偏移 8 开始'
+Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $noBoard -FieldValues @{ board_serial_number = 'N/A' } } `
+    -Msg '无 board 区时写 board 字段应拒绝' -MessageLike '没有 board 区'
+Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $noProduct -FieldValues @{ product_name = 'X1' } } `
+    -Msg '无 product 区时写 product 字段应拒绝' -MessageLike '没有 product 区'
+
 # ==== f) 含 multi 区：改写后 multi 区字节仍完整存在 ====
 Write-Output '=== f) 含 multi 区：改写 board 后 multi 区字节完整存在 ==='
 $multi = [byte[]](0xC0, 0x03, 0x01, 0x02, 0x03, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x11, 0x22)
@@ -182,7 +192,7 @@ Assert-Equal $multiImage.Length $withMulti.Length -Msg '改写后镜像长度应
 Assert-Equal (Test-SubSequence -Haystack $multiImage -Needle $multi) $true -Msg '原 multi 区字节序列应完整出现在新镜像中'
 $multiModel = Get-IpmiFruImageModel -Bytes $multiImage
 Assert-Equal ([bool]($multiModel.Offsets.Multi -gt 0)) $true -Msg '新镜像应仍有 multi 区偏移'
-Assert-Equal ([int]$multiImage[5]) ([int]($multiModel.Offsets.Multi / 8)) -Msg 'header[5] 应回填新 multi 偏移 ÷8'
+Assert-Equal ([int]$multiImage[5]) ([int](($multiModel.Product.Offset + $multiModel.Product.Length) / 8)) -Msg 'header[5] 应等于「product 偏移 + 新 product 区长度」÷8'
 Assert-BytesEqual -Actual (Get-ByteSlice -Bytes $multiImage -Offset $multiModel.Offsets.Multi -Count $multi.Length) `
     -Expected $multi -Msg '新 multi 偏移处应逐字节等于原 multi 区'
 Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $multiImage) $true -Msg '改写后完整性校验应通过'
@@ -202,6 +212,8 @@ Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $base -FieldValues
     -Msg '空值应拒绝' -MessageLike '不能为空'
 Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $base -FieldValues @{ board_serial_number = '   ' } } `
     -Msg '全空白值应拒绝' -MessageLike '不能为空'
+Assert-Throws -Block { $null = New-IpmiFruPatchedImage -Bytes $base -FieldValues @{ board_serial_number = 'X' } } `
+    -Msg '1 字节字段值（长度字节 0xC1 与结束标记冲突）应拒绝' -MessageLike '1 字节'
 
 # ==== i) board 区字段不足 ====
 Write-Output '=== i) board 区只有 2 个字段时改 board_part_number ==='
@@ -220,6 +232,18 @@ Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $corrupt } `
     -Msg '完整性校验应发现区校验和错误' -MessageLike '校验和'
 Assert-Throws -Block { $null = Get-IpmiFruImageValues -Bytes $corrupt } `
     -Msg '取值同样应拒绝损坏镜像' -MessageLike '校验和'
+
+# ==== k) 字段链自检：长度字节为 0xC1 的「1 字节字段」镜像，区校验和自洽也必须被识破 ====
+Write-Output '=== k) 字段链自检（0xC1 吞字段） ==='
+$buggy = [byte[]]$base.Clone()
+$buggy[24] = 0xC1          # board 第 3 个字段（board_serial_number）的长度字节被写成结束标记
+$buggy[25] = [byte][char]'X'  # 其后仍有原字段残字节，区校验和仍可自洽
+$buggyAreaEnd = 8 + $boardLen
+$buggySum = 0
+for ($i = 8; $i -lt ($buggyAreaEnd - 1); $i++) { $buggySum += [int]$buggy[$i] }
+$buggy[$buggyAreaEnd - 1] = [byte]((0x100 - ($buggySum % 0x100)) % 0x100)
+Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $buggy } `
+    -Msg '区校验和自洽但字段链被 0xC1 截断时应拒绝' -MessageLike '字段'
 
 Write-Output 'ALL TESTS PASSED: test-fru-image.ps1'
 exit 0

@@ -772,6 +772,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         switch (result.Verify)
         {
             case "passed" when result.Success:
+                // 身份必须在下面 _loadedSn = SnOf(result) 改写前取：改写后解析用的是新 SN，注册表里可能还没登记 → null
+                var identityId = CurrentIdentityId();
                 EditStatus = "Success";
                 EditStatusBadge.Text = "校验通过";
                 EditResultMeta.Text = $"成功写入 {result.Written.Count} 项，回读校验通过。{backupNote}";
@@ -791,6 +793,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                     EditResultMeta.Text += "（回读未返回字段，可点「重新加载」刷新）";
                     AppendLog("回读未返回字段：修改页与查看页均保留原样，可点「重新加载」刷新。");
                 }
+                PromptLinkOldSerial(result, identityId);   // 改 SN 后提醒关联旧备份（默认「是」；失败不影响本次写入结果展示）
                 break;
             case "failed":
                 EditStatus = "Failed";
@@ -821,6 +824,85 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         // 结果一律可见：切到「提交结果」页签（内容仍是实际结果，不伪造）
         EditTab.SelectedIndex = 2;
+    }
+
+    /// <summary>
+    /// 写入成功（verify=passed）后提醒关联旧备份：本次改写了板卡/产品序列号且旧值≠新值时，逐项弹「是/否」
+    /// （标题「关联旧备份」，默认按钮「是」）。选「是」→ 异步起 <c>H3C-Fru-Identity.ps1 -Action Link -Yes -Json</c>
+    /// 把旧 SN 的备份挂到当前设备身份上；失败只告警，绝不改动已完成写入的结果展示（不切页签、不改 verify 文本）。
+    /// <paramref name="identityId"/> 由调用方在 <c>_loadedSn</c> 改写**之前**解析（否则新 SN 尚未登记 → null）。
+    /// </summary>
+    private void PromptLinkOldSerial(FruResult result, string? identityId)
+    {
+        if (string.IsNullOrEmpty(identityId))
+        {
+            AppendLog("当前设备还没有身份记录，已跳过旧 SN 备份关联（可稍后在备份页用「关联旧备份」处理）。");
+            return;
+        }
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);   // 同一旧 SN（板卡+产品都改了同一个值）只问一次
+        foreach (var field in result.Written)
+        {
+            var isSnKey = string.Equals(field.Key, "board_serial_number", StringComparison.Ordinal) ||
+                          string.Equals(field.Key, "product_serial_number", StringComparison.Ordinal);
+            if (!isSnKey) { continue; }
+
+            var oldSn = (field.OldValue ?? "").Trim();
+            var newSn = (field.Value ?? "").Trim();
+            if (oldSn.Length == 0 || string.Equals(oldSn, newSn, StringComparison.Ordinal)) { continue; }
+            if (!seen.Add(oldSn)) { continue; }
+            if (IsPlaceholderSn(oldSn))
+            {
+                AppendLog($"旧序列号 {oldSn} 是占位值（N/A / NOSN / IP 地址），脚本不会把它当身份键，已跳过旧备份关联。");
+                continue;
+            }
+
+            var answer = System.Windows.MessageBox.Show(this,
+                $"该设备序列号 {oldSn} → {newSn}，是否把旧 SN 的备份关联到这台设备？",
+                "关联旧备份", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.Yes);
+            if (answer != MessageBoxResult.Yes) { continue; }
+
+            // 每次新建结果目录（与「关联旧备份」入口同款：K<时间戳>）；脚本自己创建目录并写 result.json
+            var batch = "K" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+            RunTask(ScriptPaths.IdentityScript,
+                FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, identityId, oldSn, outDir),
+                outDir, completed => ParseLinkAfterSet(completed, oldSn), LinkMilestones);
+        }
+    }
+
+    /// <summary>改 SN 后触发的 -Action Link 结束：只提示 + 刷新列表，不触碰本次写入的结果展示。</summary>
+    private void ParseLinkAfterSet(string outDir, string oldSerial)
+    {
+        var (ok, reason, conflict, linked) = ReadLinkResult(Path.Combine(outDir, "result.json"));
+        if (!ok)
+        {
+            var text = string.IsNullOrWhiteSpace(reason) ? "详见运行日志。" : reason;
+            if (!string.IsNullOrEmpty(conflict)) { text += $"（冲突身份：{ShortIdentity(conflict)}）"; }
+            Growl.Warning($"关联旧序列号 {oldSerial} 失败：{text}");
+            AppendLog($"关联旧序列号 {oldSerial} 失败：{text}（本次 FRU 写入已成功，不受影响）");
+        }
+        else if (linked <= 0)
+        {
+            Growl.Warning("脚本未找到该旧序列号的登记备份（可能是未迁移的旧备份，请先执行存量迁移）");
+            AppendLog($"旧序列号 {oldSerial} 已加入身份链，但没有登记备份（linkedBackups=0），可先执行存量迁移。");
+        }
+        else
+        {
+            Growl.Success($"已把旧序列号 {oldSerial} 关联到本设备（{linked} 个备份）");
+            AppendLog($"已把旧序列号 {oldSerial} 关联到本设备，共 {linked} 个备份。");
+        }
+        RefreshBackupList();
+    }
+
+    /// <summary>占位 SN 判定（同脚本 <c>Test-FruPlaceholderSerial</c>）：<c>N/A</c> / <c>NOSN</c> / IPv4 都不作身份键（空白由调用方先跳过）。</summary>
+    private static bool IsPlaceholderSn(string serial)
+    {
+        var s = (serial ?? "").Trim();
+        return s.Length == 0
+               || s.Equals("N/A", StringComparison.OrdinalIgnoreCase)
+               || s.Equals("NOSN", StringComparison.OrdinalIgnoreCase)
+               || System.Text.RegularExpressions.Regex.IsMatch(s, @"^\d{1,3}(\.\d{1,3}){3}$");
     }
 
     /// <summary>恢复入口（修改页「从备份恢复」）：跳转备份/恢复页并选中最近提交的备份，随后直接弹出恢复确认。</summary>

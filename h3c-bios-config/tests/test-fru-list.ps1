@@ -15,6 +15,7 @@
 #   7. -DeviceId 越界（300）→ 直接报「DeviceId 超出范围」，不连设备
 #   8. 单设备（只留设备 9）时 fru-devices-<ts>.json 仍为 JSON 数组
 #   9. -Action List -Json 的 stdout 是对象 {success,action,vendor,mode,devices}（spec §5.5）
+#  10. RedfishBmc+Ipmi 保留 Redfish 的 configuration_model（注入 mock FruInfo 非空值做行为断言）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -110,15 +111,6 @@ try {
     Remove-Item -Recurse -Force $outDirBad -ErrorAction SilentlyContinue
 }
 
-# ==== 2c. RedfishBmc + Ipmi 分支保留 Redfish FruInfo 作为基底（configuration_model 不丢）====
-# 说明：mock 的 FruInfo 里 ConfigrationModel 恒为 ''，无法用端到端断言区分「保留」与「丢失」，
-# 故此处锁定源码契约：该分支必须以 Redfish FruInfo（-Fru $one）为基底并把设备号交给 IPMI 通道（-FruId）。
-Write-Output '=== 2c. RedfishBmc+Ipmi 保留 Redfish 基底（源码契约）==='
-$libPath = Join-Path $script:rootDir 'scripts\H3C-Redfish-Lib.ps1'
-$libText = [IO.File]::ReadAllText($libPath, [Text.Encoding]::UTF8)
-Assert-Equal ([bool]($libText -match '(?s)Merge-IpmiFruValues -Fru \$one -FruId \$ipmiFruId')) $true -Msg 'RedfishBmc+Ipmi 分支应以 Redfish FruInfo 为基底并传 -FruId（否则 configuration_model 丢失）'
-Assert-Equal ([bool]($libText -match '(?s)\$one = Get-RedfishFru\s*\$one\.device\.id = \$ipmiFruId')) $true -Msg 'RedfishBmc+Ipmi 分支应改写设备号（FruInfo 只描述伪设备 0）'
-
 # ==== 1./2. IPMI 路径：-Action List -Json -OutDir ====
 Write-Output '=== 1/2. IPMI 路径 -Action List ==='
 $tempDir1 = New-TempDir
@@ -184,6 +176,54 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirList -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tempDir1 -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 2c. RedfishBmc + Ipmi 分支必须保留 Redfish 的 configuration_model ====
+# configuration_model 只存在于 Redfish FruInfo（EEPROM 无此字段）：注入非空值后，Ipmi 模式下若仍能读出
+# 该值，说明合并是以 Redfish 文档为基底、只让 IPMI 覆盖那 12 个映射字段。
+Write-Output '=== 2c. RedfishBmc+Ipmi 保留 configuration_model ==='
+$tempDir2c = New-TempDir
+$stateFile2c = Join-Path $tempDir2c 'mock-state.json'
+$statePath2c = Join-Path $tempDir2c 'ipmi-state.json'
+$outDir2cIpmi = Join-Path $env:TEMP ('fru-list-cfg-ipmi-' + [guid]::NewGuid().ToString('N'))
+$outDir2cWeb = Join-Path $env:TEMP ('fru-list-cfg-web-' + [guid]::NewGuid().ToString('N'))
+Set-MockDb -Path $stateFile2c
+$mockDb = [IO.File]::ReadAllText($stateFile2c, [Text.Encoding]::UTF8) | ConvertFrom-Json
+$mockDb.fru_bmc.Product.ConfigrationModel = 'MOCK-CFG-XYZ'
+[IO.File]::WriteAllText($stateFile2c, ($mockDb | ConvertTo-Json -Depth 20), (New-Object System.Text.UTF8Encoding($false)))
+[IO.File]::WriteAllText($statePath2c, (New-MockIpmiStateJson -Devices @(
+    @{ Id = 0; Name = 'Builtin FRU Device'; Image = $script:imgBuiltin },
+    @{ Id = 9; Name = 'RISERA'; Image = $script:imgRisera }
+)), (New-Object System.Text.UTF8Encoding($false)))
+Start-Mock -FruGen Bmc -StateFile $stateFile2c
+try {
+    # 2c-1：Ipmi 模式读设备 9 —— 12 个映射字段来自 EEPROM，configuration_model 必须来自 Redfish
+    $env:MOCK_IPMI_STATE = $statePath2c
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '9',
+                            '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir2cIpmi)
+    Assert-Equal $r.ExitCode 0 -Msg ("Ipmi 模式 Show -DeviceId 9 应成功（输出：$($r.Output)）")
+    $res = Read-Result -OutDir $outDir2cIpmi
+    Assert-Equal ([string]$res.Body.mode) 'Ipmi' -Msg ("该场景 result.mode 应为 Ipmi（实际：$($res.Body.mode)）")
+    Assert-Equal (@($res.Body.fields).Count) 13 -Msg ("Ipmi 模式该分支应保留 13 键契约（实际：$((@($res.Body.fields)).Count)）")
+    Assert-Equal (Get-ResultFieldValue -Result $res.Body -Key 'configuration_model') 'MOCK-CFG-XYZ' -Msg ("configuration_model 应来自 Redfish FruInfo（实际：$(Get-ResultFieldValue -Result $res.Body -Key 'configuration_model')）")
+    Assert-Equal ([int]$res.Body.deviceId) 9 -Msg 'Ipmi 模式 result.deviceId 应为 9'
+    Assert-Equal ([string]$res.Body.deviceName) 'RISERA' -Msg ("Ipmi 模式 result.deviceName 应为 RISERA（实际：$($res.Body.deviceName)）")
+    Assert-Equal (Get-ResultFieldValue -Result $res.Body -Key 'board_serial_number') 'SN-RISERA' -Msg 'Ipmi 模式 12 个映射字段仍应来自设备 9 的 EEPROM'
+    $env:MOCK_IPMI_STATE = $null
+
+    # 2c-2：同一 mock 数据源下 -NoIpmi（纯 Redfish）该值不变（证明非 Ipmi 路径未被改动）
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show',
+                            '-NoIpmi', '-Yes', '-OutDir', $outDir2cWeb)
+    Assert-Equal $r.ExitCode 0 -Msg ("-NoIpmi Show 应成功（输出：$($r.Output)）")
+    $res = Read-Result -OutDir $outDir2cWeb
+    Assert-Equal (@($res.Body.fields).Count) 13 -Msg ("-NoIpmi 应仍为 13 键（实际：$((@($res.Body.fields)).Count)）")
+    Assert-Equal (Get-ResultFieldValue -Result $res.Body -Key 'configuration_model') 'MOCK-CFG-XYZ' -Msg "-NoIpmi 时 configuration_model 应保持 MOCK-CFG-XYZ"
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDir2cIpmi -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $outDir2cWeb -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir2c -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ==== 8. 单设备（只留设备 9）时 fru-devices-<ts>.json 仍为 JSON 数组 ====

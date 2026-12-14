@@ -519,6 +519,13 @@ function New-IpmiFruPatchedImage {
 
     $model = Get-IpmiFruImageModel -Bytes $Bytes
     $len = $Bytes.Length
+    # 先按目标键判定区是否存在：设备一个区都没有时也必须点明具体键（如「没有 product 区，无法写入 product_name」），
+    # 不能笼统报「没有 board/product 区」
+    foreach ($key in $wanted.Keys) {
+        $section = $script:IpmiFieldMap[$key].Section
+        if ($section -eq 'b' -and $null -eq $model.Board) { throw ("该设备没有 board 区，无法写入 {0}" -f $key) }
+        if ($section -eq 'p' -and $null -eq $model.Product) { throw ("该设备没有 product 区，无法写入 {0}" -f $key) }
+    }
     if ($null -eq $model.Board -and $null -eq $model.Product) {
         throw '该 FRU 镜像没有 board/product 区，无法改写'
     }
@@ -834,7 +841,10 @@ function Set-IpmiFruImageFields {
     param(
         [int]$FruId = 0,
         [Parameter(Mandatory = $true)][hashtable]$Changes,
-        [Parameter(Mandatory = $true)][string]$BackupImage
+        [Parameter(Mandatory = $true)][string]$BackupImage,
+        # 可选状态字典：本函数在真正发出 fru write 前置 WriteAttempted=true，
+        # 供调用方区分「本地改写/校验失败（设备未动）」与「已写设备、必须回滚」
+        [hashtable]$State = $null
     )
     Assert-IpmiFruId -FruId $FruId
     if ($null -eq $Changes -or $Changes.Count -eq 0) { throw '未指定要修改的 FRU 字段' }
@@ -850,6 +860,7 @@ function Set-IpmiFruImageFields {
     $readFile = Join-Path $env:TEMP ('ipmi-fru-verify-' + [guid]::NewGuid().ToString('N') + '.bin')
     try {
         [IO.File]::WriteAllBytes($writeFile, $patched)
+        if ($null -ne $State) { $State['WriteAttempted'] = $true }
         $w = Invoke-IpmiTool -Arguments @('fru', 'write', [string]$FruId, $writeFile)
         if ($w.ExitCode -ne 0) {
             throw ("写入 FRU 镜像失败（ipmitool 退出码 {0}）：{1}" -f $w.ExitCode, (Get-IpmiPreview $w.Output))
@@ -1003,7 +1014,7 @@ function New-IpmiFruPayload {
 }
 
 # IPMI 模式下的 FRU 写入：校验 → 忽略未变化项 → 备份 → 镜像级改写（fru write + 回读逐键比对）；
-# 任一步失败自动恢复备份镜像，并在错误消息中说明恢复结果。
+# 已写设备后失败才用备份镜像恢复（纯本地校验失败不动设备），并在错误消息中说明恢复结果。
 function Set-FruInfoIpmi {
     param(
         [AllowNull()]$Fru,
@@ -1048,11 +1059,17 @@ function Set-FruInfoIpmi {
     }
 
     $backup = Backup-IpmiFruImage -BackupDir $script:IpmiBackupDir -FruId $FruId -DeviceName $DeviceName
+    $writeState = @{ WriteAttempted = $false }
     try {
-        $verify = Set-IpmiFruImageFields -FruId $FruId -Changes $effective -BackupImage $backup
+        $verify = Set-IpmiFruImageFields -FruId $FruId -Changes $effective -BackupImage $backup -State $writeState
         return (New-IpmiFruPayload -Fru $Fru -Fields $verify)
     } catch {
         $err = $_.Exception.Message
+        if (-not [bool]$writeState['WriteAttempted']) {
+            # 失败发生在本地改写/校验阶段（目标区不存在、字段索引越界、1 字节冲突等），设备从未被写：
+            # 不要发出回滚写（会白写一次 EEPROM），也不应提示「需手工恢复」
+            throw ("IPMI FRU 写入失败：{0}；未写入设备，无需恢复" -f $err)
+        }
         $recovery = ''
         try {
             Restore-IpmiFruImage -ImagePath $backup -FruId $FruId

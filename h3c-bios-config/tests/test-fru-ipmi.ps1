@@ -23,10 +23,13 @@
 #   4c. 两区同时改 + 字段变长（board_manufacturer → 'Inspur Technologies'）：镜像仍自洽
 #   4e. failWrite=true：throw 且消息含「已自动尝试恢复」，设备镜像与写前一致
 #   4f. corruptWrite=true：回读不一致 → 自动回滚，改动字段回到写前值
-#   4g. 无 product 区的设备写 product_* → 报错含「product 区」，镜像不变
-#   4h. 无 board 区的设备写 board_* → 报错含「board 区」
+#   4g. 无 product 区的设备写 product_* → 报错含「product 区」与目标键，且不产生任何 fru write
+#   4h. 无 board 区的设备写 board_* → 报错含「board 区」与目标键，且不产生任何 fru write
+#   4i. 设备完全无区时按目标键报错（「没有 product 区，无法写入 product_name」）
+#   4j. Set-FruInfo 包装层透传 -FruId（设备 9 写入成功、设备 0 镜像不变、writeCount +1）
 #   7h. 入口脚本子进程：空值 -Set 'board_manufacturer=' → exit 1 且含「不能为空」
 #   7i. 入口脚本子进程：-Set 'chassis_serial_number=...' → exit 1 且含「chassis」
+#   7j. 入口脚本子进程：Set 成功路径（result.verify=passed、backupFile 为 IPMI 镜像、设备 9 不受影响）
 #   7. 入口脚本子进程：-NoIpmi 拒绝非资产标签字段
 #  7r. 入口脚本子进程：-RestoreImage 按 -DeviceId 恢复到目标设备
 #  7b. 无可用 FRU 会话（BmcMalformed）+ IPMI 兜底 Show
@@ -138,6 +141,18 @@ function ConvertTo-Base64Range {
     $len = [int]$Bytes[$off + 1] * 8
     if ($len -le 0 -or ($off + $len) -gt $Bytes.Length) { return '' }
     return [Convert]::ToBase64String([byte[]]$Bytes[$off..($off + $len - 1)])
+}
+
+# 逐字节比较两个镜像，返回不同字节的下标数组（长度不同时追加 -1 标记）
+function Compare-FruImageBytes {
+    param([byte[]]$Left, [byte[]]$Right)
+    $diffs = New-Object System.Collections.Generic.List[int]
+    $n = [Math]::Min($Left.Length, $Right.Length)
+    for ($i = 0; $i -lt $n; $i++) {
+        if ([int]$Left[$i] -ne [int]$Right[$i]) { [void]$diffs.Add($i) }
+    }
+    if ($Left.Length -ne $Right.Length) { [void]$diffs.Add(-1) }
+    return , $diffs.ToArray()
 }
 
 # 切换 mock 的故障注入开关（failWrite / corruptWrite）
@@ -430,29 +445,68 @@ try {
     New-TestIpmiState -Path $statePath
     Set-MockFlag -Path $statePath -Name 'corruptWrite' -Value $true
     $writesBefore6 = [int](Read-MockIpmiState -Path $statePath).writeCount
+    $img0BeforeCorrupt = Get-MockDeviceImageBytes -Path $statePath -Id 0
     Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'CORRUPT-ME' } -FruId 0 } 'corruptWrite 时回读校验应 throw'
     Assert-Equal ([bool]($script:LastThrownMessage -match '回读校验失败')) $true -Msg ('错误消息应含「回读校验失败」，实际：' + $script:LastThrownMessage)
     Assert-Equal ([bool]($script:LastThrownMessage -match '已自动尝试恢复')) $true -Msg ('错误消息应含「已自动尝试恢复」，实际：' + $script:LastThrownMessage)
     $f0f = Get-IpmiFruFields -FruId 0
-    # mock 对每次 fru write（含回滚写）都注入 board 首字段首字节 'X'，这是 mock 行为不是产品逻辑；
-    # 因此这里断言「被改动的 product 区字段回到写前值」——若没有回滚，它会是 'CORRUPT-ME'。
     Assert-Equal $f0f['product_name'] 'Builtin' -Msg "回滚后 product_name 应回到写前值（实际：$($f0f['product_name'])）"
+    # 回滚写落地的镜像应与写前镜像逐字节一致；唯一豁免是 mock 的 corruptWrite 注入：
+    # 它对**每一次** fru write（含回滚写）都把 board 区首字段首字节改成 0x58（'X'），这是 mock 局限而非产品逻辑。
+    $img0AfterCorrupt = Get-MockDeviceImageBytes -Path $statePath -Id 0
+    $byteDiffs = @(Compare-FruImageBytes -Left $img0BeforeCorrupt -Right $img0AfterCorrupt)
+    $corruptIdx = ([int]$img0BeforeCorrupt[3] * 8) + 7
+    Assert-Equal $byteDiffs.Count 1 -Msg ("回滚后镜像与写前应只差 mock 注入的 1 个字节（实际差异索引：$($byteDiffs -join ','))")
+    Assert-Equal $byteDiffs[0] $corruptIdx -Msg "差异字节应为 board 区首字段首字节（索引 $corruptIdx，实际 $($byteDiffs[0])）"
+    Assert-Equal ([int]$img0AfterCorrupt[$corruptIdx]) 0x58 -Msg '该差异字节应为 mock 注入的 0x58（X）'
     Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) ($writesBefore6 + 2) -Msg '应发生 2 次 fru write（改写 + 回滚）'
     Set-MockFlag -Path $statePath -Name 'corruptWrite' -Value $false
 
     Write-Output '=== 4g. 无 product 区的设备写 product_* ==='
     New-TestIpmiState -Path $statePath
     $img9Before = Get-MockDeviceImageBase64 -Path $statePath -Id 9
+    $writesBeforeG = [int](Read-MockIpmiState -Path $statePath).writeCount
     Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'NO-PRODUCT-AREA' } -FruId 9 } '无 product 区写入应 throw'
     Assert-Equal ([bool]($script:LastThrownMessage -match 'product 区')) $true -Msg ('错误消息应含「product 区」，实际：' + $script:LastThrownMessage)
+    Assert-Equal ([bool]($script:LastThrownMessage -match 'product_name')) $true -Msg ('错误消息应点明目标键 product_name，实际：' + $script:LastThrownMessage)
+    Assert-Equal ([bool]($script:LastThrownMessage -match '未写入设备')) $true -Msg ('本地校验失败应说明未写入设备、无需恢复，实际：' + $script:LastThrownMessage)
     Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 9) $img9Before -Msg '无 product 区时设备镜像不应变化'
+    Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBeforeG -Msg '本地改写失败不应触发任何 fru write（含回滚写）'
 
     Write-Output '=== 4h. 无 board 区的设备写 board_* ==='
     $productOnly = New-FruImageBytes -Board $null -Chassis $null `
         -Product @{ 0 = 'P-MFG'; 1 = 'P-NAME'; 2 = 'P-PN'; 3 = 'V1'; 4 = 'P-SN'; 5 = 'P-TAG' } -Length 256
     Set-MockDeviceImage -Path $statePath -Id 16 -Image $productOnly
+    $writesBeforeH = [int](Read-MockIpmiState -Path $statePath).writeCount
     Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ board_manufacturer = 'NO-BOARD-AREA' } -FruId 16 } '无 board 区写入应 throw'
     Assert-Equal ([bool]($script:LastThrownMessage -match 'board 区')) $true -Msg ('错误消息应含「board 区」，实际：' + $script:LastThrownMessage)
+    Assert-Equal ([bool]($script:LastThrownMessage -match 'board_manufacturer')) $true -Msg ('错误消息应点明目标键 board_manufacturer，实际：' + $script:LastThrownMessage)
+    Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) $writesBeforeH -Msg '本地改写失败不应触发任何 fru write（含回滚写）'
+
+    Write-Output '=== 4i. 设备完全无区时按目标键报错 ==='
+    # 设备 16 镜像已换成仅 product 区；再换成「只有 8 字节头、无任何区」验证聚合分支前先按键报错
+    $emptyImage = New-FruImageBytes -Board $null -Product $null -Chassis $null -Length 256
+    Set-MockDeviceImage -Path $statePath -Id 16 -Image $emptyImage
+    Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ product_name = 'NO-AREA-KEY' } -FruId 16 } '无任何区时写 product_* 应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '没有 product 区.*product_name')) $true -Msg ('错误消息应点明「没有 product 区，无法写入 product_name」，实际：' + $script:LastThrownMessage)
+    Assert-Throws { Set-FruInfoIpmi -Fru $null -Changes @{ board_manufacturer = 'NO-AREA-KEY' } -FruId 16 } '无任何区时写 board_* 应 throw'
+    Assert-Equal ([bool]($script:LastThrownMessage -match '没有 board 区.*board_manufacturer')) $true -Msg ('错误消息应点明「没有 board 区，无法写入 board_manufacturer」，实际：' + $script:LastThrownMessage)
+
+    Write-Output '=== 4j. Set-FruInfo 包装层透传 -FruId（不得写设备 0）==='
+    New-TestIpmiState -Path $statePath
+    $dev0B64 = Get-MockDeviceImageBase64 -Path $statePath -Id 0
+    $writesBeforeJ = [int](Read-MockIpmiState -Path $statePath).writeCount
+    $dev0 = Get-FruInfo -DeviceId 0
+    $payloadJ = Set-FruInfo -Fru $dev0 -Changes @{ board_product_name = 'VIA-WRAPPER' } -FruId 9
+    Assert-Equal $payloadJ.Count 13 -Msg "Set-FruInfo 应返回 13 键 payload（实际：$($payloadJ.Count)）"
+    Assert-Equal ([string]$payloadJ[$script:FruFields['board_product_name'].Api]) 'VIA-WRAPPER' -Msg 'payload 应带写入后的 board_product_name'
+    $f9J = Get-IpmiFruFields -FruId 9
+    Assert-Equal $f9J['board_product_name'] 'VIA-WRAPPER' -Msg '设备 9 应被写入（Set-FruInfo 透传 -FruId）'
+    Assert-Equal $f9J['board_manufacturer'] 'Inspur' -Msg '设备 9 其它 board 字段应保留'
+    $f0J = Get-IpmiFruFields -FruId 0
+    Assert-Equal $f0J['board_product_name'] 'Builtin' -Msg '设备 0 board_product_name 不得被串扰（设备号透传最致命风险）'
+    Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath -Id 0) $dev0B64 -Msg '写设备 9 不应改动设备 0 镜像'
+    Assert-Equal ([int](Read-MockIpmiState -Path $statePath).writeCount) ($writesBeforeJ + 1) -Msg 'Set-FruInfo 写设备 9 应只发生 1 次 fru write'
     New-TestIpmiState -Path $statePath
 } finally {
     $env:MOCK_IPMI_STATE = $null
@@ -520,6 +574,36 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDir7i -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tempDir7i -Recurse -Force -ErrorAction SilentlyContinue
+}
+
+# ==== 7j. 入口脚本子进程：Set 成功路径（覆盖 Set 分支设备号/设备名透传）====
+Write-Output '=== 7j. 入口脚本子进程：Set 成功路径 ==='
+$tempDir7j = New-TempDir
+$statePath7j = Join-Path $tempDir7j 'ipmi-state.json'
+$outDir7j = Join-Path $env:TEMP ('fru-ipmi-set-ok-' + [guid]::NewGuid().ToString('N'))
+Start-Mock -FruGen Bmc
+$env:MOCK_IPMI_STATE = $statePath7j
+New-TestIpmiState -Path $statePath7j
+try {
+    $dev9B64 = Get-MockDeviceImageBase64 -Path $statePath7j -Id 9
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                            '-Set', 'board_product_name=CLI-WRITE', '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7j)
+    Assert-Equal $r.ExitCode 0 -Msg ("Set 成功路径应 exit 0（输出：$($r.Output)）")
+    $f0 = Get-IpmiFruFields -FruId 0
+    Assert-Equal $f0['board_product_name'] 'CLI-WRITE' -Msg '设备 0 board_product_name 应被 CLI 写入'
+    Assert-Equal $f0['board_manufacturer'] 'Inspur' -Msg '设备 0 其它 board 字段应保留'
+    Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath7j -Id 9) $dev9B64 -Msg 'CLI 写设备 0 不应改动设备 9 镜像'
+    $result = Get-Content -LiteralPath (Join-Path $outDir7j 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.success $true -Msg 'Set 成功 result.success 应为 true'
+    Assert-Equal $result.verify 'passed' -Msg "Set 成功 result.verify 应为 passed（实际：$($result.verify)）"
+    Assert-Equal ([int]$result.deviceId) 0 -Msg "result.deviceId 应为 0（实际：$($result.deviceId)）"
+    Assert-Equal ([bool](-not [string]::IsNullOrWhiteSpace([string]$result.backupFile))) $true -Msg 'result.backupFile 应为 IPMI 整块备份镜像'
+    Assert-Equal (Test-Path -LiteralPath ([string]$result.backupFile) -PathType Leaf) $true -Msg 'result.backupFile 指向的备份镜像应存在'
+} finally {
+    $env:MOCK_IPMI_STATE = $null
+    Stop-Mock
+    Remove-Item -Recurse -Force $outDir7j -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tempDir7j -Recurse -Force -ErrorAction SilentlyContinue
 }
 
 # ==== 7r. -RestoreImage 按 -DeviceId 恢复到目标设备 ====

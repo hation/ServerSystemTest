@@ -1963,6 +1963,57 @@ function Invoke-RfStandardPasswordComplexityDisable {
         }
     }
 
+    # 4) XorcoreBMC 专用补充候选（来源：2026-12-14 xorcore-account-write D2；与子系统 B 的通用兜底候选合并时需去重）
+    #    4a AccountService 顶层复杂度布尔（安全子集：仅 $fieldCandidates，不含 Enabled/PasswordPolicyEnabled）
+    #    4b Oem.<节点>.PassWordRule.<字段>（OpenBMC 常见嵌套位置）
+    if ($Brand -eq 'XorcoreBMC' -and -not [string]::IsNullOrWhiteSpace($asPath)) {
+        $asX = $null
+        try { $asX = Get-Rf $asPath } catch { $asX = $null }
+        if ($null -ne $asX) {
+            foreach ($f in $fieldCandidates) {
+                if (($asX.PSObject.Properties.Name -contains $f) -and ($asX.$f -is [bool])) {
+                    try {
+                        $null = Patch-Rf -Path $asPath -Json (@{ $f = $false } | ConvertTo-Json -Compress)
+                        $back = $null
+                        try { $back = Get-Rf $asPath } catch { $back = $null }
+                        $present = ($null -ne $back -and ($back.PSObject.Properties.Name -contains $f))
+                        if ($present -and $back.$f -eq $false) { return $true }
+                        if (-not $present) { $script:LastComplexityError = "PATCH $asPath 返回成功，但读回未返回 $f，无法确认已关闭" }
+                        else { $script:LastComplexityError = "PATCH $asPath 返回成功但读回 $f 仍为 $($back.$f)" }
+                    } catch { $script:LastComplexityError = $_.Exception.Message }
+                }
+            }
+            if ($null -ne $asX.Oem) {
+                foreach ($pn in $asX.Oem.PSObject.Properties) {
+                    $node = $pn.Value
+                    if ($null -eq $node) { continue }
+                    if (-not ($node.PSObject.Properties.Name -contains 'PassWordRule')) { continue }
+                    $rule = $node.PassWordRule
+                    if ($null -eq $rule) { continue }
+                    foreach ($f in $fieldCandidates) {
+                        if (($rule.PSObject.Properties.Name -contains $f) -and ($rule.$f -is [bool])) {
+                            try {
+                                $body = @{ Oem = @{ $pn.Name = @{ PassWordRule = @{ $f = $false } } } } | ConvertTo-Json -Compress -Depth 6
+                                $null = Patch-Rf -Path $asPath -Json $body
+                                $back = $null
+                                try { $back = Get-Rf $asPath } catch { $back = $null }
+                                $backRule = $null
+                                if ($null -ne $back -and $null -ne $back.Oem -and $null -ne $back.Oem.$($pn.Name) -and
+                                    ($back.Oem.$($pn.Name).PSObject.Properties.Name -contains 'PassWordRule')) {
+                                    $backRule = $back.Oem.$($pn.Name).PassWordRule
+                                }
+                                $present = ($null -ne $backRule -and ($backRule.PSObject.Properties.Name -contains $f))
+                                if ($present -and $backRule.$f -eq $false) { return $true }
+                                if (-not $present) { $script:LastComplexityError = "PATCH $asPath 返回成功，但读回 Oem.$($pn.Name).PassWordRule.$f 缺失，无法确认已关闭" }
+                                else { $script:LastComplexityError = "PATCH $asPath 返回成功但读回 Oem.$($pn.Name).PassWordRule.$f 仍为 $($backRule.$f)" }
+                            } catch { $script:LastComplexityError = $_.Exception.Message }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     # 3) 品牌钩子（HPE iLO / Dell iDRAC 等无法通过标准路径关闭时返回手动步骤）
     $ctx = New-RfAccountHookContext -Brand $Brand
     $hookResult = Invoke-RfBrandHook -Name 'SetPasswordPolicy' -Arguments @{ Brand = $Brand; Ctx = $ctx; Enabled = $false } -Default $null
@@ -1985,8 +2036,9 @@ function Invoke-RfStandardPasswordComplexityDisable {
     return $false
 }
 
-# 关闭密码复杂度校验：H3C/XorcoreBMC 走既有候选顺序（行为与消息不变）；
-# 标准品牌先走 RfRes.PasswordPolicy，其次 AccountService OEM，再其次 profile 钩子。
+# 关闭密码复杂度校验：H3C（及品牌未知）走既有候选顺序（行为与消息不变）；
+# 标准品牌先走 RfRes.PasswordPolicy，其次 AccountService OEM，再其次 profile 钩子；
+# XorcoreBMC 走标准路径 + 品牌专用补充候选（来源：2026-12-14 xorcore-account-write D2）。
 # 候选顺序（H3C）：
 #   0. 6W104 文档标准路径：PATCH /redfish/v1/AccountService，
 #      body {"Oem":{"Public":{"PassWordRule":{"PasswordComplexityCheckEnabled":false}}}}；
@@ -2002,7 +2054,7 @@ function Disable-PasswordComplexity {
     $script:LastComplexityManualSteps = ''
 
     $brandName = Get-RfCurrentBrandName
-    $isLegacyPath = ($brandName -eq 'H3C' -or $brandName -eq 'XorcoreBMC' -or [string]::IsNullOrWhiteSpace($brandName))
+    $isLegacyPath = ($brandName -eq 'H3C' -or [string]::IsNullOrWhiteSpace($brandName))
     if (-not $isLegacyPath) {
         return (Invoke-RfStandardPasswordComplexityDisable -Brand $brandName)
     }

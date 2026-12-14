@@ -14,6 +14,8 @@
 #   9. -CatalogPath 显式目录生效（删 1 项 → 142 行，具判别力），且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
 #  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=true 真实建号/改密；
 #  11. 首次 BIOS PATCH 412 时客户端重读 ETag 重试，写入不丢行（-FailFirstBiosPatch412）。
+#  12. 复杂度关闭路由：XorcoreBMC 走标准探测（PasswordPolicy → Oem.PassWordRule 候选），不再走 H3C 老路径；
+#      候选全不命中时只给人工步骤、不阻断建号。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
 
@@ -446,6 +448,93 @@ try {
 } finally {
     Stop-Mock
 }
+
+# ==== 12. 复杂度关闭路由（-Brand Xorcore）：应走标准路径，不再走 H3C 老路径 ====
+function Invoke-AccountOnlyApply {
+    param([string]$AccCfgPath, [string]$SnapPath)
+    return Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-ConfigPath', $AccCfgPath, '-BackupPath', $SnapPath, '-Yes'))
+}
+
+function New-AccountConfig {
+    param([string]$Path, [string]$User, [string]$Pwd)
+    $cfg = [ordered]@{ bios = @(); accounts = @([ordered]@{ username = $User; password = $Pwd; roleId = 'Administrator'; apply = $true }) }
+    [IO.File]::WriteAllText($Path, ($cfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 12.1 路由判别：Mock 同时暴露 PasswordPolicy 与 Oem.Public.PassWordRule。
+#      老路径会 PATCH /redfish/v1/AccountService；标准路径先命中 PasswordPolicy 即返回。
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -OemPasswordRule
+    $accP = Join-Path $env:TEMP ('xorcore-acc12-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP = Join-Path $env:TEMP ('xorcore-snap12-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP 2>&1 | Out-String)
+        New-AccountConfig -Path $accP -User 'accroute' -Pwd 'Acc@123456'
+        $logA = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rA = Invoke-AccountOnlyApply -AccCfgPath $accP -SnapPath $snapP
+        Assert-Equal $rA.ExitCode 0 ("12.1 Apply 应 exit 0（输出：{0}）" -f $rA.Output)
+        $logA2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logA)
+        Assert-Equal (@($logA2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy 200$' }).Count) 1 '标准路径应先成功关闭 PasswordPolicy 复杂度'
+        Assert-Equal (@($logA2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService 200$' }).Count) 0 '中科可控不应再走 H3C 老路径（不 PATCH AccountService 根）'
+        $docA = ConvertFrom-JsonOutput $rA.Output
+        if ($null -ne $docA) { Assert-True ((@($docA.warnings) -join '|') -notmatch '密码复杂度校验未关闭') '复杂度关闭成功时不应输出未关闭警告' }
+    } finally {
+        if (Test-Path -LiteralPath $accP) { Remove-Item -LiteralPath $accP -Force }
+        if (Test-Path -LiteralPath $snapP) { Remove-Item -LiteralPath $snapP -Force }
+    }
+} finally { Stop-Mock }
+
+# 12.2 候选补强：PasswordPolicy 不可用（-NoComplexity→404），仅 Oem.Public.PassWordRule 可命中
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -OemPasswordRule -NoComplexity
+    $accP2 = Join-Path $env:TEMP ('xorcore-acc12b-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP2 = Join-Path $env:TEMP ('xorcore-snap12b-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP2 2>&1 | Out-String)
+        New-AccountConfig -Path $accP2 -User 'accoem' -Pwd 'Acc@123456'
+        $logB = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rB = Invoke-AccountOnlyApply -AccCfgPath $accP2 -SnapPath $snapP2
+        Assert-Equal $rB.ExitCode 0 ("12.2 Apply 应 exit 0（输出：{0}）" -f $rB.Output)
+        $logB2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logB)
+        Assert-True (@($logB2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService 200$' }).Count -ge 1) '应通过 Oem.Public.PassWordRule 候选关闭复杂度'
+        Assert-Equal (@($logB2 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '复杂度关闭后仍应建号成功'
+        $docB = ConvertFrom-JsonOutput $rB.Output
+        if ($null -ne $docB) { Assert-True ((@($docB.warnings) -join '|') -notmatch '密码复杂度校验未关闭') 'OEM 候选命中时不应输出未关闭警告' }
+    } finally {
+        if (Test-Path -LiteralPath $accP2) { Remove-Item -LiteralPath $accP2 -Force }
+        if (Test-Path -LiteralPath $snapP2) { Remove-Item -LiteralPath $snapP2 -Force }
+    }
+} finally { Stop-Mock }
+
+# 12.3 负向：所有候选都不存在（无 PasswordPolicy、无 Oem）→ 只给人工步骤，不阻断建号
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -NoComplexity
+    $accP3 = Join-Path $env:TEMP ('xorcore-acc12c-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP3 = Join-Path $env:TEMP ('xorcore-snap12c-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP3 2>&1 | Out-String)
+        New-AccountConfig -Path $accP3 -User 'accneg' -Pwd 'Acc@123456'
+        $logC = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rC = Invoke-AccountOnlyApply -AccCfgPath $accP3 -SnapPath $snapP3
+        Assert-Equal $rC.ExitCode 0 ("12.3 Apply 应 exit 0（输出：{0}）" -f $rC.Output)
+        $docC = ConvertFrom-JsonOutput $rC.Output
+        Assert-True ($null -ne $docC) '12.3 应输出单个可解析 JSON 对象'
+        if ($null -ne $docC) {
+            Assert-True ((@($docC.warnings) -join '|') -match '密码复杂度校验未关闭') '候选全不命中时应输出未关闭警告'
+            $accRowsC = @($docC.rows | Where-Object { [string]$_.type -eq 'account' })
+            Assert-Equal $accRowsC.Count 1 '12.3 应输出 1 个账号行'
+            if ($accRowsC.Count -eq 1) { Assert-Equal ([string]$accRowsC[0].verdict) '已写入' '复杂度失败不得阻断建号，账号行应为 已写入' }
+        }
+        $logC2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logC)
+        Assert-Equal (@($logC2 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '12.3 仍应 POST 建号成功'
+    } finally {
+        if (Test-Path -LiteralPath $accP3) { Remove-Item -LiteralPath $accP3 -Force }
+        if (Test-Path -LiteralPath $snapP3) { Remove-Item -LiteralPath $snapP3 -Force }
+    }
+} finally { Stop-Mock }
 
 Write-Output ("通过 {0} / 失败 {1}" -f $script:passCount, $script:failCount)
 if ($script:failCount -gt 0) { exit 1 }

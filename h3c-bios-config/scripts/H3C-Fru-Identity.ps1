@@ -930,7 +930,8 @@ function Get-FruMigrationCandidates {
 # 迁移幂等 / sidecar 状态判定（只读，一律 -NoRepair：dry-run 绝不能修复注册表）：
 #   'new'      未按文件名登记，sidecar 也不匹配 → 需要登记
 #   'skipped'  已登记且 sidecar 与当前文件一致；或未登记但 sidecar 已记录同一文件（长度+时间一致）
-#   'sidecar'  已登记但 sidecar 缺失或 identityId 不一致 → 补写 sidecar，仍计入 skipped
+#   'sidecar'  已登记但 sidecar 缺失、或 identityId/deviceId/deviceName 与身份条目不一致
+#              → 补写 sidecar，仍计入 skipped（覆盖「迁移后真实登记补名」场景）
 #   'refresh'  已登记且 sidecar identityId 一致、但 length/lastWriteUtc 与当前文件不同（文件被改过）
 #              → 用当前值刷新 sidecar（注册表条目不变），计入 registered
 function Get-FruMigrationState {
@@ -957,6 +958,25 @@ function Get-FruMigrationState {
     }
     if ($null -eq $meta) { return 'sidecar' }
     if ([string]$meta.identityId -ne [string]$entry.identityId) { return 'sidecar' }
+    # 设备号/设备名以「身份条目」为准（注册表 backups[] 记录的是登记当时的快照）：
+    # 迁移后真实登记补名（如 '' → RISERA）会让 sidecar 与身份不一致，需补写
+    $identityEntry = $null
+    foreach ($d in @($identity.devices)) {
+        if ($null -eq $d) { continue }
+        if ([string]$d.identityId -eq [string]$entry.identityId) { $identityEntry = $d; break }
+    }
+    $expectedIdText = ''
+    $expectedName = [string]$entry.deviceName
+    if ($null -ne $identityEntry) {
+        $expectedName = [string]$identityEntry.deviceName
+        try { if ($null -ne $identityEntry.deviceId) { $expectedIdText = [string]([int]$identityEntry.deviceId) } } catch { $expectedIdText = '' }
+    } else {
+        try { if ($null -ne $entry.deviceId) { $expectedIdText = [string]([int]$entry.deviceId) } } catch { $expectedIdText = '' }
+    }
+    $metaIdText = ''
+    try { if ($null -ne $meta.deviceId) { $metaIdText = [string]([int]$meta.deviceId) } } catch { $metaIdText = '' }
+    if ($metaIdText -ne $expectedIdText) { return 'sidecar' }
+    if (([string]$meta.deviceName) -ne $expectedName) { return 'sidecar' }
     if (-not $sameLength -or -not $sameTicks) { return 'refresh' }
     return 'skipped'
 }
@@ -972,11 +992,29 @@ function Update-FruMigrationSidecarFromRegistry {
         if ([string]$b.file -eq [string]$Candidate.name) { $entry = $b; break }
     }
     if ($null -eq $entry) { return $null }
+    # 设备号/设备名取「身份条目」最新值（迁移后真实登记可能已补名，如 '' → RISERA）
     $deviceId = -1
+    $deviceName = [string]$entry.deviceName
     try { if ($null -ne $entry.deviceId) { $deviceId = [int]$entry.deviceId } } catch { $deviceId = -1 }
+    foreach ($d in @($identity.devices)) {
+        if ($null -eq $d) { continue }
+        if ([string]$d.identityId -ne [string]$entry.identityId) { continue }
+        $deviceName = [string]$d.deviceName
+        try { if ($null -ne $d.deviceId) { $deviceId = [int]$d.deviceId } } catch { }
+        break
+    }
+    $hostText = [string]$entry.host
+    if ([string]::IsNullOrWhiteSpace($hostText)) {
+        foreach ($d in @($identity.devices)) {
+            if ($null -eq $d) { continue }
+            if ([string]$d.identityId -ne [string]$entry.identityId) { continue }
+            $hostText = [string]$d.lastHost
+            break
+        }
+    }
     Write-FruMigrationSidecar -Path ([string]$Candidate.file) -IdentityId ([string]$entry.identityId) `
-        -Serial ([string]$entry.serialAtBackup) -DeviceId $deviceId -DeviceName ([string]$entry.deviceName) `
-        -Host ([string]$entry.host) -FileLength ([long]$Candidate.length) -LastWriteTicks ([long]$Candidate.ticks)
+        -Serial ([string]$entry.serialAtBackup) -DeviceId $deviceId -DeviceName $deviceName `
+        -Host $hostText -FileLength ([long]$Candidate.length) -LastWriteTicks ([long]$Candidate.ticks)
     return $entry
 }
 
@@ -999,10 +1037,17 @@ function Write-FruMigrationSidecar {
     if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
         $existing = Read-FruIdentityJson -Path $metaPath
         if ($null -ne $existing) {
+            # 幂等键必须覆盖全部身份字段：设备名/设备号可能在迁移后被真实登记更新（N-2）
             $sameId = ([string]$existing.identityId -eq $IdentityId)
             $sameLength = ([string]$existing.length -eq [string]$FileLength)
             $sameTicks = ([string]$existing.lastWriteUtc -eq [string]$LastWriteTicks)
-            if ($sameId -and $sameLength -and $sameTicks) { return }
+            $sameSerial = ([string]$existing.serialAtBackup -eq [string]$Serial)
+            $sameDevice = ([string]$existing.deviceName -eq [string]$DeviceName)
+            $existingIdText = ''
+            try { if ($null -ne $existing.deviceId) { $existingIdText = [string]([int]$existing.deviceId) } } catch { $existingIdText = '' }
+            $sameDeviceId = ($existingIdText -eq [string]$DeviceId)
+            $sameHost = ([string]$existing.host -eq [string]$HostName)
+            if ($sameId -and $sameLength -and $sameTicks -and $sameSerial -and $sameDevice -and $sameDeviceId -and $sameHost) { return }
         }
     }
     $body = [ordered]@{
@@ -1106,7 +1151,7 @@ function Write-FruMigrationReport {
 # 设备名未知时留空串（Ruling-25，不写合成名），后续在线登记会补填真实设备名。
 # 跨目录同 SN 判冲突（同一目录内多份同 SN 备份属正常增量）；无法归属进 unassigned。
 # 返回 [pscustomobject]@{ scanned; registered; skipped; unassigned; conflicts; reportPath }；
-# dry-run 时 registered 为「预计登记数」、reportPath 为 ''；-Apply 且 registered=0 时不写报告。
+# dry-run 时 registered 为「预计登记数」、reportPath 为 ''；-Apply 时只要有新增/冲突/未归属就写报告。
 # 目录全部不存在时 throw（由调用方转 exit 1）。
 function Invoke-FruIdentityMigration {
     param(
@@ -1260,9 +1305,10 @@ function Invoke-FruIdentityMigration {
 
     $scannedCount = @($candidates).Count
     $reportPath = ''
-    # M-5：只有真正有新增（registered > 0）才写报告，避免重跑堆积报告；
-    # M-6：报告写失败只告警，不改变迁移结果。
-    if ($Apply -and $registered -gt 0) {
+    # N-1：有新增、或存在冲突、或存在未归属（三类都需留档/人工处理）才写报告；
+    # 完全幂等重跑（三者皆空）不写，避免报告堆积。M-6：报告写失败只告警，不改变迁移结果。
+    $needReport = ($registered -gt 0) -or (@($conflicts).Count -gt 0) -or (@($unassigned).Count -gt 0)
+    if ($Apply -and $needReport) {
         try {
             $reportPath = [string](Write-FruMigrationReport -Dir ([string](@($dirs)[0])) -ScannedDirs $dirs -MissingDirs $missingDirs `
                     -Scanned ([int]$scannedCount) -Registered ([int]$registered) -Skipped ([int]$skipped) `

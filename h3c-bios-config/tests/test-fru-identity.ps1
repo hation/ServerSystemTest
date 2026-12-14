@@ -2,7 +2,7 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 35 组：
+# 覆盖 36 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
@@ -43,6 +43,8 @@
 #  33. 已登记文件：sidecar 缺失 → 补写并计 skipped；文件被改过 → 刷新 sidecar 并计 registered
 #  34. 幂等过滤先于冲突检测：同 SN 副本登记后不再判冲突（可收敛）
 #  35. -Legacy 只对新建身份生效（既有在用身份不被标 legacy）
+#  36. N-1 报告覆盖冲突/未归属（未归属原因、冲突序列号与文件）；N-2 sidecar 设备名随身份同步；
+#      CLI 契约：-OutDir 不可创建不改退出码、目录不存在时 stdout 仍可解析且 success=false + reason
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -1232,6 +1234,77 @@ try {
     $null = New-TestFile -Dir $mig17 -Name 'FRU-SN-NEWLEG-01-20261214120000.bin' -Bytes ([byte[]](1..8))
     $null = Invoke-FruIdentityMigration -BackupDirs @($mig17) -Apply
     Assert-Equal ([bool](@((Read-RegistryJson -Dir $mig17).devices)[0].legacy)) $true -Msg '旧格式新建身份仍应标记 legacy'
+
+    # ---- 36. N-1 报告覆盖冲突/未归属；N-2 sidecar 同步设备名；CLI 契约护栏 ----
+    Write-Output '--- 36. 报告覆盖冲突/未归属 与 sidecar 设备名同步 ---'
+    # a) 未归属也要留档：只有 random.bin 时 -Apply 仍生成报告，且报告含原因
+    $mig18 = New-TempDir
+    $null = New-TestFile -Dir $mig18 -Name 'random.bin' -Bytes ([byte[]](9..16))
+    $res18 = Invoke-FruIdentityMigration -BackupDirs @($mig18) -Apply
+    Assert-Equal ([int]$res18.registered) 0
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$res18.reportPath)) $false -Msg '未归属场景也应写报告（N-1）'
+    Assert-Equal (Test-Path -LiteralPath ([string]$res18.reportPath) -PathType Leaf) $true
+    $report18 = [IO.File]::ReadAllText([string]$res18.reportPath, [Text.Encoding]::UTF8)
+    Assert-Equal ([string]($report18 -like '*未归属清单*')) $true -Msg '报告应含未归属清单'
+    Assert-Equal ([string]($report18 -like '*random.bin*')) $true -Msg '报告应列出未归属文件'
+    Assert-Equal ([string]($report18 -like '*无法自动归属*')) $true -Msg '报告应写明未归属原因'
+    # b) 冲突也要留档
+    $mig19 = New-TempDir
+    $mig20 = New-TempDir
+    $null = New-TestFile -Dir $mig19 -Name 'FRU-10.0.0.10-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig19 -Name 'FRU-10.0.0.10-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = New-TestFile -Dir $mig20 -Name 'FRU-192.168.1.2-dev9-20261214130000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig20 -Name 'FRU-192.168.1.2-dev9-20261214130000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $res19 = Invoke-FruIdentityMigration -BackupDirs @($mig19, $mig20) -Apply
+    Assert-Equal (@($res19.conflicts).Count) 1
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$res19.reportPath)) $false -Msg '冲突场景也应写报告（N-1）'
+    $report19 = [IO.File]::ReadAllText([string]$res19.reportPath, [Text.Encoding]::UTF8)
+    Assert-Equal ([string]($report19 -like '*冲突清单*')) $true -Msg '报告应含冲突清单'
+    Assert-Equal ([string]($report19 -like '*RIR401GN0534A01*')) $true -Msg '报告应写明冲突序列号'
+    Assert-Equal ([string]($report19 -like '*FRU-10.0.0.10-dev9-20261214120000.bin*')) $true -Msg '报告应列出冲突文件'
+    # c) N-2：迁移（设备名未知）→ 真实登记补名 → 再 -Apply 应把 sidecar 的 deviceName 同步为 RISERA
+    $mig21 = New-TempDir
+    $mig21Bin = New-TestFile -Dir $mig21 -Name 'FRU-192.168.1.2-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig21 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = Invoke-FruIdentityMigration -BackupDirs @($mig21) -Apply
+    $meta21 = $mig21Bin + '.meta.json'
+    $meta21Before = [IO.File]::ReadAllText($meta21, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$meta21Before.deviceName) '' -Msg '准备：迁移时设备名未知，sidecar 应为空'
+    $null = Register-FruIdentityDevice -BackupDir $mig21 -Serial 'RIR401GN0534A01' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    $idBefore21 = [string](@((Read-RegistryJson -Dir $mig21).devices)[0].identityId)
+    $res21 = Invoke-FruIdentityMigration -BackupDirs @($mig21) -Apply
+    Assert-Equal ([int]$res21.skipped) 1 -Msg '设备名同步应归入 skipped（N-2）'
+    Assert-Equal ([int]$res21.registered) 0
+    $meta21After = [IO.File]::ReadAllText($meta21, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$meta21After.deviceName) 'RISERA' -Msg 'sidecar 应同步身份的最新设备名'
+    Assert-Equal ([int]$meta21After.deviceId) 9
+    Assert-Equal ([string]$meta21After.identityId) $idBefore21
+    $reg21 = Read-RegistryJson -Dir $mig21
+    Assert-Equal ([int]$reg21.backups.Count) 1 -Msg '注册表条目不应变化'
+    Assert-Equal ([string](@($reg21.devices)[0].deviceName)) 'RISERA'
+    # 再跑一次完全幂等：无新增/冲突/未归属 → 不写报告
+    $res21b = Invoke-FruIdentityMigration -BackupDirs @($mig21) -Apply
+    Assert-Equal ([int]$res21b.skipped) 1
+    Assert-Equal ([string]$res21b.reportPath) '' -Msg '完全幂等重跑不应堆积报告'
+    # d) -OutDir 无法创建时：result.json 写失败不得改变退出码（M-6 护栏）。
+    #    注意：迁移报告写在首个备份目录、与 -OutDir 无关，故 reportPath 仍非空（按现有实现断言实际行为）。
+    $mig22 = New-TempDir
+    $null = New-TestFile -Dir $mig22 -Name 'FRU-SN-OUTDIR-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $blocker36 = New-TestFile -Dir $mig22 -Name 'outdir-blocker.txt' -Text 'x'
+    $badOut36 = Join-Path $blocker36 'sub'
+    $cli36 = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', $mig22, '-Apply', '-Json', '-OutDir', $badOut36)
+    Assert-Equal ([int]$cli36.ExitCode) 0 -Msg ('-OutDir 不可写不得改变退出码，stderr：{0}' -f $cli36.StdErr)
+    $json36 = ConvertFrom-CliJson -Text $cli36.StdOut
+    Assert-Equal ([bool]$json36.success) $true
+    Assert-Equal (Test-Path -LiteralPath $badOut36) $false -Msg '无法创建的 -OutDir 不应被创建'
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$json36.reportPath)) $false -Msg '报告落在备份目录，与 -OutDir 无关'
+    # e) -BackupDir 目录不存在 + -Json：stdout 仍可解析且 success=false、reason 非空
+    $cli37 = Invoke-IdentityCli -ArgList @('-Action', 'Migrate', '-BackupDir', (Join-Path $mig22 'no-such-dir'), '-Json')
+    Assert-Equal ([int]$cli37.ExitCode) 1
+    $json37 = ConvertFrom-CliJson -Text $cli37.StdOut
+    Assert-Equal ([bool]$json37.success) $false -Msg '目录不存在应返回 success=false'
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$json37.reason)) $false -Msg '失败时应带 reason'
+    Assert-Equal ([string]($json37.reason -like '*备份目录不存在*')) $true -Msg 'reason 应说明目录不存在'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

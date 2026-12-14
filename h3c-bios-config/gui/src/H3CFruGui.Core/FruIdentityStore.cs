@@ -309,8 +309,8 @@ public sealed class FruIdentityStore
         return (devices, backups);
     }
 
-    /// <summary>真实 SN 判定：空白 / <c>N/A</c> / <c>NOSN</c> / IPv4 都是占位值，不能当身份键。</summary>
-    private static bool IsPlaceholderSerial(string serial)
+    /// <summary>真实 SN 判定：空白 / <c>N/A</c> / <c>NOSN</c> / IPv4 都是占位值，不能当身份键（GUI 复用同一口径）。</summary>
+    public static bool IsPlaceholderSerial(string serial)
     {
         var s = (serial ?? "").Trim();
         return s.Length == 0

@@ -859,6 +859,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             return;
         }
 
+        // 队列仅在本轮有效：入口即清空并重置身份（上一轮 Link 启动失败等异常会留下未消费的旧 SN，
+        // 若带到本轮就会用当前设备身份去关联别的设备的旧 SN）
+        _pendingLinks.Clear();
         _pendingLinkIdentityId = identityId;
         var seen = new HashSet<string>(StringComparer.Ordinal);   // 同一旧 SN（板卡+产品都改了同一个值）只问一次
         foreach (var field in result.Written)

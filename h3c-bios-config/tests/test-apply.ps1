@@ -583,5 +583,43 @@ try {
     foreach ($f in $newFiles) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
 }
 
+# ==== 7. Xorcore 写入：If-Match + Integer 类型（Mock 强校验）====
+# 判别力：缺 If-Match → 412；Integer 按字符串下发 → 400（Mock 两类均实测拦截）
+$xorTarget = Join-Path $env:TEMP ('apply-xor-target-' + [guid]::NewGuid().ToString('N') + '.json')
+'{ "brand": "XorcoreBMC", "version": 1, "items": [ { "field": "MemoryInterleaving", "target": "Socket", "apply": true }, { "field": "PXEBootWaitTime", "target": "3", "apply": true } ] }' |
+    Set-Content -LiteralPath $xorTarget -Encoding UTF8
+$xorCsv = ''
+Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch
+try {
+    $xorCsv = Join-Path $env:TEMP ('apply-xor-' + [guid]::NewGuid().ToString('N') + '.csv')
+    $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'XorcoreBMC',
+                           '-TargetPath', $xorTarget, '-NoReboot', '-OutCsv', $xorCsv)
+    Assert-Equal $r.ExitCode 0 -Msg 'Xorcore 写入应正常退出(0)'
+    Assert-Equal ($r.Output -match 'HTTP 412') $false -Msg ('Xorcore 写入不应出现 If-Match 412（输出：' + $r.Output + '）')
+
+    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 2 -Msg '两行 BIOS 均应以 200 写入（MemoryInterleaving + PXEBootWaitTime）'
+    Assert-Equal @($log | Where-Object { $_ -match ' 412$' }).Count 0 -Msg '不应出现 412'
+    Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg 'Integer 字段不应因字符串下发被 400（Mock 报 must be of type Integer）'
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService' }).Count 0 -Msg 'Xorcore 未声明账号写能力，不应 PATCH 账号/密码策略'
+
+    # Integer 需按数值下发：Mock 落库到 settings.Attributes（字符串会被 400 挡下，故落库值即下发类型证明）
+    $db = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    $wait = $db.settings.Attributes.PXEBootWaitTime
+    Assert-Equal ($wait -eq 3) $true -Msg ("PXEBootWaitTime 应落库为 3（实际：{0}）" -f $wait)
+    Assert-Equal (($wait -is [int]) -or ($wait -is [long])) $true -Msg ("PXEBootWaitTime 应为数值类型（实际：{0}）" -f $(if ($null -eq $wait) { 'null' } else { $wait.GetType().Name }))
+
+    $xorRows = Import-Csv -LiteralPath $xorCsv
+    foreach ($f in @('MemoryInterleaving', 'PXEBootWaitTime')) {
+        $fr = @($xorRows | Where-Object { $_.字段 -eq $f })
+        Assert-Equal $fr.Count 1 -Msg "CSV 应含 $f 行"
+        Assert-Equal $fr[0].结果 '成功' -Msg ("CSV 中 {0} 应为成功（说明：{1}）" -f $f, $fr[0].说明)
+    }
+} finally {
+    Stop-Mock
+    if ($xorCsv) { Remove-Item -LiteralPath $xorCsv -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $xorTarget -Force -ErrorAction SilentlyContinue
+}
+
 Write-Output 'PASS: test-apply.ps1 全部通过'
 

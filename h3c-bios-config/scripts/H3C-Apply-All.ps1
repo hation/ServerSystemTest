@@ -194,6 +194,16 @@ try {
     # 4. 变更计划
     $plan = New-BiosPlan -Manifest $manifest -Current $current -Settings $settings -Allowed $allowed
 
+    # 4b. 目录 type 映射（仅非 H3C）：严格实现按 type 校验，Integer 以字符串下发 → 400
+    $biosTypes = @{}
+    if (-not $isH3C) {
+        foreach ($item in @($manifest.bios)) {
+            $typeField = [string]$item.field
+            if ([string]::IsNullOrWhiteSpace($typeField)) { continue }
+            $biosTypes[$typeField.ToLowerInvariant()] = [string]$item.type
+        }
+    }
+
     # 5. -Confirm：先列清单（字段 当前→目标）再确认
     #    写入集合 = Action=change 且 Target≠Current 且（非 confirm 或 -IncludeConfirm）；
     #    needs-confirm（品牌映射待确认）默认不写入（即便 -IncludeConfirm），只有显式 -AllowNeedsConfirm 才放行
@@ -261,11 +271,51 @@ try {
         PatchRaw     = { param($p, $j) Invoke-CurlRaw -Method 'PATCH' -Path $p -Json $j }
         Sleep        = { param($s) Start-Sleep -Seconds $s }
     }
-    # 默认实现：单行 PATCH；非 H3C 追加回读校验（H3C 请求序列/输出保持不变）
+    # 默认实现：单行 PATCH；非 H3C 追加 If-Match 条件写与回读校验（H3C 请求序列/输出保持不变）
     $defaultBiosWrite = {
         param($Ctx, [hashtable]$Body)
-        $json = @{ Attributes = $Body.Attributes } | ConvertTo-Json -Compress -Depth 5
-        $null = Patch-Rf -Path $Body.Path -Json $json
+        # 类型转换容错：DataType 缺失/为空/非数值 → 原样下发
+        $isInteger = ([string]$Body.DataType) -ieq 'Integer'
+        $attrs = @{}
+        foreach ($k in @($Body.Attributes.Keys)) {
+            if ($null -eq $k) { continue }
+            $v = $Body.Attributes[$k]
+            if ($isInteger -and -not [string]::IsNullOrWhiteSpace([string]$v)) {
+                $num = [long]0
+                if ([long]::TryParse(([string]$v).Trim(), [ref]$num)) { $attrs[$k] = $num } else { $attrs[$k] = $v }
+            } else {
+                $attrs[$k] = $v
+            }
+        }
+        $json = @{ Attributes = $attrs } | ConvertTo-Json -Compress -Depth 5
+        # 条件写：需 If-Match 的实现先取 ETag；412（ETag 过期）时重读并重试一次
+        $headers = @()
+        if ($Body.UseIfMatch) {
+            $etag = ''
+            try { $etag = [string](Get-RfEtag -Path $Body.Path) } catch { $etag = '' }
+            if (-not [string]::IsNullOrWhiteSpace($etag)) { $headers = @('If-Match: ' + $etag) }
+        }
+        $writeError = $null
+        for ($attempt = 1; $attempt -le 2; $attempt++) {
+            try {
+                if ($headers.Count -gt 0) { $null = Patch-Rf -Path $Body.Path -Json $json -Headers $headers }
+                else { $null = Patch-Rf -Path $Body.Path -Json $json }
+                $writeError = $null
+                break
+            } catch {
+                $writeError = $_.Exception.Message
+                if ($attempt -lt 2 -and $Body.UseIfMatch -and $writeError -match '412') {
+                    $etag = ''
+                    try { $etag = [string](Get-RfEtag -Path $Body.Path) } catch { $etag = '' }
+                    if (-not [string]::IsNullOrWhiteSpace($etag)) { $headers = @('If-Match: ' + $etag) }
+                    continue
+                }
+                break
+            }
+        }
+        if ($null -ne $writeError) {
+            return [pscustomobject]@{ Success = $false; Written = @(); Skipped = @(); Warnings = @(); Error = $writeError }
+        }
         $warnings = @()
         if ($Body.ReadBack) {
             $readBack = $null
@@ -324,10 +374,14 @@ try {
         }
         $attrs = @{}
         $attrs[$row.Field] = $row.Target
+        # 目录 type（仅非 H3C 有值）+ 条件写开关：H3C 不带这些键的语义（DataType 为空、UseIfMatch=false）
+        $rowType = ''
+        $rowTypeKey = ([string]$row.Field).ToLowerInvariant()
+        if ($biosTypes.ContainsKey($rowTypeKey)) { $rowType = $biosTypes[$rowTypeKey] }
         $hookResult = Invoke-RfBrandHook -Name 'InvokeBiosWrite' -Arguments @{
             Brand = $effectiveBrand
             Ctx   = $hookCtx
-            Body  = @{ Path = $script:RfRes.BiosSettings; Attributes = $attrs; ReadBack = (-not $isH3C) }
+            Body  = @{ Path = $script:RfRes.BiosSettings; Attributes = $attrs; ReadBack = (-not $isH3C); DataType = $rowType; UseIfMatch = (-not $isH3C) }
         } -Default $defaultBiosWrite
         $writeOk = ($null -ne $hookResult -and $hookResult.Success -eq $true)
         if ($writeOk) {

@@ -18,6 +18,7 @@
 #   （BMC 发现）Get-HdmDiscoverySubnets / Get-HdmScanTargets / Find-HdmCandidates / Resolve-HdmEndpoint
 #   （会话缓存）Get-HdmSessionCachePath / Get-HdmSessionCache / Set-HdmSessionCacheEntry / Get-HdmSessionCacheKey
 #   （可选）IPMI FRU 通道随 H3C-IpmiFru.ps1 一起加载；该文件缺失时 $script:HdmIpmiAvailable=$false（仅 Redfish 可用）
+#   （可选）SN 身份注册表随 H3C-Fru-Identity.ps1 一起加载；该文件缺失时静默跳过（相关函数不可用）
 #   （内部）Initialize-H3CBlowfish / Get-JsonPropertyValue / Get-TextPreview
 #
 # 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
@@ -3393,3 +3394,26 @@ if (Test-Path -LiteralPath $ipmiModulePath -PathType Leaf) {
 # 品牌适配层（品牌 profile / 识别 / 钩子）：放在核心库末尾加载，
 # 使所有既有 dot-source 本库的入口脚本与测试自动获得品牌相关函数。
 . "$PSScriptRoot\H3C-Brand-Lib.ps1"
+
+# SN 身份注册表库（fru-identity.json 读写 / SN→identityId 解析 / 关联动作）为可选组件：
+# 精简部署（如 aoto-dev-ops/vendor/ 副本）可能没有该文件，缺失时静默跳过，不影响 Redfish/IPMI 功能。
+# 该库带 param() 块，dot-source 会把调用方作用域的同名变量重置为默认值（入口脚本自身可能就有
+# -Action/-Force/-Json/-Yes/-OutDir/-BackupDir），因此先快照、加载后原样还原。
+$identityModulePath = Join-Path $PSScriptRoot 'H3C-Fru-Identity.ps1'
+if (Test-Path -LiteralPath $identityModulePath -PathType Leaf) {
+    $identityParamNames = @('Action', 'BackupDir', 'IdentityId', 'OldSerial', 'Force', 'Apply', 'Json', 'Yes', 'OutDir')
+    $identitySavedVars = @{}
+    foreach ($identityVarName in $identityParamNames) {
+        $identityExistingVar = Get-Variable -Name $identityVarName -ErrorAction SilentlyContinue
+        if ($null -ne $identityExistingVar) { $identitySavedVars[$identityVarName] = $identityExistingVar.Value }
+    }
+    . $identityModulePath
+    foreach ($identityVarName in $identityParamNames) {
+        if ($identitySavedVars.ContainsKey($identityVarName)) {
+            Set-Variable -Name $identityVarName -Value $identitySavedVars[$identityVarName] -Scope Local
+        } else {
+            Remove-Variable -Name $identityVarName -ErrorAction SilentlyContinue
+        }
+    }
+    Remove-Variable -Name identitySavedVars, identityParamNames -ErrorAction SilentlyContinue
+}

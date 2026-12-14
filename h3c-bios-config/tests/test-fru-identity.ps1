@@ -2,21 +2,26 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 14 组：
+# 覆盖 19 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
-#   4. 主文件损坏 → 从 .bak 恢复、$script:FruIdentityWarning 非空；主/备都坏 → 空结构 + 告警
+#   4. 主文件损坏 → 从 .bak 恢复并重建主文件、损坏文件另存 .corrupt-*；主/备都坏 → 空结构 + 告警
 #   5. Register-FruIdentityBackup 同文件两次 → backups 只有 1 条（只存文件名）
-#   6. Add-FruIdentitySerial：旧 SN 追加进 serials（linkedFrom/linkedAt），原 SN 记录保留；幂等
+#   6. Add-FruIdentitySerial：旧 SN 追加进 serials（linkedFrom/linkedAt）；幂等
 #   7. 旧 SN 已属另一 identityId → ok=false、reason 含「冲突」、注册表文本不变
 #   8. 设备名明显不符（RISERA vs PSU1）未 -Force → ok=false；-Force → ok=true
 #   9. Get-FruUnclaimedBackups：识别两种命名、排除 NOSN/IP/已认领 SN、分组统计
 #  10. Get-FruIdentityFilePath → <dir>\fru-identity.json
-#  11. Get-FruBackupMeta：.meta.json / <bin>.json / <bin 换 .json> / *-backup.json 内嵌；无元数据 → $null
+#  11. Get-FruBackupMeta：.meta.json / <bin>.json / <bin 换 .json> / *-backup.json 内嵌；损坏来源跳过
 #  12. Get-FruIdentityForDevice：按 SN 命中 + deviceId+deviceName 兜底 + 无命中 → $null
-#  13. -Action Link 脚本入口：子进程 -Json 成功 exit 0 且 stdout 可解析；冲突/目录缺失 exit 1
-#  14. 关联后备份文件名与长度不变、movedFiles 为空；sidecar identityId 指向本设备
+#  13. -Action Link 脚本入口：成功/冲突/未确认取消/目录缺失；-Json、-OutDir、-Force 不绕过冲突
+#  14. 关联后备份文件名+长度+sha256 不变、movedFiles 为空；<bin>.json sidecar 改指
+#  15. 占位 SN（N/A / NOSN / IPv4）不作身份键：不进 serials、按槽位区分身份、无效槽位 throw
+#  16. 注册表从备份恢复后 Add-FruIdentitySerial 拒绝写入（不固化残缺数据）；Register 仅告警仍落盘
+#  17. sidecar 的 <bin>.meta.json 与 *-backup.json 内嵌元数据在关联后改指
+#  18. 写操作 -BackupDir 空白 throw、-File 空白 throw；字段无变化时不轮换 .bak
+#  19. canonical 库加载后不残留 $identity* 变量，且调用方同名参数（-Action）被还原
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -50,12 +55,13 @@ function New-TestFile {
     return $p
 }
 
-# 目录内 *.bin 的「文件名|长度」签名（关联动作不得改动备份镜像）
+# 目录内 *.bin 的「文件名|长度|sha256」签名（关联动作不得改动备份镜像）
 function Get-BinSignature {
     param([string]$Dir)
     $list = New-Object System.Collections.Generic.List[string]
     foreach ($f in @(Get-ChildItem -LiteralPath $Dir -File -Filter '*.bin' | Sort-Object Name)) {
-        [void]$list.Add(('{0}|{1}' -f $f.Name, $f.Length))
+        $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash
+        [void]$list.Add(('{0}|{1}|{2}' -f $f.Name, $f.Length, $hash))
     }
     return $list.ToArray()
 }
@@ -100,22 +106,32 @@ function Read-TestTextFile {
     catch { return [Text.Encoding]::Default.GetString($bytes) }
 }
 
-# 子进程调用身份库脚本（stdout/stderr 重定向到文件后按 UTF-8 解码，避免控制台代码页干扰）
-function Invoke-IdentityCli {
-    param([string[]]$ArgList)
+# 运行指定 ps1（stdout/stderr 重定向到文件后按 UTF-8 解码，避免控制台代码页干扰）；
+# -StdinText 用于喂给子进程 Read-Host（空串表示 stdin 立即 EOF）
+function Invoke-PsScriptFile {
+    param([string]$ScriptPath, [string[]]$ArgList = @(), [string]$StdinText = '')
     $outFile = Join-Path $env:TEMP ('fru-identity-cli-' + [guid]::NewGuid().ToString('N') + '.out')
     $errFile = $outFile + '.err'
-    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script:identityScript) + @($ArgList)
+    $inFile = $outFile + '.in'
+    [IO.File]::WriteAllText($inFile, ([string]$StdinText + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + @($ArgList)
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $psArgs -PassThru -NoNewWindow `
-        -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+        -RedirectStandardInput $inFile -RedirectStandardOutput $outFile -RedirectStandardError $errFile
     $p.EnableRaisingEvents = $true
     $p.WaitForExit()
     $code = $p.ExitCode
     $stdout = Read-TestTextFile -Path $outFile
     $stderr = Read-TestTextFile -Path $errFile
-    Remove-Item -LiteralPath $outFile -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $errFile -Force -ErrorAction SilentlyContinue
+    foreach ($f in @($outFile, $errFile, $inFile)) {
+        Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+    }
     return [pscustomobject]@{ ExitCode = $code; StdOut = $stdout; StdErr = $stderr }
+}
+
+# 子进程调用身份库脚本
+function Invoke-IdentityCli {
+    param([string[]]$ArgList, [string]$StdinText = '')
+    return (Invoke-PsScriptFile -ScriptPath $script:identityScript -ArgList $ArgList -StdinText $StdinText)
 }
 
 # 从子进程 stdout 中截取 JSON 并解析
@@ -132,11 +148,16 @@ function ConvertFrom-CliJson {
 }
 
 try {
-    # ---- dot-source 身份库：应零输出、零文件写入 ----
+    # ---- dot-source 身份库：应零输出、零文件写入（以临时目录为 cwd，相对路径写入也会被检出）----
     $probeDir = New-TempDir
     Assert-Equal (Test-Path -LiteralPath $script:identityScript -PathType Leaf) $true -Msg '身份库脚本应存在'
-    . $script:identityScript
-    Assert-Equal (@(Get-ChildItem -LiteralPath $probeDir -Force).Count) 0 -Msg 'dot-source 不应产生任何文件'
+    Push-Location -LiteralPath $probeDir
+    try {
+        . $script:identityScript
+        Assert-Equal (@(Get-ChildItem -LiteralPath $probeDir -Force).Count) 0 -Msg 'dot-source 不应产生任何文件'
+    } finally {
+        Pop-Location
+    }
     Assert-Equal ([bool](Get-Command -Name Read-FruIdentityFile -ErrorAction SilentlyContinue)) $true -Msg 'dot-source 后应定义 Read-FruIdentityFile'
     Assert-Equal ([bool](Get-Command -Name Add-FruIdentitySerial -ErrorAction SilentlyContinue)) $true -Msg 'dot-source 后应定义 Add-FruIdentitySerial'
 
@@ -188,17 +209,39 @@ try {
     Assert-Equal (@($reg3.devices).Count) 2
     Assert-Equal (@($reg3.backups).Count) 0 -Msg '未登记备份时 backups 应为空数组'
 
-    # ---- 4. 注册表损坏从 .bak 恢复 ----
+    # ---- 4. 注册表损坏从 .bak 恢复（并重建主文件，不毁 .bak）----
     Write-Output '--- 4. 注册表损坏从 .bak 恢复 ---'
     $dir3 = New-TempDir
     $null = Register-FruIdentityDevice -BackupDir $dir3 -Serial 'SN-ALPHA' -DeviceId 9 -DeviceName 'RISERA'
     $null = Register-FruIdentityDevice -BackupDir $dir3 -Serial 'SN-BETA' -DeviceId 0 -DeviceName 'Builtin FRU Device'
     $path3 = Join-Path $dir3 'fru-identity.json'
-    [IO.File]::WriteAllText($path3, '{ "schemaVersion": 1, "devices": [ 坏掉的 JSON', (New-Object System.Text.UTF8Encoding($true)))
+    $corruptText = '{ "schemaVersion": 1, "devices": [ 坏掉的 JSON'
+    [IO.File]::WriteAllText($path3, $corruptText, (New-Object System.Text.UTF8Encoding($true)))
     $recovered = Read-FruIdentityFile -BackupDir $dir3
-    Assert-Equal (@($recovered.devices).Count) 1 -Msg '.bak 里应保留首次保存的 1 个设备'
+    Assert-Equal ([int]$recovered.devices.Count) 1 -Msg '.bak 里应保留首次保存的 1 个设备'
     Assert-Equal ([string]$recovered.devices[0].currentSerial) 'SN-ALPHA'
     Assert-Equal ([string]$script:FruIdentityWarning -like '*损坏*') $true -Msg '主文件损坏应给出告警'
+    # M1：主文件用 .bak 内容重建（合法 JSON 且与 .bak 逐字节一致），损坏主文件另存为 .corrupt-*
+    $rebuiltRaw = [IO.File]::ReadAllText($path3, [Text.Encoding]::UTF8)
+    $bakRaw = [IO.File]::ReadAllText($path3 + '.bak', [Text.Encoding]::UTF8)
+    Assert-Equal ($rebuiltRaw -ceq $bakRaw) $true -Msg '主文件应由 .bak 内容重建'
+    Assert-Equal ([int]($rebuiltRaw | ConvertFrom-Json).devices.Count) 1 -Msg '重建后的主文件应为合法 JSON'
+    $corruptFiles = @(Get-ChildItem -LiteralPath $dir3 -File -Filter 'fru-identity.json.corrupt-*' | Sort-Object Name)
+    Assert-Equal $corruptFiles.Count 1 -Msg '损坏主文件应另存为 fru-identity.json.corrupt-<ts>'
+    Assert-Equal ([IO.File]::ReadAllText($corruptFiles[0].FullName, [Text.Encoding]::UTF8)) $corruptText -Msg '.corrupt 文件应保留原始损坏内容'
+    # 回归（评审复现路径）：再次损坏主文件后登记设备 → 应告警、从 .bak 恢复并落盘，且 .bak 仍是可用快照
+    [IO.File]::WriteAllText($path3, $corruptText, (New-Object System.Text.UTF8Encoding($true)))
+    $mixed = @(Register-FruIdentityDevice -BackupDir $dir3 -Serial 'SN-GAMMA' -DeviceId 15 -DeviceName 'PSU1' 3>&1)
+    $warnRecords = @($mixed | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal ($warnRecords.Count -ge 1) $true -Msg '注册表从备份恢复时 Register 应输出告警'
+    Assert-Equal ([string]($warnRecords -join ' ') -like '*身份注册表已从备份恢复*') $true -Msg ('告警应含「身份注册表已从备份恢复」，实际：{0}' -f ($warnRecords -join ' '))
+    Assert-Equal (@($mixed | Where-Object { $_ -is [string] }).Count) 1 -Msg 'Register 仍应返回 identityId'
+    $bakParsed = [IO.File]::ReadAllText($path3 + '.bak', [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([int]$bakParsed.devices.Count) 1 -Msg '.bak 应为恢复后（1 个设备）的可用快照'
+    Assert-Equal ([string]$bakParsed.devices[0].currentSerial) 'SN-ALPHA'
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir3).devices.Count) 2 -Msg '主文件应含新登记设备'
+    # 主/备都坏 → 空结构 + 告警，不 throw
+    [IO.File]::WriteAllText($path3, 'not json', (New-Object System.Text.UTF8Encoding($true)))
     [IO.File]::WriteAllText(($path3 + '.bak'), 'not json', (New-Object System.Text.UTF8Encoding($true)))
     $dead = Read-FruIdentityFile -BackupDir $dir3
     Assert-Equal (@($dead.devices).Count) 0 -Msg '主/备都坏时应返回空结构'
@@ -223,7 +266,7 @@ try {
     Assert-Equal ([string]$reg4.backups[0].host) '192.168.1.2'
     Assert-Equal ([string]$reg4.backups[0].time -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$') $true -Msg '备份登记时间格式应为 yyyy-MM-ddTHH:mm:ss'
 
-    # ---- 6. 关联旧 SN（成功 + 幂等）----
+    # ---- 6. 关联旧 SN（成功 + 幂等；占位 SN 不进 serials）----
     Write-Output '--- 6. 关联旧 SN（成功 + 幂等）---'
     $dir5 = New-TempDir
     $idE = Register-FruIdentityDevice -BackupDir $dir5 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
@@ -234,10 +277,9 @@ try {
     Assert-Equal (@($link1.movedFiles).Count) 0 -Msg 'movedFiles 应为空（不移动/改名文件）'
     $reg5 = Read-RegistryJson -Dir $dir5
     $dev5 = Get-DeviceEntry -Registry $reg5 -Id $idE
-    Assert-Equal (@($dev5.serials).Count) 2 -Msg 'serials 应为 2 条'
-    $orig5 = Get-SerialEntry -Device $dev5 -Value 'N/A'
-    Assert-Equal ($null -ne $orig5) $true -Msg '原 SN 记录应保留'
-    Assert-Equal ([string]$orig5.linkedFrom) '' -Msg '原 SN 不应有 linkedFrom'
+    Assert-Equal (@($dev5.serials).Count) 1 -Msg '占位 SN（N/A）不得进 serials，只应新增旧 SN 1 条'
+    Assert-Equal ([string]$dev5.currentSerial) 'N/A' -Msg 'currentSerial 应保留占位值'
+    Assert-Equal ($null -eq (Get-SerialEntry -Device $dev5 -Value 'N/A')) $true -Msg '占位 SN 不应写入 serials'
     $old5 = Get-SerialEntry -Device $dev5 -Value 'RIR401GN0534A01'
     Assert-Equal ($null -ne $old5) $true -Msg '旧 SN 应加入 serials'
     Assert-Equal ([string]$old5.linkedFrom) 'N/A' -Msg 'linkedFrom 应为关联时的 currentSerial'
@@ -248,7 +290,7 @@ try {
     Assert-Equal ([bool]$link1b.ok) $true
     Assert-Equal ([string]$link1b.reason) '已关联' -Msg '重复关联应幂等'
     $reg5b = Read-RegistryJson -Dir $dir5
-    Assert-Equal (@((Get-DeviceEntry -Registry $reg5b -Id $idE).serials).Count) 2 -Msg '重复关联不应重复追加'
+    Assert-Equal (@((Get-DeviceEntry -Registry $reg5b -Id $idE).serials).Count) 1 -Msg '重复关联不应重复追加'
 
     # ---- 7. 冲突：旧 SN 已属另一身份 ----
     Write-Output '--- 7. 冲突：旧 SN 已属另一身份 ---'
@@ -358,6 +400,11 @@ try {
     $binBad = New-TestFile -Dir $dir10 -Name 'FRU-bad.bin' -Bytes ([byte[]](1..4))
     $null = New-TestFile -Dir $dir10 -Name 'FRU-bad.bin.json' -Text '{ broken json'
     Assert-Equal (Get-FruBackupMeta -Path $binBad) $null -Msg '元数据损坏应返回 $null（不 throw）'
+    # 损坏来源应跳过继续下一个来源
+    $binG = New-TestFile -Dir $dir10 -Name 'FRU-g.bin' -Bytes ([byte[]](1..4))
+    $null = New-TestFile -Dir $dir10 -Name 'FRU-g.bin.meta.json' -Text '{ broken json'
+    $null = New-TestFile -Dir $dir10 -Name 'FRU-g.bin.json' -Text (@{ identityId = 'ID-G'; serialAtBackup = 'SN-G'; deviceId = 9; deviceName = 'RISERA'; host = '10.0.0.10' } | ConvertTo-Json -Compress)
+    Assert-Equal ([string](Get-FruBackupMeta -Path $binG).identityId) 'ID-G' -Msg '损坏的 .meta.json 应跳过，继续读 <bin>.json'
 
     # ---- 12. 按设备解析身份（含兜底）----
     Write-Output '--- 12. 按设备解析身份（含兜底）---'
@@ -374,7 +421,8 @@ try {
     $idI = Register-FruIdentityDevice -BackupDir $dir12 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
     $ident12 = Read-FruIdentityFile -BackupDir $dir12
     Register-FruIdentityBackup -BackupDir $dir12 -Identity $ident12 -File 'FRU-RIR401GN0534A01-dev9-RISERA-20261214120000.bin' -IdentityId '' -Serial 'RIR401GN0534A01' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
-    $cli1 = Invoke-IdentityCli -ArgList @('-Action', 'Link', '-BackupDir', $dir12, '-IdentityId', $idI, '-OldSerial', 'RIR401GN0534A01', '-Yes', '-Json')
+    $outDir12 = Join-Path $dir12 'out'
+    $cli1 = Invoke-IdentityCli -ArgList @('-Action', 'Link', '-BackupDir', $dir12, '-IdentityId', $idI, '-OldSerial', 'RIR401GN0534A01', '-Yes', '-Json', '-OutDir', $outDir12)
     Assert-Equal ([int]$cli1.ExitCode) 0 -Msg ('成功关联应 exit 0，stderr：{0}' -f $cli1.StdErr)
     $json1 = ConvertFrom-CliJson -Text $cli1.StdOut
     Assert-Equal ([bool]$json1.ok) $true
@@ -382,6 +430,20 @@ try {
     Assert-Equal ([string]$json1.identityId) $idI
     Assert-Equal ([string]$json1.oldSerial) 'RIR401GN0534A01'
     Assert-Equal ([int]$json1.linkedBackups) 1
+    # -OutDir：应生成 result.json，action=Link
+    $resultJson = Join-Path $outDir12 'result.json'
+    Assert-Equal (Test-Path -LiteralPath $resultJson -PathType Leaf) $true -Msg '-OutDir 时应生成 result.json'
+    $resultObj = [IO.File]::ReadAllText($resultJson, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$resultObj.action) 'Link'
+    Assert-Equal ([bool]$resultObj.ok) $true
+    # 不带 -Yes 且 stdin 回答 n → 取消，exit 1，注册表不变
+    $linkBefore = [IO.File]::ReadAllText((Join-Path $dir12 'fru-identity.json'), [Text.Encoding]::UTF8)
+    $cliCancel = Invoke-IdentityCli -ArgList @('-Action', 'Link', '-BackupDir', $dir12, '-IdentityId', $idI, '-OldSerial', 'SN-CANCEL', '-Json') -StdinText 'n'
+    Assert-Equal ([int]$cliCancel.ExitCode) 1 -Msg '未确认关联应 exit 1'
+    $jsonCancel = ConvertFrom-CliJson -Text $cliCancel.StdOut
+    Assert-Equal ([bool]$jsonCancel.ok) $false
+    Assert-Equal ([string]$jsonCancel.reason -like '*已取消*') $true -Msg ('reason 应含「已取消」，实际：{0}' -f $jsonCancel.reason)
+    Assert-Equal ([IO.File]::ReadAllText((Join-Path $dir12 'fru-identity.json'), [Text.Encoding]::UTF8) -ceq $linkBefore) $true -Msg '取消时注册表不应变化'
     $dir13 = New-TempDir
     $idJ1 = Register-FruIdentityDevice -BackupDir $dir13 -Serial 'SN-OWNER' -DeviceId 9 -DeviceName 'RISERA'
     $idJ2 = Register-FruIdentityDevice -BackupDir $dir13 -Serial 'SN-OTHER' -DeviceId 0 -DeviceName 'Builtin FRU Device'
@@ -390,8 +452,17 @@ try {
     $json2 = ConvertFrom-CliJson -Text $cli2.StdOut
     Assert-Equal ([bool]$json2.ok) $false
     Assert-Equal ([string]$json2.conflictIdentityId) $idJ1
+    # -Force 不能绕过「已属他人」的冲突
+    $conflictBefore = [IO.File]::ReadAllText((Join-Path $dir13 'fru-identity.json'), [Text.Encoding]::UTF8)
+    $cliForce = Invoke-IdentityCli -ArgList @('-Action', 'Link', '-BackupDir', $dir13, '-IdentityId', $idJ2, '-OldSerial', 'SN-OWNER', '-Yes', '-Force', '-Json')
+    Assert-Equal ([int]$cliForce.ExitCode) 1 -Msg '-Force 不应绕过冲突'
+    $jsonForce = ConvertFrom-CliJson -Text $cliForce.StdOut
+    Assert-Equal ([bool]$jsonForce.ok) $false
+    Assert-Equal ([string]$jsonForce.conflictIdentityId) $idJ1
+    Assert-Equal ([IO.File]::ReadAllText((Join-Path $dir13 'fru-identity.json'), [Text.Encoding]::UTF8) -ceq $conflictBefore) $true -Msg '冲突时注册表不应变化'
     $cli3 = Invoke-IdentityCli -ArgList @('-Action', 'Link', '-BackupDir', (Join-Path $dir13 'nope'), '-IdentityId', $idJ1, '-OldSerial', 'X', '-Yes')
     Assert-Equal ([int]$cli3.ExitCode) 1 -Msg '备份目录不存在应 exit 1'
+    Assert-Equal ([string]$cli3.StdErr -like '*备份目录不存在*') $true -Msg ('stderr 应含中文「备份目录不存在」，实际：{0}' -f $cli3.StdErr)
 
     # ---- 14. 关联不改动备份文件 ----
     Write-Output '--- 14. 关联不改动备份文件 ---'
@@ -407,9 +478,130 @@ try {
     Assert-Equal ([bool]$res14.ok) $true -Msg ('关联应成功，实际原因：{0}' -f $res14.reason)
     Assert-Equal (@($res14.movedFiles).Count) 0
     $after14 = Get-BinSignature -Dir $dir14
-    Assert-Equal $after14 $before14 -Msg '备份文件名与长度不应变化（不移动/不改名）'
+    Assert-Equal $after14 $before14 -Msg '备份文件名/长度/sha256 不应变化（不移动/不改名/不改内容）'
     $meta14 = Get-FruBackupMeta -Path $binK
     Assert-Equal ([string]$meta14.identityId) $idK -Msg 'sidecar 的 identityId 应更新为本设备'
+
+    # ---- 15. 占位 SN 不作身份键（M3）----
+    Write-Output '--- 15. 占位 SN 不作身份键 ---'
+    $dir15 = New-TempDir
+    $idP1 = Register-FruIdentityDevice -BackupDir $dir15 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA'
+    $idP2 = Register-FruIdentityDevice -BackupDir $dir15 -Serial 'N/A' -DeviceId 15 -DeviceName 'PSU1'
+    Assert-Equal ($idP1 -ne $idP2) $true -Msg '不同设备槽位的占位 SN 应各自一个身份'
+    $regP = Read-RegistryJson -Dir $dir15
+    $devP1 = Get-DeviceEntry -Registry $regP -Id $idP1
+    $devP2 = Get-DeviceEntry -Registry $regP -Id $idP2
+    Assert-Equal (@($devP1.serials).Count) 0 -Msg '占位 SN 不得写入 serials'
+    Assert-Equal (@($devP2.serials).Count) 0
+    Assert-Equal ([string]$devP1.currentSerial) 'N/A' -Msg 'currentSerial 照写占位值'
+    Assert-Equal ([int]$devP1.deviceId) 9
+    Assert-Equal ([int]$devP2.deviceId) 15
+    Assert-Equal (Find-FruIdentityBySerial -Identity $regP -Serial 'N/A') $null -Msg '占位 SN 不做 SN 匹配'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir15 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA')) $idP1 -Msg '占位 SN 应按槽位命中'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir15 -Serial 'N/A' -DeviceId 15 -DeviceName 'PSU1')) $idP2
+    Assert-Equal ([string](Register-FruIdentityDevice -BackupDir $dir15 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA')) $idP1 -Msg '同槽位占位 SN 应复用身份'
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir15).devices.Count) 2 -Msg '复用不应新建身份'
+    # NOSN 同样是占位值
+    $idP3 = Register-FruIdentityDevice -BackupDir $dir15 -Serial 'NOSN' -DeviceId 3 -DeviceName 'NIC1'
+    Assert-Equal (@((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir15) -Id $idP3).serials).Count) 0 -Msg 'NOSN 不得写入 serials'
+    # 占位 SN 且槽位无效 → throw 中文
+    foreach ($badSerial in @('N/A', 'NOSN', '192.168.1.2')) {
+        $threwP = $false
+        try { $null = Register-FruIdentityDevice -BackupDir $dir15 -Serial $badSerial -DeviceId -1 -DeviceName '' } catch { $threwP = $true }
+        Assert-Equal $threwP $true -Msg ('占位 SN {0} 且无设备号/设备名时应 throw' -f $badSerial)
+    }
+    # 真实 SN 未命中但槽位命中 → 复用同一身份（不新建、不追加 serials）
+    $dir16 = New-TempDir
+    $idS1 = Register-FruIdentityDevice -BackupDir $dir16 -Serial 'SN-REAL1' -DeviceId 3 -DeviceName 'NIC1'
+    $idS2 = Register-FruIdentityDevice -BackupDir $dir16 -Serial 'SN-REAL2' -DeviceId 3 -DeviceName 'NIC1'
+    Assert-Equal ($idS1 -eq $idS2) $true -Msg '同槽位真实 SN 变化不应新建身份'
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir16).devices.Count) 1
+    Assert-Equal ([int]((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir16) -Id $idS1).serials.Count)) 1 -Msg '按槽位复用时不追写 serials（改 SN 走关联动作）'
+
+    # ---- 16. 注册表从备份恢复后的写保护（M2）----
+    Write-Output '--- 16. 注册表从备份恢复后的写保护 ---'
+    $dir17 = New-TempDir
+    $idW = Register-FruIdentityDevice -BackupDir $dir17 -Serial 'SN-W' -DeviceId 9 -DeviceName 'RISERA'
+    $null = Register-FruIdentityDevice -BackupDir $dir17 -Serial 'SN-W2' -DeviceId 15 -DeviceName 'PSU1'
+    $path17 = Join-Path $dir17 'fru-identity.json'
+    [IO.File]::WriteAllText($path17, 'broken main', (New-Object System.Text.UTF8Encoding($true)))
+    $resW = Add-FruIdentitySerial -BackupDir $dir17 -IdentityId $idW -OldSerial 'SN-OLD'
+    Assert-Equal ([bool]$resW.ok) $false -Msg '注册表刚从备份恢复时不应写入'
+    Assert-Equal ([string]$resW.reason -like '*注册表已从备份恢复*') $true -Msg ('reason 应含「注册表已从备份恢复」，实际：{0}' -f $resW.reason)
+    Assert-Equal (@($resW.movedFiles).Count) 0
+    $regW = Read-RegistryJson -Dir $dir17
+    $devW = Get-DeviceEntry -Registry $regW -Id $idW
+    Assert-Equal ([int]$devW.serials.Count) 1 -Msg '拒绝写入后 serials 不应被追加'
+    Assert-Equal ($null -eq (Get-SerialEntry -Device $devW -Value 'SN-OLD')) $true -Msg '旧 SN 不得写入注册表'
+    Assert-Equal ([int]$regW.devices.Count) 1 -Msg '注册表内容应保持 .bak 恢复后的状态'
+    # Register 仅告警仍落盘（备份链不断）
+    $null = Register-FruIdentityDevice -BackupDir $dir17 -Serial 'N/A' -DeviceId 0 -DeviceName 'Builtin FRU Device' -WarningAction SilentlyContinue
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir17).devices.Count) 2 -Msg 'Register 告警后仍应落盘'
+
+    # ---- 17. sidecar 另两种来源在关联后改指（m13）----
+    Write-Output '--- 17. sidecar：.meta.json 与 *-backup.json 内嵌 ---'
+    $dir18 = New-TempDir
+    $idL = Register-FruIdentityDevice -BackupDir $dir18 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA'
+    $binM = New-TestFile -Dir $dir18 -Name 'FRU-SN-M-dev9-RISERA-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $dir18 -Name 'FRU-SN-M-dev9-RISERA-20261214120000.bin.meta.json' -Text (@{ identityId = ''; serialAtBackup = 'SN-M'; deviceId = 9; deviceName = 'RISERA'; host = '192.168.1.2' } | ConvertTo-Json -Compress)
+    $fieldPath = New-TestFile -Dir $dir18 -Name 'SN-F-dev9-RISERA-20261214120000-backup.json' -Text (@{ sn = 'SN-F'; identityId = ''; deviceId = 9; deviceName = 'RISERA'; host = '192.168.1.2' } | ConvertTo-Json -Compress)
+    $identL = Read-FruIdentityFile -BackupDir $dir18
+    Register-FruIdentityBackup -BackupDir $dir18 -Identity $identL -File 'FRU-SN-M-dev9-RISERA-20261214120000.bin' -IdentityId '' -Serial 'SN-M' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    $identL2 = Read-FruIdentityFile -BackupDir $dir18
+    Register-FruIdentityBackup -BackupDir $dir18 -Identity $identL2 -File 'SN-F-dev9-RISERA-20261214120000-backup.json' -IdentityId '' -Serial 'SN-F' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    $resM = Add-FruIdentitySerial -BackupDir $dir18 -IdentityId $idL -OldSerial 'SN-M'
+    Assert-Equal ([bool]$resM.ok) $true -Msg ('SN-M 关联应成功，实际原因：{0}' -f $resM.reason)
+    $resF = Add-FruIdentitySerial -BackupDir $dir18 -IdentityId $idL -OldSerial 'SN-F'
+    Assert-Equal ([bool]$resF.ok) $true -Msg ('SN-F 关联应成功，实际原因：{0}' -f $resF.reason)
+    Assert-Equal ([string](Get-FruBackupMeta -Path $binM).identityId) $idL -Msg '<bin>.meta.json 的 identityId 应改指本设备'
+    Assert-Equal ([string](Get-FruBackupMeta -Path $fieldPath).identityId) $idL -Msg '*-backup.json 内嵌的 identityId 应改指本设备'
+
+    # ---- 18. 写操作参数校验与不轮换 .bak（m3/m4/m7）----
+    Write-Output '--- 18. 写操作参数校验 ---'
+    $dir19 = New-TempDir
+    $threwDir = $false
+    try { $null = Register-FruIdentityDevice -BackupDir '' -Serial 'SN-X' -DeviceId 0 -DeviceName 'Builtin FRU Device' } catch { $threwDir = $true }
+    Assert-Equal $threwDir $true -Msg 'Register 在 -BackupDir 空白时应 throw'
+    $threwDir2 = $false
+    try { $null = Add-FruIdentitySerial -BackupDir '  ' -IdentityId 'x' -OldSerial 'y' } catch { $threwDir2 = $true }
+    Assert-Equal $threwDir2 $true -Msg 'Add-FruIdentitySerial 在 -BackupDir 空白时应 throw'
+    $threwDir3 = $false
+    try { $null = Register-FruIdentityBackup -BackupDir '' -File 'a.bin' -IdentityId 'x' -Serial 'y' -DeviceId 0 -DeviceName 'z' } catch { $threwDir3 = $true }
+    Assert-Equal $threwDir3 $true -Msg 'Register-FruIdentityBackup 在 -BackupDir 空白时应 throw'
+    $threwFile = $false
+    try { $null = Register-FruIdentityBackup -BackupDir $dir19 -File '' -IdentityId 'x' -Serial 'y' -DeviceId 0 -DeviceName 'z' } catch { $threwFile = $true }
+    Assert-Equal $threwFile $true -Msg 'Register-FruIdentityBackup 在 -File 空白时应 throw'
+    # 字段无变化的重复 Register 不应保存（不轮换 .bak）
+    $idN = Register-FruIdentityDevice -BackupDir $dir19 -Serial 'SN-N' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $dir19 'fru-identity.json.bak')) $false -Msg '首次保存不应产生 .bak'
+    $null = Register-FruIdentityDevice -BackupDir $dir19 -Serial 'SN-N' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $dir19 'fru-identity.json.bak')) $false -Msg '字段无变化时应跳过保存（不轮换 .bak）'
+    Assert-Equal ([string]$idN) ([string](Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir19) -Id $idN).identityId)
+    # 字段变化时才保存
+    $null = Register-FruIdentityDevice -BackupDir $dir19 -Serial 'SN-N' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.9'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $dir19 'fru-identity.json.bak')) $true -Msg '字段变化应保存并生成 .bak'
+    Assert-Equal ([string](Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir19) -Id $idN).lastHost) '10.0.0.9'
+
+    # ---- 19. canonical 库加载后不残留 $identity* 变量（M4）----
+    Write-Output '--- 19. canonical 加载变量清理 ---'
+    $libPath = Join-Path $script:rootDir 'scripts\H3C-Redfish-Lib.ps1'
+    Assert-Equal (Test-Path -LiteralPath $libPath -PathType Leaf) $true -Msg '物化后的 H3C-Redfish-Lib.ps1 应存在（需先跑 build/Sync-Shared.ps1）'
+    $probeScript = New-TestFile -Dir $probeDir -Name 'probe-lib-vars.ps1' -Text (@(
+            ('$Action = ''Show'''),
+            ('$Force = $true'),
+            ('. "{0}"' -f $libPath),
+            ('$left = @(Get-Variable -Name ''identity*'' -ErrorAction SilentlyContinue | ForEach-Object { $_.Name } | Sort-Object)'),
+            ('Write-Output (''LEFT='' + ($left -join ''|''))'),
+            ('Write-Output (''ACTION='' + $Action)'),
+            ('Write-Output (''FORCE='' + [string]$Force)'),
+            ('Write-Output (''HASFN='' + [string][bool](Get-Command -Name Read-FruIdentityFile -ErrorAction SilentlyContinue))')
+        ) -join [Environment]::NewLine)
+    $probeResult = Invoke-PsScriptFile -ScriptPath $probeScript
+    Assert-Equal ([int]$probeResult.ExitCode) 0 -Msg ('探针脚本应成功，stderr：{0}' -f $probeResult.StdErr)
+    Assert-Equal ([string]($probeResult.StdOut -notmatch 'LEFT=\S')) $true -Msg ('加载后不应残留 $identity* 变量，实际输出：{0}' -f $probeResult.StdOut)
+    Assert-Equal ([string]($probeResult.StdOut -match 'ACTION=Show')) $true -Msg ('调用方 $Action 应被还原，实际输出：{0}' -f $probeResult.StdOut)
+    Assert-Equal ([string]($probeResult.StdOut -match 'FORCE=True')) $true -Msg ('调用方 $Force 应被还原')
+    Assert-Equal ([string]($probeResult.StdOut -match 'HASFN=True')) $true -Msg 'canonical 应加载身份库函数'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

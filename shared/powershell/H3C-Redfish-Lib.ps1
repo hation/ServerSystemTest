@@ -3398,22 +3398,42 @@ if (Test-Path -LiteralPath $ipmiModulePath -PathType Leaf) {
 # SN 身份注册表库（fru-identity.json 读写 / SN→identityId 解析 / 关联动作）为可选组件：
 # 精简部署（如 aoto-dev-ops/vendor/ 副本）可能没有该文件，缺失时静默跳过，不影响 Redfish/IPMI 功能。
 # 该库带 param() 块，dot-source 会把调用方作用域的同名变量重置为默认值（入口脚本自身可能就有
-# -Action/-Force/-Json/-Yes/-OutDir/-BackupDir），因此先快照、加载后原样还原。
+# -Action/-Force/-Json/-Yes/-OutDir/-BackupDir）。这里用 AST 解析它的参数名做「快照→加载→还原」，
+# 不维护硬编码清单；解析失败或取不到参数名视为该库不可用，直接跳过加载。
 $identityModulePath = Join-Path $PSScriptRoot 'H3C-Fru-Identity.ps1'
 if (Test-Path -LiteralPath $identityModulePath -PathType Leaf) {
-    $identityParamNames = @('Action', 'BackupDir', 'IdentityId', 'OldSerial', 'Force', 'Apply', 'Json', 'Yes', 'OutDir')
-    $identitySavedVars = @{}
-    foreach ($identityVarName in $identityParamNames) {
-        $identityExistingVar = Get-Variable -Name $identityVarName -ErrorAction SilentlyContinue
-        if ($null -ne $identityExistingVar) { $identitySavedVars[$identityVarName] = $identityExistingVar.Value }
+    $identityParamNames = @()
+    try {
+        $identityAst = [Management.Automation.Language.Parser]::ParseFile($identityModulePath, [ref]$null, [ref]$null)
+        if ($null -ne $identityAst -and $null -ne $identityAst.ParamBlock) {
+            foreach ($identityParam in @($identityAst.ParamBlock.Parameters)) {
+                if ($null -eq $identityParam) { continue }
+                $identityParamName = [string]$identityParam.Name.VariablePath.UserPath
+                if (-not [string]::IsNullOrWhiteSpace($identityParamName)) { $identityParamNames += $identityParamName }
+            }
+        }
+    } catch {
+        $identityParamNames = @()
     }
-    . $identityModulePath
-    foreach ($identityVarName in $identityParamNames) {
-        if ($identitySavedVars.ContainsKey($identityVarName)) {
-            Set-Variable -Name $identityVarName -Value $identitySavedVars[$identityVarName] -Scope Local
-        } else {
-            Remove-Variable -Name $identityVarName -ErrorAction SilentlyContinue
+    if (@($identityParamNames).Count -gt 0) {
+        $identitySavedVars = @{}
+        foreach ($identityVarName in $identityParamNames) {
+            $identityExistingVar = Get-Variable -Name $identityVarName -ErrorAction SilentlyContinue
+            if ($null -ne $identityExistingVar) { $identitySavedVars[$identityVarName] = $identityExistingVar.Value }
+        }
+        . $identityModulePath
+        foreach ($identityVarName in $identityParamNames) {
+            if ($identitySavedVars.ContainsKey($identityVarName)) {
+                Set-Variable -Name $identityVarName -Value $identitySavedVars[$identityVarName] -Scope Local
+            } else {
+                Remove-Variable -Name $identityVarName -ErrorAction SilentlyContinue
+            }
         }
     }
-    Remove-Variable -Name identitySavedVars, identityParamNames -ErrorAction SilentlyContinue
+}
+# 本块引入的所有临时变量一并清掉，不在入口脚本作用域残留 $identity* 变量
+foreach ($identityCleanupName in @('identityModulePath', 'identityAst', 'identityParamNames', 'identityParam', 'identityParamName', 'identitySavedVars', 'identityVarName', 'identityExistingVar', 'identityCleanupName')) {
+    if ($null -ne (Get-Variable -Name $identityCleanupName -ErrorAction SilentlyContinue)) {
+        Remove-Variable -Name $identityCleanupName -ErrorAction SilentlyContinue
+    }
 }

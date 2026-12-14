@@ -581,7 +581,7 @@ try {
                 throw ("该品牌 Redfish 仅资产标签可写，其他字段请启用 IPMI；以下字段只读：{0}" -f ($bad -join ', '))
             }
         }
-        # IPMI 模式：configuration_model 不在 12 个可写字段内，提前给出明确错误。
+        # IPMI 模式：10 个可写字段（board 4 + product 6；chassis 只读），configuration_model 不在其中，提前给出明确错误。
         if ($script:FruWriteMode -eq 'Ipmi' -and $changes.ContainsKey('configuration_model')) {
             throw '字段 configuration_model（配置型号）在 IPMI 模式下只读，无法修改'
         }

@@ -41,7 +41,7 @@ $expectedContracts = @{
     'H3C-FRU.ps1' = @{
         Params       = 'Base,User,Pass,PasswordFile,Action,Set,JsonFile,DeviceId,Force,Json,Yes,OutDir,BackupFile,IpmiTool,IpmiUser,IpmiPass,IpmiPort,NoIpmi,IpmiPreferred,BackupDir,RestoreImage'
         Types        = 'System.String,System.String,System.String,System.String,System.String,System.String[],System.String,System.Int32,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String,System.String,System.String,System.String,System.Int32,System.Management.Automation.SwitchParameter,System.Management.Automation.SwitchParameter,System.String,System.String'
-        ValidateSets = '<none>,<none>,<none>,<none>,Show|Set|Interactive,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>'
+        ValidateSets = '<none>,<none>,<none>,<none>,Show|Set|Interactive|List,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>,<none>'
         Defaults     = (@("''", "'admin'", '<none>', '<none>', "'Show'", '@()', '<none>', '-1', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '<none>', '623', '<none>', '<none>', '<none>', '<none>') -join ',')
     }
     'H3C-Apply-All.ps1' = @{

@@ -138,6 +138,47 @@ public class FruArgsBuilderTests
         Assert.DoesNotContain("-Force", s);
     }
 
+    // ---- MigrateIdentity（H3C-Fru-Identity.ps1 -Action Migrate）----
+    [Fact]
+    public void MigrateIdentity_TwoDirs_DryRun_AssemblesArrayLiteral()
+    {
+        // -BackupDir 是 PS 数组参数：必须拼成单引号 + 逗号，且 dry-run 绝不出现 -Apply
+        var s = FruArgsBuilder.MigrateIdentity(new[] { @"C:\b1", @"C:\b2" }, apply: false, @"C:\out\M1");
+        Assert.Equal(@"-Action Migrate -BackupDir 'C:\b1','C:\b2' -Json -OutDir C:\out\M1", s);
+        Assert.DoesNotContain("-Apply", s);
+    }
+
+    [Fact]
+    public void MigrateIdentity_Apply_EmitsApplyBetweenBackupDirAndJson()
+    {
+        var s = FruArgsBuilder.MigrateIdentity(new[] { @"C:\b1", @"C:\b2" }, apply: true, @"C:\out\M2");
+        Assert.Equal(@"-Action Migrate -BackupDir 'C:\b1','C:\b2' -Apply -Json -OutDir C:\out\M2", s);
+    }
+
+    [Fact]
+    public void MigrateIdentity_SingleDir_QuotedOnce()
+    {
+        var s = FruArgsBuilder.MigrateIdentity(new[] { @"C:\bak" }, apply: false, @"C:\out\M3");
+        Assert.Equal(@"-Action Migrate -BackupDir 'C:\bak' -Json -OutDir C:\out\M3", s);
+        Assert.Equal(1, CountOccurrences(s, "-BackupDir "));
+    }
+
+    [Fact]
+    public void MigrateIdentity_BlankItems_Skipped()
+    {
+        // 空白项跳过（GUI 侧已保证非空：脚本对空白目录会当作缺失目录报错）
+        var s = FruArgsBuilder.MigrateIdentity(new[] { "", @"  ", @"C:\b1" }, apply: false, @"C:\out\M4");
+        Assert.Contains("-BackupDir 'C:\\b1'", s);
+        Assert.Equal(1, CountOccurrences(s, "-BackupDir "));
+    }
+
+    [Fact]
+    public void MigrateIdentity_EmptyList_Throws()
+    {
+        Assert.Throws<ArgumentException>(() => FruArgsBuilder.MigrateIdentity(Array.Empty<string>(), false, @"C:\out"));
+        Assert.Throws<ArgumentException>(() => FruArgsBuilder.MigrateIdentity(new[] { "", "  " }, false, @"C:\out"));
+    }
+
     // ---- Redact ----
     [Theory]
     [InlineData("-Pass 'a b c'", "-Pass ***")]

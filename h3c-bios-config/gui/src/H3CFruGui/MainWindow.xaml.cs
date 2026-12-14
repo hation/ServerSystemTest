@@ -128,6 +128,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private static readonly (string Label, int StageIdx)[] LinkMilestones =
         { ("关联中", 0), ("完成", 6) };
 
+    /// <summary>迁移旧备份进度段：脚本无进度文件，只有「迁移中 → 完成」两段（预演与执行共用）。</summary>
+    private static readonly (string Label, int StageIdx)[] MigrateMilestones =
+        { ("迁移中", 0), ("完成", 6) };
+
     public event PropertyChangedEventHandler? PropertyChanged;
 
     /// <summary>会话由登录页连接成功时传入（App 负责构造并显示本窗口）；
@@ -1180,6 +1184,111 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private static string ShortIdentity(string identityId)
         => string.IsNullOrEmpty(identityId) || identityId.Length <= 8 ? identityId : identityId[..8];
 
+    // ---------------- 迁移旧备份（H3C-Fru-Identity.ps1 -Action Migrate） ----------------
+
+    /// <summary>旧版备份目录（存在才纳入迁移范围，不创建）。</summary>
+    private const string LegacyBackupRoot = @"C:\fru-backups";
+
+    private void MigrateBackup_Click(object sender, RoutedEventArgs e) => MigrateOldBackups();
+
+    /// <summary>
+    /// 「迁移旧备份」：把 backups\（及存在的 <see cref="LegacyBackupRoot"/>）里的存量备份一次性登记进身份链。
+    /// 流程：脚本存在性检查 → dry-run（<c>-Action Migrate -Json -OutDir &lt;本次新建&gt;</c>，零写盘：不建目录、
+    /// 不写注册表/sidecar/报告）→ 摘要 + 报告路径确认 → <c>-Apply</c> → 成功提示 + 刷新列表。
+    /// 迁移只登记身份链并写 sidecar 元数据，绝不移动/改名/删除任何备份文件；不需要 HDM 连接参数。
+    /// </summary>
+    private void MigrateOldBackups()
+    {
+        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        if (!File.Exists(ScriptPaths.IdentityScript))
+        {
+            Growl.Error($"未找到脚本 {ScriptPaths.IdentityScript}（部署时与 exe 旁挂）。");
+            return;
+        }
+
+        var dirs = MigrationDirs();
+        // 每次新建结果目录（毫秒级时间戳：预演结果不会被上一次执行的 result.json 覆盖）
+        var outDir = Path.Combine(ScriptPaths.OutRoot, "M" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: false, outDir), outDir,
+            completed => ConfirmMigrate(dirs, completed), MigrateMilestones);
+    }
+
+    /// <summary>迁移目录：本程序 backups\ 恒加；旧版 C:\fru-backups 存在才加（去重、保持顺序）。</summary>
+    private static IReadOnlyList<string> MigrationDirs()
+    {
+        var dirs = new List<string> { ScriptPaths.BackupRoot };
+        if (Directory.Exists(LegacyBackupRoot) &&
+            !dirs.Any(d => string.Equals(d, LegacyBackupRoot, StringComparison.OrdinalIgnoreCase)))
+        {
+            dirs.Add(LegacyBackupRoot);
+        }
+        return dirs;
+    }
+
+    /// <summary>
+    /// dry-run 结束：成功则展示「扫描/可登记/跳过/冲突/未归属 + 报告路径」并确认；确认后起 <c>-Apply</c> 子进程。
+    /// 失败（脚本 exit 1 / result.json 缺失或损坏）→ Growl.Error + 日志，不进入 apply。
+    /// </summary>
+    private void ConfirmMigrate(IReadOnlyList<string> dirs, string outDir)
+    {
+        var result = FruMigrateResult.Parse(Path.Combine(outDir, "result.json"));
+        if (!result.Success)
+        {
+            var reason = string.IsNullOrWhiteSpace(result.Reason) ? "详见运行日志。" : result.Reason;
+            Growl.Error("迁移预演失败：" + reason);
+            AppendLog($"迁移预演失败：{reason}");
+            return;
+        }
+
+        AppendLog($"迁移预演：扫描 {result.Scanned} 个备份，可登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
+                  $"冲突 {result.ConflictCount} 个，未归属 {result.UnassignedCount} 个。");
+        var report = string.IsNullOrWhiteSpace(result.ReportPath) ? "（预演不生成报告）" : result.ReportPath;
+        var text =
+            $"扫描 {result.Scanned} 个备份：可登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
+            $"冲突 {result.ConflictCount} 个，未归属 {result.UnassignedCount} 个。\n\n" +
+            $"目录：{string.Join("、", dirs)}\n" +
+            $"报告：{report}\n\n" +
+            "迁移只登记身份链并写备份元数据，不会移动/改名/删除任何备份。确认执行迁移？";
+        if (!ConfirmDialog.Show(text, "确认迁移旧备份"))
+        {
+            AppendLog("已取消迁移旧备份（只完成预演，未写盘）。");
+            return;
+        }
+
+        var applyOut = Path.Combine(ScriptPaths.OutRoot, "M" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: true, applyOut), applyOut,
+            ParseMigrateApplied, MigrateMilestones);
+    }
+
+    /// <summary>-Apply 结束：成功 → Growl.Success 摘要 + 报告路径 + 冲突/未归属明细入日志 + 刷新备份列表；
+    /// 失败 → 展示脚本 reason（冲突与未归属属数据状态，脚本仍返回 success=true）。</summary>
+    private void ParseMigrateApplied(string outDir)
+    {
+        var result = FruMigrateResult.Parse(Path.Combine(outDir, "result.json"));
+        if (!result.Success)
+        {
+            var reason = string.IsNullOrWhiteSpace(result.Reason) ? "详见运行日志。" : result.Reason;
+            Growl.Error("迁移失败：" + reason);
+            AppendLog($"迁移旧备份失败：{reason}");
+            return;
+        }
+
+        Growl.Success($"迁移完成：登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
+                      $"冲突 {result.ConflictCount} 个，未归属 {result.UnassignedCount} 个");
+        var report = string.IsNullOrWhiteSpace(result.ReportPath) ? "（本次无需迁移，未生成报告）" : result.ReportPath;
+        AppendLog($"迁移完成：扫描 {result.Scanned} 个备份，登记 {result.Registered} 个，跳过 {result.Skipped} 个，" +
+                  $"冲突 {result.ConflictCount} 个，未归属 {result.UnassignedCount} 个；报告：{report}");
+        if (result.ConflictSerials.Count > 0)
+        {
+            AppendLog("存在冲突序列号（需人工处理）：" + string.Join("、", result.ConflictSerials));
+        }
+        if (result.UnassignedFiles.Count > 0)
+        {
+            AppendLog("未归属备份：" + string.Join("、", result.UnassignedFiles));
+        }
+        RefreshBackupList();
+    }
+
     /// <summary>
     /// 恢复执行核心（两个入口共用）：身份链校验（两侧身份不一致 → 硬性禁止）→ 归属校验（跨主机硬性禁止；
     /// 同主机但无法确认归属的旧备份 → 默认「否」的确认框）→ 两键确认（确认按钮文本：确认恢复）→ 执行。
@@ -1454,6 +1563,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 备份/恢复页：运行中锁列表刷新 / 关联旧备份 / 恢复
         RefreshBackupBtn.IsEnabled = !running;
         LinkBackupBtn.IsEnabled = !running;
+        MigrateBackupBtn.IsEnabled = !running;
         RestoreExecBtn.IsEnabled = !running && _selectedBackup != null;
         // 顶部设备条：运行中不许刷新设备/切换设备（切换会触发只读 Show，与当前任务并发）
         RefreshDeviceBtn.IsEnabled = !running && !_deviceListRefreshing;

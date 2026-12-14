@@ -136,6 +136,35 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
+    /// <summary>
+    /// 迁移旧备份：<c>-Action Migrate -BackupDir 'a','b' [-Apply] -Json -OutDir &lt;dir&gt;</c>
+    /// （H3C-Fru-Identity.ps1）。<c>-BackupDir</c> 是脚本 <c>[string[]]</c> 参数，必须拼成
+    /// 单引号 + 逗号的数组字面量（不能重复传参）；默认 dry-run，仅 <paramref name="apply"/> 时追加 <c>-Apply</c>。
+    /// 空白目录跳过；目录全为空 → <see cref="ArgumentException"/>（GUI 已保证非空，抛错暴露编程错误）。
+    /// </summary>
+    public static string MigrateIdentity(IReadOnlyList<string> dirs, bool apply, string outDir)
+    {
+        var quoted = new List<string>();
+        if (dirs != null)
+        {
+            foreach (var dir in dirs)
+            {
+                if (!string.IsNullOrWhiteSpace(dir)) { quoted.Add(ArgsBuilder.Quote(dir)); }
+            }
+        }
+        if (quoted.Count == 0) { throw new ArgumentException("迁移至少需要一个备份目录"); }
+
+        var parts = new List<string> { ArgsBuilder.JoinArgs(new List<string> { "-Action", "Migrate" }) };
+        parts.Add("-BackupDir " + string.Join(",", quoted));
+
+        var tail = new List<string>();
+        if (apply) { tail.Add("-Apply"); }
+        tail.Add("-Json");
+        tail.Add("-OutDir"); tail.Add(outDir);
+        parts.Add(ArgsBuilder.JoinArgs(tail));
+        return string.Join(" ", parts);
+    }
+
     /// <summary>清除登录状态（全部清空）：<c>-Action Clear -Json -OutDir &lt;dir&gt;</c>。</summary>
     public static string SessionCacheClear(string outDir)
     {

@@ -330,6 +330,9 @@
                       <!-- 关联旧备份：把未认领的旧 SN 挂到当前设备身份（只改注册表/sidecar，不动备份文件） -->
                       <Button x:Name="LinkBackupBtn" Content="关联旧备份" Width="100" Height="32"
                               Click="LinkOldBackup_Click" Margin="{StaticResource Spacing.XS}"/>
+                      <!-- 迁移旧备份：把 backups\ 与 C:\fru-backups 里的存量备份一次性登记进身份链（先预演再确认） -->
+                      <Button x:Name="MigrateBackupBtn" Content="迁移旧备份" Width="100" Height="32"
+                              Click="MigrateBackup_Click" Margin="{StaticResource Spacing.XS}"/>
                       <TextBlock x:Name="BackupCountText" Text="修改 FRU 会自动生成备份"
                                  VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
                                  Margin="{StaticResource Spacing.XS}"/>

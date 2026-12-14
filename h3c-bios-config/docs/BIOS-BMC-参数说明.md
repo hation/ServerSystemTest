@@ -148,7 +148,7 @@ h3c-bios-config/
 
 | 分组键 | 含义 | 项数 |
 |---|---|---:|
-| `perf` | 性能与电源（SMT、PowerProfile、Boost 等） | 23 |
+| `perf` | 性能与电源（SMT、CPU C-state、Core Performance Boost 等） | 23 |
 | `mem` | 内存与 NUMA（NUMA、内存交织等） | 14 |
 | `ras` | RAS 与错误管理 | 17 |
 | `pcie` | PCIe 与虚拟化（IOMMU、Above4G 等） | 28 |
@@ -157,7 +157,7 @@ h3c-bios-config/
 | `sec` | 安全（密码策略、TPCM、TSME 等） | 11 |
 | `dbg` | 调试与厂商专用 | 11 |
 
-**目录条目字段：**
+**目录文件条目字段（`xorcore.catalog.json` 的 `items[]`，实测并集）：**
 
 | 字段 | 含义 | 说明 |
 |---|---|---|
@@ -166,16 +166,24 @@ h3c-bios-config/
 | `field` | Redfish BIOS 属性名 | 目标表按它匹配（大小写不敏感） |
 | `group` | 分组键 | 上表 8 组之一，供 `-Groups` 过滤 |
 | `menu` | BIOS 菜单路径 | 现场定位用 |
-| `dataType` | 数据类型 | `Enumeration` / `Integer` / `String`；**不叫 `type`**，见下 |
+| `type` | 数据类型 | `Enumeration` / `Integer` / `String` |
 | `values` | 枚举允许值 | `Enumeration` 类型的合法取值 |
-| `bounds` | 数值范围 | `Integer` 类型的上下限 |
+| `lowerBound` / `upperBound` | 数值上下限 | `Integer` 类型的范围（条目里是两个平铺字段） |
 | `readonly` | 是否只读 | `true` 时核对/写入均跳过 |
 | `risk` | 风险级别 | `low` / `medium` / `high`，供 `-RiskMax` 过滤 |
 | `curated` | 是否精选项 | 现场常用、已人工确认的字段 |
-| `status` | 映射状态 | `mapped` / `needs-confirm` 等 |
-| `note` | 备注 | 取值陷阱、依赖关系说明 |
+| `priority` | 排序权重 | 同段内由小到大 |
+| `note` | 备注 | 取值陷阱、依赖关系说明（仅部分条目有） |
 
-> **为什么是 `dataType` 而不是 `type`**：合并后的清单行里 `type` 已被用于区分行种类（`bios` / `network` / `protocol` / `account`）。数据类型若也叫 `type` 会互相覆盖，因此统一用 `dataType`。
+**输出行字段名（与目录文件不同）：**
+
+| 输出字段 | 来源 | 说明 |
+|---|---|---|
+| `dataType` | 目录 `type` | 清单行 `type` 已用于区分行种类（`bios` / `network` / `protocol` / `account`），故数据类型在输出行叫 `dataType` |
+| `bounds` | 目录 `lowerBound` + `upperBound` | 合成对象 `{ lowerBound, upperBound }`，二者皆空时为 `$null` |
+| `status` | 目录条目（通常没有） | 缺省 `mapped`；只有目标表字段不在目录内时派生 `unknown-field`（视为未知字段并跳过） |
+
+> **`dataType` / `bounds` 只存在于输出行**：读 `xorcore.catalog.json` 本身用 `type` / `lowerBound` / `upperBound`；读预览、核对、`-ListCatalog -Json` 的 `rows` 用 `dataType` / `bounds`。
 
 **目标表列与规则：**
 
@@ -187,7 +195,7 @@ h3c-bios-config/
 | `group` | 否 | 展示分组，缺省沿用目录分组 |
 | `note` | 否 | 现场备注 |
 
-- 目标表可用 CSV 或 JSON（`{ brand, version, items[] }`）两种形态，通过 `-TargetPath` 指定；不传时按“`-CatalogPath` 同目录 > 品牌目录默认 `xorcore.targets.default.json`”查找。
+- 目标表可用 CSV 或 JSON（`{ brand, version, items[] }`）两种形态，通过 `-TargetPath` 指定。不传时按两种情形解析：用品牌默认目录（不传 `-CatalogPath`）时取同目录的 `xorcore.targets.default.json`（21 行）；显式传 `-CatalogPath` 时只在该目录文件同目录找 `<去掉 .catalog.json>.targets.default.json`，找不到则全部按“未配置”处理（不回退品牌默认目标表）。显式 `-TargetPath` 始终优先。
 - CSV 支持 UTF-8 BOM、中文、引号内逗号与空行；缺 `field` 的非空行直接报错。
 - 未知字段报 `未知字段：<field>` 并跳过；同字段目标冲突整批拒绝。
 
@@ -203,7 +211,7 @@ h3c-bios-config/
 | 不支持 | 机型/固件无该属性 | 不写 |
 | 不允许值 | 目标值不在枚举/范围内 | 不写，先改目标表 |
 | 运行时不可用 | 目标表有、本次注册表没有 | 跳过该项，不影响其他行 |
-| 待确认 | `status=needs-confirm` | 默认不写；`-AllowNeedsConfirm` 放行 |
+| 待确认 | `status=needs-confirm`（当前 xorcore 目录未使用，缺省 `mapped`） | 默认不写；`-AllowNeedsConfirm` 放行 |
 
 **写入链路（中科可控）：**
 
@@ -212,7 +220,7 @@ h3c-bios-config/
 - `dataType=Integer` 按 `[long]` 下发，避免固件类型校验失败。
 - 待生效语义：写入后 `Bios` 侧需重启才变化，核对显示“待生效”。
 
-**能力矩阵（XorcoreBMC）：** `accountsWrite=false`——Apply 不发任何账号请求，连接期仅有 1 次 `AccountService` 根 GET；BIOS 可写。H3C 仍走 `scripts\bios-targets.json`，传 `-TargetPath` / `-CatalogPath` 会被忽略并告警，输出零差异。
+**能力矩阵（XorcoreBMC）：** `accountsWrite=false`——Apply 不发任何账号请求，连接期仅有 1 次 `AccountService` 根 GET；BIOS 可写。H3C 仍走 `scripts\bios-targets.json`，传 `-TargetPath` 会被忽略并告警（Config 文案 `-TargetPath 仅对目录模式（非 H3C 品牌）生效，已忽略`；CheckAll/Apply-All 走共享层文案 `该参数仅对 非 H3C 品牌 生效，已忽略：-TargetPath <路径>`），输出零差异。`-CatalogPath` 只有 `H3C-Config.ps1` 支持，`CheckAll` / `Apply-All` 无此参数（传了直接参数错误）。
 
 > 命令行用法（`-ListCatalog`、`-TargetPath`、`-Items/-Groups/-RiskMax`、`-AllowNeedsConfirm`）见《使用手册-命令版》第十二节；品牌证据见 `docs\redfish-manual\vendors\xorcore\中科可控-BIOS属性全量说明.md`。
 

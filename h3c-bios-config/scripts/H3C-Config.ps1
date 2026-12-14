@@ -1465,7 +1465,10 @@ function Invoke-ListCatalog {
     foreach ($g in $groups) {
         $gk = [string]$g.key
         if (-not $byGroup.ContainsKey($gk)) { continue }
-        Write-Host ("[{0}] {1}" -f $gk, [string]$g.name)
+        # 目录分组标题字段是 label（如 key=perf,label=性能与电源）；兼容其它品牌目录的 name
+        $gTitle = [string]$g.label
+        if ([string]::IsNullOrWhiteSpace($gTitle)) { $gTitle = [string]$g.name }
+        Write-Host ("[{0}] {1}" -f $gk, $gTitle)
         foreach ($r in @($byGroup[$gk])) {
             $mark = ''
             if ($r.curated) { $mark += '*' }

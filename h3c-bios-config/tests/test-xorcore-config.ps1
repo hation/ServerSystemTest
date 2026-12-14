@@ -100,6 +100,11 @@ if ($null -ne $doc0) {
 Assert-True ($r0.Output -match 'IOMMU') 'stdout 应含 IOMMU'
 Assert-True ($r0.Output -match 'MemoryInterleaving') 'stdout 应含 MemoryInterleaving'
 
+# 文本模式：分组标题取目录分组的 label（目录分组只有 key/label，无 name）
+$r0t = Invoke-ConfigScript @('-Action', 'Preview', '-ListCatalog')
+Assert-Equal $r0t.ExitCode 0 ("-ListCatalog 文本模式应离线 exit 0（输出：{0}）" -f $r0t.Output)
+Assert-True ($r0t.Output -match '\[perf\] 性能与电源') '文本模式分组标题应含 [perf] 性能与电源（取分组 label）'
+
 if (-not (Test-PortFree $script:MockPort)) {
     Write-Output ("FAIL: 端口 {0} 已被占用，无法启动 Mock" -f $script:MockPort)
     exit 1

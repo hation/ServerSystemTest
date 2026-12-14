@@ -2,7 +2,7 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 21 组：
+# 覆盖 22 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
@@ -27,6 +27,8 @@
 #      命中身份槽位无效（legacy）→ 正常复用
 #  21. Ruling-18：槽位兜底叠 host 兼容判定 —— 同目录两台机器的同号槽位各自一条身份、同 host 仍复用、
 #      lastHost 为空可复用并补写、两边都不带 host 视为同机、占位 SN 同样按 host 区分
+#  22. Ruling-20：Get-FruIdentityForDevice 的槽位兜底也按 host 判定 —— 按 host 解析到各自身份、不带 host 且
+#      lastHost 非空 → $null、lastHost 为空仍兼容旧调用、真实 SN 命中不受 host 影响、多候选优先完全相同
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -422,7 +424,7 @@ try {
     $dir11 = New-TempDir
     $idH = Register-FruIdentityDevice -BackupDir $dir11 -Serial 'SN-DEV' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
     Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir11 -Serial 'SN-DEV' -DeviceId 9 -DeviceName 'RISERA')) $idH -Msg '应按 SN 命中'
-    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir11 -Serial 'SN-UNKNOWN' -DeviceId 9 -DeviceName 'RISERA')) $idH -Msg '应按 deviceId+deviceName 兜底'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir11 -Serial 'SN-UNKNOWN' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2')) $idH -Msg '应按 deviceId+deviceName+host 兜底'
     Assert-Equal (Get-FruIdentityForDevice -BackupDir $dir11 -Serial 'SN-UNKNOWN' -DeviceId 15 -DeviceName 'PSU1') $null -Msg '无命中应返回 $null'
     Assert-Equal (Get-FruIdentityForDevice -BackupDir $dir11 -Serial 'SN-UNKNOWN' -DeviceId -1 -DeviceName 'RISERA') $null -Msg '设备号 -1 时不走兜底'
 
@@ -751,6 +753,40 @@ try {
     $idN2 = Register-FruIdentityDevice -BackupDir $dir25 -Serial 'SN-NOHOST-2' -DeviceId 9 -DeviceName 'RISERA'
     Assert-Equal ($idN1 -eq $idN2) $true -Msg '两边都没有 host 时应视为同一台机器'
     Assert-Equal ([int](Read-RegistryJson -Dir $dir25).devices.Count) 1
+
+    # ---- 22. Get-FruIdentityForDevice 槽位兜底纳入主机判定（Ruling-20）----
+    Write-Output '--- 22. 身份解析的槽位兜底纳入主机判定 ---'
+    $dir26 = New-TempDir
+    $idG1 = Register-FruIdentityDevice -BackupDir $dir26 -Serial 'SN-G-A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10'
+    $idG2 = Register-FruIdentityDevice -BackupDir $dir26 -Serial 'SN-G-B' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    Assert-Equal ($idG1 -ne $idG2) $true -Msg '准备：两台机器的同号槽位应各自一条身份'
+    # a) 占位 SN 强制走槽位兜底 → 按 host 解析到各自的身份
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')) $idG1 -Msg '应按 host 解析到第一台机器的身份'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2')) $idG2 -Msg '应按 host 解析到第二台机器的身份'
+    # b) 不带 -Host、命中身份 lastHost 非空 → $null（与 Register 判定一致，保守）
+    Assert-Equal ($null -eq (Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA')) $true -Msg '不带 host 时不应命中已登记 host 的槽位'
+    Assert-Equal ($null -eq (Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'SN-UNKNOWN' -DeviceId 9 -DeviceName 'RISERA')) $true -Msg '真实 SN 未命中且不带 host 时也应返回 $null'
+    Assert-Equal ($null -eq (Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '172.16.0.1')) $true -Msg '不兼容的 host 应返回 $null'
+    # c) 身份 lastHost 为空 → 不带 -Host 也能命中（旧调用向后兼容）
+    $dir27 = New-TempDir
+    $idG3 = Register-FruIdentityDevice -BackupDir $dir27 -Serial 'SN-G-C' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir27 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA')) $idG3 -Msg 'lastHost 为空时旧调用（不带 -Host）应仍能命中'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir27 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')) $idG3 -Msg 'lastHost 为空时带 host 也应命中'
+    # d) 真实 SN + 不同 -Host / 不同槽位仍按 SN 命中（host 不参与 SN 匹配）
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir26 -Serial 'SN-G-A' -DeviceId 15 -DeviceName 'BMC' -Host '192.168.1.2')) $idG1 -Msg '真实 SN 命中时 host/槽位不参与匹配'
+    # e) 多个兼容候选（一个 lastHost 空、一个与本次相同）→ 优先 lastHost 完全相同的那条
+    $dir28 = New-TempDir
+    $manualRegistry = [ordered]@{
+        schemaVersion = 1
+        devices       = @(
+            [ordered]@{ identityId = 'slot-empty-host'; serials = @(); currentSerial = 'N/A'; deviceId = 9; deviceName = 'RISERA'; boardPartNumber = ''; lastHost = ''; legacy = $true },
+            [ordered]@{ identityId = 'slot-host-a'; serials = @(); currentSerial = 'N/A'; deviceId = 9; deviceName = 'RISERA'; boardPartNumber = ''; lastHost = '10.0.0.10'; legacy = $false }
+        )
+        backups       = @()
+    }
+    [IO.File]::WriteAllText((Join-Path $dir28 'fru-identity.json'), ($manualRegistry | ConvertTo-Json -Depth 8), (New-Object System.Text.UTF8Encoding($true)))
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir28 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10')) 'slot-host-a' -Msg '多个兼容候选时应优先 lastHost 完全相同的那条'
+    Assert-Equal ([string](Get-FruIdentityForDevice -BackupDir $dir28 -Serial 'N/A' -DeviceId 9 -DeviceName 'RISERA' -Host '172.16.0.1')) 'slot-empty-host' -Msg '没有完全相同候选时取注册表顺序第一个兼容候选'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

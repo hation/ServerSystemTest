@@ -362,20 +362,36 @@ function Register-FruIdentityDevice {
     return $newId
 }
 
-# 解析当前设备所属身份：真实 SN 先按 SN 精确查 serials[]；占位 SN 或查不到时按
-# deviceId + deviceName 完全相等兜底；仍无命中返回 $null。
+# 解析当前设备所属身份：真实 SN 先按 SN 精确查 serials[]（host 不参与 SN 匹配）；占位 SN 或查不到时按
+# deviceId + deviceName + 主机兼容兜底（Ruling-20，判定与 Register-FruIdentityDevice 一致）：
+# 命中多个兼容候选时优先 lastHost 与本次完全相同的那个，仍多个按注册表顺序取第一个；都不兼容返回 $null。
 function Get-FruIdentityForDevice {
     param(
         [string]$BackupDir,
         [string]$Serial,
         [int]$DeviceId = -1,
-        [string]$DeviceName = ''
+        [string]$DeviceName = '',
+        # $Host 是 PowerShell 只读自动变量，参数只能另起名并用别名保持 -Host 调用兼容
+        [Alias('Host')][string]$LastHost = ''
     )
     $identity = Read-FruIdentityFile -BackupDir $BackupDir
     $hit = Find-FruIdentityBySerial -Identity $identity -Serial $Serial
     if ($null -ne $hit) { return [string]$hit.identityId }
-    $hit = Find-FruIdentityByDevice -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName
-    if ($null -ne $hit) { return [string]$hit.identityId }
+    if ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName)) { return $null }
+    $inputHost = ([string]$LastHost).Trim()
+    $fallback = $null
+    foreach ($d in @($identity.devices)) {
+        if ($null -eq $d) { continue }
+        $dId = -1
+        try { if ($null -ne $d.deviceId) { $dId = [int]$d.deviceId } } catch { $dId = -1 }
+        if ($dId -ne $DeviceId) { continue }
+        if ([string]$d.deviceName -ne $DeviceName) { continue }
+        if (-not (Test-FruIdentityHostCompatible -HitHost ([string]$d.lastHost) -InputHost $LastHost)) { continue }
+        # 优先「lastHost 与本次完全相同」的候选；否则记住第一个兼容候选（注册表顺序）作为兜底
+        if (([string]$d.lastHost).Trim() -ieq $inputHost) { return [string]$d.identityId }
+        if ($null -eq $fallback) { $fallback = $d }
+    }
+    if ($null -ne $fallback) { return [string]$fallback.identityId }
     return $null
 }
 

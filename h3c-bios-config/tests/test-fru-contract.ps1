@@ -8,10 +8,13 @@
 #   3. 打码正则：(-Pass\s+)(?:'[^']*(?:''[^']*)*'|\S+) → ${1}***（引号/无引号两种样本）
 #   4. param 块含 -Yes / -OutDir / -BackupFile
 #   5. Show 带 -OutDir（mock）→ fru-<ts>.json / fru-<ts>.txt / progress.jsonl / result.json 且 success=true
-#   6. Set 带 -BackupFile（mock，改 asset_tag）→ 备份文件为扁平 API 键 JSON（含 host、sn 字段），
-#      result verify=passed，备份可被 -JsonFile 消费完成恢复（action=Restore）
+#   6. Set 带 -BackupFile（mock，改 asset_tag）→ 备份文件为扁平 API 键 JSON（含 host、sn 字段 +
+#      serialAtBackup/deviceId/deviceName/identityId 身份元数据），result verify=passed，备份可被 -JsonFile
+#      消费完成恢复（action=Restore）
 #   7. 跨主机恢复被拒绝（Bmc mock + JsonFile host 不一致 → exit 1 且含"禁止跨主机恢复"）
-#   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同，IP 复用场景 → exit 1 且含"产品序列号"）
+#   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同且无 identityId，旧格式仍按 SN 硬校验 → exit 1 且含"产品序列号"）
+#   9. -JsonFile 携带其它设备的 identityId → 拒绝恢复（exit 1 且含"备份属于其它设备"），设备未被写入
+#  10. -JsonFile 携带当前设备 identityId 但 sn 为旧值 → 允许恢复（sn 降级为告警，不阻断）
 # 另验证：失败路径（无密码）也写 result.json（success=false）——全退出路径必写 result.json 硬性要求。
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +60,23 @@ function Invoke-FruScriptTimed {
     } finally {
         $p.Dispose()
     }
+}
+
+# 写一份最小身份注册表（<Dir>\fru-identity.json，schemaVersion=1），模拟「该目录已登记过一台设备」
+function Write-TestIdentityRegistry {
+    param([string]$Dir, [string]$IdentityId, [string]$Serial, [int]$DeviceId, [string]$DeviceName, [string]$HostName = '')
+    $entry = @{
+        identityId      = $IdentityId
+        serials         = @(@{ value = $Serial; firstSeen = '2026-12-14T12:00:00' })
+        currentSerial   = $Serial
+        deviceId        = $DeviceId
+        deviceName      = $DeviceName
+        boardPartNumber = ''
+        lastHost        = $HostName
+        legacy          = $false
+    }
+    $reg = @{ schemaVersion = 1; devices = @($entry); backups = @() }
+    [IO.File]::WriteAllText((Join-Path $Dir 'fru-identity.json'), ($reg | ConvertTo-Json -Depth 6), (New-Object System.Text.UTF8Encoding($true)))
 }
 
 # ==== 1. 脚本文件首 3 字节 UTF-8 BOM ====
@@ -141,7 +161,10 @@ try {
 Start-Mock -AuthMode Basic
 $outDirSet = Join-Path $env:TEMP ('fru-set-out-' + [guid]::NewGuid().ToString('N'))
 $outDirRestore = Join-Path $env:TEMP ('fru-restore-out-' + [guid]::NewGuid().ToString('N'))
-$backupFile = Join-Path $env:TEMP ('fru-backup-' + [guid]::NewGuid().ToString('N') + '.json')
+# 备份文件与身份注册表同目录（恢复时按备份文件所在目录查身份链），避免污染 %TEMP% 根
+$backupDirSet = Join-Path $env:TEMP ('fru-set-backup-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $backupDirSet -Force | Out-Null
+$backupFile = Join-Path $backupDirSet 'fru-backup.json'
 try {
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
                             '-Set', 'asset_tag=MOCK-ASSET-2', '-Force', '-Yes', '-OutDir', $outDirSet, '-BackupFile', $backupFile)
@@ -154,6 +177,14 @@ try {
     Assert-Equal ([string]$backup.serial_number_string) 'MOCK-SN-0' -Msg '备份应含 serial_number_string 当前值'
     Assert-Equal ([string]$backup.host) ([uri]$MockBase).Authority -Msg "备份应含规范化 host（实际：$($backup.host)）"
     Assert-Equal ([string]$backup.sn) 'MOCK-SN-0' -Msg '备份应含 sn 字段（当前设备 SN）'
+    # 身份链元数据（spec §5.6.2）：serialAtBackup/deviceId/deviceName/identityId
+    Assert-Equal ([string]$backup.serialAtBackup) 'MOCK-SN-0' -Msg '备份应含 serialAtBackup（备份时 SN）'
+    Assert-Equal ([int]$backup.deviceId) 0 -Msg '备份应含 deviceId（当前设备号）'
+    Assert-Equal ([string]$backup.deviceName) 'System Board' -Msg "备份应含 deviceName（实际：$($backup.deviceName)）"
+    Assert-Equal ([bool](-not [string]::IsNullOrWhiteSpace([string]$backup.identityId))) $true -Msg '备份应含非空 identityId（身份链已登记）'
+    $regSet = Get-Content -LiteralPath (Join-Path $backupDirSet 'fru-identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $regSetIds = @($regSet.devices | ForEach-Object { [string]$_.identityId })
+    Assert-Equal ($regSetIds -contains [string]$backup.identityId) $true -Msg '备份 identityId 应能在同目录 fru-identity.json 的 devices 找到'
 
     $result = Get-Content -LiteralPath (Join-Path $outDirSet 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $result.success $true -Msg 'Set result.success'
@@ -180,7 +211,7 @@ try {
     Assert-Equal $result2.written[0].new 'MOCK-ASSET' -Msg 'Restore 应写回 MOCK-ASSET'
 } finally {
     Stop-Mock
-    Remove-Item -Recurse -Force $outDirSet, $outDirRestore -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $outDirSet, $outDirRestore, $backupDirSet -ErrorAction SilentlyContinue
     Remove-Item -Force -LiteralPath $backupFile -ErrorAction SilentlyContinue
 }
 
@@ -217,6 +248,65 @@ try {
     Stop-Mock
     Remove-Item -Recurse -Force $outDirSn -ErrorAction SilentlyContinue
     Remove-Item -Force -LiteralPath $snBackup -ErrorAction SilentlyContinue
+}
+
+# ==== 9. -JsonFile 携带其它设备的 identityId → 拒绝恢复，设备未被写入 ====
+Write-Output '=== 9. 其它身份的 identityId → 拒绝恢复 ==='
+Start-Mock -AuthMode Basic
+$dirOther = Join-Path $env:TEMP ('fru-other-id-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dirOther -Force | Out-Null
+$outDirOther = Join-Path $env:TEMP ('fru-other-id-out-' + [guid]::NewGuid().ToString('N'))
+$outDirCheck = Join-Path $env:TEMP ('fru-other-id-check-' + [guid]::NewGuid().ToString('N'))
+$otherJson = Join-Path $dirOther 'other-backup.json'
+try {
+    $otherId = '11111111-1111-1111-1111-111111111111'
+    Write-TestIdentityRegistry -Dir $dirOther -IdentityId $otherId -Serial 'SN-OTHER-BOARD' -DeviceId 15 -DeviceName 'PSU1'
+    $otherPayload = @{ identityId = $otherId; sn = 'MOCK-SN-0'; asset_tag_string = 'ASSET-FROM-OTHER' } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($otherJson, $otherPayload, (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                            '-JsonFile', $otherJson, '-Force', '-Yes', '-OutDir', $outDirOther)
+    Assert-Equal $r.ExitCode 1 -Msg ("其它身份恢复应 exit 1（输出：$($r.Output)）")
+    Assert-Equal ($r.Output -match '备份属于其它设备') $true -Msg ("输出应含「备份属于其它设备」（输出：$($r.Output)）")
+    $resultOther = Get-Content -LiteralPath (Join-Path $outDirOther 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $resultOther.success $false -Msg '其它身份恢复 result.success 应为 false'
+    # 设备未被写：回读 asset_tag 仍为 mock 初值
+    $rc = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '0',
+                             '-Yes', '-OutDir', $outDirCheck)
+    Assert-Equal $rc.ExitCode 0 -Msg ("拒绝后回读 Show 应成功（输出：$($rc.Output)）")
+    $checkBody = Get-Content -LiteralPath (Join-Path $outDirCheck 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $assetNow = ''
+    foreach ($f in @($checkBody.fields)) { if ([string]$f.key -eq 'asset_tag') { $assetNow = [string]$f.value } }
+    Assert-Equal $assetNow 'MOCK-ASSET' -Msg ("拒绝恢复时设备 asset_tag 不应被写（实际：$assetNow）")
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $dirOther, $outDirOther, $outDirCheck -ErrorAction SilentlyContinue
+}
+
+# ==== 10. -JsonFile 携带当前设备 identityId 但 sn 为旧值 → 允许恢复（sn 降级为告警） ====
+Write-Output '=== 10. 当前身份 + sn 不一致 → 允许恢复 ==='
+Start-Mock -AuthMode Basic
+$dirCur = Join-Path $env:TEMP ('fru-cur-id-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $dirCur -Force | Out-Null
+$outDirCur = Join-Path $env:TEMP ('fru-cur-id-out-' + [guid]::NewGuid().ToString('N'))
+$curJson = Join-Path $dirCur 'current-backup.json'
+try {
+    $curHost = ([uri]$MockBase).Authority.ToLowerInvariant()
+    $curId = '22222222-2222-2222-2222-222222222222'
+    Write-TestIdentityRegistry -Dir $dirCur -IdentityId $curId -Serial 'MOCK-SN-0' -DeviceId 0 -DeviceName 'System Board' -HostName $curHost
+    $curPayload = @{ identityId = $curId; sn = 'SN-OLD-DIFF'; host = ([uri]$MockBase).Authority; asset_tag_string = 'ASSET-IDENTITY-OK' } | ConvertTo-Json -Compress
+    [IO.File]::WriteAllText($curJson, $curPayload, (New-Object System.Text.UTF8Encoding($true)))
+    $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
+                            '-JsonFile', $curJson, '-Force', '-Yes', '-OutDir', $outDirCur)
+    Assert-Equal $r.ExitCode 0 -Msg ("身份一致时应允许恢复（输出：$($r.Output)）")
+    Assert-Equal ($r.Output -match '序列号') $true -Msg ("sn 不一致应输出中文告警但不失败（输出：$($r.Output)）")
+    $resultCur = Get-Content -LiteralPath (Join-Path $outDirCur 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $resultCur.success $true -Msg '身份一致恢复 result.success 应为 true'
+    Assert-Equal $resultCur.action 'Restore' -Msg '身份一致恢复 result.action 应为 Restore'
+    Assert-Equal $resultCur.verify 'passed' -Msg '身份一致恢复 result.verify 应为 passed'
+    Assert-Equal $resultCur.written[0].new 'ASSET-IDENTITY-OK' -Msg '身份一致恢复应写回备份里的 asset_tag'
+} finally {
+    Stop-Mock
+    Remove-Item -Recurse -Force $dirCur, $outDirCur -ErrorAction SilentlyContinue
 }
 
 Write-Output 'PASS: test-fru-contract.ps1 全部通过'

@@ -463,20 +463,59 @@ try {
             $obj = $null
             try { $obj = $raw | ConvertFrom-Json } catch { throw "JSON 解析失败：$JsonFile（$($_.Exception.Message)）" }
             if ($null -eq $obj) { throw "JSON 文件内容为空：$JsonFile" }
+            # 备份元数据键（新格式备份带 SN 身份链）：只用于归属判定与展示，绝不作为 FRU 字段提交
+            $metaKeys = @('identityId', 'serialAtBackup', 'deviceId', 'deviceName')
+            $backupIdentityId = ''
+            $backupSn = ''
+            $backupHostRaw = ''
             foreach ($p in $obj.PSObject.Properties) {
-                # 备份文件内的 sn 字段：跨主机恢复硬性禁止（IP 会复用，SN 唯一）
+                if ($p.Name -ieq 'identityId') { $backupIdentityId = ([string]$p.Value).Trim() }
+                elseif ($p.Name -ieq 'sn') { $backupSn = ([string]$p.Value).Trim() }
+                elseif ($p.Name -ieq 'host') { $backupHostRaw = [string]$p.Value }
+            }
+            $curSn = Get-FruSn -Fru $fru
+            $curHost = Get-NormalizedHost -Address $Base
+            $identityChain = $false
+            if (-not [string]::IsNullOrWhiteSpace($backupIdentityId)) {
+                # 身份链校验（spec §5.6.4）：备份身份必须与当前设备身份一致；SN 改过但属同一块板才允许恢复
+                $curIdentityId = ''
+                try {
+                    $curIdentityId = [string](Get-FruIdentityForDevice -BackupDir (Split-Path -Parent ([IO.Path]::GetFullPath($JsonFile))) -Serial $curSn -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host $curHost)
+                } catch {
+                    $curIdentityId = ''
+                }
+                if ([string]::IsNullOrWhiteSpace($curIdentityId) -or $curIdentityId -ne $backupIdentityId) {
+                    $curShow = $curIdentityId
+                    if ([string]::IsNullOrWhiteSpace($curShow)) { $curShow = '未登记' }
+                    throw ("备份属于其它设备，禁止恢复（备份身份：{0}，当前设备身份：{1}）" -f $backupIdentityId, $curShow)
+                }
+                $identityChain = $true
+            }
+            foreach ($p in $obj.PSObject.Properties) {
+                if ($metaKeys -icontains $p.Name) { continue }
+                # 备份文件内的 sn 字段：身份链一致时只作提示（SN 变更后仍允许恢复）；旧备份（无身份链）保持硬校验
                 if ($p.Name -ieq 'sn') {
-                    $backupSn = ([string]$p.Value).Trim()
-                    $curSn = Get-FruSn -Fru $fru
+                    if ($identityChain) {
+                        if (-not [string]::IsNullOrEmpty($backupSn) -and -not [string]::IsNullOrEmpty($curSn) -and ($backupSn -cne $curSn)) {
+                            Write-Warning ("备份序列号 '{0}' 与当前设备 '{1}' 不一致，已按身份链放行恢复" -f $backupSn, $curSn)
+                        }
+                        continue
+                    }
                     if (-not [string]::IsNullOrEmpty($backupSn) -and -not [string]::IsNullOrEmpty($curSn) -and ($backupSn -cne $curSn)) {
                         throw '备份产品序列号与当前 HDM 不一致，禁止跨主机恢复'
                     }
                     continue
                 }
-                # 备份文件内的 host 字段：跨主机恢复硬性禁止（写入不可撤销，禁止把 A 机身份字段写到 B 机）
+                # 备份文件内的 host 字段：身份链一致时不参与判定（仅提示）；旧备份保持跨主机硬校验
                 if ($p.Name -ieq 'host') {
+                    if ($identityChain) {
+                        $backupHost = Get-NormalizedHost -Address $backupHostRaw
+                        if ($backupHost -ne $curHost) {
+                            Write-Verbose ("备份来自 {0}，当前 HDM 为 {1}：身份链一致，按同一设备恢复" -f $backupHost, $curHost)
+                        }
+                        continue
+                    }
                     $backupHost = Get-NormalizedHost -Address ([string]$p.Value)
-                    $curHost = Get-NormalizedHost -Address $Base
                     if ($backupHost -ne $curHost) { throw '备份主机与当前 HDM 不一致，禁止跨主机恢复' }
                     continue
                 }
@@ -577,14 +616,32 @@ try {
         }
 
         # 修改前自动备份：当前可写字段现值（扁平 API 键 JSON）+ host（规范化主机名）+ sn（产品序列号）
+        # + 身份链元数据（serialAtBackup / deviceId / deviceName / identityId），供恢复时判定归属
         if ($BackupFile) {
             Write-FruProgress -Stage 'backup'
             $backup = [ordered]@{}
             foreach ($key in @(Get-FruWritableKeys)) {
                 $backup[$script:FruFields[$key].Api] = [string]$original[$script:FruFields[$key].Api]
             }
+            $backupHost = Get-NormalizedHost -Address $Base
             $backup['sn'] = Get-FruSn -Fru $fru
-            $backup['host'] = Get-NormalizedHost -Address $Base
+            $backup['host'] = $backupHost
+            $backup['serialAtBackup'] = [string]$script:IpmiSn
+            $backup['deviceId'] = [int]$selDeviceId
+            $backup['deviceName'] = [string]$selDeviceName
+            # 身份登记失败只告警：备份文件必须落盘，identityId 记空串（旧备份恢复路径按 sn 硬校验兜底）
+            # 真实 SN 才作为身份键；空白/占位 SN 传空串（Register 会拒绝，不阻断备份）
+            $backupIdentityId = ''
+            try {
+                $identityDir = Split-Path -Parent ([IO.Path]::GetFullPath($BackupFile))
+                $serialNow = ([string]$script:IpmiSn).Trim()
+                if ([string]::IsNullOrWhiteSpace($serialNow) -or (Test-FruPlaceholderSerial -Serial $serialNow)) { $serialNow = '' }
+                $backupIdentityId = [string](Register-FruIdentityDevice -BackupDir $identityDir -Serial $serialNow -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host $backupHost)
+            } catch {
+                $backupIdentityId = ''
+                Write-Warning ('字段备份身份登记失败（不影响备份）：{0}' -f $_.Exception.Message)
+            }
+            $backup['identityId'] = $backupIdentityId
             [IO.File]::WriteAllText($BackupFile, ($backup | ConvertTo-Json -Compress -Depth 5), (New-Object System.Text.UTF8Encoding($true)))
             $backupFileAbs = [IO.Path]::GetFullPath($BackupFile)
         }

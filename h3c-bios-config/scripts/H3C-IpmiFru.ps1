@@ -741,16 +741,22 @@ function Get-IpmiHostPart {
     return $h.ToLowerInvariant()
 }
 
-# 备份文件名用的 SN 部分：非法字符清洗同 Get-IpmiHostPart（保留大小写）；SN 取不到或全空白回退主机部分
+# 备份文件名用的 SN 部分：非法字符清洗同 Get-IpmiHostPart（保留大小写）；SN 取不到或全空白用 NOSN 占位段
+# （不再回退主机名：host 会变，且多设备备份同名风险高；解析侧按 dev<id> 段区分设备）
 function Get-IpmiSnPart {
-    if ([string]::IsNullOrWhiteSpace([string]$script:IpmiSn)) { return (Get-IpmiHostPart) }
-    $sn = ([string]$script:IpmiSn) -replace '[^A-Za-z0-9\.\-_]', '-'
+    if ([string]::IsNullOrWhiteSpace([string]$script:IpmiSn)) { return 'NOSN' }
+    $sn = ([string]$script:IpmiSn).Trim() -replace '[^A-Za-z0-9\.\-_]', '-'
+    if ([string]::IsNullOrWhiteSpace($sn)) { return 'NOSN' }
     return $sn
 }
 
-# 整块备份指定设备的 FRU EEPROM 到 <BackupDir>\FRU-<SN>-<时间戳>.bin（SN 取不到时用主机名）。
+# 整块备份指定设备的 FRU EEPROM 到 <BackupDir>\FRU-<SN|NOSN>-dev<设备号>[-<设备名>]-<时间戳>.bin，
+# 并在旁写同名 .json 元数据（serialAtBackup/deviceId/deviceName/host/identityId/length/sha256/time），
+# 同时把设备与备份登记到 <BackupDir>\fru-identity.json（SN 身份链，供恢复时判定归属）。
+# -DeviceName 为空白时取 fru print 里的设备名；设备名是 System（占位）或空白时省略名称段。
+# 同秒重复/重试导致同名文件已存在时追加 -2、-3…，绝不覆盖既有备份；99 份仍冲突才 throw。
+# 身份登记失败只 Write-Warning（identityId 记空串），不阻断备份本身。
 # 若可读取设备容量且镜像长度不一致则 throw 中止。返回绝对路径并记录到 $script:IpmiLastBackup。
-# -DeviceName 本任务只作为接口占位（备份命名在后续任务改为带设备号），不参与命名。
 function Backup-IpmiFruImage {
     param(
         [string]$BackupDir,
@@ -778,10 +784,64 @@ function Backup-IpmiFruImage {
         if ($null -ne $size -and $len -ne $size) {
             throw ("IPMI FRU 备份镜像长度 {0} 与设备容量 {1} 不一致，已中止备份" -f $len, $size)
         }
-        $name = 'FRU-{0}-{1}.bin' -f (Get-IpmiSnPart), (Get-Date -Format 'yyyyMMddHHmmss')
-        $target = Join-Path $dir $name
-        Copy-Item -LiteralPath $tmp -Destination $target -Force
+        # 设备名段：入参优先，空白时回退 fru print 的名称；System 是占位名，不作为文件名段
+        $devName = ([string]$DeviceName).Trim()
+        if ([string]::IsNullOrWhiteSpace($devName)) { $devName = [string](Get-IpmiFruDeviceName -FruId $FruId) }
+        if ($devName -ieq 'System') { $devName = '' }
+        $nameSeg = $devName -replace '[^A-Za-z0-9\.\-_]', '-'
+        $segments = @('FRU', (Get-IpmiSnPart), ('dev' + [string]$FruId))
+        if (-not [string]::IsNullOrWhiteSpace($nameSeg)) { $segments += $nameSeg }
+        $stem = ($segments -join '-') + '-' + (Get-Date -Format 'yyyyMMddHHmmss')
+        $target = Join-Path $dir ($stem + '.bin')
+        if (Test-Path -LiteralPath $target) {
+            # 同秒重复备份/重试：追加 -2、-3…，绝不覆盖既有备份
+            $picked = ''
+            for ($i = 2; $i -le 99; $i++) {
+                $cand = Join-Path $dir ($stem + '-' + [string]$i + '.bin')
+                if (-not (Test-Path -LiteralPath $cand)) { $picked = $cand; break }
+            }
+            if ([string]::IsNullOrWhiteSpace($picked)) {
+                throw ("FRU 备份同名文件过多，已中止备份：{0}（同一秒已存在 99 份）" -f $stem)
+            }
+            $target = $picked
+        }
+        # 身份登记：真实 SN 才作为身份键；空白/占位 SN 传空串（Register 会拒绝，只记录元数据，不阻断备份）
+        $hostPart = Get-IpmiHostPart
+        $regSerial = ''
+        $identityId = ''
+        try {
+            $snRaw = ([string]$script:IpmiSn).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($snRaw) -and -not (Test-FruPlaceholderSerial -Serial $snRaw)) { $regSerial = $snRaw }
+            $identityId = [string](Register-FruIdentityDevice -BackupDir $dir -Serial $regSerial -DeviceId $FruId -DeviceName $devName -Host $hostPart)
+        } catch {
+            $identityId = ''
+            Write-Warning ('FRU 备份身份登记失败（不影响备份）：{0}' -f $_.Exception.Message)
+        }
+        Copy-Item -LiteralPath $tmp -Destination $target
+        # sidecar 元数据：与镜像同目录、同名再拼 .json（Get-FruBackupMeta 按此命名读取）
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $shaText = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($target))) -replace '-', '')
+        } finally {
+            $sha.Dispose()
+        }
+        $meta = [ordered]@{
+            serialAtBackup = [string]$regSerial
+            deviceId       = [int]$FruId
+            deviceName     = [string]$devName
+            host           = [string]$hostPart
+            identityId     = [string]$identityId
+            length         = [int](Get-Item -LiteralPath $target).Length
+            sha256         = [string]$shaText
+            time           = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+        }
+        [IO.File]::WriteAllText(($target + '.json'), ($meta | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($true)))
         $script:IpmiLastBackup = [IO.Path]::GetFullPath($target)
+        try {
+            Register-FruIdentityBackup -BackupDir $dir -File $target -IdentityId $identityId -Serial $regSerial -DeviceId $FruId -DeviceName $devName -Host $hostPart
+        } catch {
+            Write-Warning ('FRU 备份登记失败（不影响备份）：{0}' -f $_.Exception.Message)
+        }
         return $script:IpmiLastBackup
     } finally {
         if (Test-Path -LiteralPath $tmp) { Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue }

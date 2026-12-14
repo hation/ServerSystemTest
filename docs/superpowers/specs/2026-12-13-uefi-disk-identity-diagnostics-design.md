@@ -177,3 +177,140 @@ FirPE 官方把工具产生的内容放在 U 盘的 `X:\FirPE\` 根下——日�
 - 构建绿（x86/x64）。
 - `-uefitest` 退出码 0，`DiskInfo[` 行仍在，`diskinfo_synth_allok=1` / `fsig_synth_allok=1` / `classify_synth_allok=1` / `verdict_synth_allok=1` 全绿。
 - `-lvtest` 退出码 0。
+
+---
+
+## 10. 备份完整性加固（v32 补强）
+
+### 10.1 背景
+
+对 v32 的「备份→删除→恢复」链路做专项审查，发现四处异常路径会破坏「先备份后删除、可完全恢复」的硬保证：
+
+- 快照缓冲过小：`ExecuteBootDeletion` 中 `raws[64][256]` 仅 256 字节，而删除器 `UefiCleanupBootNums` 回读用 2048 字节。长度在 256~2048 字节之间的 `Boot####` 会「快照读失败被跳过、但随后仍被删除」，导致该条无法恢复。
+- 快照读失败不阻断：原实现「读失败即跳过」，不区分「变量本就存在却读不出」与「变量本就不存在」，前者被删后无备份。
+- 异常路径清备份：固件删除「部分成功」（`DeletedCount>0` 且 `FailedCount>0`/`Degraded`）或「固件已删成功但 ESP 文件拷贝失败」时，原实现 `delete_dir_tree(bakDir)` 会连同已删项的备份一并删除，使其永久不可恢复。
+- BootOrder 快照读失败不阻断：`BootOrder` 读失败时仅置 `bootOrder=NULL`（不落 `bootorder.bin`）。删除会从 `BootOrder` 移除被删编号、恢复时靠 `bootorder.bin` 写回，快照缺失即「已删项无法完整还原」。
+
+### 10.2 改动（全部在 `src/main.c` 的 `ExecuteBootDeletion`）
+
+1. 快照缓冲 `raws[64][256]` → `raws[64][2048]`，与删除器回读缓冲一致，保证「凡可被删除的条目都可被快照」。
+2. 快照循环按错误码区分：`UefiReadFwVar` 返回 `-(int)ERROR_FILE_NOT_FOUND`/`-(int)ERROR_INVALID_PARAMETER` 判为「变量本就不存在」（删除阶段同样跳过，不计失败）；其它负值置 `snapFailed=1`。若 `snapFailed`，在动固件之前中止（`delete_dir_tree(bakDir)` + 提示 + return）。
+3. 固件删除非全成功分支按 `DeletedCount` 分流：`>0` 时调用 `BackupFinalize(bakDir, espGuid, nums, nsel, 0)` 写清单并**保留备份**（提示附备份路径），使已删项可经「恢复备份…」还原；`==0` 时仍清 `bakDir`。
+4. ESP 文件拷贝失败分支（此时固件已删成功）不再清 `bakDir`，改为 `BackupFinalize(..., 0)` 保留备份 + 提示；原 ESP 文件仍在。
+5. `BootOrder` 快照读失败按错误码区分：`-(int)ERROR_FILE_NOT_FOUND`/`-(int)ERROR_INVALID_PARAMETER` 判为「本就不存在」（无顺序可恢复，跳过）；其它负值置 `snapFailed=1`，与 `Boot####` 同规则在动固件前中止。
+6. manifest 写入失败的人工恢复提示：三处写清单失败分支（部分删除保留、ESP 拷贝失败保留、正常收尾）统一以 `CN_MANIFEST_FAILED` 中文提示备份目录路径，说明该备份未登记进恢复列表、需保留目录并人工恢复；分支 1/2 用 `manFailed` 标志在保底消息中追加该提示。
+
+不改任何判定逻辑与正常成功路径。
+
+### 10.3 影响文件
+
+- `firpe-cleaner-native/src/main.c`（仅 `ExecuteBootDeletion`）。
+- `firpe-cleaner-native/dist/README.txt`（v32 变更清单补充）。
+
+### 10.4 验证
+
+- 构建绿（x86/x64）。
+- `-uefitest` 退出码 0 且 `fsig_synth_allok=1`/`classify_synth_allok=1`/`verdict_synth_allok=1`/`diskinfo_synth_allok=1` 全绿；`-lvtest` 退出码 0。
+- 恢复一致性：异常路径写入的清单行与正常路径同函数、同格式，`hasFiles=0` 可经「恢复备份…」列出并恢复固件变量。
+
+---
+
+## 11. 识别 ERROR_ENVVAR_NOT_FOUND(203) 为「变量不存在」（v34）
+
+### 11.1 背景与根因
+
+目标机强制删除 `Boot000B`/`Boot000C` 时日志出现：
+
+```
+U5 del Boot000B failed: still present err1=0 err2=203 rd=203 got=-203
+U5 delete Boot000B failed: write/verify failed (raw=203)
+```
+
+在 UEFI 固件下，对**不存在**的固件变量，Windows 的 `GetFirmwareEnvironmentVariableA`/`SetFirmwareEnvironmentVariableA` 返回错误码 **203 = `ERROR_ENVVAR_NOT_FOUND`**（即 UEFI 规范 `EFI_NOT_FOUND`「要更新/删除的变量不存在」）。但现有代码只把 `ERROR_FILE_NOT_FOUND(2)`/`ERROR_INVALID_PARAMETER(87)` 当作「本就不存在」，**未包含 203**。
+
+后果链：策略1 `SetFirmwareEnvironmentVariableExA` 已成功删除（`err1=0`）→ 回读返回 203（变量确已消失）→ 代码误判「仍存在」→ 继续策略2（对已不存在的变量删，固件返回 203）→ 最终误报失败 `(raw=203)`、`DeleteBootVar` 返回 `-203` → 上层记为「0 删除」→ 走「none deleted」分支**删除备份目录**。即：变量其实已删除，备份却被丢弃，违反「先备份、后删除、可完全恢复」。
+
+### 11.2 改动
+
+1. **新增错误码常量**：`patches.h` 在既有 `ERROR_FILE_NOT_FOUND`/`ERROR_INVALID_PARAMETER` 附近新增 `#ifndef ERROR_ENVVAR_NOT_FOUND / #define ERROR_ENVVAR_NOT_FOUND 203 / #endif`（TCC 头可能未定义）。
+2. **单一判定源 `UefiVarAbsent(int negErr)`**（实现于 `uefi_clean.c`、声明于 `uefi_clean.h`）：`negErr<0` 时其绝对值 ∈{2,87,203} 返回 1，否则 0（`negErr>=0` 返回 0）。所有「本就不存在」判定统一改调它，避免以后再漏改某处。
+3. **受影响的 6 处判定**（全部由内联错误码比较改为 `UefiVarAbsent(...)`）：
+   - `uefi_clean.c` `DeleteBootVar` 初次读取处（`rd<0` 分支）；
+   - `DeleteBootVar` 策略1后回读处（判断由 `got<=0` 改为 `got<0` 时判定，`got==0` 不算 absent）；
+   - `DeleteBootVar` 策略2后回读处（同上）；
+   - `UefiCleanupBootNums` 预读处（`rv<0` 分支）；
+   - `main.c` 备份快照 `Boot####` 处；
+   - `main.c` 备份快照 `BootOrder` 处。
+4. **ErrText** 新增 `case ERROR_ENVVAR_NOT_FOUND: return "ERROR_ENVVAR_NOT_FOUND";`（防御性，便于日志可读；值 203 不与其他 case 重复）。
+
+### 11.3 对备份保留策略的修复
+
+删除被正确判为成功后，`DeleteBootVar` 返回 0、上层 `DeletedCount>0`，不再误入「none deleted」分支，因此**刚生成的备份目录得以保留**，「先备份、后删除、可完全恢复」的硬保证恢复成立。
+
+### 11.4 语义不变式（复核）
+
+- `DeleteBootVar` 仅在「确认不存在」（初次读取即不存在，或删除后回读得到 `UefiVarAbsent`）时返回 0；
+- 权限类错误（`ERROR_PRIVILEGE_NOT_HELD`/`ERROR_ACCESS_DENIED`）优先暴露，转降级路径不变；
+- 回读后仍能读到（`got>0`）才判失败；`got==0` 仍按「无法确认」处理（不算 absent）。
+
+### 11.5 影响文件与验证
+
+- `firpe-cleaner-native/src/patches.h`、`uefi_clean.c`、`uefi_clean.h`、`main.c`；`firpe-cleaner-native/dist/README.txt`（首行 v33→v34，新增 v34 变更段，纯 ASCII）。
+- 验证：`build.ps1` 以 `== Build OK ==` 结束；`-uefitest`/`-lvtest` 退出码 0，`fsig_synth_allok=1`/`classify_synth_allok=1`/`diskinfo_synth_allok=1`/`verdict_synth_allok=1` 全绿。
+- 交付：`dist/FirpeCleaner-Native-v34.zip`（10 条目，布局同 v33）。
+
+## 12. 删除路径合规加固 + ESP .efi 只读枚举（v35）
+
+### 12.1 背景（v33 目标机实测）
+
+某次 run 实际删除了 `Boot000B/000C`（日志 `err1=0 err2=203`），但当时未识别 203 → 记为删除失败 → `DeletedCount==0` → `main.c` 步骤5 走 else 分支**删除了半成品备份目录**。固件变量已不可逆删除，但备份被误删。v34 已修主因（203 识别为「变量不存在」）；v35 做二层加固并新增只读诊断。
+
+### 12.2 改动 A：删除路径「曾写过即保备份」
+
+- `UefiCleanResult` 新增 `int WriteAttempted;`（1=删除流程中至少对固件发起过一次写尝试）。
+- `UefiCleanupBootNums`：删除循环前 `out->WriteAttempted = 0;`；`DeleteBootVar` 调用前 `out->WriteAttempted = 1;`（`DeleteBootVar` 内部才会真正发起 `SetFwVarEx/SetFwVar` 写尝试）。只读路径（`UefiScanEntries` 的 `memset`、`RunUefiSelfTest`）保持 0。
+- `main.c` `ExecuteBootDeletion` 步骤5 分三分支：`DeletedCount>0` → 保留备份 + `BackupFinalize`；`!WriteAttempted` → 删半成品备份（原行为）；`else`（曾写但一条都未确认）→ **保留备份** + `BackupFinalize` + 新中文文案 `CN_WRITE_UNCONFIRMED`。
+- 语义不变式：**任何曾发起固件写的路径都不会删备份；仅在「一条未删且从未写过」时才删备份**（宁多留备份，不误删）。
+
+### 12.3 改动 B：ESP `.efi` 只读枚举（诊断）
+
+- `uefi_clean.c` 新增 `static void EspWalkEfi(...)`（`FindFirstFileA/FindNextFileA/FindClose` 递归，深度上限 16，跳过 `.`/`..`，64 位大小）与 `static void DumpEspEfiFiles(FILE*)`（遍历 `g_exGptParts`，`gpt_kind_name=="esp"` 时经 `FindPartitionVolByGuid` 取卷路径）。
+- `RunUefiSelfTest` 在真实 GPT 枚举段之后、合成断言段重填 `g_exGptParts` 之前，输出新段 `== ESP EFI files (read-only) ==`，逐行 `EspEfiVol:` / `EspEfi[i]: path=... size=...`，并 `AppendLog` 一条纯 ASCII 摘要（`U1 esp efi files: N ...`）。
+- **纯只读**：不调用任何固件写 API、不写盘/删文件；不参与判定/删除。
+
+### 12.4 影响文件与验证
+
+- `firpe-cleaner-native/src/uefi_clean.h`、`uefi_clean.c`、`main.c`（仅上述改动）。
+- 验证：`build.ps1` 以 `== Build OK ==` 结束；`-uefitest`/`-lvtest` 退出码 0，四个 `*_synth_allok=1`；`dist/uefi-test.txt` 出现 `== ESP EFI files (read-only) ==` 段且能列出 `EFI\Microsoft\Boot\bootmgfw.efi` 等。
+- 尚未提交（按用户要求）。
+
+## 13. 无启动项时备份+清理 ESP 麒麟引导文件（v36）
+
+### 13.1 背景与问题
+
+v33 已把麒麟 NVRAM 启动项 `Boot000B/000C` 真删（写固件、不可逆、无备份）。用户在新版本中发现工具里**已无麒麟启动项可勾选**，但 BIOS/UEFI 启动菜单**仍显示 kylin**——原因是固件在无对应 NVRAM 项时**从 ESP 文件枚举**（`EFI\kylin\...` 仍在）。现有 `ExecuteBootDeletion` 步骤6 仅当勾选项含麒麟族（`hasKylin`）时才移/删 ESP 文件；无可勾选项 ⇒ ESP 麒麟文件永不清理。**缺口**：无 NVRAM 启动项时缺乏「清理 ESP 麒麟引导文件」的能力。
+
+### 13.2 目标 / 非目标
+
+- 目标：新增**独立 GUI 入口**：扫描 ESP → 定位含 `EFI\kylin` 的 ESP → 二次确认 → **先备份（写 manifest，可恢复）→ 再删 ESP 文件**。
+- 非目标：不重建/不恢复启动项；不改动既有 `ExecuteBootDeletion` 与无效启动项清理链路；不删麒麟 linux 分区（仅删 ESP 上引导文件）；不动 Windows 引导文件。
+
+### 13.3 设计
+
+- **13.3.1 只读定位**（`uefi_clean.c`/`.h`）：`int EspFindKylinVols(char vols[][MAX_PATH], unsigned char guids[][16], int* counts, int max)` —— 遍历 `g_exGptParts` 的 ESP 分区（`gpt_kind_name(...)=="esp"`），`FindPartitionVolByGuid` 取卷路径，`GetFileAttributesA("<vol>EFI\\kylin")` 判目录，命中则回填卷路径/分区 GUID/文件数（新增 `static CountTreeFiles` 递归计数）。**纯只读**。
+- **13.3.2 自证**（`RunUefiSelfTest`）：在 `== ESP EFI files (read-only) ==` 段后、合成断言段（会重置 `g_exGptParts`）前打印 `== ESP kylin files (read-only) ==`，逐条 `EspKylin[i]: vol=... files=N`（无则 `EspKylin: none`）。纯只读。
+- **13.3.3 GUI 入口**（`main.c`）：新增按钮「清理麒麟引导文件」（`IDC_ESPKYLIN` + `g_espKylinBtn`）与消息 `WM_APP_ESPKYLIN_DONE`；`StartEspKylinClean`（`g_uefiBusy`/`g_cleaning` 防重入）→ `WorkerEspKylin`（`UefiScanEntries` 只读枚举）→ `OnEspKylinDone` → `ExecuteEspKylinClean`。
+- **13.3.4 备份→删除编排**（`ExecuteEspKylinClean`，主线程同步）：`EspFindKylinVols` 无命中 →「未发现」提示返回；有命中 → 二次确认（列 ESP 卷与文件数、说明仅删麒麟且可恢复）→ 逐 ESP：`BackupCreate` → `BackupCopyKylinFiles` → `BackupFinalize(hasfiles=1)` → **仅当以上全成功**才 `BackupRemoveKylinFiles`。任一失败即**跳过该卷不删**（宁漏不删）；`delete_dir_tree` 仅清半成品备份目录。**不写固件**（`nums=NULL,count=0`）。
+- **13.3.5 恢复**：复用既有 `BackupRestore`/恢复对话框，无需改动（`hasfiles=1` + `EspGuid` 即可回拷 `bakDir\EFI\kylin`）。
+
+### 13.4 不变式 / 边界
+
+- 只碰 `<ESP>\EFI\kylin` 子树；Windows 引导零触碰。
+- 备份不完整（创建/拷贝/manifest 失败）一律不删。
+- 日志纯 ASCII；注释中文；不新增固件写路径。
+
+### 13.5 影响文件与验证
+
+- `firpe-cleaner-native/src/uefi_clean.h`、`uefi_clean.c`、`main.c`；`dist/README.txt`（→v36）、`dist\FirpeCleaner-Native-v36.zip`。
+- 验证：`build.ps1` `== Build OK ==`；`-uefitest`/`-lvtest` 退出码 0、四个 `*_synth_allok=1`；`dist/uefi-test.txt` 出现 `== ESP kylin files (read-only) ==` 段。
+- 尚未提交（按用户要求）。

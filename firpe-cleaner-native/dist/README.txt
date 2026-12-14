@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v32
+FirPE Disk Cleaner (Native x86/x64) v38
 =======================================
 
 IMPORTANT USAGE:
@@ -20,6 +20,131 @@ Use:
   on any on-disk font file (see the v15 changes below), so nothing can
   be missing that would make the text render garbled.
 
+v38 changes (generic orphan ESP boot directory cleanup):
+
+- The v36 Kylin-only "clean Kylin boot files" button is replaced by a
+  generic "clean orphan ESP boot directory" cleanup. Instead of only
+  looking at \EFI\kylin\, it can find any orphan boot directory on the
+  ESP whose owning system is gone.
+- Broad system identification. Each first-level \EFI\<name> directory is
+  identified by a name table that covers many Linux distributions,
+  including the Chinese domestic ones (kylin, neokylin, openkylin, uos,
+  deepin, openeuler, euleros, fangde, redflag, hongqi and others), plus a
+  .efi filename content fallback: a directory holding bootmgfw.efi is
+  treated as Windows, and one holding grubx64.efi / shimx64.efi is
+  treated as Linux. A directory whose identity cannot be recognized is
+  never enumerated and never touched.
+- Decision rule: a directory is a candidate for cleanup only when ALL of
+  these hold - its identity is recognized, no boot entry references it,
+  and its owning system is confirmed absent. Candidates are unchecked by
+  default in the list; the user decides. Backup first, delete only
+  afterwards, and a full restore is possible.
+- \EFI\Microsoft has NO special protection: it is equally deletable when
+  the Windows system is confirmed absent. Nothing is deleted on a guess -
+  if the Windows system cannot be confirmed absent, the directory is
+  kept.
+- Backup info.txt now records a "subdir=" line, and restore copies the
+  saved files back to the original \EFI\<name> directory. Legacy backups
+  written before this change have no "subdir=" line; they are restored
+  to the default \EFI\kylin\.
+- This flow never writes firmware: it only backs up and deletes files
+  under \EFI\<name>\ on the ESP. It prefers to skip rather than delete
+  anything uncertain ("rather miss than delete").
+
+v37 changes (fix the reported Kylin file count display):
+
+- Fixed the reported Kylin file count: the "files=N" value shown by the
+  scan and in the confirmation dialog was always 0. The counting routine
+  needs a directory path that ends with "\"; the scan passed a path
+  without the trailing backslash, so it counted the \EFI\kylin\ directory
+  entry itself instead of its contents. The path now ends with "\", so the
+  real file count is shown. Diagnostic display only - the backup and
+  delete behaviour is unchanged.
+
+v36 changes (clean the Kylin boot files on the ESP when no boot entry is left):
+
+- New Chinese button (control ID 106) that cleans the Kylin boot files
+  on the ESP. It covers the case where the Kylin boot entries have already
+  been removed from NVRAM but the firmware still lists "Kylin" in its
+  boot menu: with no Boot#### variable left, the firmware enumerates
+  \EFI\kylin\ from the ESP itself, so the files have to be removed too.
+  The existing delete flow only moved the ESP files when a Kylin boot
+  entry was checked, which can no longer happen once the entries are gone.
+- The button first runs a read-only scan and lists every ESP volume that
+  still contains an \EFI\kylin\ directory together with its file count.
+  A confirmation dialog (default button "No") then explains that the files
+  are backed up to the U-disk backup area first, that only the Kylin boot
+  files are deleted, that Windows is not affected, and that the files can
+  be fully restored with "Restore Backup...".
+- Backup first, delete only afterwards, per ESP volume: the Kylin boot
+  files are copied into a new backup folder under U-disk\FirPE\Backup\
+  (same location as the other backups) and a manifest is written. Only if
+  the copy and the manifest both succeed are the ESP files removed; if
+  anything fails, nothing is deleted. If no Kylin boot files are found the
+  tool says so and does nothing.
+- This flow never writes firmware: it only backs up and deletes files
+  under \EFI\kylin\ on the ESP. Windows boot files (\EFI\Microsoft\) and
+  any Windows volume are never touched.
+
+v35 changes (keep the backup when a delete was attempted; read-only ESP dump):
+
+- Deletion-path hardening: if a firmware delete was attempted but none of
+  the selected entries could be confirmed deleted, the backup folder is now
+  KEPT (with a manifest) instead of being discarded. In this state an entry
+  may in fact have been removed even though the read-back could not confirm
+  it, so keeping the backup keeps it restorable. The half-made backup is
+  only cleaned up when no firmware write was attempted at all - in that case
+  nothing could have been deleted, so there is nothing to restore.
+- -uefitest (read-only self test) now also dumps the EFI boot files that
+  are present on the ESP ("== ESP EFI files (read-only) ==" section): for
+  every ESP partition it walks \EFI\ and lists the .efi boot programs it
+  finds, so you can see which boot programs still exist on the ESP even
+  when no NVRAM boot entry points to them. Purely read-only - it never
+  writes a firmware variable.
+
+v34 changes (recognize ERROR_ENVVAR_NOT_FOUND as "variable not present"):
+
+- On real UEFI firmware, reading or deleting a firmware variable that does
+  not exist returns Win32 error 203 (ERROR_ENVVAR_NOT_FOUND), which is the
+  UEFI EFI_NOT_FOUND result ("the variable to update/delete does not
+  exist"). The tool previously only treated ERROR_FILE_NOT_FOUND (2) and
+  ERROR_INVALID_PARAMETER (87) as "already absent" and did not include 203.
+  As a result a delete that had actually succeeded could still be reported
+  as failed: the variable was already gone (the read-back returned 203), the
+  code misread that as "still present", retried the delete on a variable
+  that no longer existed (firmware returned 203 again) and finally logged a
+  failure such as "(raw=203)". The entry was counted as "not deleted" even
+  though it had been removed.
+- With this fix, error 203 is recognized as "the variable does not exist" in
+  every place that makes that decision (the initial read-back, the read-back
+  after each delete method, the pre-read before a delete, and the backup
+  snapshot of both Boot#### and BootOrder). A successful delete is now
+  reported as success, and the log can print the readable name
+  "ERROR_ENVVAR_NOT_FOUND".
+- This also fixes a backup-retention bug caused by the same misreport: when
+  the firmware entries had in fact been deleted but were counted as
+  "none deleted", the tool could discard the just-made backup folder. With
+  203 handled correctly the delete is seen as successful, so the backup is
+  kept as intended (backup first, then delete, fully restorable).
+
+v33 changes (raw error logging + alternate delete method):
+
+- When deleting a UEFI boot entry fails, the tool now logs the raw
+  Win32 error code (e.g. "(raw=19)" for ERROR_WRITE_PROTECT, "(raw=50)"
+  for ERROR_NOT_SUPPORTED) instead of only "write/verify failed", so the
+  real reject reason is visible in the log. The set of error names the
+  log can print was also extended (write-protect / not-supported /
+  out-of-memory / not-enough-memory / noaccess / disk-full /
+  invalid-data).
+- Before reporting failure, deletion now retries with an alternate
+  method: SetFirmwareEnvironmentVariableExA using the entry's existing
+  attributes (read from the variable data) is tried first, then the
+  plain SetFirmwareEnvironmentVariableA(NULL,0) delete is still used as a
+  fallback. Every attempt is read back and verified, the effective
+  method is written to the log, and the tool never silently reports
+  success. If a delete still fails with a privilege/access error it is
+  still reported as degraded, exactly as before.
+
 v32 changes (backup location follows the FirPE convention):
 
 - Backups now go to the U-disk FirPE convention directory X:\FirPE\Backup
@@ -31,6 +156,19 @@ v32 changes (backup location follows the FirPE convention):
   folder and the manifest file is still manifest.txt. The restored /
   deleted content and the "Restore Backup..." / "Delete Selected
   Backup" flows are identical to the previous version.
+- Backup integrity hardening: the Boot#### snapshot buffer now matches
+  the deletion read-back size (2048 bytes), so every entry that can be
+  deleted is guaranteed to have been snapshotted first. If a selected
+  entry exists but cannot be read back, the run is aborted before any
+  firmware variable is touched. If a delete only partially succeeds, or
+  if the firmware entries were deleted but the ESP file copy fails, the
+  backup is now KEPT (and a manifest is written) instead of being wiped,
+  so the deleted entries can still be restored via "Restore Backup...".
+  The BootOrder snapshot follows the same rule: if BootOrder cannot be
+  read, the run is aborted before anything is deleted. If the manifest
+  cannot be written, the backup folder is kept anyway and the dialog
+  shows its path so it can be recovered manually (the backup will not
+  appear in the "Restore Backup" list).
 
 v31 changes (physical disk identity diagnostics + GUI force-delete):
 

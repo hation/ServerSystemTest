@@ -4,7 +4,7 @@
  * 日志字符串纯 ASCII；源码注释中文。
  * 路径约定：备份区根 = X:\FirPE\Backup（沿用 FirPE 约定；扫盘失败回退 <exe>\backup）；
  * 备份目录 = 该根下 bak-YYYYMMDD-HHMMSS\。
- * espVol 形如 \\?\Volume{GUID}\（自带尾斜杠），拼子路径直接 espVol+"EFI\kylin"，
+ * espVol 形如 \\?\Volume{GUID}\（自带尾斜杠），拼子路径直接 espVol+"EFI\<subdir>"，
  * 不得出现双反斜杠；espVol 空串/NULL 按"无卷"容错。 */
 #include <windows.h>
 #include <stdio.h>
@@ -176,9 +176,10 @@ static int delete_tree(const char* dir)
 /* ---------- 公开接口 ---------- */
 
 /* 创建备份目录 + info.txt。返回 0 成功；backup 根建失败负值；
- * 同名目录已存在返回 -2（防撞名）。espGuid==NULL 也成功（guid=none，无效项备份场景）。 */
+ * 同名目录已存在返回 -2（防撞名）。espGuid==NULL 也成功（guid=none，无效项备份场景）。
+ * subdir 记录所备份的 ESP EFI 子目录名；NULL/空串 → 写 subdir=none。 */
 int BackupCreate(const unsigned char* espGuid, const unsigned short* nums, int count,
-                char* bakDirOut, int bakCap)
+                const char* subdir, char* bakDirOut, int bakCap)
 {
     char root[MAX_PATH];
     char dir[64];
@@ -222,6 +223,9 @@ int BackupCreate(const unsigned char* espGuid, const unsigned short* nums, int c
         }
     }
     fprintf(f, "\r\n");
+    /* subdir=<name>：记录所备份的 ESP EFI 子目录（无子目录/无效项 → none） */
+    if (subdir && subdir[0] != '\0') fprintf(f, "subdir=%s\r\n", subdir);
+    else fprintf(f, "subdir=none\r\n");
     fclose(f);
 
     if (bakDirOut && bakCap > 0) {
@@ -265,11 +269,11 @@ int BackupSnapshotBootVars(const char* bakDir, const unsigned short* nums,
     return 0;
 }
 
-/* 拷贝 <espVol>EFI\kylin → <bakDir>\EFI\kylin。
+/* 拷贝 <espVol>EFI\<subdir> → <bakDir>\EFI\<subdir>。
  * espVol 空/NULL → 返回 0（无卷，0 文件成功——无效项备份场景）；
  * 源目录不存在 → 返回 0（无文件成功）；其他失败负值。
  * 返回拷贝文件数（>=0）。 */
-int BackupCopyKylinFiles(const char* bakDir, const char* espVol)
+int BackupCopyEfiSubdir(const char* bakDir, const char* espVol, const char* subdir)
 {
     char src[MAX_PATH];
     char dst[MAX_PATH];
@@ -277,33 +281,38 @@ int BackupCopyKylinFiles(const char* bakDir, const char* espVol)
     int count = 0;
 
     if (!espVol || espVol[0] == '\0') return 0;
-    snprintf(src, sizeof(src), "%sEFI\\kylin", espVol);
+    snprintf(src, sizeof(src), "%sEFI\\%s", espVol, subdir);
     attr = GetFileAttributesA(src);
     if (attr == INVALID_FILE_ATTRIBUTES) {
         DWORD e = GetLastError();
         if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return 0;
-        bak_log_err("copy kylin stat src"); return -1;
+        bak_log_err("copy efisub stat src"); return -1;
     }
-    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) { bak_log_err("copy kylin src not dir"); return -1; }
-    snprintf(dst, sizeof(dst), "%s\\EFI\\kylin", bakDir);
+    if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) { bak_log_err("copy efisub src not dir"); return -1; }
+    /* CreateDirectoryA 不建中间目录，先补建 EFI 父目录，否则 EFI\<subdir> 必失败。 */
+    snprintf(dst, sizeof(dst), "%s\\EFI", bakDir);
     if (!CreateDirectoryA(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        bak_log_err("copy kylin mkdir dst"); return -1;
+        bak_log_err("copy efisub mkdir efi"); return -1;
+    }
+    snprintf(dst, sizeof(dst), "%s\\EFI\\%s", bakDir, subdir);
+    if (!CreateDirectoryA(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+        bak_log_err("copy efisub mkdir dst"); return -1;
     }
     if (copy_tree(src, dst, &count) < 0) return -1;
     return count;
 }
 
-/* 删除 <espVol>EFI\kylin 子树（含顶层目录）。espVol 空 → 返回 0（没得删，成功）。返回 0 成功。 */
-int BackupRemoveKylinFiles(const char* espVol)
+/* 删除 <espVol>EFI\<subdir> 子树（含顶层目录）。espVol 空 → 返回 0（没得删，成功）。返回 0 成功。 */
+int BackupRemoveEfiSubdir(const char* espVol, const char* subdir)
 {
     char src[MAX_PATH];
     if (!espVol || espVol[0] == '\0') return 0;
-    snprintf(src, sizeof(src), "%sEFI\\kylin", espVol);
+    snprintf(src, sizeof(src), "%sEFI\\%s", espVol, subdir);
     if (delete_tree(src) < 0) return -1;
     if (!RemoveDirectoryA(src)) {
         DWORD e = GetLastError();
         if (e != ERROR_FILE_NOT_FOUND && e != ERROR_PATH_NOT_FOUND) {
-            bak_log_err("remove kylin root rmdir"); return -1;
+            bak_log_err("remove efisub root rmdir"); return -1;
         }
     }
     return 0;
@@ -365,11 +374,13 @@ static int hex_val(char c)
 int BackupList(BackupEntry* entries, int max)
 {
     char mpath[MAX_PATH];
+    char root[MAX_PATH];
     FILE* f;
     char line[512];
     int n = 0;
 
     if (!entries || max <= 0) return -1;
+    backup_root(root, sizeof(root));
     manifest_path(mpath, sizeof(mpath));
     f = fopen(mpath, "r");
     if (!f) return -1;
@@ -405,6 +416,29 @@ int BackupList(BackupEntry* entries, int max)
         /* Dir 段 */
         strncpy(be.Dir, segs[1], sizeof(be.Dir) - 1);
         be.Dir[sizeof(be.Dir) - 1] = '\0';
+
+        /* subdir 段：读 <root>\<Dir>\info.txt 的 subdir= 行写入 be.Subdir；
+         * 无该行（旧备份）默认 kylin；subdir=none 原样存入。 */
+        strcpy(be.Subdir, "kylin");
+        {
+            char info[MAX_PATH];
+            FILE* fi;
+            snprintf(info, sizeof(info), "%s\\%s\\info.txt", root, be.Dir);
+            fi = fopen(info, "r");
+            if (fi) {
+                char iline[256];
+                while (fgets(iline, sizeof(iline), fi)) {
+                    size_t L = strlen(iline);
+                    while (L > 0 && (iline[L - 1] == '\r' || iline[L - 1] == '\n')) iline[--L] = '\0';
+                    if (strncmp(iline, "subdir=", 7) == 0) {
+                        strncpy(be.Subdir, iline + 7, sizeof(be.Subdir) - 1);
+                        be.Subdir[sizeof(be.Subdir) - 1] = '\0';
+                        break;
+                    }
+                }
+                fclose(fi);
+            }
+        }
 
         /* guid 段：none → 全 0；否则每两 hex 一字节 */
         if (strcmp(segs[2], "none") == 0) {
@@ -443,6 +477,19 @@ int BackupList(BackupEntry* entries, int max)
     return n;
 }
 
+/* subdir 名安全判定：安全返回 1，不安全返回 0（防路径穿越/非法字符）。纯 ASCII，无副作用。 */
+static int subdir_name_safe(const char* s)
+{
+    const char* bad = "/\\:*?\"<>|";
+    if (s == NULL || s[0] == '\0') return 0;        /* NULL 或空串 */
+    if (s[0] == ' ' || s[0] == '\t') return 0;      /* 首字符为空白 */
+    if (strlen(s) >= 64) return 0;                  /* 超长（Subdir 定长 64） */
+    if (strpbrk(s, bad) != NULL) return 0;          /* 含路径分隔或非法字符 */
+    if (strcmp(s, ".") == 0 || strcmp(s, "..") == 0) return 0;   /* 当前/上级目录 */
+    if (strstr(s, "..") != NULL) return 0;          /* 含 .. 子串 */
+    return 1;
+}
+
 /* 恢复一个备份：驱动固件变量回调（restoreVar/restoreOrder）+ 文件回拷。
  * 缺 bin 文件的编号跳过；espVol 空则只恢复固件变量。返回 0 成功，负值失败。 */
 int BackupRestore(const BackupEntry* be, const char* espVol,
@@ -453,8 +500,14 @@ int BackupRestore(const BackupEntry* be, const char* espVol,
     char dpath[MAX_PATH];
     int fail = 0;
     int i;
+    const char* sd;
 
     if (!be) return -1;
+    sd = be->Subdir[0] ? be->Subdir : "kylin";       /* 空回退 kylin */
+    if (!subdir_name_safe(sd)) {
+        bak_log_err("restore reject unsafe subdir");
+        return -1;            /* subdir 非法 → 拒绝该条备份恢复（固件与文件均不执行） */
+    }
     backup_root(root, sizeof(root));
     snprintf(dpath, sizeof(dpath), "%s\\%s", root, be->Dir);
 
@@ -503,14 +556,15 @@ int BackupRestore(const BackupEntry* be, const char* espVol,
         }
     }
 
-    /* 2) 文件：bakDir\EFI\kylin → espVol\EFI\kylin（espVol 空则跳过） */
+    /* 2) 文件：bakDir\EFI\<subdir> → espVol\EFI\<subdir>（espVol 空则跳过）
+     *    be->Subdir 为空时回退 "kylin"，避免拼出 ...\EFI\ 被误当目录整拷。 */
     if (espVol && espVol[0]) {
         char src[MAX_PATH];
         char dst[MAX_PATH];
         DWORD attr;
         int cnt = 0;
-        snprintf(src, sizeof(src), "%s\\EFI\\kylin", dpath);
-        snprintf(dst, sizeof(dst), "%sEFI\\kylin", espVol);
+        snprintf(src, sizeof(src), "%s\\EFI\\%s", dpath, sd);
+        snprintf(dst, sizeof(dst), "%sEFI\\%s", espVol, sd);
         attr = GetFileAttributesA(src);
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
             if (!CreateDirectoryA(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {

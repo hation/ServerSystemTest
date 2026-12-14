@@ -505,6 +505,13 @@ typedef DWORD (WINAPI *PFN_SetFirmwareEnvironmentVariableA)(LPCSTR lpName, LPCST
 typedef BOOL  (WINAPI *PFN_GetFirmwareType)(int* pFirmwareType);
 #endif
 
+/* SetFirmwareEnvironmentVariableExA：带 Attributes（第 5 参）的删除/写入变体。
+ * 删除路径用于「带原属性」重试（见 uefi_clean.c DeleteBootVar 兜底策略）。 */
+#ifndef PFN_SetFirmwareEnvironmentVariableExA_DEFINED
+#define PFN_SetFirmwareEnvironmentVariableExA_DEFINED
+typedef BOOL (WINAPI *PFN_SetFirmwareEnvironmentVariableExA)(LPCSTR lpName, LPCSTR lpGuid, PVOID pBuffer, DWORD nSize, DWORD dwAttributes);
+#endif
+
 /* 错误码常量（TCC 已有则跳过） */
 #ifndef ERROR_SUCCESS
 #define ERROR_SUCCESS 0
@@ -520,6 +527,11 @@ typedef BOOL  (WINAPI *PFN_GetFirmwareType)(int* pFirmwareType);
 #endif
 #ifndef ERROR_INVALID_PARAMETER
 #define ERROR_INVALID_PARAMETER 87
+#endif
+/* V34：UEFI 固件下对「不存在」的固件变量，读写返回 203（=ERROR_ENVVAR_NOT_FOUND
+ * =UEFI EFI_NOT_FOUND「要更新/删除的变量不存在」）。 */
+#ifndef ERROR_ENVVAR_NOT_FOUND
+#define ERROR_ENVVAR_NOT_FOUND 203
 #endif
 #ifndef ERROR_INSUFFICIENT_BUFFER
 #define ERROR_INSUFFICIENT_BUFFER 122

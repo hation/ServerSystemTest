@@ -57,6 +57,7 @@ typedef struct {
     int   InvalidCount;          /* 判定为无效的项数 */
     int   DeletedCount;          /* 实际删除成功数 */
     int   FailedCount;           /* 删除失败数 */
+    int   WriteAttempted;        /* 1=删除流程中至少对固件发起过一次写尝试（用于「曾写即保备份」判定） */
     char  Detail[512];           /* 摘要（ASCII），用于日志/UI */
 } UefiCleanResult;
 
@@ -98,6 +99,53 @@ int UefiClassifyEntries(UefiCleanResult* out, int enumOk);
  * 填 \\?\Volume{GUID}\ 卷路径。返回 1=找到（volPath 有效）/ 0=未找到。 */
 int FindPartitionVolByGuid(const unsigned char* guid, char* volPath, int volCap);
 
+/* =====================================================================
+ * v38：通用「孤儿 ESP 引导目录」清理 —— 只读扫描与纯判定
+ * ===================================================================== */
+
+/* 启动项引用状态（R2）：NONE=无任何 Boot#### 引用；FOUND=确有引用；
+ * UNKNOWN=存在文件名不可复原的引用（含 '?'）→ 无法排除引用。 */
+enum { REF_NONE = 0, REF_FOUND = 1, REF_UNKNOWN = 2 };
+
+/* 所属系统存在性（R3）：ABSENT=确证不存在；PRESENT=存在；UNKNOWN=无法确认。 */
+enum { SYS_ABSENT = 0, SYS_PRESENT = 1, SYS_UNKNOWN = 2 };
+
+/* 候选判定结果：candidate=1 才是孤儿候选；reason 恒为非 NULL 的 ASCII 常量
+ * （ok / boot_ref / boot_ref_unknown / unknown_identity / system_present /
+ *   cannot_confirm / firmware_unreadable）。 */
+typedef struct { int candidate; const char* reason; } OrphanVerdict;
+
+/* 纯函数（无副作用、不读全局）：按「识别身份 + 引用状态 + 系统存在性 + 固件可读」
+ * 判定某 ESP 子目录是否为可清理孤儿。
+ * family：1=Windows 2=Linux 0=Generic -1=未识别；
+ * refState：REF_*；sysState：SYS_*；fwReadable/genericHasOtherValidSys：布尔。 */
+OrphanVerdict OrphanDecide(int family, int refState, int sysState,
+                           int fwReadable, int genericHasOtherValidSys);
+
+/* ESP 上一级 EFI 子目录只读枚举结果 */
+typedef struct {
+    char vol[MAX_PATH];        /* \\?\Volume{GUID}\（自带尾反斜杠） */
+    unsigned char guid[16];    /* 所属 ESP 分区 16B 分区 GUID */
+    char name[64];             /* \EFI\<name> 的 <name> */
+    int  fileCount;            /* 该子目录子树内文件总数 */
+    int  family;               /* 1=Windows 2=Linux 0=Generic */
+    int  candidate;            /* 1=孤儿候选（默认未勾选）0=非候选 */
+    char reason[24];           /* ASCII：ok/boot_ref/... */
+} EspSubdirInfo;
+
+/* 只读：遍历 g_exGptParts 中 ESP 分区，枚举 <vol>EFI\ 下一级「身份可识别」子目录，
+ * 逐个判定是否孤儿候选，写入 out（满则截断）。entries/entryCount 为「当前启动项」
+ * 显式列表（供引用检测 R2）；不隐式读 g_uefiResult。返回写入条目数（>=0）。纯只读。 */
+int EspFindEfiSubdirs(const UefiBootEntry* entries, int entryCount,
+                      EspSubdirInfo* out, int max);
+
+/* 只读：遍历 g_exGptParts 中的 ESP 分区，查找含 EFI\kylin 目录者。
+ * 需先调用 UefiScanEntries 填充 g_exGptParts（否则返回 0）。
+ * vols[i]=\\?\Volume{GUID}\ 卷路径（自带尾反斜杠）；guids[i]=该分区 16B 分区 GUID；
+ * counts[i]=EFI\kylin 子树内文件总数。返回匹配 ESP 数（0..max）。 */
+int EspFindKylinVols(char vols[][MAX_PATH], unsigned char guids[][16],
+                     int* counts, int max);
+
 /* 写回单条 Boot#### 固件变量（恢复用；raw==NULL 直接返回 0）。
  * Attributes 取 raw 前 4B（rd_u32）。写后回读校验。返回 0 成功。 */
 int UefiRestoreBootVar(unsigned short num, const unsigned char* raw, int len);
@@ -109,4 +157,9 @@ int UefiRestoreBootOrder(const unsigned char* raw, int len);
  * 返回 0 成功（*outLen=字节数，outLen 可传 NULL）；负值 = -GetLastError；
  * pGetFwVar 未解析（非 UEFI 环境）返回 -1。只读，绝不写固件。 */
 int UefiReadFwVar(const char* name, unsigned char* buf, int cap, int* outLen);
+
+/* 判定负错误码是否表示「固件变量本就不存在」：
+ * ERROR_FILE_NOT_FOUND(2) / ERROR_INVALID_PARAMETER(87) / ERROR_ENVVAR_NOT_FOUND(203)。
+ * negErr<0 时其绝对值 ∈{2,87,203} 返回 1，否则 0（negErr>=0 返回 0）。 */
+int UefiVarAbsent(int negErr);
 #endif

@@ -133,8 +133,10 @@ function Repair-FruIdentityPrimaryFromBackup {
 
 # 读注册表：主文件损坏时用 fru-identity.json.bak 恢复（同时重建主文件）并设 $script:FruIdentityWarning；
 # 主/备都不可用时返回空结构（不 throw）。目录不存在也返回空结构，且不创建任何目录/文件。
+# -NoRepair（只读场景，如迁移 dry-run）：主文件损坏时只读 .bak 并告警，不重建主文件、不写 .corrupt-*，
+# 保证「只读」调用零写盘；默认 false 时行为与既有完全一致。
 function Read-FruIdentityFile {
-    param([string]$BackupDir)
+    param([string]$BackupDir, [switch]$NoRepair)
     $script:FruIdentityWarning = ''
     $path = Get-FruIdentityFilePath -BackupDir $BackupDir
     $obj = $null
@@ -144,10 +146,14 @@ function Read-FruIdentityFile {
             $bakPath = $path + '.bak'
             $bakObj = Read-FruIdentityJson -Path $bakPath
             if ($null -ne $bakObj) {
-                # 重建失败不影响本次读取：仍返回 .bak 内容并保留告警
-                $null = Repair-FruIdentityPrimaryFromBackup -Path $path -BackupPath $bakPath
                 $obj = $bakObj
-                $script:FruIdentityWarning = '身份注册表损坏，已从备份 fru-identity.json.bak 恢复'
+                if ($NoRepair) {
+                    $script:FruIdentityWarning = '身份注册表损坏，已只读使用备份 fru-identity.json.bak（未重建主文件）'
+                } else {
+                    # 重建失败不影响本次读取：仍返回 .bak 内容并保留告警
+                    $null = Repair-FruIdentityPrimaryFromBackup -Path $path -BackupPath $bakPath
+                    $script:FruIdentityWarning = '身份注册表损坏，已从备份 fru-identity.json.bak 恢复'
+                }
             } else {
                 $script:FruIdentityWarning = '身份注册表损坏且没有可用备份，已按空注册表处理'
             }
@@ -255,7 +261,8 @@ function Select-FruIdentityByDeviceAndHost {
 # -Serial 为空白时 throw；占位 SN 且设备号/设备名无效时 throw（无法识别设备）。
 # 真实 SN 命中某身份但两侧槽位都有效却不一致 → throw（同一 SN 出现在两台设备，注册表不落盘）。
 # 注册表刚从备份恢复时输出告警但仍落盘（不阻断，避免备份链断掉）；字段无变化时不保存（不轮换 .bak）。
-# -Legacy（存量迁移用，默认 false）：命中已有身份或新建身份时把该身份 legacy 置 $true，其余行为不变。
+# -Legacy（存量迁移用，默认 false）：只在**新建**身份时把 legacy 置 $true；命中既有身份时不改 legacy
+# （避免把在用的活身份标成 legacy）。其余行为不变。
 function Register-FruIdentityDevice {
     param(
         [string]$BackupDir,
@@ -348,10 +355,7 @@ function Register-FruIdentityDevice {
             Set-FruIdentityProperty -Object $hit -Name 'boardPartNumber' -Value ([string]$BoardPartNumber)
             $changed = $true
         }
-        if ($Legacy -and -not [bool]$hit.legacy) {
-            Set-FruIdentityProperty -Object $hit -Name 'legacy' -Value $true
-            $changed = $true
-        }
+        # -Legacy 只对「新建身份」生效：命中既有身份时不改 legacy（避免把在用的活身份标成 legacy）
         # Ruling-16：靠槽位兜底命中时把本次真实 SN 也记入身份链（它就是新 currentSerial，
         # 不是被关联的旧 SN，故不带 linkedFrom/linkedAt）；同值已在链上则不重复追加。
         if ($matchedBy -eq 'device' -and -not $isPlaceholder) {
@@ -785,7 +789,9 @@ function Get-FruMigrationCandidates {
     foreach ($dir in @($BackupDirs)) {
         foreach ($f in @(Get-ChildItem -LiteralPath $dir -File | Sort-Object Name)) {
             $name = [string]$f.Name
-            if ($name.Contains('.patched.')) { continue }
+            # 文件名判定一律不区分大小写（避免 .BIN/.Patched. 之类落进分支后正则失配）
+            $lowerName = $name.ToLowerInvariant()
+            if ($lowerName.Contains('.patched.')) { continue }
             if ($name -like '*.meta.json') { continue }
             if ($name -like '*.txt') { continue }
             if ($name -like 'fru-identity.json*') { continue }
@@ -794,8 +800,8 @@ function Get-FruMigrationCandidates {
             $devSlot = -1
             $nameSeg = ''
             if ($name -like '*.bin') {
-                $m = [regex]::Match($name, $namedPattern)
-                if (-not $m.Success) { $m = [regex]::Match($name, $legacyBinPattern) }
+                $m = [regex]::Match($name, $namedPattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase)
+                if (-not $m.Success) { $m = [regex]::Match($name, $legacyBinPattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase) }
                 if ($m.Success) {
                     $kind = 'FruBin'
                     $ident = [string]$m.Groups['ident'].Value
@@ -807,7 +813,7 @@ function Get-FruMigrationCandidates {
                     $kind = 'Unknown'
                 }
             } elseif ($name -like '*-backup.json') {
-                $m = [regex]::Match($name, $fieldJsonPattern)
+                $m = [regex]::Match($name, $fieldJsonPattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase)
                 if (-not $m.Success) { continue }
                 $kind = 'FieldJson'
                 $ident = [string]$m.Groups['ident'].Value
@@ -857,10 +863,9 @@ function Get-FruMigrationCandidates {
                 $deviceId = [int]$devSlot
                 $legacy = $false
                 $deviceName = [string]$nameSeg
-                if ([string]::IsNullOrWhiteSpace($deviceName)) {
-                    if ($deviceId -eq 0) { $deviceName = 'Builtin FRU Device' }
-                    else { $deviceName = ('FRU {0}' -f $deviceId) }
-                }
+                # Ruling-25：不得写合成设备名（如 FRU 9）——真实设备名未知时留空串，
+                # 后续在线登记命中该身份（槽位无效）时会按既有逻辑补填真实设备名（RISERA 等）自愈
+                if ([string]::IsNullOrWhiteSpace($deviceName) -and $deviceId -eq 0) { $deviceName = 'Builtin FRU Device' }
             }
 
             $hasRealSerial = (-not [string]::IsNullOrWhiteSpace($serial)) -and (-not (Test-FruPlaceholderSerial -Serial $serial))
@@ -888,10 +893,16 @@ function Get-FruMigrationCandidates {
                     if ([string]::IsNullOrWhiteSpace($hostName) -and -not [string]::IsNullOrWhiteSpace([string]$hit.host)) { $hostName = [string]$hit.host }
                 }
             }
-            if ($status -eq 'ok' -and -not $hasRealSerial -and $devSlot -lt 0 -and [string]::IsNullOrWhiteSpace([string]$hostName)) {
-                # 文件名序列号是占位值（NOSN / N/A 等）且不含设备号、也无主机 → 无法归属
-                $status = 'unassigned'
-                $reason = ('文件名序列号 {0} 不是有效序列号，且不含设备号，无法归属' -f $ident)
+            if ($status -eq 'ok' -and -not $hasRealSerial) {
+                if ($devSlot -lt 0 -and [string]::IsNullOrWhiteSpace([string]$hostName)) {
+                    # 文件名序列号是占位值（NOSN / N/A 等）且不含设备号、也无主机 → 无法归属
+                    $status = 'unassigned'
+                    $reason = ('文件名序列号 {0} 不是有效序列号，且不含设备号，无法归属' -f $ident)
+                } elseif ([string]::IsNullOrWhiteSpace([string]$deviceName)) {
+                    # 占位/空序列号必须有设备名才能定位身份（Register 对占位 SN 要求设备号+设备名有效）
+                    $status = 'unassigned'
+                    $reason = ('文件名序列号 {0} 不是有效序列号，且无法确定设备名，无法归属' -f $ident)
+                }
             }
 
             [pscustomobject]@{
@@ -916,26 +927,57 @@ function Get-FruMigrationCandidates {
     }
 }
 
-# 迁移幂等判定：该文件所在目录的注册表 backups[] 已按文件名登记，或 <file>.meta.json 存在且
-# length/lastWriteUtc 与当前文件一致（「路径 + 大小 + 修改时间」）。
-function Test-FruMigrationAlreadyRegistered {
+# 迁移幂等 / sidecar 状态判定（只读，一律 -NoRepair：dry-run 绝不能修复注册表）：
+#   'new'      未按文件名登记，sidecar 也不匹配 → 需要登记
+#   'skipped'  已登记且 sidecar 与当前文件一致；或未登记但 sidecar 已记录同一文件（长度+时间一致）
+#   'sidecar'  已登记但 sidecar 缺失或 identityId 不一致 → 补写 sidecar，仍计入 skipped
+#   'refresh'  已登记且 sidecar identityId 一致、但 length/lastWriteUtc 与当前文件不同（文件被改过）
+#              → 用当前值刷新 sidecar（注册表条目不变），计入 registered
+function Get-FruMigrationState {
     param($Candidate)
-    if ($null -eq $Candidate) { return $false }
-    $identity = Read-FruIdentityFile -BackupDir ([string]$Candidate.dir)
+    if ($null -eq $Candidate) { return 'skipped' }
+    $identity = Read-FruIdentityFile -BackupDir ([string]$Candidate.dir) -NoRepair
+    $entry = $null
     foreach ($b in @($identity.backups)) {
         if ($null -eq $b) { continue }
-        if ([string]$b.file -eq [string]$Candidate.name) { return $true }
+        if ([string]$b.file -eq [string]$Candidate.name) { $entry = $b; break }
     }
     $metaPath = ([string]$Candidate.file) + '.meta.json'
-    if (Test-Path -LiteralPath $metaPath -PathType Leaf) {
-        $meta = Read-FruIdentityJson -Path $metaPath
-        if ($null -ne $meta) {
-            $sameLength = ([string]$meta.length -eq [string]([long]$Candidate.length))
-            $sameTicks = ([string]$meta.lastWriteUtc -eq [string]([long]$Candidate.ticks))
-            if ($sameLength -and $sameTicks) { return $true }
-        }
+    $meta = $null
+    if (Test-Path -LiteralPath $metaPath -PathType Leaf) { $meta = Read-FruIdentityJson -Path $metaPath }
+    $sameLength = $false
+    $sameTicks = $false
+    if ($null -ne $meta) {
+        $sameLength = ([string]$meta.length -eq [string]([long]$Candidate.length))
+        $sameTicks = ([string]$meta.lastWriteUtc -eq [string]([long]$Candidate.ticks))
     }
-    return $false
+    if ($null -eq $entry) {
+        if ($null -ne $meta -and $sameLength -and $sameTicks) { return 'skipped' }
+        return 'new'
+    }
+    if ($null -eq $meta) { return 'sidecar' }
+    if ([string]$meta.identityId -ne [string]$entry.identityId) { return 'sidecar' }
+    if (-not $sameLength -or -not $sameTicks) { return 'refresh' }
+    return 'skipped'
+}
+
+# 按注册表条目补写/刷新候选的 sidecar（只写 <file>.meta.json，绝不改备份文件本身）；返回注册表条目。
+function Update-FruMigrationSidecarFromRegistry {
+    param($Candidate)
+    if ($null -eq $Candidate) { return $null }
+    $identity = Read-FruIdentityFile -BackupDir ([string]$Candidate.dir) -NoRepair
+    $entry = $null
+    foreach ($b in @($identity.backups)) {
+        if ($null -eq $b) { continue }
+        if ([string]$b.file -eq [string]$Candidate.name) { $entry = $b; break }
+    }
+    if ($null -eq $entry) { return $null }
+    $deviceId = -1
+    try { if ($null -ne $entry.deviceId) { $deviceId = [int]$entry.deviceId } } catch { $deviceId = -1 }
+    Write-FruMigrationSidecar -Path ([string]$Candidate.file) -IdentityId ([string]$entry.identityId) `
+        -Serial ([string]$entry.serialAtBackup) -DeviceId $deviceId -DeviceName ([string]$entry.deviceName) `
+        -Host ([string]$entry.host) -FileLength ([long]$Candidate.length) -LastWriteTicks ([long]$Candidate.ticks)
+    return $entry
 }
 
 # 写迁移 sidecar <file>.meta.json（UTF-8 BOM）：identityId/serialAtBackup/deviceId/deviceName/host/
@@ -1019,7 +1061,9 @@ function Write-FruMigrationReport {
         if ($null -eq $c) { continue }
         $hostText = ([string]$c.host).Trim()
         if ([string]::IsNullOrWhiteSpace($hostText)) { $hostText = '未知主机' }
-        $key = ('{0} / {1}(ID {2})' -f $hostText, [string]$c.deviceName, [int]$c.deviceId)
+        $deviceText = ([string]$c.deviceName).Trim()
+        if ([string]::IsNullOrWhiteSpace($deviceText)) { $deviceText = '设备名未知' }
+        $key = ('{0} / {1}(ID {2})' -f $hostText, $deviceText, [int]$c.deviceId)
         if (-not $groups.Contains($key)) { $groups[$key] = @() }
         $groups[$key] = @($groups[$key]) + @($c)
     }
@@ -1055,12 +1099,15 @@ function Write-FruMigrationReport {
 }
 
 # 存量备份迁移（Task 7）：把既有备份一次性纳入 SN 身份链。
-# 流程：扫描 → 归属 / 冲突 / 未归属 → 幂等过滤 →（-Apply）按 SN 复用或新建身份、登记 backups[]、
-# 写 <file>.meta.json、写迁移报告。默认 dry-run（零写盘：不建目录、不写注册表/sidecar/报告）。
+# 流程：扫描 → 归属 / 未归属 → 幂等/sidecar 状态分类（先于冲突检测）→ 跨目录同 SN 冲突 →
+# （-Apply）按 SN 复用或新建身份、登记 backups[]、写 <file>.meta.json、写迁移报告。
+# 默认 dry-run（零写盘：不建目录、不写注册表/sidecar/报告，且只读注册表用 -NoRepair 绝不修复重建）。
 # 归属：有真实 SN 且该目录注册表已按 SN 命中身份时直接复用（不按候选槽位重登记，避免 Ruling-17 throw）；
+# 设备名未知时留空串（Ruling-25，不写合成名），后续在线登记会补填真实设备名。
 # 跨目录同 SN 判冲突（同一目录内多份同 SN 备份属正常增量）；无法归属进 unassigned。
 # 返回 [pscustomobject]@{ scanned; registered; skipped; unassigned; conflicts; reportPath }；
-# dry-run 时 registered 为「预计登记数」、reportPath 为 ''。目录全部不存在时 throw（由调用方转 exit 1）。
+# dry-run 时 registered 为「预计登记数」、reportPath 为 ''；-Apply 且 registered=0 时不写报告。
+# 目录全部不存在时 throw（由调用方转 exit 1）。
 function Invoke-FruIdentityMigration {
     param(
         [string[]]$BackupDirs = @(),
@@ -1070,13 +1117,17 @@ function Invoke-FruIdentityMigration {
     $dirs = @()
     $missingDirs = @()
     foreach ($d in @($BackupDirs)) {
-        $text = ([string]$d).Trim()
-        if ([string]::IsNullOrWhiteSpace($text)) { continue }
-        if (Test-Path -LiteralPath $text -PathType Container) {
-            $full = [IO.Path]::GetFullPath($text)
-            if (-not (@($dirs) -contains $full)) { $dirs += $full }
-        } else {
-            $missingDirs += $text
+        # powershell -File 无法把 "a,b" 绑定成数组（始终是单个字符串），故在函数内归一化逗号分隔；
+        # CLI 只把 -BackupDir 原样传进来，不做自己的拆分。
+        foreach ($part in ([string]$d).Split(',')) {
+            $text = ([string]$part).Trim()
+            if ([string]::IsNullOrWhiteSpace($text)) { continue }
+            if (Test-Path -LiteralPath $text -PathType Container) {
+                $full = [IO.Path]::GetFullPath($text)
+                if (-not (@($dirs) -contains $full)) { $dirs += $full }
+            } else {
+                $missingDirs += $text
+            }
         }
     }
     if (@($dirs).Count -eq 0) {
@@ -1086,64 +1137,81 @@ function Invoke-FruIdentityMigration {
 
     $candidates = @(Get-FruMigrationCandidates -BackupDirs $dirs -OnlineDevices $OnlineDevices)
 
-    # 跨目录同 SN → 冲突（在 dry-run 也必须检测）
-    $serialDirs = @{}
+    # 先做幂等 / sidecar 状态分类（M-3：已登记文件不参与冲突检测，避免「两目录同 SN 副本」永远无法收敛）；
+    # 只读阶段一律 -NoRepair，dry-run 绝不修复注册表。
+    $unassigned = @()
+    $resolutionConflicts = @()
+    $pendingNew = @()
+    $sidecarFix = @()
+    $sidecarRefresh = @()
+    $skipped = 0
     foreach ($c in $candidates) {
-        if ([string]$c.status -ne 'ok') { continue }
+        if ([string]$c.status -eq 'unassigned') {
+            $unassigned += [pscustomobject]@{ file = [string]$c.name; dir = [string]$c.dir; kind = [string]$c.kind; reason = [string]$c.reason }
+            continue
+        }
+        $state = [string](Get-FruMigrationState -Candidate $c)
+        if ($state -eq 'skipped') { $skipped++; continue }
+        if ($state -eq 'sidecar') { $sidecarFix += $c; $skipped++; continue }
+        if ($state -eq 'refresh') { $sidecarRefresh += $c; continue }
+        if ([string]$c.status -eq 'conflict') { $resolutionConflicts += $c; continue }
+        $pendingNew += $c
+    }
+
+    # 跨目录同 SN → 冲突（仅针对尚未登记的文件；dry-run 也必须检测）
+    $serialDirs = @{}
+    foreach ($c in $pendingNew) {
         if ([string]::IsNullOrWhiteSpace([string]$c.serial)) { continue }
         $key = ([string]$c.serial).Trim().ToLowerInvariant()
         if (-not $serialDirs.ContainsKey($key)) { $serialDirs[$key] = New-Object System.Collections.Generic.List[string] }
         $list = $serialDirs[$key]
         if (-not $list.Contains([string]$c.dir)) { [void]$list.Add([string]$c.dir) }
     }
-    foreach ($c in $candidates) {
-        if ([string]$c.status -ne 'ok') { continue }
-        if ([string]::IsNullOrWhiteSpace([string]$c.serial)) { continue }
+    $conflictCandidates = @($resolutionConflicts)
+    $pending = @()
+    foreach ($c in $pendingNew) {
+        if ([string]::IsNullOrWhiteSpace([string]$c.serial)) { $pending += $c; continue }
         $key = ([string]$c.serial).Trim().ToLowerInvariant()
         $list = $serialDirs[$key]
-        if ($list.Count -le 1) { continue }
+        if ($list.Count -le 1) { $pending += $c; continue }
         $c.status = 'conflict'
         $c.reason = ('序列号 {0} 同时出现在 {1} 个备份目录，无法自动归属' -f [string]$c.serial, $list.Count)
+        $conflictCandidates += $c
     }
 
     $conflicts = @()
-    $unassigned = @()
-    $pending = @()
-    $skipped = 0
     $conflictIndex = @{}
-    foreach ($c in $candidates) {
-        if ([string]$c.status -eq 'conflict') {
-            $key = ([string]$c.serial).Trim().ToLowerInvariant()
-            if ([string]::IsNullOrWhiteSpace($key)) { $key = 'file:' + [string]$c.name }
-            if (-not $conflictIndex.ContainsKey($key)) {
-                $entry = [pscustomobject]@{
-                    serial = [string]$c.serial
-                    reason = [string]$c.reason
-                    files  = New-Object System.Collections.Generic.List[string]
-                    dirs   = New-Object System.Collections.Generic.List[string]
-                }
-                $conflictIndex[$key] = $entry
-                $conflicts += $entry
+    foreach ($c in $conflictCandidates) {
+        $key = ([string]$c.serial).Trim().ToLowerInvariant()
+        if ([string]::IsNullOrWhiteSpace($key)) { $key = 'file:' + [string]$c.name }
+        if (-not $conflictIndex.ContainsKey($key)) {
+            $entry = [pscustomobject]@{
+                serial = [string]$c.serial
+                reason = [string]$c.reason
+                files  = New-Object System.Collections.Generic.List[string]
+                dirs   = New-Object System.Collections.Generic.List[string]
             }
-            $group = $conflictIndex[$key]
-            if (-not $group.files.Contains([string]$c.name)) { [void]$group.files.Add([string]$c.name) }
-            if (-not $group.dirs.Contains([string]$c.dir)) { [void]$group.dirs.Add([string]$c.dir) }
-            continue
+            $conflictIndex[$key] = $entry
+            $conflicts += $entry
         }
-        if ([string]$c.status -eq 'unassigned') {
-            $unassigned += [pscustomobject]@{ file = [string]$c.name; dir = [string]$c.dir; kind = [string]$c.kind; reason = [string]$c.reason }
-            continue
-        }
-        if (Test-FruMigrationAlreadyRegistered -Candidate $c) {
-            $skipped++
-            continue
-        }
-        $pending += $c
+        $group = $conflictIndex[$key]
+        if (-not $group.files.Contains([string]$c.name)) { [void]$group.files.Add([string]$c.name) }
+        if (-not $group.dirs.Contains([string]$c.dir)) { [void]$group.dirs.Add([string]$c.dir) }
     }
 
     $registered = 0
     $registeredList = @()
     if ($Apply) {
+        # M-1：已登记但 sidecar 缺失/不一致 → 只补写 sidecar（不改备份文件），仍计入 skipped
+        foreach ($c in $sidecarFix) {
+            $null = Update-FruMigrationSidecarFromRegistry -Candidate $c
+        }
+        # M-2：已登记但文件被改过（长度/修改时间变化）→ 用当前值刷新 sidecar，计入 registered
+        foreach ($c in $sidecarRefresh) {
+            $null = Update-FruMigrationSidecarFromRegistry -Candidate $c
+            $registeredList += $c
+            $registered++
+        }
         foreach ($c in $pending) {
             $dir = [string]$c.dir
             $serialText = [string]$c.serial
@@ -1153,12 +1221,9 @@ function Invoke-FruIdentityMigration {
             if ($hasRealSerial) { $entry = Find-FruIdentityBySerial -Identity $identity -Serial $serialText }
             $identityId = ''
             if ($null -ne $entry) {
-                # 先按 SN 复用现有身份：不再调 Register（否则同一 SN 换槽位会被 Ruling-17 拒绝）
+                # 先按 SN 复用现有身份：不再调 Register（否则同一 SN 换槽位会被 Ruling-17 拒绝）；
+                # M-4：既有身份不改 legacy（避免把在用的活身份标成 legacy）
                 $identityId = [string]$entry.identityId
-                if ([bool]$c.legacy -and -not [bool]$entry.legacy) {
-                    Set-FruIdentityProperty -Object $entry -Name 'legacy' -Value $true
-                    Save-FruIdentityFile -BackupDir $dir -Identity $identity
-                }
             } else {
                 # 空白 SN 用 NOSN 占位（与备份命名一致）：Register 不接受空白序列号
                 $registerSerial = $serialText
@@ -1189,16 +1254,23 @@ function Invoke-FruIdentityMigration {
             $registered++
         }
     } else {
-        $registered = @($pending).Count
-        $registeredList = @($pending)
+        $registered = @($pending).Count + @($sidecarRefresh).Count
+        $registeredList = @($pending) + @($sidecarRefresh)
     }
 
     $scannedCount = @($candidates).Count
     $reportPath = ''
-    if ($Apply) {
-        $reportPath = [string](Write-FruMigrationReport -Dir ([string](@($dirs)[0])) -ScannedDirs $dirs -MissingDirs $missingDirs `
-                -Scanned ([int]$scannedCount) -Registered ([int]$registered) -Skipped ([int]$skipped) `
-                -RegisteredCandidates $registeredList -Conflicts $conflicts -Unassigned $unassigned)
+    # M-5：只有真正有新增（registered > 0）才写报告，避免重跑堆积报告；
+    # M-6：报告写失败只告警，不改变迁移结果。
+    if ($Apply -and $registered -gt 0) {
+        try {
+            $reportPath = [string](Write-FruMigrationReport -Dir ([string](@($dirs)[0])) -ScannedDirs $dirs -MissingDirs $missingDirs `
+                    -Scanned ([int]$scannedCount) -Registered ([int]$registered) -Skipped ([int]$skipped) `
+                    -RegisteredCandidates $registeredList -Conflicts $conflicts -Unassigned $unassigned)
+        } catch {
+            Write-Warning ('迁移报告写入失败（迁移结果已生效，不影响注册表）：{0}' -f $_.Exception.Message)
+            $reportPath = ''
+        }
     }
     return [pscustomobject]@{
         scanned    = [int]$scannedCount
@@ -1338,16 +1410,10 @@ function Write-FruIdentityMigrateOutput {
 }
 
 # -Action Migrate：存量备份迁移（默认 dry-run；-Apply 才写注册表/sidecar/报告，绝不改名或删除备份文件）。
-# -BackupDir 支持逗号分隔多目录；目录全部不存在/未指定 → 中文 stderr + exit 1；
+# -BackupDir 直接接收 PowerShell 数组参数（如 -BackupDir 'C:\a','C:\b'）；未指定/全部不存在 → 中文 stderr + exit 1；
 # 冲突与未归属属数据状态（success=true，退出码 0），只有真正的异常才 exit 1。
 if ($Action -eq 'Migrate') {
     [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    $dirsIn = @()
-    foreach ($d in @($BackupDir)) {
-        foreach ($part in ([string]$d).Split(',')) {
-            if (-not [string]::IsNullOrWhiteSpace($part)) { $dirsIn += $part.Trim() }
-        }
-    }
     $body = [ordered]@{
         success    = $false
         action     = 'Migrate'
@@ -1361,8 +1427,7 @@ if ($Action -eq 'Migrate') {
         reason     = ''
     }
     try {
-        if (@($dirsIn).Count -eq 0) { throw '未指定备份目录（-BackupDir 为空），无法迁移存量备份' }
-        $res = Invoke-FruIdentityMigration -BackupDirs $dirsIn -Apply:$Apply
+        $res = Invoke-FruIdentityMigration -BackupDirs $BackupDir -Apply:$Apply
         $body.success = $true
         $body.scanned = [int]$res.scanned
         $body.registered = [int]$res.registered

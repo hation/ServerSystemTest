@@ -2,7 +2,7 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 30 组：
+# 覆盖 35 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
@@ -38,6 +38,11 @@
 #  28. 跨目录同 SN → 冲突（dry-run 也检测），冲突文件不登记
 #  29. -Action Migrate 子进程：-Json 契约、-OutDir 写 result.json、目录缺失/未指定目录 exit 1 + 中文 stderr
 #  30. 迁移按 SN 复用现有身份（槽位不同也不 throw，备份跟随身份的设备号/设备名）
+#  31. Ruling-25：迁移不写合成设备名（未知时留空），后续真实登记可自愈补填；0 号设备仍用 Builtin FRU Device
+#  32. dry-run 真正零写盘：注册表损坏时 Read-FruIdentityFile -NoRepair 只读 .bak，不重建、不写 .corrupt-*
+#  33. 已登记文件：sidecar 缺失 → 补写并计 skipped；文件被改过 → 刷新 sidecar 并计 registered
+#  34. 幂等过滤先于冲突检测：同 SN 副本登记后不再判冲突（可收敛）
+#  35. -Legacy 只对新建身份生效（既有在用身份不被标 legacy）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -1100,6 +1105,133 @@ try {
     $meta9m = [IO.File]::ReadAllText((Join-Path $mig9 'FRU-SN-REUSE-01-dev9-RISERA-20261214120000.bin.meta.json'), [Text.Encoding]::UTF8) | ConvertFrom-Json
     Assert-Equal ([string]$meta9m.identityId) $preId9
     Assert-Equal ([int]$meta9m.deviceId) 15
+
+    # ---- 31. Ruling-25：迁移不写合成设备名，后续在线登记可自愈 ----
+    Write-Output '--- 31. 迁移不写合成设备名（Ruling-25）---'
+    $mig10 = New-TempDir
+    $null = New-TestFile -Dir $mig10 -Name 'FRU-192.168.1.2-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig10 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $apply10 = Invoke-FruIdentityMigration -BackupDirs @($mig10) -Apply
+    Assert-Equal ([int]$apply10.registered) 1
+    $reg10 = Read-RegistryJson -Dir $mig10
+    $dev10 = @($reg10.devices)[0]
+    Assert-Equal ([string]$dev10.deviceName) '' -Msg '设备名未知时不得写合成名（如 FRU 9）'
+    Assert-Equal ([int]$dev10.deviceId) 9
+    Assert-Equal ([bool]$dev10.legacy) $false
+    $migId10 = [string]$dev10.identityId
+    # 之后真实登记同 SN（带真实设备名）→ 不得 throw，复用同一身份并补填设备名（自愈）
+    $threw10 = $false
+    $liveId10 = ''
+    try {
+        $liveId10 = [string](Register-FruIdentityDevice -BackupDir $mig10 -Serial 'RIR401GN0534A01' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2')
+    } catch { $threw10 = $true }
+    Assert-Equal $threw10 $false -Msg '迁移留下空设备名的身份应能在真实登记时自愈（不得 throw）'
+    Assert-Equal $liveId10 $migId10 -Msg '真实登记应复用迁移时创建的身份'
+    $reg10b = Read-RegistryJson -Dir $mig10
+    Assert-Equal ([int]$reg10b.devices.Count) 1
+    $dev10b = Get-DeviceEntry -Registry $reg10b -Id $migId10
+    Assert-Equal ([string]$dev10b.deviceName) 'RISERA' -Msg '真实设备名应被补填'
+    Assert-Equal (@($dev10b.serials).Count) 1 -Msg '自愈后 serials 仍只 1 条'
+    Assert-Equal ([string]$dev10b.lastHost) '192.168.1.2'
+    # 0 号设备仍用 Builtin FRU Device
+    $mig11 = New-TempDir
+    $null = New-TestFile -Dir $mig11 -Name 'FRU-SN-ZERO-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = Invoke-FruIdentityMigration -BackupDirs @($mig11) -Apply
+    Assert-Equal ([string](@((Read-RegistryJson -Dir $mig11).devices)[0].deviceName)) 'Builtin FRU Device' -Msg '0 号设备仍用 Builtin FRU Device'
+
+    # ---- 32. dry-run 真正零写盘：注册表损坏时不重建（-NoRepair）----
+    Write-Output '--- 32. dry-run 只读（-NoRepair）---'
+    $mig12 = New-TempDir
+    $null = Register-FruIdentityDevice -BackupDir $mig12 -Serial 'SN-OLD-01' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    $null = Register-FruIdentityDevice -BackupDir $mig12 -Serial 'SN-NEW-01' -DeviceId 15 -DeviceName 'BMC' -Host '192.168.1.2'
+    $null = New-TestFile -Dir $mig12 -Name 'FRU-SN-NEW-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $path12 = Join-Path $mig12 'fru-identity.json'
+    Assert-Equal (Test-Path -LiteralPath ($path12 + '.bak') -PathType Leaf) $true -Msg '准备：应有 .bak'
+    $corruptText12 = '{ "schemaVersion": 1, "devices": [ 坏掉的 JSON'
+    [IO.File]::WriteAllText($path12, $corruptText12, (New-Object System.Text.UTF8Encoding($true)))
+    $corruptBytes12 = [IO.File]::ReadAllBytes($path12)
+    $read12 = Read-FruIdentityFile -BackupDir $mig12 -NoRepair
+    Assert-Equal ([int]$read12.devices.Count) 1 -Msg '-NoRepair 应读 .bak 内容'
+    Assert-Equal ([string]$read12.devices[0].currentSerial) 'SN-OLD-01'
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) $false -Msg '-NoRepair 仍应给出告警'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $mig12 -File -Filter 'fru-identity.json.corrupt-*').Count) 0 -Msg '-NoRepair 不得写 .corrupt-*'
+    Assert-Equal ((@([IO.File]::ReadAllBytes($path12)) -join ',')) ($corruptBytes12 -join ',') -Msg '-NoRepair 不得改写主文件'
+    $dry12 = Invoke-FruIdentityMigration -BackupDirs @($mig12)
+    Assert-Equal ([int]$dry12.scanned) 1
+    Assert-Equal ([int]$dry12.registered) 1 -Msg 'dry-run 仍应按 .bak 内容判定待登记'
+    Assert-Equal (@(Get-ChildItem -LiteralPath $mig12 -File -Filter 'fru-identity.json.corrupt-*').Count) 0 -Msg 'dry-run 不得写 .corrupt-*'
+    Assert-Equal ((@([IO.File]::ReadAllBytes($path12)) -join ',')) ($corruptBytes12 -join ',') -Msg 'dry-run 后主文件字节应保持不变'
+    Assert-Equal (Test-Path -LiteralPath (Join-Path $mig12 'FRU-SN-NEW-01-20261214120000.bin.meta.json')) $false -Msg 'dry-run 不得写 sidecar'
+
+    # ---- 33. 已登记文件的 sidecar 补写（M-1）与刷新（M-2）----
+    Write-Output '--- 33. sidecar 补写与刷新 ---'
+    $mig13 = New-TempDir
+    $mig13Bin = New-TestFile -Dir $mig13 -Name 'FRU-192.168.1.2-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig13 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = Invoke-FruIdentityMigration -BackupDirs @($mig13) -Apply
+    $meta13 = $mig13Bin + '.meta.json'
+    Assert-Equal (Test-Path -LiteralPath $meta13 -PathType Leaf) $true
+    Remove-Item -LiteralPath $meta13 -Force
+    # a) 注册表已登记、sidecar 缺失 → 补写，计入 skipped，不改备份文件
+    $sigBefore13 = @(Get-BinSignature -Dir $mig13)
+    $res13 = Invoke-FruIdentityMigration -BackupDirs @($mig13) -Apply
+    Assert-Equal ([int]$res13.registered) 0 -Msg '仅补写 sidecar 不应计入 registered'
+    Assert-Equal ([int]$res13.skipped) 1
+    Assert-Equal ([string]$res13.reportPath) '' -Msg '无新增时不写迁移报告（M-5）'
+    Assert-Equal (Test-Path -LiteralPath $meta13 -PathType Leaf) $true -Msg '缺失的 sidecar 应被补写'
+    $reg13 = Read-RegistryJson -Dir $mig13
+    $meta13b = [IO.File]::ReadAllText($meta13, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([string]$meta13b.identityId) ([string](@($reg13.devices)[0].identityId)) -Msg '补写的 sidecar 应与注册表一致'
+    Assert-Equal ([long]$meta13b.length) ([long](Get-Item -LiteralPath $mig13Bin).Length)
+    Assert-Equal ((@(Get-BinSignature -Dir $mig13) -join ';')) ($sigBefore13 -join ';') -Msg '补写 sidecar 不得改动备份文件'
+    # b) 文件被改过（长度/时间变化）→ 刷新 sidecar，计入 registered，注册表条目不变
+    [IO.File]::WriteAllBytes($mig13Bin, [byte[]](1..12))
+    (Get-Item -LiteralPath $mig13Bin).LastWriteTime = [datetime]'2026-12-14 23:00:00'
+    $res13b = Invoke-FruIdentityMigration -BackupDirs @($mig13) -Apply
+    Assert-Equal ([int]$res13b.registered) 1 -Msg '文件被改过应刷新 sidecar 并计入 registered'
+    Assert-Equal ([int]$res13b.skipped) 0
+    $meta13c = [IO.File]::ReadAllText($meta13, [Text.Encoding]::UTF8) | ConvertFrom-Json
+    Assert-Equal ([long]$meta13c.length) 12 -Msg 'sidecar.length 应刷新为当前长度'
+    Assert-Equal ([string]$meta13c.lastWriteUtc) ([string]((Get-Item -LiteralPath $mig13Bin).LastWriteTimeUtc.Ticks))
+    Assert-Equal ([int](Read-RegistryJson -Dir $mig13).backups.Count) 1 -Msg '刷新 sidecar 不应新增 backups 条目'
+
+    # ---- 34. 幂等过滤先于冲突检测（同 SN 副本可收敛，M-3）----
+    Write-Output '--- 34. 同 SN 副本登记后不再冲突 ---'
+    $mig14 = New-TempDir
+    $mig15 = New-TempDir
+    $null = New-TestFile -Dir $mig14 -Name 'FRU-192.168.1.2-dev9-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = New-TestFile -Dir $mig14 -Name 'FRU-192.168.1.2-dev9-20261214120000.txt' -Text ($txtRisera + [Environment]::NewLine)
+    $null = Invoke-FruIdentityMigration -BackupDirs @($mig14) -Apply
+    Copy-Item -LiteralPath (Join-Path $mig14 'FRU-192.168.1.2-dev9-20261214120000.bin') -Destination $mig15 -Force
+    Copy-Item -LiteralPath (Join-Path $mig14 'FRU-192.168.1.2-dev9-20261214120000.txt') -Destination $mig15 -Force
+    $res14 = Invoke-FruIdentityMigration -BackupDirs @($mig14, $mig15) -Apply
+    Assert-Equal (@($res14.conflicts).Count) 0 -Msg '已登记副本不应再被判冲突'
+    Assert-Equal ([int]$res14.skipped) 1 -Msg '目录 A 的已登记文件应计为 skipped'
+    Assert-Equal ([int]$res14.registered) 1 -Msg '目录 B 的新副本应正常登记'
+    Assert-Equal ([int](Read-RegistryJson -Dir $mig15).backups.Count) 1
+
+    # ---- 35. -Legacy 只对新建身份生效（M-4）----
+    Write-Output '--- 35. legacy 只对新建身份生效 ---'
+    $mig16 = New-TempDir
+    $liveId16 = [string](Register-FruIdentityDevice -BackupDir $mig16 -Serial 'SN-LIVE-01' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2')
+    $null = New-TestFile -Dir $mig16 -Name 'FRU-SN-LIVE-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $res16 = Invoke-FruIdentityMigration -BackupDirs @($mig16) -Apply
+    Assert-Equal ([int]$res16.registered) 1
+    $reg16 = Read-RegistryJson -Dir $mig16
+    $dev16 = Get-DeviceEntry -Registry $reg16 -Id $liveId16
+    Assert-Equal ([bool]$dev16.legacy) $false -Msg '既有在用身份不得被迁移标成 legacy'
+    Assert-Equal ([string]$dev16.deviceName) 'RISERA' -Msg '既有身份的槽位信息不应被改动'
+    Assert-Equal ([int]$dev16.deviceId) 9
+    Assert-Equal ([int]$reg16.backups.Count) 1 -Msg '旧格式文件仍应登记 backups[]'
+    # Register 直接带 -Legacy 命中既有身份同样不得置 true
+    $same16 = [string](Register-FruIdentityDevice -BackupDir $mig16 -Serial 'SN-LIVE-01' -DeviceId 9 -DeviceName 'RISERA' -Legacy)
+    Assert-Equal $same16 $liveId16
+    Assert-Equal ([bool](Get-DeviceEntry -Registry (Read-RegistryJson -Dir $mig16) -Id $liveId16).legacy) $false -Msg '-Legacy 命中既有身份不得置 true'
+    # 新建身份仍按 -Legacy 置 true
+    $mig17 = New-TempDir
+    $null = New-TestFile -Dir $mig17 -Name 'FRU-SN-NEWLEG-01-20261214120000.bin' -Bytes ([byte[]](1..8))
+    $null = Invoke-FruIdentityMigration -BackupDirs @($mig17) -Apply
+    Assert-Equal ([bool](@((Read-RegistryJson -Dir $mig17).devices)[0].legacy)) $true -Msg '旧格式新建身份仍应标记 legacy'
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

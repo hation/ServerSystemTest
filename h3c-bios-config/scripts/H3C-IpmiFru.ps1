@@ -221,7 +221,7 @@ function Get-IpmiFruAreaFieldChain {
         $b = [int]$Bytes[$pos]
         if ($b -eq 0xC1) { $ended = $true; $pos++; break }
         if (($b -band 0xC0) -ne 0xC0) {
-            throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），字段链不完整" -f $Name, $b)
+            throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），不支持该 FRU 格式" -f $Name, $b)
         }
         $fieldLen = $b -band 0x3F
         $pos++

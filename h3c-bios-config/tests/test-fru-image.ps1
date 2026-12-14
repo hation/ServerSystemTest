@@ -267,5 +267,15 @@ Assert-Equal $ffValues['product_name'] 'BuiltinY' -Msg '回读 product_name 应�
 Assert-Equal $ffValues['board_serial_number'] 'RIR401GN0534A01' -Msg 'board 字段应不变'
 Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $ffPatched) $true -Msg '改写后完整性校验应通过'
 
+# ==== m) 非 ASCII 字段类型：消息契约「不支持该 FRU 格式」 ====
+Write-Output '=== m) 非 ASCII 字段类型（消息契约） ==='
+$badType = [byte[]]$base.Clone()
+$badType[14] = 0x82   # board 第 1 个字段的类型/长度字节改为 6-bit ASCII（非 8-bit ASCII）
+$badTypeSum = 0
+for ($i = 8; $i -lt (8 + $boardLen - 1); $i++) { $badTypeSum += [int]$badType[$i] }
+$badType[8 + $boardLen - 1] = [byte]((0x100 - ($badTypeSum % 0x100)) % 0x100)
+Assert-Throws -Block { $null = Get-IpmiFruImageModel -Bytes $badType } `
+    -Msg '非 ASCII 字段类型应拒绝，且消息含「不支持该 FRU 格式」' -MessageLike '不支持该 FRU 格式'
+
 Write-Output 'ALL TESTS PASSED: test-fru-image.ps1'
 exit 0

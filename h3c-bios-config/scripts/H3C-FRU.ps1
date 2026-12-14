@@ -97,6 +97,19 @@ function Get-NormalizedHost {
     return $h.ToLowerInvariant()
 }
 
+# 身份链用的主机标记：优先身份库的归一化实现（去端口等，Ruling-36），身份库缺失时退回
+# Get-NormalizedHost（不 throw，保证精简部署仍可用）
+function Get-FruIdentityHost {
+    param([string]$Address)
+    try {
+        if (Get-Command -Name 'Get-FruIdentityHostPart' -ErrorAction SilentlyContinue) {
+            $v = [string](Get-FruIdentityHostPart -Address $Address)
+            if (-not [string]::IsNullOrWhiteSpace($v)) { return $v }
+        }
+    } catch { }
+    return (Get-NormalizedHost -Address $Address)
+}
+
 # 当前连接设备的 SN（与 result.fields 的 product_serial_number 同源；取不到返回空串）
 function Get-FruSn {
     param($Fru)
@@ -478,18 +491,23 @@ try {
             $identityChain = $false
             if (-not [string]::IsNullOrWhiteSpace($backupIdentityId)) {
                 # 身份链校验（spec §5.6.4）：备份身份必须与当前设备身份一致；SN 改过但属同一块板才允许恢复
-                $curIdentityId = ''
-                try {
-                    $curIdentityId = [string](Get-FruIdentityForDevice -BackupDir (Split-Path -Parent ([IO.Path]::GetFullPath($JsonFile))) -Serial $curSn -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host $curHost)
-                } catch {
+                if (-not (Get-Command -Name 'Get-FruIdentityForDevice' -ErrorAction SilentlyContinue)) {
+                    # 精简部署无身份库：不得把「查不到身份」当成「备份属于其它设备」，降级为旧 sn+host 硬校验
+                    Write-Warning '身份库缺失，已降级为序列号校验：无法确认备份归属，按备份序列号与 HDM 地址硬校验'
+                } else {
                     $curIdentityId = ''
+                    try {
+                        $curIdentityId = [string](Get-FruIdentityForDevice -BackupDir (Split-Path -Parent ([IO.Path]::GetFullPath($JsonFile))) -Serial $curSn -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host (Get-FruIdentityHost -Address $Base))
+                    } catch {
+                        $curIdentityId = ''
+                    }
+                    if ([string]::IsNullOrWhiteSpace($curIdentityId) -or $curIdentityId -ne $backupIdentityId) {
+                        $curShow = $curIdentityId
+                        if ([string]::IsNullOrWhiteSpace($curShow)) { $curShow = '未登记' }
+                        throw ("备份属于其它设备，禁止恢复（备份身份：{0}，当前设备身份：{1}）" -f $backupIdentityId, $curShow)
+                    }
+                    $identityChain = $true
                 }
-                if ([string]::IsNullOrWhiteSpace($curIdentityId) -or $curIdentityId -ne $backupIdentityId) {
-                    $curShow = $curIdentityId
-                    if ([string]::IsNullOrWhiteSpace($curShow)) { $curShow = '未登记' }
-                    throw ("备份属于其它设备，禁止恢复（备份身份：{0}，当前设备身份：{1}）" -f $backupIdentityId, $curShow)
-                }
-                $identityChain = $true
             }
             foreach ($p in $obj.PSObject.Properties) {
                 if ($metaKeys -icontains $p.Name) { continue }
@@ -626,17 +644,23 @@ try {
             $backupHost = Get-NormalizedHost -Address $Base
             $backup['sn'] = Get-FruSn -Fru $fru
             $backup['host'] = $backupHost
-            $backup['serialAtBackup'] = [string]$script:IpmiSn
+            # 占位/空白 SN（空白/N/A/NOSN/IPv4）只记空串到 serialAtBackup；身份登记用 'NOSN' 按槽位建立（Ruling-35）
+            $serialNow = ([string]$script:IpmiSn).Trim()
+            $isPlaceholder = $true
+            if (-not [string]::IsNullOrWhiteSpace($serialNow)) {
+                try { $isPlaceholder = [bool](Test-FruPlaceholderSerial -Serial $serialNow) } catch { $isPlaceholder = $false }
+            }
+            $realSn = ''
+            $regSerial = 'NOSN'
+            if (-not $isPlaceholder) { $realSn = $serialNow; $regSerial = $serialNow }
+            $backup['serialAtBackup'] = $realSn
             $backup['deviceId'] = [int]$selDeviceId
             $backup['deviceName'] = [string]$selDeviceName
-            # 身份登记失败只告警：备份文件必须落盘，identityId 记空串（旧备份恢复路径按 sn 硬校验兜底）
-            # 真实 SN 才作为身份键；空白/占位 SN 传空串（Register 会拒绝，不阻断备份）
+            # 身份登记失败只告警：备份文件必须落盘，identityId 记空串（恢复侧会降级为序列号校验）
             $backupIdentityId = ''
             try {
                 $identityDir = Split-Path -Parent ([IO.Path]::GetFullPath($BackupFile))
-                $serialNow = ([string]$script:IpmiSn).Trim()
-                if ([string]::IsNullOrWhiteSpace($serialNow) -or (Test-FruPlaceholderSerial -Serial $serialNow)) { $serialNow = '' }
-                $backupIdentityId = [string](Register-FruIdentityDevice -BackupDir $identityDir -Serial $serialNow -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host $backupHost)
+                $backupIdentityId = [string](Register-FruIdentityDevice -BackupDir $identityDir -Serial $regSerial -DeviceId ([int]$selDeviceId) -DeviceName ([string]$selDeviceName) -Host (Get-FruIdentityHost -Address $Base))
             } catch {
                 $backupIdentityId = ''
                 Write-Warning ('字段备份身份登记失败（不影响备份）：{0}' -f $_.Exception.Message)

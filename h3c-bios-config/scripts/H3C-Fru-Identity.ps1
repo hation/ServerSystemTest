@@ -44,6 +44,27 @@ function Get-FruIdentityNow {
     return (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
 }
 
+# 身份链/备份元数据用的主机标记（Ruling-36）：去 http(s):// 前缀、去尾部 / 与路径、去 :端口、
+# 非法字符替换为 -、小写、空白 → unknown。只用于身份登记/解析与展示，不参与旧备份的跨主机硬校验。
+function Get-FruIdentityHostPart {
+    param([string]$Address)
+    $h = ([string]$Address).Trim()
+    $h = $h -replace '(?i)^https?://', ''
+    $h = $h.TrimEnd('/')
+    $slash = $h.IndexOf('/')
+    if ($slash -ge 0) { $h = $h.Substring(0, $slash) }
+    if ($h.StartsWith('[')) {
+        $end = $h.IndexOf(']')
+        if ($end -gt 0) { $h = $h.Substring(1, $end - 1) } else { $h = $h.Trim('[', ']') }
+    } elseif (($h.IndexOf(':') -ge 0) -and ($h.IndexOf(':') -eq $h.LastIndexOf(':'))) {
+        # IPv4 / 主机名 + 端口：去掉 :端口 后缀（非方括号 IPv6 有多个冒号，原样保留）
+        $h = $h.Substring(0, $h.IndexOf(':'))
+    }
+    $h = $h -replace '[^A-Za-z0-9\.\-_]', '-'
+    if ([string]::IsNullOrWhiteSpace($h)) { $h = 'unknown' }
+    return $h.ToLowerInvariant()
+}
+
 # 判断是否「占位 SN」（不能作为身份键）：空白、N/A、NOSN、IPv4 字面量。
 # 占位 SN 会被多台设备共用（如两块板都改成 N/A），一旦进 serials[] 会让按 SN 反查串号。
 function Test-FruPlaceholderSerial {

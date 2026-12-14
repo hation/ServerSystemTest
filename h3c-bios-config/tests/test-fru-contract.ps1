@@ -14,7 +14,7 @@
 #   7. 跨主机恢复被拒绝（Bmc mock + JsonFile host 不一致 → exit 1 且含"禁止跨主机恢复"）
 #   8. SN 不匹配恢复被拒绝（host 一致但 SN 不同且无 identityId，旧格式仍按 SN 硬校验 → exit 1 且含"产品序列号"）
 #   9. -JsonFile 携带其它设备的 identityId → 拒绝恢复（exit 1 且含"备份属于其它设备"），设备未被写入
-#  10. -JsonFile 携带当前设备 identityId 但 sn 为旧值 → 允许恢复（sn 降级为告警，不阻断）
+#  10. 身份按「槽位+归一化主机」命中当前设备、sn 为旧值 → 允许恢复（sn 降级为告警，不阻断）
 # 另验证：失败路径（无密码）也写 result.json（success=false）——全退出路径必写 result.json 硬性要求。
 
 $ErrorActionPreference = 'Stop'
@@ -185,6 +185,8 @@ try {
     $regSet = Get-Content -LiteralPath (Join-Path $backupDirSet 'fru-identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $regSetIds = @($regSet.devices | ForEach-Object { [string]$_.identityId })
     Assert-Equal ($regSetIds -contains [string]$backup.identityId) $true -Msg '备份 identityId 应能在同目录 fru-identity.json 的 devices 找到'
+    $regSetDev = @($regSet.devices | Where-Object { [string]$_.identityId -eq [string]$backup.identityId })
+    Assert-Equal ([string]$regSetDev[0].lastHost) '127.0.0.1' -Msg "注册表 lastHost 应为归一化主机（去端口，Ruling-36，实际：$($regSetDev[0].lastHost)）"
 
     $result = Get-Content -LiteralPath (Join-Path $outDirSet 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $result.success $true -Msg 'Set result.success'
@@ -282,22 +284,23 @@ try {
     Remove-Item -Recurse -Force $dirOther, $outDirOther, $outDirCheck -ErrorAction SilentlyContinue
 }
 
-# ==== 10. -JsonFile 携带当前设备 identityId 但 sn 为旧值 → 允许恢复（sn 降级为告警） ====
-Write-Output '=== 10. 当前身份 + sn 不一致 → 允许恢复 ==='
+# ==== 10. 身份按槽位+归一化主机命中当前设备、sn 为旧值 → 允许恢复（sn 降级为告警） ====
+Write-Output '=== 10. 槽位身份命中 + sn 不一致 → 允许恢复 ==='
 Start-Mock -AuthMode Basic
 $dirCur = Join-Path $env:TEMP ('fru-cur-id-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $dirCur -Force | Out-Null
 $outDirCur = Join-Path $env:TEMP ('fru-cur-id-out-' + [guid]::NewGuid().ToString('N'))
 $curJson = Join-Path $dirCur 'current-backup.json'
 try {
-    $curHost = ([uri]$MockBase).Authority.ToLowerInvariant()
     $curId = '22222222-2222-2222-2222-222222222222'
-    Write-TestIdentityRegistry -Dir $dirCur -IdentityId $curId -Serial 'MOCK-SN-0' -DeviceId 0 -DeviceName 'System Board' -HostName $curHost
+    # 注册表只记主机（无端口）且 SN 与当前设备不同：只能靠「设备号+设备名+归一化主机」槽位兜底命中，
+    # 以此验证恢复侧传给身份库的主机已去端口（Ruling-36）
+    Write-TestIdentityRegistry -Dir $dirCur -IdentityId $curId -Serial 'SN-NOT-CURRENT' -DeviceId 0 -DeviceName 'System Board' -HostName '127.0.0.1'
     $curPayload = @{ identityId = $curId; sn = 'SN-OLD-DIFF'; host = ([uri]$MockBase).Authority; asset_tag_string = 'ASSET-IDENTITY-OK' } | ConvertTo-Json -Compress
     [IO.File]::WriteAllText($curJson, $curPayload, (New-Object System.Text.UTF8Encoding($true)))
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
                             '-JsonFile', $curJson, '-Force', '-Yes', '-OutDir', $outDirCur)
-    Assert-Equal $r.ExitCode 0 -Msg ("身份一致时应允许恢复（输出：$($r.Output)）")
+    Assert-Equal $r.ExitCode 0 -Msg ("槽位身份命中时应允许恢复（输出：$($r.Output)）")
     Assert-Equal ($r.Output -match '序列号') $true -Msg ("sn 不一致应输出中文告警但不失败（输出：$($r.Output)）")
     $resultCur = Get-Content -LiteralPath (Join-Path $outDirCur 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $resultCur.success $true -Msg '身份一致恢复 result.success 应为 true'

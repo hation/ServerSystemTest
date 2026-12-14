@@ -750,12 +750,24 @@ function Get-IpmiSnPart {
     return $sn
 }
 
+# 身份链/备份元数据用的主机标记：优先身份库的归一化实现（去端口），身份库缺失时退回 Get-IpmiHostPart（不 throw）
+function Get-IpmiIdentityHostPart {
+    try {
+        if (Get-Command -Name 'Get-FruIdentityHostPart' -ErrorAction SilentlyContinue) {
+            $v = [string](Get-FruIdentityHostPart -Address ([string]$script:IpmiAddress))
+            if (-not [string]::IsNullOrWhiteSpace($v)) { return $v }
+        }
+    } catch { }
+    return (Get-IpmiHostPart)
+}
+
 # 整块备份指定设备的 FRU EEPROM 到 <BackupDir>\FRU-<SN|NOSN>-dev<设备号>[-<设备名>]-<时间戳>.bin，
 # 并在旁写同名 .json 元数据（serialAtBackup/deviceId/deviceName/host/identityId/length/sha256/time），
 # 同时把设备与备份登记到 <BackupDir>\fru-identity.json（SN 身份链，供恢复时判定归属）。
-# -DeviceName 为空白时取 fru print 里的设备名；设备名是 System（占位）或空白时省略名称段。
-# 同秒重复/重试导致同名文件已存在时追加 -2、-3…，绝不覆盖既有备份；99 份仍冲突才 throw。
-# 身份登记失败只 Write-Warning（identityId 记空串），不阻断备份本身。
+# -DeviceName 为空白时取 fru print 里的设备名；文件名在名称为空或占位名 System 时省略名称段
+# （身份与 sidecar 仍保留原始设备名）。占位/空白 SN 以 'NOSN' 作为登记用序列号，按槽位建立/复用身份。
+# 同秒目标文件已存在时等 200ms 重新取时间戳（最多重试 5 次），绝不覆盖既有备份；仍冲突才 throw。
+# 身份登记与 sidecar/登记失败只 Write-Warning，不阻断镜像备份。
 # 若可读取设备容量且镜像长度不一致则 throw 中止。返回绝对路径并记录到 $script:IpmiLastBackup。
 function Backup-IpmiFruImage {
     param(
@@ -784,61 +796,71 @@ function Backup-IpmiFruImage {
         if ($null -ne $size -and $len -ne $size) {
             throw ("IPMI FRU 备份镜像长度 {0} 与设备容量 {1} 不一致，已中止备份" -f $len, $size)
         }
-        # 设备名段：入参优先，空白时回退 fru print 的名称；System 是占位名，不作为文件名段
+        # 设备名：入参优先，空白时回退 fru print 的名称；原始名用于身份/sidecar，清洗后仅用于文件名段
         $devName = ([string]$DeviceName).Trim()
         if ([string]::IsNullOrWhiteSpace($devName)) { $devName = [string](Get-IpmiFruDeviceName -FruId $FruId) }
-        if ($devName -ieq 'System') { $devName = '' }
-        $nameSeg = $devName -replace '[^A-Za-z0-9\.\-_]', '-'
+        $nameSeg = ''
+        if (-not [string]::IsNullOrWhiteSpace($devName) -and $devName -ine 'System') {
+            $nameSeg = ($devName -replace '[^A-Za-z0-9\.\-_]', '-').Trim('-')
+            if ($nameSeg.Length -gt 40) { $nameSeg = $nameSeg.Substring(0, 40).Trim('-') }
+        }
         $segments = @('FRU', (Get-IpmiSnPart), ('dev' + [string]$FruId))
         if (-not [string]::IsNullOrWhiteSpace($nameSeg)) { $segments += $nameSeg }
-        $stem = ($segments -join '-') + '-' + (Get-Date -Format 'yyyyMMddHHmmss')
-        $target = Join-Path $dir ($stem + '.bin')
-        if (Test-Path -LiteralPath $target) {
-            # 同秒重复备份/重试：追加 -2、-3…，绝不覆盖既有备份
-            $picked = ''
-            for ($i = 2; $i -le 99; $i++) {
-                $cand = Join-Path $dir ($stem + '-' + [string]$i + '.bin')
-                if (-not (Test-Path -LiteralPath $cand)) { $picked = $cand; break }
-            }
-            if ([string]::IsNullOrWhiteSpace($picked)) {
-                throw ("FRU 备份同名文件过多，已中止备份：{0}（同一秒已存在 99 份）" -f $stem)
-            }
-            $target = $picked
+        # 同秒冲突：等 200ms 重新取时间戳（最多重试 5 次，约 1 秒），保持 14 位时间戳格式，绝不覆盖
+        $target = ''
+        $lastTry = ''
+        for ($attempt = 0; $attempt -le 5; $attempt++) {
+            if ($attempt -gt 0) { Start-Sleep -Milliseconds 200 }
+            $lastTry = Join-Path $dir ((($segments -join '-') + '-' + (Get-Date -Format 'yyyyMMddHHmmss')) + '.bin')
+            if (-not (Test-Path -LiteralPath $lastTry)) { $target = $lastTry; break }
         }
-        # 身份登记：真实 SN 才作为身份键；空白/占位 SN 传空串（Register 会拒绝，只记录元数据，不阻断备份）
-        $hostPart = Get-IpmiHostPart
-        $regSerial = ''
+        if ([string]::IsNullOrWhiteSpace($target)) {
+            throw ("FRU 备份文件名冲突：同一秒内已存在同名备份，重试 5 次仍未获得新时间戳，已中止备份：{0}" -f $lastTry)
+        }
+        # 身份登记（Ruling-35）：真实 SN 原值作身份键；空白/占位 SN（空白/N/A/NOSN/IPv4）用 'NOSN' 按槽位登记
+        $hostPart = Get-IpmiIdentityHostPart
+        $snRaw = ([string]$script:IpmiSn).Trim()
+        $isPlaceholder = $true
+        if (-not [string]::IsNullOrWhiteSpace($snRaw)) {
+            try { $isPlaceholder = [bool](Test-FruPlaceholderSerial -Serial $snRaw) } catch { $isPlaceholder = $false }
+        }
+        $realSn = ''
+        $regSerial = 'NOSN'
+        if (-not $isPlaceholder) { $realSn = $snRaw; $regSerial = $snRaw }
         $identityId = ''
         try {
-            $snRaw = ([string]$script:IpmiSn).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($snRaw) -and -not (Test-FruPlaceholderSerial -Serial $snRaw)) { $regSerial = $snRaw }
             $identityId = [string](Register-FruIdentityDevice -BackupDir $dir -Serial $regSerial -DeviceId $FruId -DeviceName $devName -Host $hostPart)
         } catch {
             $identityId = ''
             Write-Warning ('FRU 备份身份登记失败（不影响备份）：{0}' -f $_.Exception.Message)
         }
         Copy-Item -LiteralPath $tmp -Destination $target
-        # sidecar 元数据：与镜像同目录、同名再拼 .json（Get-FruBackupMeta 按此命名读取）
-        $sha = [System.Security.Cryptography.SHA256]::Create()
-        try {
-            $shaText = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($target))) -replace '-', '')
-        } finally {
-            $sha.Dispose()
-        }
-        $meta = [ordered]@{
-            serialAtBackup = [string]$regSerial
-            deviceId       = [int]$FruId
-            deviceName     = [string]$devName
-            host           = [string]$hostPart
-            identityId     = [string]$identityId
-            length         = [int](Get-Item -LiteralPath $target).Length
-            sha256         = [string]$shaText
-            time           = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
-        }
-        [IO.File]::WriteAllText(($target + '.json'), ($meta | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($true)))
+        # 镜像落盘成功即更新最近备份：sidecar/登记失败不得让调用方拿到旧备份路径
         $script:IpmiLastBackup = [IO.Path]::GetFullPath($target)
         try {
-            Register-FruIdentityBackup -BackupDir $dir -File $target -IdentityId $identityId -Serial $regSerial -DeviceId $FruId -DeviceName $devName -Host $hostPart
+            # sidecar 元数据：与镜像同目录、同名再拼 .json（Get-FruBackupMeta 按此命名读取）
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $shaText = ([BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($target))) -replace '-', '')
+            } finally {
+                $sha.Dispose()
+            }
+            $meta = [ordered]@{
+                serialAtBackup = [string]$realSn
+                deviceId       = [int]$FruId
+                deviceName     = [string]$devName
+                host           = [string]$hostPart
+                identityId     = [string]$identityId
+                length         = [int](Get-Item -LiteralPath $target).Length
+                sha256         = [string]$shaText
+                time           = (Get-Date -Format 'yyyy-MM-ddTHH:mm:ss')
+            }
+            [IO.File]::WriteAllText(($target + '.json'), ($meta | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($true)))
+        } catch {
+            Write-Warning ('FRU 备份元数据写入失败（不影响镜像备份）：{0}' -f $_.Exception.Message)
+        }
+        try {
+            Register-FruIdentityBackup -BackupDir $dir -File $target -IdentityId $identityId -Serial $realSn -DeviceId $FruId -DeviceName $devName -Host $hostPart
         } catch {
             Write-Warning ('FRU 备份登记失败（不影响备份）：{0}' -f $_.Exception.Message)
         }

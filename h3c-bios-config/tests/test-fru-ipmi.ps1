@@ -13,8 +13,10 @@
 #   3e. Backup/Restore-IpmiFruImage 按 -FruId 备份与恢复，不影响其它设备
 #   3f. 备份镜像命名（SN / 非法字符清洗 / dev<id> / 设备名 / 空 SN 用 NOSN）
 #   3f-1. 备份 sidecar 元数据（serialAtBackup/deviceId/deviceName/host/length/sha256/time）与身份登记
-#   3f-2. 同秒重复备份不覆盖（第二份加 -2 或不同时间戳）
+#   3f-2. 同秒重复备份不覆盖（等待后取新时间戳，无 -2 后缀）
 #   3f-3. 身份登记失败只告警，不阻断备份（identityId 记空串）
+#   3f-4. 占位/空白 SN 以 'NOSN' 按槽位建立/复用身份，不刷告警，serialAtBackup 记空串
+#   3f-5. 占位名 System 只从文件名省略，sidecar/身份保留原始设备名
 #   3g. stderr 告警不影响解析（$ErrorActionPreference=Stop）
 #   3h. Repair-IpmiFruImageHeader 修复越界 multirecord 偏移
 #   3i. Reset/Initialize-IpmiFruSession 清空设备列表缓存
@@ -319,7 +321,7 @@ try {
     $script:IpmiSn = 'SN-RISERA'
     $backup9b = [string](Backup-IpmiFruImage -BackupDir $backupDir -FruId 9 -DeviceName 'RISERA')
     $name9b = [IO.Path]::GetFileName($backup9b)
-    Assert-Equal ($name9b -match '^FRU-SN-RISERA-dev9-RISERA-\d{14}(-\d+)?\.bin$') $true -Msg "设备 9 备份命名应含 dev9 与设备名（实际：$name9b）"
+    Assert-Equal ($name9b -match '^FRU-SN-RISERA-dev9-RISERA-\d{14}\.bin$') $true -Msg "设备 9 备份命名应含 dev9 与设备名（实际：$name9b）"
     $sidecar9 = $backup9b + '.json'
     Assert-Equal (Test-Path -LiteralPath $sidecar9 -PathType Leaf) $true -Msg '备份镜像旁应写同名 .json sidecar'
     $meta9 = Get-Content -LiteralPath $sidecar9 -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -334,6 +336,9 @@ try {
     $reg9 = Get-Content -LiteralPath (Join-Path $backupDir 'fru-identity.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $regDevIds = @($reg9.devices | ForEach-Object { [string]$_.identityId })
     Assert-Equal ($regDevIds -contains [string]$meta9.identityId) $true -Msg 'sidecar identityId 应能在同目录 fru-identity.json 的 devices 找到'
+    $regDev9 = @($reg9.devices | Where-Object { [string]$_.identityId -eq [string]$meta9.identityId })
+    Assert-Equal $regDev9.Count 1 -Msg '注册表应按 identityId 找到设备身份'
+    Assert-Equal ([string]$regDev9[0].lastHost) '127.0.0.1' -Msg "注册表 lastHost 应为归一化主机（去端口，Ruling-36，实际：$($regDev9[0].lastHost)）"
     $regBk = @($reg9.backups | Where-Object { [string]$_.file -eq $name9b })
     Assert-Equal $regBk.Count 1 -Msg '备份应登记到 fru-identity.json 的 backups[]'
     Assert-Equal ([string]$regBk[0].identityId) ([string]$meta9.identityId) -Msg 'backups[] identityId 应与 sidecar 一致'
@@ -342,7 +347,7 @@ try {
     Assert-Equal ([string]$regBk[0].deviceName) 'RISERA' -Msg 'backups[] deviceName 应为设备名'
     Assert-Equal ([string]$regBk[0].host) '127.0.0.1' -Msg 'backups[] host 应为 IPMI 地址'
 
-    Write-Output '=== 3f-2. 同秒重复备份不覆盖（-2 后缀或不同时间戳）==='
+    Write-Output '=== 3f-2. 同秒重复备份不覆盖（等待后取新时间戳，无 -2 后缀）==='
     $script:IpmiSn = 'SN-DUP'
     $dup1 = [string](Backup-IpmiFruImage -BackupDir $backupDir -FruId 0)
     $dup2 = [string](Backup-IpmiFruImage -BackupDir $backupDir -FruId 0)
@@ -351,8 +356,9 @@ try {
     Assert-Equal (Test-Path -LiteralPath $dup2 -PathType Leaf) $true -Msg '第二份备份应存在（绝不覆盖第一份）'
     $dupName1 = [IO.Path]::GetFileName($dup1)
     $dupName2 = [IO.Path]::GetFileName($dup2)
-    Assert-Equal ($dupName1 -match '^FRU-SN-DUP-dev0-Builtin-\d{14}(-\d+)?\.bin$') $true -Msg "第一份命名（实际：$dupName1）"
-    Assert-Equal ($dupName2 -match '^FRU-SN-DUP-dev0-Builtin-\d{14}(-\d+)?\.bin$') $true -Msg "第二份命名（实际：$dupName2）"
+    Assert-Equal ($dupName1 -match '^FRU-SN-DUP-dev0-Builtin-\d{14}\.bin$') $true -Msg "第一份应为 14 位时间戳、无 -2 后缀（实际：$dupName1）"
+    Assert-Equal ($dupName2 -match '^FRU-SN-DUP-dev0-Builtin-\d{14}\.bin$') $true -Msg "第二份应为 14 位时间戳、无 -2 后缀（实际：$dupName2）"
+    Assert-Equal ([bool]($dupName1 -ne $dupName2)) $true -Msg '同秒冲突应通过新时间戳区分（文件名不同）'
     Assert-Equal ((Get-FileHash -LiteralPath $dup1 -Algorithm SHA256).Hash) ((Get-FileHash -LiteralPath $dup2 -Algorithm SHA256).Hash) -Msg '两份备份内容 sha256 应相同'
 
     Write-Output '=== 3f-3. 身份登记失败不阻断备份（同 SN 冲突仅告警）==='
@@ -362,11 +368,44 @@ try {
     $conflictPath = [string](@($mixed | Where-Object { $_ -is [string] })[0])
     Assert-Equal ([bool](-not [string]::IsNullOrWhiteSpace($conflictPath))) $true -Msg '身份登记失败时备份仍应返回路径'
     Assert-Equal (Test-Path -LiteralPath $conflictPath -PathType Leaf) $true -Msg '身份登记失败时备份文件仍应落盘'
+    Assert-Equal ([string]$script:IpmiLastBackup) $conflictPath -Msg '镜像落盘后 $script:IpmiLastBackup 应指向本次备份'
     $warnText = (@($mixed | Where-Object { $_ -is [System.Management.Automation.WarningRecord] }) | ForEach-Object { [string]$_.Message }) -join ' '
     Assert-Equal ([bool]($warnText -match '身份登记失败')) $true -Msg ("应输出中文告警说明身份登记失败（实际：$warnText）")
     $metaConflict = Get-Content -LiteralPath ($conflictPath + '.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal ([string]$metaConflict.identityId) '' -Msg '身份登记失败时 sidecar identityId 应为空串'
     Assert-Equal ([string]$metaConflict.serialAtBackup) 'SN-CONFLICT' -Msg '身份登记失败时 sidecar 仍应记录备份时 SN'
+
+    Write-Output '=== 3f-4. 占位/空白 SN 按槽位建立身份（不刷告警）==='
+    $script:IpmiSn = ''
+    $regPath = Join-Path $backupDir 'fru-identity.json'
+    $devCountBefore = @((Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json).devices).Count
+    $ph1 = @(Backup-IpmiFruImage -BackupDir $backupDir -FruId 16 -DeviceName 'PSU0' 3>&1)
+    $ph2 = @(Backup-IpmiFruImage -BackupDir $backupDir -FruId 16 -DeviceName 'PSU0' 3>&1)
+    $phPath1 = [string](@($ph1 | Where-Object { $_ -is [string] })[0])
+    $phPath2 = [string](@($ph2 | Where-Object { $_ -is [string] })[0])
+    $phWarn = @(@($ph1) + @($ph2) | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal $phWarn.Count 0 -Msg ("占位/空白 SN 备份不应输出身份登记告警（实际：$((@($phWarn | ForEach-Object { $_.Message })) -join ' / ')）")
+    $metaPh1 = Get-Content -LiteralPath ($phPath1 + '.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $metaPh2 = Get-Content -LiteralPath ($phPath2 + '.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal ([bool](-not [string]::IsNullOrWhiteSpace([string]$metaPh1.identityId))) $true -Msg '占位/空白 SN 备份也应登记身份（identityId 非空）'
+    Assert-Equal ([string]$metaPh2.identityId) ([string]$metaPh1.identityId) -Msg '同槽位两次备份应复用同一身份'
+    Assert-Equal ([string]$metaPh1.serialAtBackup) '' -Msg '占位/空白 SN 的 serialAtBackup 应为空串'
+    Assert-Equal ([string]$metaPh2.serialAtBackup) '' -Msg '占位/空白 SN 的 serialAtBackup 应为空串（第二份）'
+    $regPh = Get-Content -LiteralPath $regPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal (@($regPh.devices).Count) ($devCountBefore + 1) -Msg '同一槽位两次占位 SN 备份应只新增 1 个身份'
+    $phDev = @($regPh.devices | Where-Object { [string]$_.identityId -eq [string]$metaPh1.identityId })
+    Assert-Equal $phDev.Count 1 -Msg '注册表应能按 identityId 找到该槽位身份'
+    Assert-Equal ([int]$phDev[0].deviceId) 16 -Msg '槽位身份 deviceId 应为 16'
+    Assert-Equal (@($phDev[0].serials).Count) 0 -Msg '占位 SN 不应写入 serials（不作身份键）'
+    Assert-Equal ([string]$phDev[0].lastHost) '127.0.0.1' -Msg "槽位身份 lastHost 应为归一化主机（无端口，实际：$($phDev[0].lastHost)）"
+
+    Write-Output '=== 3f-5. 设备名 System 只从文件名省略（sidecar 保留原始名）==='
+    $script:IpmiSn = 'SN-SYS'
+    $sysPath = [string](Backup-IpmiFruImage -BackupDir $backupDir -FruId 16 -DeviceName 'System')
+    $sysName = [IO.Path]::GetFileName($sysPath)
+    Assert-Equal ($sysName -match '^FRU-SN-SYS-dev16-\d{14}\.bin$') $true -Msg "占位名 System 应从文件名省略（实际：$sysName）"
+    $sysMeta = Get-Content -LiteralPath ($sysPath + '.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal ([string]$sysMeta.deviceName) 'System' -Msg 'sidecar/身份应保留原始设备名 System'
     $script:IpmiSn = $null
 
     Write-Output '=== 3g. stderr 告警不影响解析（$ErrorActionPreference=Stop）==='
@@ -642,8 +681,10 @@ $env:MOCK_IPMI_STATE = $statePath7j
 New-TestIpmiState -Path $statePath7j
 try {
     $dev9B64 = Get-MockDeviceImageBase64 -Path $statePath7j -Id 9
+    $backupDir7j = Join-Path $tempDir7j 'backups'
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Set', '-DeviceId', '0',
-                            '-Set', 'board_product_name=CLI-WRITE', '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7j)
+                            '-Set', 'board_product_name=CLI-WRITE', '-IpmiTool', $script:mockCmd, '-BackupDir', $backupDir7j,
+                            '-Yes', '-OutDir', $outDir7j)
     Assert-Equal $r.ExitCode 0 -Msg ("Set 成功路径应 exit 0（输出：$($r.Output)）")
     $f0 = Get-IpmiFruFields -FruId 0
     Assert-Equal $f0['board_product_name'] 'CLI-WRITE' -Msg '设备 0 board_product_name 应被 CLI 写入'
@@ -676,8 +717,10 @@ try {
     $dev0B64 = Get-MockDeviceImageBase64 -Path $statePath7r -Id 0
     $restoreImg = Join-Path $tempDir7r 'risera-restore.bin'
     [IO.File]::WriteAllBytes($restoreImg, $script:imgRisera)
+    $backupDir7r = Join-Path $tempDir7r 'backups'
     $r = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-DeviceId', '9',
-                            '-RestoreImage', $restoreImg, '-IpmiTool', $script:mockCmd, '-Yes', '-OutDir', $outDir7r)
+                            '-RestoreImage', $restoreImg, '-IpmiTool', $script:mockCmd, '-BackupDir', $backupDir7r,
+                            '-Yes', '-OutDir', $outDir7r)
     Assert-Equal $r.ExitCode 0 -Msg ("-RestoreImage 恢复到设备 9 应成功（输出：$($r.Output)）")
     Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath7r -Id 9) ([Convert]::ToBase64String($script:imgRisera)) -Msg '设备 9 镜像应被恢复为给定镜像'
     Assert-Equal (Get-MockDeviceImageBase64 -Path $statePath7r -Id 0) $dev0B64 -Msg '恢复设备 9 不应改动设备 0 镜像'

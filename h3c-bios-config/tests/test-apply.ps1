@@ -565,8 +565,8 @@ $outputsDir = Join-Path $script:rootDir 'outputs'
 if (-not (Test-Path -LiteralPath $outputsDir)) { New-Item -ItemType Directory -Path $outputsDir | Out-Null }
 $beforeFiles = @(Get-ChildItem -LiteralPath $outputsDir -Filter 'H3C-apply-*.csv' -File | ForEach-Object { $_.FullName })
 $newFiles = @()
-Start-Mock -AuthMode Basic
 try {
+    Start-Mock -AuthMode Basic
     $r1 = Invoke-ApplyAll $script:stdArgs
     Assert-Equal $r1.ExitCode 0 -Msg '默认 CSV 第一次运行应正常退出(0)'
     $r2 = Invoke-ApplyAll $script:stdArgs
@@ -589,8 +589,8 @@ $xorTarget = Join-Path $env:TEMP ('apply-xor-target-' + [guid]::NewGuid().ToStri
 '{ "brand": "XorcoreBMC", "version": 1, "items": [ { "field": "MemoryInterleaving", "target": "Socket", "apply": true }, { "field": "PXEBootWaitTime", "target": "3", "apply": true } ] }' |
     Set-Content -LiteralPath $xorTarget -Encoding UTF8
 $xorCsv = ''
-Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch
 try {
+    Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch
     $xorCsv = Join-Path $env:TEMP ('apply-xor-' + [guid]::NewGuid().ToString('N') + '.csv')
     $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'XorcoreBMC',
                            '-TargetPath', $xorTarget, '-NoReboot', '-OutCsv', $xorCsv)
@@ -627,20 +627,31 @@ $retryTarget = Join-Path $env:TEMP ('apply-xor-retry-' + [guid]::NewGuid().ToStr
 '{ "brand": "XorcoreBMC", "version": 1, "items": [ { "field": "MemoryInterleaving", "target": "Socket", "apply": true } ] }' |
     Set-Content -LiteralPath $retryTarget -Encoding UTF8
 $retryCsv = ''
-Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch -FailFirstBiosPatch412
 try {
+    Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch -FailFirstBiosPatch412
     $retryCsv = Join-Path $env:TEMP ('apply-xor-retry-' + [guid]::NewGuid().ToString('N') + '.csv')
     $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'XorcoreBMC',
                            '-TargetPath', $retryTarget, '-NoReboot', '-OutCsv', $retryCsv)
     Assert-Equal $r.ExitCode 0 -Msg '412 重试后应正常退出(0)'
     Assert-Equal ($r.Output -notmatch 'HTTP 412') $true -Msg ('412 重试后不应留失败文本（输出：' + $r.Output + '）')
 
-    $log = Get-Content $script:MockLogFile -Encoding UTF8
+    $log = @(Get-Content $script:MockLogFile -Encoding UTF8)
     $biosPatch = @($log | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings ' })
     Assert-Equal $biosPatch.Count 2 -Msg ('应恰好 2 次 BIOS PATCH（首次 412 + 重试 200，实际：' + ($biosPatch -join ' | ') + '）')
     Assert-Equal ($biosPatch[0] -match ' 412$') $true -Msg ('第一次尝试应为 412（实际：' + $biosPatch[0] + '）')
     Assert-Equal ($biosPatch[1] -match ' 200$') $true -Msg ('第二次尝试（重试）应为 200（实际：' + $biosPatch[1] + '）')
     Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg '412 重试不应引入 400'
+
+    # 判别力：Mock 强制 412 不改 ETag，故「沿用旧头重试」也能 200 —— 用请求顺序区分：
+    # 两次 BIOS PATCH 之间必须夹一次 GET <BiosSettings>（即重取 ETag 后再写）。
+    $biosGet  = 'GET /redfish/v1/Systems/1/Bios/Settings 200'
+    $first412 = [array]::IndexOf($log, 'PATCH /redfish/v1/Systems/1/Bios/Settings 412')
+    $first200 = [array]::IndexOf($log, 'PATCH /redfish/v1/Systems/1/Bios/Settings 200')
+    Assert-Equal ($first412 -ge 0) $true -Msg '应记录到首次 412 的 BIOS PATCH'
+    Assert-Equal (($first412 -ge 0) -and ($first200 -gt $first412)) $true -Msg ('重试 200 应出现在首次 412 之后（412@{0} / 200@{1}）' -f $first412, $first200)
+    $between = @()
+    if ($first412 -ge 0 -and $first200 -gt ($first412 + 1)) { $between = @($log[($first412 + 1)..($first200 - 1)]) }
+    Assert-Equal @($between | Where-Object { $_ -eq $biosGet }).Count 1 -Msg ('两次 PATCH 之间应恰好 1 次 {0}（证明重取 ETag 而非沿用旧头；实际：{1}）' -f $biosGet, ($between -join ' | '))
 
     $retryRow = @(Import-Csv -LiteralPath $retryCsv | Where-Object { $_.字段 -eq 'MemoryInterleaving' })
     Assert-Equal $retryRow.Count 1 -Msg 'CSV 应含 MemoryInterleaving 行'

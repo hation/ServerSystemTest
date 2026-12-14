@@ -8,8 +8,9 @@
 #   3. mock fru read/write（原始镜像读写、writeCount、设备间互不影响）
 #   4. fru write 长度不符 / failWrite（exit 1 且镜像与计数不变）
 #   5. corruptWrite（写入被篡改，print 可见）
-#   6. raw 0x0a 0x10 [id]（每设备容量，缺 id 视为 0）
+#   6. raw 0x0a 0x10 [id]（每设备容量，缺 id 视为 0）与 raw 0x0a 0x11（真实读镜像 / 单次 ≤64 / 越界全 0xFF）
 #   7. fru edit 不再支持
+#   8. 单设备状态往返（回写后 devices 仍为 JSON 数组）
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -65,6 +66,29 @@ function Get-SegmentField {
         if ($line -match $pattern) { return ([string]$Matches[1]).TrimEnd("`r").TrimEnd() }
     }
     return ''
+}
+
+# 取某段内指定标签的整行原文（用于校验精确格式）；不存在返回 $null
+function Get-SegmentLine {
+    param($Segment, [string]$Label)
+    if ($null -eq $Segment) { return $null }
+    $pattern = '^\s*' + [regex]::Escape($Label) + '\s*:'
+    foreach ($line in $Segment.Lines) {
+        if ($line -match $pattern) { return $line }
+    }
+    return $null
+}
+
+# 取某段的标签名序列（按输出顺序）
+function Get-SegmentLabels {
+    param($Segment)
+    $labels = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Segment) { return , $labels.ToArray() }
+    foreach ($line in $Segment.Lines) {
+        if ([string]::IsNullOrWhiteSpace($line)) { continue }
+        if ($line -match '^\s*(.+?)\s*:') { [void]$labels.Add([string]$Matches[1]) }
+    }
+    return , $labels.ToArray()
 }
 
 function Read-StateJson {
@@ -175,6 +199,20 @@ Assert-Equal (Get-SegmentField -Segment $segments[1] -Label 'Board Part Number')
 Assert-Equal (Get-SegmentField -Segment $segments[1] -Label 'Product Name') '' -Msg '设备 9 无 product 区，Product Name 应为空'
 Assert-Equal (Get-SegmentField -Segment $segments[1] -Label 'Chassis Part Number') '' -Msg '设备 9 无 chassis 区，Chassis Part Number 应为空'
 
+$expectedLabels = @(
+    'Chassis Part Number', 'Chassis Serial',
+    'Board Mfg', 'Board Product', 'Board Serial', 'Board Part Number',
+    'Product Manufacturer', 'Product Name', 'Product Part Number', 'Product Version', 'Product Serial', 'Product Asset Tag'
+)
+$dev0Labels = Get-SegmentLabels -Segment $segments[0]
+Assert-Equal $dev0Labels.Count 12 -Msg '每段应输出 12 个标签行'
+Assert-Equal ($dev0Labels -join '|') ($expectedLabels -join '|') -Msg '标签集合与顺序应与产品 $IpmiPrintLabels 一致'
+Assert-Equal ((Get-SegmentLabels -Segment $segments[1]) -join '|') ($expectedLabels -join '|') -Msg '无 product 区的设备也应输出完整 12 个标签'
+Assert-Equal (Get-SegmentLine -Segment $segments[0] -Label 'Board Mfg') (' {0,-22}: {1}' -f 'Board Mfg', 'Inspur') -Msg '非空字段行应精确为「空格+标签补到 22 列+冒号空格+值」'
+Assert-Equal (Get-SegmentLine -Segment $segments[1] -Label 'Product Name') (' {0,-22}:  ' -f 'Product Name') -Msg '空值行冒号后应恰好两个空格'
+Assert-Equal (Get-SegmentLine -Segment $segments[1] -Label 'Chassis Serial') (' {0,-22}:  ' -f 'Chassis Serial') -Msg '无 chassis 区时 Chassis Serial 空值行格式应精确'
+Assert-Equal ([bool]((Get-SegmentLine -Segment $segments[1] -Label 'Product Version').EndsWith(':  '))) $true -Msg '空值行应以「冒号+两个空格」结尾'
+
 $print9 = Invoke-MockIpmitool @('fru', 'print', '9')
 Assert-Equal $print9.ExitCode 0 -Msg ('fru print 9 应成功，输出：' + $print9.Output)
 $seg9 = Get-PrintSegments -Text $print9.Output
@@ -250,11 +288,49 @@ $rawDefault = Invoke-MockIpmitool @('raw', '0x0a', '0x10')
 Assert-Equal $rawDefault.ExitCode 0 -Msg ('raw 0x0a 0x10 应成功，输出：' + $rawDefault.Output)
 Assert-Equal (ConvertFrom-RawSize -Text $rawDefault.Output) 128 -Msg '缺 id 应视为设备 0（128 字节）'
 
+# 区字节读取（raw 0x0a 0x11）：真实读镜像 + 单次 ≤64 字节 + 越界全 0xFF
+$rawBoard = Invoke-MockIpmitool @('raw', '0x0a', '0x11', '0x00', '8', '0', '2')
+Assert-Equal $rawBoard.ExitCode 0 -Msg ('raw 0x0a 0x11 应成功，输出：' + $rawBoard.Output)
+$rawBoardTokens = @([regex]::Matches($rawBoard.Output, '(?i)\b[0-9a-f]{2}\b') | ForEach-Object { $_.Value })
+Assert-Equal $rawBoardTokens.Count 3 -Msg 'raw 0x0a 0x11 输出应为「计数 + len 个字节」'
+Assert-Equal (($rawBoardTokens[1..2]) -join ' ') '01 02' -Msg '偏移 8 应读出 chassis 区头（版本 01、区长度 02）'
+$rawClamp = Invoke-MockIpmitool @('raw', '0x0a', '0x11', '0x09', '0', '0', '200')
+Assert-Equal $rawClamp.ExitCode 0 -Msg ('超长 len 应被钳制而非报错，输出：' + $rawClamp.Output)
+$rawClampTokens = @([regex]::Matches($rawClamp.Output, '(?i)\b[0-9a-f]{2}\b'))
+Assert-Equal ($rawClampTokens.Count - 1) 64 -Msg 'len 200 应钳制为 64 字节'
+Assert-Equal $rawClampTokens[0].Value '40' -Msg '返回计数应为 0x40（64）'
+$rawOob = Invoke-MockIpmitool @('raw', '0x0a', '0x11', '0x09', '192', '6', '16')
+Assert-Equal $rawOob.ExitCode 0 -Msg ('越界偏移应返回全 0xFF，输出：' + $rawOob.Output)
+$rawOobTokens = @([regex]::Matches($rawOob.Output, '(?i)\b[0-9a-f]{2}\b') | ForEach-Object { $_.Value })
+$rawOobData = @($rawOobTokens | Select-Object -Skip 1)
+Assert-Equal $rawOobData.Count 16 -Msg '越界读取仍应返回请求的 16 字节'
+Assert-Equal (@($rawOobData | Where-Object { $_ -notmatch '^ff$' }).Count) 0 -Msg '越界读取数据应全为 ff'
+
 # ==== 7. fru edit 不再支持 ====
 Write-Output '=== 7. fru edit 不再支持 ==='
 $editResult = Invoke-MockIpmitool @('fru', 'edit', '0', 'field', 'b', '0', 'X')
 Assert-Equal $editResult.ExitCode 1 -Msg ('fru edit 应 exit 1，输出：' + $editResult.Output)
 Assert-Equal ([bool]($editResult.Output -match 'fru edit is not supported')) $true -Msg ('应提示 fru edit 不再支持，输出：' + $editResult.Output)
+
+# ==== 8. 单设备状态往返（PS 5.1 单元素数组不得退化）====
+Write-Output '=== 8. 单设备状态往返 ==='
+$soloImage = New-FruImageBytes -Board @{0='Solo';1='RI';2='SN9';3='PN9'} -Product $null -Length 256
+$soloJson = New-MockIpmiStateJson -Devices @(@{ Id = 9; Name = 'RISERA'; Image = $soloImage })
+[IO.File]::WriteAllText($script:statePath, $soloJson, (New-Object System.Text.UTF8Encoding($false)))
+$soloWrite = New-FruImageBytes -Board @{0='SoloX';1='RI';2='SN9';3='PN9'} -Product $null -Length 256
+$soloFile = Join-Path $script:tempDir 'dev9-solo.bin'
+[IO.File]::WriteAllBytes($soloFile, $soloWrite)
+$soloResult = Invoke-MockIpmitool @('fru', 'write', '9', $soloFile)
+Assert-Equal $soloResult.ExitCode 0 -Msg ('单设备状态 fru write 应成功，输出：' + $soloResult.Output)
+$soloRawText = [IO.File]::ReadAllText($script:statePath, [Text.Encoding]::UTF8)
+Assert-Equal ([bool]$soloRawText.StartsWith('{"devices":[{"')) $true -Msg ('回写后 devices 仍应为 JSON 数组（实际开头：' + $soloRawText.Substring(0, 20) + '）')
+$soloState = Read-StateJson
+Assert-Equal (@($soloState.devices).Count) 1 -Msg '单设备状态回写后应仍解析出 1 个设备'
+Assert-Equal ([int]$soloState.devices[0].id) 9 -Msg '单设备状态回写后设备 id 应保留'
+Assert-Equal ([int]$soloState.writeCount) 1 -Msg '单设备状态 writeCount 应为 1'
+Assert-Equal ([Convert]::ToBase64String((Get-StateImageBytes -Id 9))) ([Convert]::ToBase64String($soloWrite)) -Msg '单设备状态回写后镜像应为新镜像'
+$soloSeg = (Get-PrintSegments -Text (Invoke-MockIpmitool @('fru', 'print', '9')).Output)[0]
+Assert-Equal (Get-SegmentField -Segment $soloSeg -Label 'Board Mfg') 'SoloX' -Msg '单设备状态回写后 print 应显示新值'
 
 Remove-Item Env:MOCK_IPMI_STATE -ErrorAction SilentlyContinue
 Remove-Item -LiteralPath $script:tempDir -Recurse -Force -ErrorAction SilentlyContinue

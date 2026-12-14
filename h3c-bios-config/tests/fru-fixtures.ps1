@@ -8,6 +8,9 @@
 #     [7] 为 [0..6] 和的补码；多余空间填 0xFF。
 #
 # 字段 hashtable 键为字段索引 0..n（必须连续），值为 string 或 [byte[]]；
+#   - string 值按 ASCII 可见字符校验（仅 0x20-0x7E，与产品 Test-IpmiFruValue 一致）；
+#   - [byte[]] 值不做字符校验，仅供用例显式传入原始字节构造异常/特殊镜像（如非 ASCII 字节、
+#     空字段、畸形字段头），正常夹具请一律用 string。
 # -Product $null / -Chassis $null 表示没有该区。
 # 本文件由测试 dot-source，无副作用。
 
@@ -35,8 +38,10 @@ function ConvertTo-FruFieldBytes {
         if ($null -eq $v) { throw ("FRU 字段 {0} 的值不能为 null" -f $k) }
         $data = $null
         if ($v -is [byte[]]) {
+            # 显式原始字节：跳过 ASCII 校验，仅用于构造异常/特殊镜像（见文件头说明）
             $data = $v
         } elseif ($v -is [System.Array]) {
+            # 同上：显式原始字节数组
             $data = [byte[]]$v
         } else {
             $text = [string]$v

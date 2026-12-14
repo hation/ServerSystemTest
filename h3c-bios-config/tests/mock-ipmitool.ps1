@@ -299,13 +299,15 @@ switch ($pos[0]) {
             Write-Output (' {0:x2} {1:x2}' -f ($len -band 0xFF), (($len -shr 8) -band 0xFF))
             exit 0
         }
-        # 兼容：raw 0x0a 0x11 <id> <lo> <hi> <len> 读取 FRU 区字节（越界返回 0xFF）
+        # 兼容：raw 0x0a 0x11 <id> <lo> <hi> <len> 读取 FRU 区字节（真实读镜像；越界/无数据返回 0xFF）
         if ($pos.Count -ge 7 -and [string]$pos[1] -eq '0x0a' -and [string]$pos[2] -eq '0x11') {
             $id = ConvertTo-FruId -Text $pos[3]
             $lo = ConvertTo-IntValue -Text $pos[4]
             $hi = ConvertTo-IntValue -Text $pos[5]
             $len = ConvertTo-IntValue -Text $pos[6]
+            # 与真机 ipmitool 一致：单次最多返回 64 字节，负数按 0
             if ($len -lt 0) { $len = 0 }
+            if ($len -gt 64) { $len = 64 }
             $state = Get-State
             $dev = Get-Device -Devices (Get-DeviceList -State $state) -FruId $id
             if ($null -eq $dev) {
@@ -313,11 +315,13 @@ switch ($pos[0]) {
                 exit 1
             }
             $offset = $lo + ($hi * 256)
+            # 偏移越界视为空区：全部返回 0xFF（Test-IpmiFruAreaEmpty 依赖该语义）
+            $inRange = ($offset -ge 0 -and $offset -lt $dev.Image.Length)
             $parts = New-Object System.Collections.Generic.List[string]
             $parts.Add(('{0:x2}' -f $len))
             for ($i = 0; $i -lt $len; $i++) {
                 $index = $offset + $i
-                if ($index -ge 0 -and $index -lt $dev.Image.Length) {
+                if ($inRange -and $index -lt $dev.Image.Length) {
                     $parts.Add(('{0:x2}' -f [int]$dev.Image[$index]))
                 } else {
                     $parts.Add('ff')

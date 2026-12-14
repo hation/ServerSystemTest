@@ -191,6 +191,361 @@ function Get-IpmiFruDeviceSize {
     }
 }
 
+# ===== FRU 镜像（EEPROM 二进制）解析与改写 =====
+# 镜像头部 8 字节：[0]=版本 1；[1..5]=internal/chassis/board/product/multi 区起始偏移（单位 8 字节，
+# 0 表示缺区）；[6]=0；[7]=[0..6] 和的补码。各区首字节为版本、第 2 字节为区长度 ÷8、末字节为区校验和。
+
+# 复制镜像切片，返回独立字节数组（避免调用方持有镜像引用）。
+function Copy-IpmiFruImageRange {
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes, [int]$Offset, [int]$Count)
+    $out = New-Object byte[] $Count
+    if ($Count -gt 0) { [Array]::Copy($Bytes, $Offset, $out, 0, $Count) }
+    return , $out
+}
+
+# 解析单个 FRU 区：校验版本/区长度/区校验和，自 -FieldStart 起读取 0xC0|len 字段直到 0xC1 或区尾。
+# -Limit 为区不得越过的上界（multi 区起始或镜像长度）。board 区额外返回制日期 3 字节（MfgDate）。
+function Get-IpmiFruAreaModel {
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$Bytes,
+        [Parameter(Mandatory = $true)][int]$Offset,
+        [Parameter(Mandatory = $true)][int]$Limit,
+        [Parameter(Mandatory = $true)][string]$Name,
+        [Parameter(Mandatory = $true)][int]$FieldStart
+    )
+    $len = $Bytes.Length
+    if ($Offset -lt 8 -or ($Offset + $FieldStart) -gt $len) {
+        throw ("FRU {0} 区头超出镜像范围（偏移 {1}），不支持该 FRU 格式" -f $Name, $Offset)
+    }
+    $version = [int]$Bytes[$Offset]
+    if ($version -ne 0x01) {
+        throw ("FRU {0} 区版本 {1} 不受支持（仅支持 1），不支持该 FRU 格式" -f $Name, $version)
+    }
+    $areaLen = [int]$Bytes[$Offset + 1] * 8
+    if ($areaLen -lt 8) {
+        throw ("FRU {0} 区长度 {1} 字节非法，不支持该 FRU 格式" -f $Name, $areaLen)
+    }
+    $areaEnd = $Offset + $areaLen
+    $maxEnd = [Math]::Min($len, $Limit)
+    if ($areaEnd -gt $maxEnd) {
+        throw ("FRU {0} 区（偏移 {1}，长度 {2}）超出可用范围（上限 {3}）" -f $Name, $Offset, $areaLen, $maxEnd)
+    }
+    $sum = 0
+    for ($i = $Offset; $i -lt $areaEnd; $i++) { $sum += [int]$Bytes[$i] }
+    if (($sum % 0x100) -ne 0) {
+        throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $Name, $Offset, $areaLen)
+    }
+    $fields = New-Object System.Collections.Generic.List[byte[]]
+    $pos = $Offset + $FieldStart
+    while ($pos -lt $areaEnd) {
+        $b = [int]$Bytes[$pos]
+        if ($b -eq 0xC1) { break }
+        if (($b -band 0xC0) -ne 0xC0) {
+            throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），不支持该 FRU 格式" -f $Name, $b)
+        }
+        $fieldLen = $b -band 0x3F
+        $pos++
+        if (($pos + $fieldLen) -gt $areaEnd) {
+            throw ("FRU {0} 区字段数据超出区尾（偏移 {1}，长度 {2}），不支持该 FRU 格式" -f $Name, $pos, $fieldLen)
+        }
+        [void]$fields.Add((Copy-IpmiFruImageRange -Bytes $Bytes -Offset $pos -Count $fieldLen))
+        $pos += $fieldLen
+    }
+    if ($Name -eq 'board') {
+        return [pscustomobject]@{
+            Offset   = $Offset
+            Length   = $areaLen
+            Version  = $version
+            Language = [int]$Bytes[$Offset + 2]
+            MfgDate  = (Copy-IpmiFruImageRange -Bytes $Bytes -Offset ($Offset + 3) -Count 3)
+            Fields   = $fields
+        }
+    }
+    return [pscustomobject]@{
+        Offset   = $Offset
+        Length   = $areaLen
+        Version  = $version
+        Language = [int]$Bytes[$Offset + 2]
+        Fields   = $fields
+    }
+}
+
+# 解析 FRU 镜像为头部版本、各区偏移与 board/product 区模型；格式不支持或校验失败时 throw。
+# 只暴露 board/product 区模型（chassis 区由 Get-IpmiFruImageValues 内部解析）。
+function Get-IpmiFruImageModel {
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+    $len = $Bytes.Length
+    if ($len -lt 8) {
+        throw ("FRU 镜像长度 {0} 字节不足 8 字节头部，不支持该 FRU 格式" -f $len)
+    }
+    if ($Bytes[0] -ne 0x01) {
+        throw ("FRU 头部版本 {0} 不受支持（仅支持 1），不支持该 FRU 格式" -f $Bytes[0])
+    }
+    $sum = 0
+    for ($i = 0; $i -le 6; $i++) { $sum += [int]$Bytes[$i] }
+    if ((($sum + [int]$Bytes[7]) % 0x100) -ne 0) {
+        throw ("FRU 头部校验和错误（前 7 字节和 {0}，校验字节 {1}），不支持该 FRU 格式" -f $sum, $Bytes[7])
+    }
+    $offsets = [ordered]@{
+        Internal = [int]$Bytes[1] * 8
+        Chassis  = [int]$Bytes[2] * 8
+        Board    = [int]$Bytes[3] * 8
+        Product  = [int]$Bytes[4] * 8
+        Multi    = [int]$Bytes[5] * 8
+    }
+    $last = -1
+    foreach ($name in @('Internal', 'Chassis', 'Board', 'Product', 'Multi')) {
+        $off = [int]$offsets[$name]
+        if ($off -eq 0) { continue }
+        if ($off -lt $last) {
+            throw ("FRU {0} 区偏移 {1} 小于前一个区，不支持该 FRU 格式" -f $name, $off)
+        }
+        if ($off -ge $len) {
+            throw ("FRU {0} 区偏移 {1} 超出镜像长度 {2}，不支持该 FRU 格式" -f $name, $off, $len)
+        }
+        $last = $off
+    }
+    $limit = $len
+    if ($offsets.Multi -gt 0) { $limit = $offsets.Multi }
+    $board = $null
+    if ($offsets.Board -gt 0) {
+        $board = Get-IpmiFruAreaModel -Bytes $Bytes -Offset $offsets.Board -Limit $limit -Name 'board' -FieldStart 6
+    }
+    $product = $null
+    if ($offsets.Product -gt 0) {
+        $product = Get-IpmiFruAreaModel -Bytes $Bytes -Offset $offsets.Product -Limit $limit -Name 'product' -FieldStart 3
+    }
+    return [pscustomobject]@{
+        Version = [int]$Bytes[0]
+        Offsets = $offsets
+        Board   = $board
+        Product = $product
+    }
+}
+
+# 把 FRU 镜像解析为 12 个友好键的 ordered 字典（缺失区/字段为 ''）。
+function Get-IpmiFruImageValues {
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+    $model = Get-IpmiFruImageModel -Bytes $Bytes
+    $chassis = $null
+    if ($model.Offsets.Chassis -gt 0) {
+        $limit = $Bytes.Length
+        if ($model.Offsets.Multi -gt 0) { $limit = $model.Offsets.Multi }
+        $chassis = Get-IpmiFruAreaModel -Bytes $Bytes -Offset $model.Offsets.Chassis -Limit $limit -Name 'chassis' -FieldStart 3
+    }
+    $values = [ordered]@{}
+    foreach ($key in $script:IpmiFieldMap.Keys) { $values[$key] = '' }
+    foreach ($key in $script:IpmiFieldMap.Keys) {
+        $coord = $script:IpmiFieldMap[$key]
+        $area = $null
+        if ($coord.Section -eq 'c') { $area = $chassis }
+        elseif ($coord.Section -eq 'b') { $area = $model.Board }
+        elseif ($coord.Section -eq 'p') { $area = $model.Product }
+        if ($null -eq $area) { continue }
+        $idx = [int]$coord.Index
+        if ($idx -ge $area.Fields.Count) { continue }
+        $values[$key] = [Text.Encoding]::ASCII.GetString($area.Fields[$idx])
+    }
+    return $values
+}
+
+# 编码一个 FRU 区：调用方给定区头（含版本/语言/board 日期），字段按 0xC0|len + ASCII 追加，
+# 0xC1 结束，0x00 补齐到 8 字节对齐，末字节为区校验和；区头第 2 字节（区长度 ÷8）由本函数回填。
+function New-IpmiFruImageArea {
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$HeaderBytes,
+        [Parameter(Mandatory = $true)][System.Collections.Generic.List[byte[]]]$Fields
+    )
+    $list = New-Object System.Collections.Generic.List[byte]
+    foreach ($b in $HeaderBytes) { $list.Add([byte]$b) }
+    foreach ($f in $Fields) {
+        $list.Add([byte](0xC0 -bor $f.Length))
+        foreach ($b in $f) { $list.Add([byte]$b) }
+    }
+    $list.Add([byte]0xC1)
+    while ((($list.Count + 1) % 8) -ne 0) { $list.Add([byte]0x00) }
+    if (($list.Count + 1) -gt (255 * 8)) {
+        throw ("FRU 区长度 {0} 字节超过 255×8 上限" -f ($list.Count + 1))
+    }
+    $list[1] = [byte](($list.Count + 1) / 8)
+    $sum = 0
+    foreach ($b in $list) { $sum += [int]$b }
+    $list.Add([byte]((0x100 - ($sum % 0x100)) % 0x100))
+    return , $list.ToArray()
+}
+
+# 按友好键改写 board/product 区字段，返回与原镜像等长的新镜像（超出容量时 throw）。
+# 只重建被修改的区，未修改区的字节原样保留；multi 区及其后尾部整段保留。
+function New-IpmiFruPatchedImage {
+    param(
+        [Parameter(Mandatory = $true)][byte[]]$Bytes,
+        [Parameter(Mandatory = $true)][hashtable]$FieldValues
+    )
+    if ($null -eq $FieldValues -or $FieldValues.Count -eq 0) { throw '未指定要修改的 FRU 字段' }
+    $wanted = [ordered]@{}
+    foreach ($k in $FieldValues.Keys) {
+        $key = [string]$k
+        if (-not $script:IpmiFieldMap.Contains($key)) {
+            throw ("未知的 FRU 字段：{0}" -f $key)
+        }
+        $val = [string]$FieldValues[$k]
+        $null = Test-IpmiFruValue -Key $key -Value $val
+        $wanted[$key] = $val
+    }
+
+    $model = Get-IpmiFruImageModel -Bytes $Bytes
+    $len = $Bytes.Length
+    if ($null -eq $model.Board -and $null -eq $model.Product) {
+        throw '该 FRU 镜像没有 board/product 区，无法改写'
+    }
+
+    $boardFields = New-Object System.Collections.Generic.List[byte[]]
+    $productFields = New-Object System.Collections.Generic.List[byte[]]
+    if ($null -ne $model.Board) {
+        foreach ($f in $model.Board.Fields) { [void]$boardFields.Add($f) }
+    }
+    if ($null -ne $model.Product) {
+        foreach ($f in $model.Product.Fields) { [void]$productFields.Add($f) }
+    }
+
+    $boardChanged = $false
+    $productChanged = $false
+    foreach ($key in $wanted.Keys) {
+        $coord = $script:IpmiFieldMap[$key]
+        $data = [Text.Encoding]::ASCII.GetBytes([string]$wanted[$key])
+        if ($coord.Section -eq 'b') {
+            if ($null -eq $model.Board) { throw ("该 FRU 镜像没有 board 区，无法写入 {0}" -f $key) }
+            $idx = [int]$coord.Index
+            if ($idx -ge $boardFields.Count) {
+                throw ("board 区没有第 {0} 个字段（索引 {0}，共 {1} 个字段），无法写入 {2}" -f $idx, $boardFields.Count, $key)
+            }
+            $boardFields[$idx] = $data
+            $boardChanged = $true
+        } elseif ($coord.Section -eq 'p') {
+            if ($null -eq $model.Product) { throw ("该 FRU 镜像没有 product 区，无法写入 {0}" -f $key) }
+            $idx = [int]$coord.Index
+            if ($idx -ge $productFields.Count) {
+                throw ("product 区没有第 {0} 个字段（索引 {0}，共 {1} 个字段），无法写入 {2}" -f $idx, $productFields.Count, $key)
+            }
+            $productFields[$idx] = $data
+            $productChanged = $true
+        } else {
+            throw ("chassis 区不支持写入（只读）：{0}" -f $key)
+        }
+    }
+
+    $boardOff = [int]$model.Offsets.Board
+    $productOff = [int]$model.Offsets.Product
+    $multiOff = [int]$model.Offsets.Multi
+    $newBoardArea = $null
+    $boardDelta = 0
+    if ($boardChanged) {
+        $boardHeader = Copy-IpmiFruImageRange -Bytes $Bytes -Offset $boardOff -Count 6
+        $newBoardArea = New-IpmiFruImageArea -HeaderBytes $boardHeader -Fields $boardFields
+        $boardDelta = $newBoardArea.Length - $model.Board.Length
+    }
+    $newProductArea = $null
+    $productDelta = 0
+    if ($productChanged) {
+        $productHeader = Copy-IpmiFruImageRange -Bytes $Bytes -Offset $productOff -Count 3
+        $newProductArea = New-IpmiFruImageArea -HeaderBytes $productHeader -Fields $productFields
+        $productDelta = $newProductArea.Length - $model.Product.Length
+    }
+
+    $out = New-Object System.Collections.Generic.List[byte]
+    if ($boardChanged) {
+        $out.AddRange((Copy-IpmiFruImageRange -Bytes $Bytes -Offset 0 -Count $boardOff))
+        $out.AddRange($newBoardArea)
+        if ($productChanged) {
+            $out.AddRange($newProductArea)
+        } elseif ($productOff -gt 0) {
+            # board 之外未修改的 product 区按原字节保留（不复制区后填充，尾部由末尾统一补齐）
+            $out.AddRange((Copy-IpmiFruImageRange -Bytes $Bytes -Offset $productOff -Count $model.Product.Length))
+        }
+    } elseif ($productChanged) {
+        $out.AddRange((Copy-IpmiFruImageRange -Bytes $Bytes -Offset 0 -Count $productOff))
+        $out.AddRange($newProductArea)
+    }
+    if ($multiOff -gt 0) {
+        $out.AddRange((Copy-IpmiFruImageRange -Bytes $Bytes -Offset $multiOff -Count ($len - $multiOff)))
+    }
+
+    if ($out.Count -gt $len) {
+        # 原镜像末尾的填充（0xFF）可被增长吃掉；只要溢出量不超过原尾部填充就裁掉，否则视为超容量
+        $excess = $out.Count - $len
+        $trailingFill = 0
+        if ($multiOff -gt 0) {
+            for ($i = $len - 1; $i -ge $multiOff; $i--) {
+                if ([int]$Bytes[$i] -ne 0xFF) { break }
+                $trailingFill++
+            }
+        }
+        if ($excess -gt $trailingFill) {
+            throw ("FRU 镜像改写后长度 {0} 字节，超过原镜像容量 {1} 字节" -f $out.Count, $len)
+        }
+        $out.RemoveRange($out.Count - $excess, $excess)
+    }
+    while ($out.Count -lt $len) { $out.Add([byte]0xFF) }
+    $result = $out.ToArray()
+
+    $newBoardOff = $boardOff
+    $newProductOff = 0
+    if ($productOff -gt 0) { $newProductOff = $productOff + $boardDelta }
+    $newMultiOff = 0
+    if ($multiOff -gt 0) { $newMultiOff = $multiOff + $boardDelta + $productDelta }
+    $result[3] = [byte]([int]($newBoardOff / 8))
+    $result[4] = [byte]([int]($newProductOff / 8))
+    $result[5] = [byte]([int]($newMultiOff / 8))
+    $sum = 0
+    for ($i = 0; $i -le 6; $i++) { $sum += [int]$result[$i] }
+    $result[7] = [byte]((0x100 - ($sum % 0x100)) % 0x100)
+    $null = Assert-IpmiFruImageIntegrity -Bytes $result
+    return , $result
+}
+
+# 校验镜像完整性：头部版本/校验和、区偏移递增、各区版本与区校验和；通过返回 $true，否则 throw。
+function Assert-IpmiFruImageIntegrity {
+    param([Parameter(Mandatory = $true)][byte[]]$Bytes)
+    $len = $Bytes.Length
+    if ($len -lt 8) { throw ("FRU 镜像长度 {0} 字节不足 8 字节头部" -f $len) }
+    if ($Bytes[0] -ne 0x01) { throw ("FRU 头部版本 {0} 不受支持（仅支持 1）" -f $Bytes[0]) }
+    $sum = 0
+    for ($i = 0; $i -le 6; $i++) { $sum += [int]$Bytes[$i] }
+    if ((($sum + [int]$Bytes[7]) % 0x100) -ne 0) {
+        throw ("FRU 头部校验和错误（前 7 字节和 {0}，校验字节 {1}）" -f $sum, $Bytes[7])
+    }
+    $offsets = [ordered]@{
+        Internal = [int]$Bytes[1] * 8
+        Chassis  = [int]$Bytes[2] * 8
+        Board    = [int]$Bytes[3] * 8
+        Product  = [int]$Bytes[4] * 8
+        Multi    = [int]$Bytes[5] * 8
+    }
+    $limit = $len
+    if ($offsets.Multi -gt 0) { $limit = $offsets.Multi }
+    $last = -1
+    foreach ($name in @('Internal', 'Chassis', 'Board', 'Product', 'Multi')) {
+        $off = [int]$offsets[$name]
+        if ($off -eq 0) { continue }
+        if ($off -lt $last) { throw ("FRU {0} 区偏移 {1} 未按顺序递增" -f $name, $off) }
+        if ($off -ge $len) { throw ("FRU {0} 区偏移 {1} 超出镜像长度 {2}" -f $name, $off, $len) }
+        $last = $off
+        if ($name -eq 'Multi') { continue }
+        if (($off + 2) -gt $len) { throw ("FRU {0} 区头超出镜像范围（偏移 {1}）" -f $name, $off) }
+        if ([int]$Bytes[$off] -ne 0x01) { throw ("FRU {0} 区版本 {1} 不受支持（仅支持 1）" -f $name, $Bytes[$off]) }
+        $areaLen = [int]$Bytes[$off + 1] * 8
+        if ($areaLen -lt 8) { throw ("FRU {0} 区长度 {1} 字节非法" -f $name, $areaLen) }
+        $areaEnd = $off + $areaLen
+        if ($areaEnd -gt $limit -or $areaEnd -gt $len) {
+            throw ("FRU {0} 区（偏移 {1}，长度 {2}）超出可用范围" -f $name, $off, $areaLen)
+        }
+        $s = 0
+        for ($i = $off; $i -lt $areaEnd; $i++) { $s += [int]$Bytes[$i] }
+        if (($s % 0x100) -ne 0) { throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $name, $off, $areaLen) }
+    }
+    return $true
+}
+
 # 从 HDM 的 Base URL 提取 IPMI 连接用的纯主机/IP：
 # 去 http(s)://、去尾部斜杠与路径、去端口后缀；方括号 IPv6 取括号内地址。
 # 例：https://10.0.0.12:443/ → 10.0.0.12；http://bmc.local:8080 → bmc.local。

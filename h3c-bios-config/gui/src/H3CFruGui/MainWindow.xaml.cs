@@ -877,11 +877,16 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         => new FruIdentityStore(ScriptPaths.BackupRoot)
             .ResolveCurrentIdentityId(TrustedSn(), CurrentDeviceId, CurrentDeviceName(), _session.Host);
 
-    /// <summary>当前设备的可信 SN：查看快照属于当前连接与当前设备时才取用（与恢复校验同一口径），否则空串。</summary>
+    /// <summary>当前设备的可信 SN：加载上下文与查看快照都属于当前连接**与当前设备**时才取用（与恢复校验同一口径），否则空串。</summary>
     private string TrustedSn()
     {
         var host = FruArgsBuilder.NormalizeHost(_session.Host);
-        if (host.Length > 0 && string.Equals(host, _loadedHost, StringComparison.Ordinal)) { return _loadedSn; }
+        // 必须同时校验设备号：切换设备后前置校验失败（脚本缺失/枚举中）时 _loadedSn 仍是上一台设备的
+        if (host.Length > 0 && string.Equals(host, _loadedHost, StringComparison.Ordinal) &&
+            _loadedDeviceId == CurrentDeviceId)
+        {
+            return _loadedSn;
+        }
 
         var snapshot = _viewSnapshot;
         if (snapshot is not null && snapshot.DeviceId == CurrentDeviceId &&
@@ -1008,6 +1013,15 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             return;
         }
 
+        if (linked <= 0)
+        {
+            // 旧 SN 已进身份链，但该 SN 名下没有登记的备份（未迁移的旧镜像）：不能报「已关联 0 个」
+            Growl.Warning("脚本未找到该旧序列号的登记备份（可能是未迁移的旧备份，请先执行存量迁移）");
+            AppendLog($"旧序列号 {oldSerial} 已加入身份链，但没有登记备份（linkedBackups=0），可先执行存量迁移。");
+            RefreshBackupList();
+            return;
+        }
+
         Growl.Success($"已关联 {linked} 个备份（旧序列号 {oldSerial}）");
         AppendLog($"已把旧序列号 {oldSerial} 关联到身份 {ShortIdentity(identityId)}，共 {linked} 个备份。");
         RefreshBackupList();
@@ -1034,6 +1048,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
         catch (JsonException) { return (false, "", "", 0); }
         catch (IOException) { return (false, "", "", 0); }
+        catch (UnauthorizedAccessException) { return (false, "", "", 0); }
     }
 
     /// <summary>身份 ID 的短展示（UUID 只显示前 8 位，避免日志/提示被整串 UUID 撑满）。</summary>

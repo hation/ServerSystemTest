@@ -86,11 +86,45 @@ public class FruIdentityStoreTests
         var dir = NewTempDir();
         try
         {
-            // 字段备份的元数据可能是换扩展名的同名 .json（Get-FruBackupMeta 第 3 个来源）
+            // 换扩展名的同名 .json（Get-FruBackupMeta 第 3 个来源）：FRU-….bin → FRU-….json
+            var bin = Image(dir, "FRU-SN1-dev9-RISERA-20261214120000.bin");
+            var json = Path.ChangeExtension(bin, ".json");
+            WriteJson(json, $"{{\"serialAtBackup\":\"SN1\",\"identityId\":\"{Id1}\"}}");
+
+            Assert.False(File.Exists(bin + ".json"));   // 确认只存在第 3 来源
+            Assert.Equal(Id1, new FruIdentityStore(dir).ResolveIdentityId(bin));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ResolveIdentityId_BackupJsonItself_Hit()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            // 第 4 来源：字段备份 *-backup.json 内嵌元数据（自身即 sidecar）
             var json = Path.Combine(dir, "SN1-20261214120000-backup.json");
             WriteJson(json, $"{{\"sn\":\"SN1\",\"host\":\"10.0.0.10\",\"identityId\":\"{Id1}\"}}");
 
             Assert.Equal(Id1, new FruIdentityStore(dir).ResolveIdentityId(json));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ResolveIdentityId_SidecarWinsOverRegistry()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            // sidecar 与注册表冲突：sidecar 优先（Get-FruBackupMeta 先读 sidecar）
+            const string name = "FRU-SN1-dev9-RISERA-20261214120000.bin";
+            var bin = Image(dir, name);
+            WriteJson(bin + ".json", Sidecar(Id2, "SN1", 9, "RISERA"));
+            WriteRegistry(dir, backupsJson: Backup(name, Id1, "SN1", 9, "RISERA"));
+
+            Assert.Equal(Id2, new FruIdentityStore(dir).ResolveIdentityId(bin));
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -230,6 +264,20 @@ public class FruIdentityStoreTests
     }
 
     [Fact]
+    public void IsSameDevice_NullOrEmptyFile_ReturnsFalse()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            var store = new FruIdentityStore(dir);
+            Assert.False(store.IsSameDevice(null!, "abc", "SN1"));
+            Assert.False(store.IsSameDevice("", "abc", "SN1"));
+            Assert.Null(store.ResolveIdentityId(null!));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void IsSameDevice_UsesSidecarSerialOverFileName()
     {
         var dir = NewTempDir();
@@ -347,6 +395,41 @@ public class FruIdentityStoreTests
             Assert.Equal(Id1, store.ResolveCurrentIdentityId("", 9, "RISERA", "10.0.0.99"));
             Assert.Null(store.ResolveCurrentIdentityId("", 9, "RISERA2", "10.0.0.99"));
             Assert.Null(store.ResolveCurrentIdentityId("", 10, "RISERA", "10.0.0.99"));
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ResolveCurrentIdentityId_MultipleCandidates_PrefersExactLastHost()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            // 同一备份目录纳管两台同槽位机器：两条身份 deviceId/deviceName 相同，lastHost 不同
+            WriteRegistry(dir,
+                Device(Id1, Array.Empty<string>(), 9, "RISERA", "10.0.0.10") + "," +
+                Device(Id2, Array.Empty<string>(), 9, "RISERA", "10.0.0.20"));
+
+            var store = new FruIdentityStore(dir);
+            Assert.Equal(Id2, store.ResolveCurrentIdentityId("", 9, "RISERA", "10.0.0.20"));   // 完全相同优先
+            Assert.Equal(Id1, store.ResolveCurrentIdentityId("", 9, "RISERA", "https://10.0.0.10/"));
+            Assert.Null(store.ResolveCurrentIdentityId("", 9, "RISERA", "10.0.0.30"));         // 都不兼容
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ResolveCurrentIdentityId_DeviceNameAndHostAreCaseInsensitive()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            WriteRegistry(dir, devicesJson: Device(Id1, new[] { "SN1" }, 9, "RISERA", "BMC-01"));
+
+            var store = new FruIdentityStore(dir);
+            Assert.Equal(Id1, store.ResolveCurrentIdentityId("", 9, "risera", "bmc-01"));
+            // SN 有意从严：大小写不同不算命中，槽位名/主机也不匹配 → null
+            Assert.Null(store.ResolveCurrentIdentityId("sn1", 9, "other", "bmc-01"));
         }
         finally { Directory.Delete(dir, true); }
     }

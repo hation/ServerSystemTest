@@ -213,6 +213,26 @@ public class BackupManagerTests
     }
 
     [Fact]
+    public void List_PlaceholderDeviceNameSystem_FallsBackToDeviceNumber()
+    {
+        var dir = NewTempDir();
+        try
+        {
+            // sidecar 保留原始设备名 System（脚本只在文件名里省略该段）→ 标签与无名段口径一致
+            var bin = Path.Combine(dir, "FRU-SN12345-dev9-20261207120000.bin");
+            File.WriteAllBytes(bin, new byte[] { 1 });
+            File.WriteAllText(bin + ".json",
+                "{\"serialAtBackup\":\"SN12345\",\"deviceId\":9,\"deviceName\":\"System\",\"identityId\":\"id-9\"}",
+                new System.Text.UTF8Encoding(true));
+
+            var entry = Assert.Single(new BackupManager(dir).List());
+            Assert.Equal("id-9", entry.IdentityId);
+            Assert.Equal("设备 9", entry.DeviceLabel);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
     public void List_IdentityFallsBackToRegistry()
     {
         var dir = NewTempDir();

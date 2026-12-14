@@ -274,9 +274,10 @@ public class BackupManager
         return Encoding.UTF8.GetString(stream.ToArray());
     }
 
-    /// <summary>按文件名解析条目；命名不合规或时间戳无法解析 → null（身份判定复用同一套命名，保证列表与归属口径一致）。</summary>
+    /// <summary>按文件名解析条目；空入参/命名不合规/时间戳无法解析 → null（身份判定复用同一套命名，保证列表与归属口径一致）。</summary>
     internal static BackupEntry? TryParseEntry(string file)
     {
+        if (string.IsNullOrWhiteSpace(file)) { return null; }
         var name = Path.GetFileName(file);
 
         var m = FieldFileNameRegex.Match(name);
@@ -321,10 +322,14 @@ public class BackupManager
         return entry with { IdentityId = identityId, DeviceLabel = label.Length > 0 ? label : entry.DeviceLabel };
     }
 
-    /// <summary>设备标签：<c>设备名(ID)</c>；缺设备名用 <c>设备 n</c>；设备名和设备号都缺 → 空串。</summary>
+    /// <summary>
+    /// 设备标签：<c>设备名(ID)</c>；缺设备名用 <c>设备 n</c>（占位名 <c>System</c> 与文件名同款视作无名）；
+    /// 设备名和设备号都缺 → 空串。
+    /// </summary>
     internal static string DeviceLabelOf(int deviceId, string? deviceName)
     {
         var name = (deviceName ?? "").Trim();
+        if (name.Equals("System", StringComparison.OrdinalIgnoreCase)) { name = ""; }
         if (name.Length > 0) { return deviceId >= 0 ? $"{name}({deviceId})" : name; }
         return deviceId >= 0 ? $"设备 {deviceId}" : "";
     }

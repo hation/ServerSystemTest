@@ -46,6 +46,8 @@ public sealed class FruIdentityStore
     /// </summary>
     public bool IsSameDevice(string file, string? currentIdentityId, string? sn)
     {
+        if (string.IsNullOrWhiteSpace(file)) { return false; }
+
         var meta = TryReadMeta(file);
         var backupId = ResolveIdentityId(file, meta);
         if (!string.IsNullOrWhiteSpace(backupId))
@@ -59,6 +61,7 @@ public sealed class FruIdentityStore
 
         var backupSn = meta?.SerialAtBackup;
         if (string.IsNullOrWhiteSpace(backupSn)) { backupSn = BackupManager.TryParseEntry(file)?.Host; }
+        // SN 有意从严：大小写不同即视为不同设备（脚本 register 侧同样按原值写 serials[]）
         return !string.IsNullOrWhiteSpace(backupSn) &&
                string.Equals(backupSn.Trim(), current, StringComparison.Ordinal);
     }
@@ -130,6 +133,7 @@ public sealed class FruIdentityStore
             foreach (var device in _devices)
             {
                 if (string.IsNullOrWhiteSpace(device.IdentityId)) { continue; }
+                // SN 有意从严：精确匹配（Ordinal），与脚本 serials[] 原值一致
                 if (device.Serials.Any(s => string.Equals(s, serial, StringComparison.Ordinal)))
                 {
                     return device.IdentityId;
@@ -145,7 +149,8 @@ public sealed class FruIdentityStore
         foreach (var device in _devices)
         {
             if (string.IsNullOrWhiteSpace(device.IdentityId) || device.DeviceId != deviceId) { continue; }
-            if (!string.Equals(device.DeviceName, name, StringComparison.Ordinal)) { continue; }
+            // 设备名/host 用大小写不敏感，对齐脚本 Select-FruIdentityByDeviceAndHost 的 -eq/-ieq
+            if (!string.Equals(device.DeviceName, name, StringComparison.OrdinalIgnoreCase)) { continue; }
 
             var lastHost = (device.LastHost ?? "").Trim();
             if (lastHost.Length == 0)
@@ -154,7 +159,10 @@ public sealed class FruIdentityStore
                 continue;
             }
             if (hostKey.Length == 0) { continue; }
-            if (!string.Equals(FruArgsBuilder.NormalizeHost(lastHost), hostKey, StringComparison.Ordinal)) { continue; }
+            if (!string.Equals(FruArgsBuilder.NormalizeHost(lastHost), hostKey, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
 
             return device.IdentityId;   // lastHost 与本次完全相同，优先选它
         }

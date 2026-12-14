@@ -94,6 +94,41 @@ public class FruArgsBuilderTests
         Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action Show -DeviceId 0 -RestoreImage 'C:\img\fru backup.bin' -Yes -OutDir C:\out", s);
     }
 
+    // ---- ListDevices ----
+    [Fact]
+    public void ListDevices_AssemblesFixedOrderWithoutDeviceId()
+    {
+        // List 不选设备：脚本侧 deviceId 固定 -1，故不输出 -DeviceId
+        var s = FruArgsBuilder.ListDevices("https://10.0.0.10", "admin", "pwd 123", @"C:\out");
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass 'pwd 123' -Action List -Json -Yes -OutDir C:\out", s);
+        Assert.DoesNotContain("-DeviceId", s);
+    }
+
+    [Fact]
+    public void ListDevices_WithEnabledIpmi_AppendsIpmiArgs()
+    {
+        var s = FruArgsBuilder.ListDevices("https://10.0.0.10", "admin", "pwd", @"C:\out",
+            new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd"));
+        Assert.Contains("-Action List", s);
+        Assert.Contains("-Json", s);
+        Assert.EndsWith("-IpmiTool ipmitool.exe -IpmiUser admin -IpmiPass 'ipmi pwd' -IpmiPort 623", s);
+    }
+
+    [Fact]
+    public void ListDevices_WithDisabledIpmi_AppendsNoIpmi()
+    {
+        var s = FruArgsBuilder.ListDevices("https://10.0.0.10", "admin", "pwd", @"C:\out",
+            new IpmiOptions(null, null, null) { Enabled = false });
+        Assert.EndsWith("-NoIpmi", s);
+    }
+
+    [Fact]
+    public void ListDevices_NullBaseAndEmptyPass_Omitted()
+    {
+        var s = FruArgsBuilder.ListDevices(null, "admin", "", @"C:\out");
+        Assert.Equal(@"-User admin -Action List -Json -Yes -OutDir C:\out", s);
+    }
+
     // ---- Redact ----
     [Theory]
     [InlineData("-Pass 'a b c'", "-Pass ***")]

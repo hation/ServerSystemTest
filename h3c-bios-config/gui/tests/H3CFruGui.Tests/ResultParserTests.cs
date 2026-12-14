@@ -143,6 +143,50 @@ public class ResultParserTests
         Assert.Equal(new FruResultField("asset_tag", "", ""), r.Written[0]);
     }
 
+    [Fact]
+    public void Parse_DeviceNameAndDevices_Mapped()
+    {
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """
+            {
+              "success": true,
+              "action": "Show",
+              "mode": "Ipmi",
+              "deviceId": 15,
+              "deviceName": "PSU1",
+              "devices": [
+                { "id": 15, "name": "PSU1", "boardMfg": "Inspur", "boardProduct": "PSU",
+                  "boardSerial": "PSU-SN-01" }
+              ]
+            }
+            """);
+        var r = ResultParser.Parse(path);
+        Assert.Equal("PSU1", r.DeviceName);
+        var d = Assert.Single(r.Devices);
+        Assert.Equal(15, d.Id);
+        Assert.Equal("PSU1", d.Name);
+        Assert.Equal("PSU-SN-01", d.BoardSerial);
+        Assert.Equal("PSU1（ID 15）", d.Display);
+    }
+
+    [Fact]
+    public void Parse_MissingDeviceNameAndDevices_DefaultsToEmpty()
+    {
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """{ "success": true, "action": "Show", "deviceId": 0 }""");
+        var r = ResultParser.Parse(path);
+        Assert.Equal("", r.DeviceName);
+        Assert.Empty(r.Devices);
+    }
+
+    [Fact]
+    public void Parse_InvalidJson_DevicesEmpty()
+    {
+        using var dir = new TempDir();
+        var path = WriteJson(dir, "not json {{{");
+        Assert.Empty(ResultParser.Parse(path).Devices);
+    }
+
     // ---- helpers ----
     private static string Path(TempDir dir, string name)
         => System.IO.Path.Combine(dir.Path, name);

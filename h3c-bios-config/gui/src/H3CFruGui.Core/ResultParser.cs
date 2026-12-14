@@ -21,6 +21,8 @@ public sealed record FruResult
     public bool SkippedAssetTag { get; init; }
     public string BackupFile { get; init; } = "";
     public int DeviceId { get; init; }
+    public string DeviceName { get; init; } = "";
+    public IReadOnlyList<FruDeviceInfo> Devices { get; init; } = Array.Empty<FruDeviceInfo>();
     public IReadOnlyList<FruResultField> Fields { get; init; } = Array.Empty<FruResultField>();
 
     /// <summary>mode → 修改工具友好标签（GUI 查看页/修改页展示用）。</summary>
@@ -37,8 +39,9 @@ public sealed record FruResult
 }
 
 /// <summary>
-/// result.json 解析：<c>success/action/mode/vendor/deviceId/verify/written/skippedAssetTag/backupFile/fields</c>。
-/// 容错：缺字段给默认（verify="" / written、fields 为空数组 / deviceId=0）；文件缺失、非法 JSON、非对象根 → 不抛，Success=false。
+/// result.json 解析：<c>success/action/mode/vendor/deviceId/deviceName/devices/verify/written/skippedAssetTag/backupFile/fields</c>。
+/// 容错：缺字段给默认（verify=""、deviceName="" / written、devices、fields 为空数组 / deviceId=0）；
+/// 文件缺失、非法 JSON、非对象根 → 不抛，Success=false。
 /// </summary>
 public static class ResultParser
 {
@@ -71,16 +74,20 @@ public static class ResultParser
                 SkippedAssetTag = root.TryGetProperty("skippedAssetTag", out var sat) && sat.ValueKind == JsonValueKind.True,
                 BackupFile = Str(root, "backupFile"),
                 DeviceId = Int(root, "deviceId"),
+                DeviceName = Str(root, "deviceName"),
+                Devices = DeviceListParser.ParseDevices(root),
                 Fields = Items(root, "fields", "value"),
             };
         }
         catch (JsonException) { return new FruResult(); }
     }
 
-    private static string Str(JsonElement root, string name)
+    /// <summary>取字符串属性（缺键/非字符串 → 空串）。<see cref="DeviceListParser"/> 复用同一实现。</summary>
+    internal static string Str(JsonElement root, string name)
         => root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.String ? el.GetString() ?? "" : "";
 
-    private static int Int(JsonElement root, string name)
+    /// <summary>取整数属性（缺键/非数字/越界 → 0）。<see cref="DeviceListParser"/> 复用同一实现。</summary>
+    internal static int Int(JsonElement root, string name)
     {
         if (root.TryGetProperty(name, out var el) && el.ValueKind == JsonValueKind.Number)
         {

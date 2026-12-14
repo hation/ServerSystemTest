@@ -32,6 +32,19 @@ public static class FruArgsBuilder
         return ArgsBuilder.JoinArgs(a);
     }
 
+    /// <summary>List：<c>-Base -User -Pass -Action List -Json -Yes -OutDir [IpmiArgs]</c>。
+    /// 与 <see cref="Show"/> 同构但不输出 <c>-DeviceId</c>（List 未选设备，脚本侧 deviceId 固定 -1）。</summary>
+    public static string ListDevices(string? baseUrl, string user, string pass, string outDir, IpmiOptions? ipmi = null)
+    {
+        var a = Common(baseUrl, user, pass);
+        a.Add("-Action"); a.Add("List");
+        a.Add("-Json");
+        a.Add("-Yes");
+        a.Add("-OutDir"); a.Add(outDir);
+        a.AddRange(IpmiArgs(ipmi));
+        return ArgsBuilder.JoinArgs(a);
+    }
+
     /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId [-Set 'k=v','k2=v2' | -JsonFile &lt;path&gt;] [-Force] -Yes -OutDir [-BackupFile] [-BackupDir] [IpmiArgs]</c>。
     /// <c>-Set</c> 只出现一次，多条目合并为 PS 数组字面量（脚本 <c>[string[]]$Set</c>）。
     /// <paramref name="backupDir"/> 非空时传 <c>-BackupDir</c>（IPMI 写前 EEPROM 整块镜像备份目录；仅 IPMI 模式使用）。</summary>
@@ -163,7 +176,7 @@ public static class FruArgsBuilder
     }
 
     /// <summary>-Base/-User/-Pass（空值省略：脚本 -Yes 时缺密码直接报错，绝不 Read-Host 挂起）。</summary>
-    private static List<string> Common(string baseUrl, string user, string pass)
+    private static List<string> Common(string? baseUrl, string user, string pass)
     {
         var a = new List<string>();
         if (!string.IsNullOrEmpty(baseUrl)) { a.Add("-Base"); a.Add(baseUrl); }

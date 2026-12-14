@@ -489,8 +489,9 @@ public partial class ConfigWindow : HandyControl.Controls.Window
             : candidates.FirstOrDefault(c =>
                 !string.IsNullOrEmpty(c.Serial) && string.Equals(c.Serial, serial, StringComparison.OrdinalIgnoreCase));
 
-        var newBase = match?.Base ?? "";
-        if (newBase.Length == 0) { newBase = dialog.SelectedBase ?? ""; }
+        // 候选 base 带 scheme（https://<ip>）：地址/状态/剪贴板只放裸地址 host[:port]；无值仍回退手选候选
+        var newBase = HostNormalizer.Normalize(match?.Base);
+        if (newBase.Length == 0) { newBase = HostNormalizer.Normalize(dialog.SelectedBase); }
         if (newBase.Length == 0)
         {
             ShowCandidates(candidates,

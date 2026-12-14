@@ -10,6 +10,7 @@ public sealed class HostNormalizerTests
     [InlineData("HTTP://BMC.Local/", "bmc.local")]
     [InlineData(" 10.0.0.10 ", "10.0.0.10")]
     [InlineData("10.0.0.12:8443", "10.0.0.12:8443")]
+    [InlineData("https://10.0.0.10:8443/", "10.0.0.10:8443")]
     [InlineData("http://10.0.0.10", "10.0.0.10")]
     [InlineData("HTTPS://10.0.0.10///", "10.0.0.10")]
     [InlineData("https://BMC-01.example.com", "bmc-01.example.com")]
@@ -43,5 +44,6 @@ public sealed class HostNormalizerTests
 
     [Fact]
     public void NormalizeAll_NullElements_Dropped()
-        => Assert.Equal(new[] { "server3" }, HostNormalizer.NormalizeAll(new[] { null, " HTTPS://Server3/ ", "   " }));
+        => Assert.Equal(new[] { "server3" },
+            HostNormalizer.NormalizeAll(new string[] { null!, " HTTPS://Server3/ ", "   " }));
 }

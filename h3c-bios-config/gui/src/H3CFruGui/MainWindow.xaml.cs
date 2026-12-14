@@ -24,6 +24,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private readonly FruSession _session;
     private readonly FruResult? _initial;
 
+    // ---- 顶部设备下拉：运行期可变的设备号（FruSession 保持不可变，只作初始化来源）----
+    private bool _deviceListRefreshing;        // List 子进程在跑（重入保护：连点「刷新设备」不并发）
+    private bool _deviceListUpdating;          // 程序化重绑 ItemsSource/SelectedItem 期间忽略 SelectionChanged
+
     // ---- 共享运行态（Task 9-11 页面复用；状态挂在 MainWindow，切页不丢、停止按钮始终有效）----
     private Process? _proc;            // 当前子进程
     private string _batch = "";        // 当前批次（= 结果目录名）
@@ -37,6 +41,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     /// <summary>当前连接会话（登录页传入；主题重建时 App 用它重建主窗口）。</summary>
     internal FruSession Session => _session;
+
+    /// <summary>当前 FRU 设备号（顶部下拉可改）：Show / Set / RestoreImage 全部使用它。
+    /// 登录页传 -1（全部）时归一为 0（首台设备），避免写入落到「全部」。</summary>
+    private int CurrentDeviceId { get; set; }
 
     /// <summary>最近一次成功 Show/提交/恢复的结果（主题重建时 App 用它重绘查看页）。</summary>
     internal FruResult? CurrentResult => _viewSnapshot?.Result;
@@ -112,6 +120,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     {
         _session = session;
         _initial = initial;
+        CurrentDeviceId = session.DeviceId >= 0 ? session.DeviceId : 0;
         InitializeComponent();
     }
 
@@ -135,18 +144,196 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             MetaText.Text = "未收到连接结果，可在「修改」页点「重新加载」重新读取 FRU 字段。";
         }
         UpdateSessionBar();
+        RefreshDeviceList();   // 枚举设备填下拉（失败/空列表保留兜底项，不阻断现有流程）
     }
 
-    /// <summary>刷新顶部设备条：当前设备（地址 + 设备号，-1 显示「全部」）与 SN。</summary>
+    /// <summary>刷新顶部设备条：当前设备（地址 + 设备号）与 SN。</summary>
     private void UpdateSessionBar()
     {
-        SessionText.Text = $"当前设备：{_session.Host} · 设备号 {(_session.DeviceId < 0 ? "全部" : _session.DeviceId.ToString())}";
+        SessionText.Text = $"当前设备：{_session.Host} · 设备号 {CurrentDeviceId}";
         var sn = _viewSnapshot?.Sn ?? "";
         SnText.Text = string.IsNullOrEmpty(sn) ? "SN：-" : $"SN：{sn}";
     }
 
     /// <summary>「切换连接」：交回 App（关闭本窗口、重新显示登录页）。</summary>
     private void SwitchConn_Click(object sender, RoutedEventArgs e) => SwitchConnectionRequested?.Invoke(this, EventArgs.Empty);
+
+    // ---------------- 顶部设备下拉（-Action List 枚举 / 切换后只读 Show 刷新两页） ----------------
+
+    /// <summary>「刷新设备」：重新枚举 FRU 设备填下拉（空列表/失败保留兜底项，不抛异常）。</summary>
+    private void RefreshDevice_Click(object sender, RoutedEventArgs e) => RefreshDeviceList();
+
+    /// <summary>
+    /// 枚举 FRU 设备（<c>-Action List</c>，异步：起进程后立即返回，结果在退出回调里回到 UI 线程处理）。
+    /// 重入保护：List 进行中或已有 Show/Set 任务在跑时直接返回，绝不并发起第二个子进程。
+    /// 仅刷新下拉与设备元信息，不改 <see cref="CurrentDeviceId"/>（首次由构造决定），避免「写错设备」。
+    /// </summary>
+    private void RefreshDeviceList()
+    {
+        if (_deviceListRefreshing) { return; }
+        if (IsRunning) { Growl.Warning("任务运行中，暂不刷新设备列表。"); return; }
+        if (!File.Exists(ScriptPaths.FruScript))
+        {
+            AppendLog($"未找到脚本 {ScriptPaths.FruScript}，设备列表未刷新（下拉保留「设备 {CurrentDeviceId}」）。");
+            ApplyDeviceList(Array.Empty<FruDeviceInfo>(), $"设备 {CurrentDeviceId}", out _);
+            return;
+        }
+
+        _deviceListRefreshing = true;
+        RefreshDeviceBtn.IsEnabled = false;
+        DeviceBox.IsEnabled = false;
+
+        var batch = "L" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+        var args = FruArgsBuilder.ListDevices(_session.Host, _session.User, _session.Pass, outDir, CurrentIpmi());
+        AppendLog(Environment.NewLine + "> " + ScriptPaths.FruScript + " " + args);
+        WriteCmdLog(ScriptPaths.FruScript + " " + args);
+        try
+        {
+            ProcessRunner.StartPs1(ScriptPaths.FruScript, args,
+                onOutput: AppendLog,
+                onExit: code =>
+                {
+                    // 窗口关闭后 Dispatcher 可能已停止：忽略回调而不是在后台线程抛异常（与 RunTask 一致）
+                    try { Dispatcher.Invoke(() => OnDeviceListLoaded(outDir, code)); }
+                    catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+                    catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+                });
+        }
+        catch (Exception ex)
+        {
+            _deviceListRefreshing = false;
+            AppendLog("启动设备列表刷新失败：" + ex.Message);
+            Growl.Error("启动设备列表刷新失败，详见运行日志。");
+            ApplyDeviceList(Array.Empty<FruDeviceInfo>(), $"设备 {CurrentDeviceId}", out _);
+            RestoreDeviceControls();
+        }
+    }
+
+    /// <summary>
+    /// List 子进程退出（UI 线程）：按退出码 + result.json 的 <c>success</c>/<c>action</c> 区分
+    /// 「枚举失败」「枚举成功但 0 台设备」「正常」，分别给可诊断信息；下拉始终保留兜底项。
+    /// </summary>
+    private void OnDeviceListLoaded(string outDir, int exitCode)
+    {
+        _deviceListRefreshing = false;
+        RestoreDeviceControls();
+
+        var resultPath = Path.Combine(outDir, "result.json");
+        var exists = File.Exists(resultPath);
+        var result = ResultParser.Parse(resultPath);
+        var devices = DeviceListParser.Parse(resultPath);
+        var listOk = exists && result.Success
+                     && string.Equals(result.Action, "List", StringComparison.OrdinalIgnoreCase);
+
+        if (!listOk)
+        {
+            var why = !exists
+                ? "未生成 result.json"
+                : !result.Success
+                    ? "result.json 标记成功=false"
+                    : $"result.json 的 action 为「{result.Action}」而非 List";
+            AppendLog($"设备列表刷新失败（退出码 {exitCode}，{why}）：下拉保留兜底项「设备 {CurrentDeviceId}」，写入仍指向该设备号。");
+            Growl.Warning("设备列表刷新失败，详见运行日志；下拉保留当前设备。");
+            ApplyDeviceList(Array.Empty<FruDeviceInfo>(), $"设备 {CurrentDeviceId}", out _);
+            return;
+        }
+
+        var usedFallback = ApplyDeviceList(devices, "未枚举设备", out var selected);
+        if (devices.Count == 0)
+        {
+            AppendLog($"设备列表刷新成功但未枚举到设备（deviceId={CurrentDeviceId}）：下拉保留兜底项「{selected.Display}」。");
+            Growl.Info("未枚举到 FRU 设备，下拉保留当前设备号。");
+        }
+        else if (usedFallback)
+        {
+            AppendLog($"当前设备号 {CurrentDeviceId} 不在枚举结果中（共 {devices.Count} 台）：保留原设备号，请确认后再写入。");
+            Growl.Warning($"当前设备号 {CurrentDeviceId} 不在枚举结果中，已保留原设备号（不会自动切换到其他设备）。");
+        }
+        else
+        {
+            AppendLog($"设备列表已刷新：共 {devices.Count} 台（{string.Join("、", devices.Select(d => d.Display))}）。");
+        }
+    }
+
+    /// <summary>List 结束后恢复下拉与刷新按钮可用性（运行中仍禁用）。</summary>
+    private void RestoreDeviceControls()
+    {
+        RefreshDeviceBtn.IsEnabled = !IsRunning;
+        DeviceBox.IsEnabled = !IsRunning;
+    }
+
+    /// <summary>
+    /// 重绑下拉：<paramref name="CurrentDeviceId"/> 命中则以它选中；未命中时插入兜底项保留原设备号
+    /// （绝不静默改成别的设备）。返回是否用了兜底项。
+    /// </summary>
+    private bool ApplyDeviceList(IReadOnlyList<FruDeviceInfo> devices, string fallbackName, out FruDeviceInfo selected)
+    {
+        var items = devices.ToList();
+        var matched = items.FirstOrDefault(d => d.Id == CurrentDeviceId);
+        selected = matched ?? new FruDeviceInfo(CurrentDeviceId, fallbackName, "", "", "");
+        if (matched is null) { items.Insert(0, selected); }
+
+        _deviceListUpdating = true;   // 程序化选中不算用户切换（不触发自动 Show）
+        try
+        {
+            DeviceBox.ItemsSource = items;
+            DeviceBox.SelectedItem = selected;
+        }
+        finally { _deviceListUpdating = false; }
+
+        UpdateDeviceMeta(selected);
+        return matched is null;
+    }
+
+    /// <summary>顶部设备元信息：<c>名称（ID n） · 制造商 · 序列号</c>，缺值用 <c>-</c>。</summary>
+    private void UpdateDeviceMeta(FruDeviceInfo? info)
+    {
+        if (info is null) { DeviceMetaText.Text = "设备信息：-"; return; }
+        var name = string.IsNullOrWhiteSpace(info.Name) ? "-" : info.Name.Trim();
+        var mfg = string.IsNullOrWhiteSpace(info.BoardMfg) ? "-" : info.BoardMfg.Trim();
+        var sn = string.IsNullOrWhiteSpace(info.BoardSerial) ? "-" : info.BoardSerial.Trim();
+        DeviceMetaText.Text = $"{name}（ID {info.Id}） · {mfg} · {sn}";
+    }
+
+    /// <summary>
+    /// 用户切换设备：更新 <see cref="CurrentDeviceId"/> 与顶部条，然后重新执行**只读 Show**
+    /// （与「重新加载」同一路径）刷新查看页与修改页字段网格。
+    /// 这里绝不触发 Set / RestoreImage：切换设备本身不产生任何写盘动作。
+    /// </summary>
+    private void DeviceBox_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        if (!IsInitialized || _deviceListUpdating) { return; }
+        if (DeviceBox.SelectedItem is not FruDeviceInfo info) { return; }
+
+        UpdateDeviceMeta(info);
+        if (info.Id == CurrentDeviceId) { return; }
+        if (IsRunning)
+        {
+            // 运行中不改设备号：把下拉回退到当前设备，避免「显示的设备」与「正在写的设备」不一致
+            Growl.Warning("任务运行中不能切换设备，请先等待结束或停止。");
+            SelectDeviceInBox(CurrentDeviceId);
+            return;
+        }
+
+        CurrentDeviceId = info.Id;
+        UpdateSessionBar();
+        SnText.Text = "SN：-";   // 清掉上一台设备的 SN：等这次 Show 回读到新设备 SN 再填，避免张冠李戴
+        AppendLog($"已切换 FRU 设备：{info.Display}，重新读取该设备字段。");
+        LoadCurrent();   // 只读 Show（与「重新加载」同款逻辑）
+    }
+
+    /// <summary>把下拉选中项恢复为指定设备号（用于运行中拒绝切换时的回退）。</summary>
+    private void SelectDeviceInBox(int deviceId)
+    {
+        var items = DeviceBox.ItemsSource as IReadOnlyList<FruDeviceInfo>;
+        var target = items?.FirstOrDefault(d => d.Id == deviceId);
+        if (target is null) { return; }
+        _deviceListUpdating = true;
+        try { DeviceBox.SelectedItem = target; }
+        finally { _deviceListUpdating = false; }
+        UpdateDeviceMeta(target);
+    }
 
     // ---------------- 共享运行态：启动 / 停止 / 日志 / 进度 ----------------
 
@@ -316,7 +503,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var (host, user, ipmi) = conn.Value;
         if (FruArgsBuilder.NormalizeHost(host) != s.Host
             || !string.Equals(user, s.User, StringComparison.Ordinal)
-            || _session.DeviceId != s.DeviceId
+            || CurrentDeviceId != s.DeviceId
             || !SameIpmi(ipmi, s.Ipmi)) { return; }
 
         RenderFields(s.Result);
@@ -348,13 +535,19 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 修改流程 ----------------
 
-    /// <summary>加载当前值：Show 一次把字段表渲染出来（可编辑字段集 = result.writable，GUI 不硬编码）。</summary>
-    private void LoadCurrent_Click(object sender, RoutedEventArgs e)
+    /// <summary>加载当前值（按钮入口）：只读 Show 一次（见 <see cref="LoadCurrent"/>）。</summary>
+    private void LoadCurrent_Click(object sender, RoutedEventArgs e) => LoadCurrent();
+
+    /// <summary>
+    /// 只读 Show：取当前设备号 <see cref="CurrentDeviceId"/> 读一次字段，渲染查看页与修改页字段网格。
+    /// 「重新加载」按钮与「顶部设备下拉切换」共用本路径——只读，绝不触发 Set / RestoreImage。
+    /// </summary>
+    private void LoadCurrent()
     {
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = _session.DeviceId;
+        var deviceId = CurrentDeviceId;
         _loadedHost = FruArgsBuilder.NormalizeHost(host);
         _loadedSn = "";                               // 与 host 同属一次加载尝试：加载失败/未回读到 SN 时不得沿用上一次的 SN
         _loadedDeviceId = deviceId;
@@ -382,6 +575,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
 
         RenderFields(result);
+        RenderViewPage(result);   // 查看页同步刷新（顶部设备下拉切换后两页都必须是最新设备的数据）
         _loadedSn = SnOf(result);
         EditStatus = "Success";
         EditStatusBadge.Text = "已加载";
@@ -404,7 +598,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = _session.DeviceId;
+        var deviceId = CurrentDeviceId;
         // 目标设备必须与加载当前值时一致（改动明细针对该设备计算，防误写）
         if (FruArgsBuilder.NormalizeHost(host) != _loadedHost || deviceId != _loadedDeviceId)
         {
@@ -601,7 +795,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var conn = TryCollectConnection();
         if (conn is null) return;
         var (host, user, pass, ipmi) = conn.Value;
-        var deviceId = _session.DeviceId;
+        var deviceId = CurrentDeviceId;
 
         // 跨主机校验：优先比 SN（唯一）；备份无 sn 或当前 SN 未知时回退 host（写入不可撤销；脚本侧同样硬性拒绝）
         var currentSn = FruArgsBuilder.NormalizeHost(host) == _loadedHost ? _loadedSn : "";
@@ -667,7 +861,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                     RenderFields(result);   // 修改页刷新为回读后的当前值（旧值与可编辑集随之更新）
                     // 同步加载上下文：未加载过修改页就直接恢复时，避免 Submit_Click 误判“连接参数已变更”
                     _loadedHost = _session.Host;
-                    _loadedDeviceId = _session.DeviceId;
+                    _loadedDeviceId = CurrentDeviceId;
                     _loadedSn = SnOf(result);   // SN 可能被改写，与回读结果同步（N/A 视为空，回退 host）
                     UpdateViewSnapshot(result);
                     RenderViewPage(result);   // 查看页同步为恢复后的最新值
@@ -834,6 +1028,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         // 备份/恢复页：运行中锁列表刷新 / 恢复
         RefreshBackupBtn.IsEnabled = !running;
         RestoreExecBtn.IsEnabled = !running && _selectedBackup != null;
+        // 顶部设备条：运行中不许刷新设备/切换设备（切换会触发只读 Show，与当前任务并发）
+        RefreshDeviceBtn.IsEnabled = !running && !_deviceListRefreshing;
+        DeviceBox.IsEnabled = !running && !_deviceListRefreshing;
         if (!running)
         {
             _progressTimer?.Stop();

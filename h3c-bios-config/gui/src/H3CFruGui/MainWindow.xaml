@@ -19,11 +19,14 @@
 
     <!-- ============ 顶部设备条（约 40 DIP）============
          连接参数 / IPMI 配置 / 凭据管理已全部移到独立登录页（LoginWindow），
-         这里只常驻显示当前会话（设备地址 + 设备号 + SN）与「切换连接」入口，
-         把整窗高度让给下方三个内容页签。 -->
+         这里只常驻显示当前会话（设备地址 + FRU 设备下拉 + 设备元信息 + SN）与「切换连接」入口，
+         把整窗高度让给下方三个内容页签。
+         设备下拉数据来自脚本 -Action List；切换后自动重新执行只读 Show 刷新查看/修改两页字段。 -->
     <Border Grid.Row="0" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.XS}">
       <Grid>
         <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="Auto"/>
           <ColumnDefinition Width="*"/>
@@ -31,9 +34,18 @@
         </Grid.ColumnDefinitions>
         <TextBlock Grid.Column="0" x:Name="SessionText" Text="当前设备：-" FontWeight="Bold"
                    VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
-        <TextBlock Grid.Column="1" x:Name="SnText" Text="SN：-" VerticalAlignment="Center"
+        <ComboBox Grid.Column="1" x:Name="DeviceBox" Width="260" Height="30" VerticalAlignment="Center"
+                  DisplayMemberPath="Display" SelectionChanged="DeviceBox_SelectionChanged"
+                  ToolTip="FRU 设备（-Action List 枚举）；切换后自动重新只读读取该设备字段"
+                  Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="2" x:Name="RefreshDeviceBtn" Content="刷新设备" Height="30"
+                Click="RefreshDevice_Click" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock Grid.Column="3" x:Name="SnText" Text="SN：-" VerticalAlignment="Center"
                    Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
-        <Button Grid.Column="3" x:Name="SwitchConnBtn" Content="切换连接" Height="30"
+        <TextBlock Grid.Column="4" x:Name="DeviceMetaText" Text="设备信息：-" VerticalAlignment="Center"
+                   TextTrimming="CharacterEllipsis"
+                   Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+        <Button Grid.Column="5" x:Name="SwitchConnBtn" Content="切换连接" Height="30"
                 Click="SwitchConn_Click" Margin="{StaticResource Spacing.XS}"/>
       </Grid>
     </Border>

@@ -3429,6 +3429,8 @@ if (Test-Path -LiteralPath $identityModulePath -PathType Leaf) {
                 Remove-Variable -Name $identityVarName -ErrorAction SilentlyContinue
             }
         }
+    } else {
+        Write-Verbose '未加载 H3C-Fru-Identity.ps1：无法解析其参数块'
     }
 }
 # 本块引入的所有临时变量一并清掉，不在入口脚本作用域残留 $identity* 变量

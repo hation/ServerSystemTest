@@ -2,13 +2,13 @@
 # Task 6：SN 身份注册表库（scripts/H3C-Fru-Identity.ps1）
 # 运行：powershell -NoProfile -ExecutionPolicy Bypass -File tests/test-fru-identity.ps1
 #
-# 覆盖 19 组：
+# 覆盖 21 组：
 #   1. 空目录 Read → schemaVersion=1、devices/backups 为空；主文件不存在不报错、不创建文件/目录
 #   2. Register-FruIdentityDevice 同 SN 两次 → 同一 identityId；serials 只有 1 条
 #   3. 新 SN → 新 identityId；落盘文件存在且带 BOM；第二次保存后有 .bak；JSON 可解析
 #   4. 主文件损坏 → 从 .bak 恢复并重建主文件、损坏文件另存 .corrupt-*；主/备都坏 → 空结构 + 告警
 #   5. Register-FruIdentityBackup 同文件两次 → backups 只有 1 条（只存文件名）
-#   6. Add-FruIdentitySerial：旧 SN 追加进 serials（linkedFrom/linkedAt）；幂等
+#   6. Add-FruIdentitySerial：旧 SN 追加进 serials（linkedFrom/linkedAt）；幂等；占位旧 SN 拒绝
 #   7. 旧 SN 已属另一 identityId → ok=false、reason 含「冲突」、注册表文本不变
 #   8. 设备名明显不符（RISERA vs PSU1）未 -Force → ok=false；-Force → ok=true
 #   9. Get-FruUnclaimedBackups：识别两种命名、排除 NOSN/IP/已认领 SN、分组统计
@@ -18,12 +18,15 @@
 #  13. -Action Link 脚本入口：成功/冲突/未确认取消/目录缺失；-Json、-OutDir、-Force 不绕过冲突
 #  14. 关联后备份文件名+长度+sha256 不变、movedFiles 为空；<bin>.json sidecar 改指
 #  15. 占位 SN（N/A / NOSN / IPv4）不作身份键：不进 serials、按槽位区分身份、无效槽位 throw
-#  16. 注册表从备份恢复后 Add-FruIdentitySerial 拒绝写入（不固化残缺数据）；Register 仅告警仍落盘
+#  16. 注册表从备份恢复后 Add-FruIdentitySerial 拒绝新增写入（不固化残缺数据）、但重复关联已入链 SN 仍
+#      返回 ok=true（告警门在幂等分支之后）；Register/Register-FruIdentityBackup 仅告警仍落盘
 #  17. sidecar 的 <bin>.meta.json 与 *-backup.json 内嵌元数据在关联后改指
 #  18. 写操作 -BackupDir 空白 throw、-File 空白 throw；字段无变化时不轮换 .bak
 #  19. canonical 库加载后不残留 $identity* 变量，且调用方同名参数（-Action）被还原
 #  20. Ruling-16/17：槽位兜底命中时新 SN 入链（无 linkedFrom、幂等）；同一 SN 跨设备 → throw 且注册表不变；
 #      命中身份槽位无效（legacy）→ 正常复用
+#  21. Ruling-18：槽位兜底叠 host 兼容判定 —— 同目录两台机器的同号槽位各自一条身份、同 host 仍复用、
+#      lastHost 为空可复用并补写、两边都不带 host 视为同机、占位 SN 同样按 host 区分
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -293,6 +296,12 @@ try {
     Assert-Equal ([string]$link1b.reason) '已关联' -Msg '重复关联应幂等'
     $reg5b = Read-RegistryJson -Dir $dir5
     Assert-Equal (@((Get-DeviceEntry -Registry $reg5b -Id $idE).serials).Count) 1 -Msg '重复关联不应重复追加'
+    # N2：占位 SN 不能作为「被关联的旧 SN」（N/A 进链会让按 SN 反查串号）
+    $placeholderLink = Add-FruIdentitySerial -BackupDir $dir5 -IdentityId $idE -OldSerial 'N/A'
+    Assert-Equal ([bool]$placeholderLink.ok) $false -Msg 'OldSerial 为占位值时应拒绝关联'
+    Assert-Equal ([string]($placeholderLink.reason -like '*占位*')) $true -Msg ('reason 应含「占位」，实际：{0}' -f $placeholderLink.reason)
+    Assert-Equal (@($placeholderLink.movedFiles).Count) 0
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry (Read-RegistryJson -Dir $dir5) -Id $idE).serials).Count)) 1 -Msg '占位 SN 不得写入 serials'
 
     # ---- 7. 冲突：旧 SN 已属另一身份 ----
     Write-Output '--- 7. 冲突：旧 SN 已属另一身份 ---'
@@ -512,7 +521,7 @@ try {
         try { $null = Register-FruIdentityDevice -BackupDir $dir15 -Serial $badSerial -DeviceId -1 -DeviceName '' } catch { $threwP = $true }
         Assert-Equal $threwP $true -Msg ('占位 SN {0} 且无设备号/设备名时应 throw' -f $badSerial)
     }
-    # 真实 SN 未命中但槽位命中 → 复用同一身份（不新建、不追加 serials）
+    # 真实 SN 未命中但槽位命中 → 复用同一身份（不新建；按 Ruling-16 新 SN 应入链，serials 变 2 条）
     $dir16 = New-TempDir
     $idS1 = Register-FruIdentityDevice -BackupDir $dir16 -Serial 'SN-REAL1' -DeviceId 3 -DeviceName 'NIC1'
     $idS2 = Register-FruIdentityDevice -BackupDir $dir16 -Serial 'SN-REAL2' -DeviceId 3 -DeviceName 'NIC1'
@@ -539,6 +548,26 @@ try {
     # Register 仅告警仍落盘（备份链不断）
     $null = Register-FruIdentityDevice -BackupDir $dir17 -Serial 'N/A' -DeviceId 0 -DeviceName 'Builtin FRU Device' -WarningAction SilentlyContinue
     Assert-Equal ([int](Read-RegistryJson -Dir $dir17).devices.Count) 2 -Msg 'Register 告警后仍应落盘'
+    # N3：恢复告警门在「已关联」幂等分支之后 —— 恢复态下重复关联已入链的 SN 仍 ok=true「已关联」且不写盘
+    [IO.File]::WriteAllText($path17, 'broken for idempotent', (New-Object System.Text.UTF8Encoding($true)))
+    $resW2 = Add-FruIdentitySerial -BackupDir $dir17 -IdentityId $idW -OldSerial 'SN-W'
+    Assert-Equal ([bool]$resW2.ok) $true -Msg ('恢复态下重复关联已入链 SN 应返回成功（告警门应在幂等分支之后），实际原因：{0}' -f $resW2.reason)
+    Assert-Equal ([string]$resW2.reason) '已关联'
+    $regW2 = Read-RegistryJson -Dir $dir17
+    $devW2 = Get-DeviceEntry -Registry $regW2 -Id $idW
+    Assert-Equal ([int]$devW2.serials.Count) 1 -Msg '幂等返回不应重复追加 serials'
+    Assert-Equal (@($regW2.backups).Count) 0 -Msg '幂等返回不应写盘'
+    # N4：调用方传入 Identity 时同样输出恢复告警（仍落盘）
+    [IO.File]::WriteAllText($path17, 'broken for caller-supplied', (New-Object System.Text.UTF8Encoding($true)))
+    $identW = Read-FruIdentityFile -BackupDir $dir17
+    Assert-Equal ([string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) $false -Msg '读损坏主文件后应有恢复告警'
+    $mixedW = @(Register-FruIdentityBackup -BackupDir $dir17 -Identity $identW -File 'FRU-SN-W-dev9-RISERA-20261214120000.bin' -IdentityId $idW -Serial 'SN-W' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2' 3>&1)
+    $warnW = @($mixedW | Where-Object { $_ -is [System.Management.Automation.WarningRecord] })
+    Assert-Equal ($warnW.Count -ge 1) $true -Msg '调用方传入 Identity 时也应输出恢复告警'
+    Assert-Equal ([string]($warnW -join ' ') -like '*身份注册表已从备份恢复*') $true -Msg ('告警应含「身份注册表已从备份恢复」，实际：{0}' -f ($warnW -join ' '))
+    $regW3 = Read-RegistryJson -Dir $dir17
+    Assert-Equal (@($regW3.backups).Count) 1 -Msg '告警后备份仍应落盘登记'
+    Assert-Equal ([string](@($regW3.backups)[0].file)) 'FRU-SN-W-dev9-RISERA-20261214120000.bin'
 
     # ---- 17. sidecar 另两种来源在关联后改指（m13）----
     Write-Output '--- 17. sidecar：.meta.json 与 *-backup.json 内嵌 ---'
@@ -673,6 +702,55 @@ try {
     Assert-Equal ([int]$dev22.deviceId) 15 -Msg '复用时应补填 deviceId'
     Assert-Equal ([string]$dev22.deviceName) 'BMC' -Msg '复用时应补填 deviceName'
     Assert-Equal ([int]$dev22.serials.Count) 1 -Msg 'SN 已在链上，不应重复追加'
+
+    # ---- 21. 槽位兜底按主机区分（Ruling-18）----
+    Write-Output '--- 21. 槽位兜底按主机区分 ---'
+    $dir23 = New-TempDir
+    # 同一备份目录纳管两台机器，同号槽位 dev9/RISERA 各一条身份（不得合并）
+    $idH1 = Register-FruIdentityDevice -BackupDir $dir23 -Serial 'SN-M-A' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10'
+    $idH2 = Register-FruIdentityDevice -BackupDir $dir23 -Serial 'SN-M-B' -DeviceId 9 -DeviceName 'RISERA' -Host '192.168.1.2'
+    Assert-Equal ($idH1 -ne $idH2) $true -Msg '不同主机的同号槽位不应复用同一身份'
+    $reg23 = Read-RegistryJson -Dir $dir23
+    Assert-Equal ([int]$reg23.devices.Count) 2 -Msg '两台机器应各有一条身份'
+    $devH1 = Get-DeviceEntry -Registry $reg23 -Id $idH1
+    $devH2 = Get-DeviceEntry -Registry $reg23 -Id $idH2
+    Assert-Equal (@($devH1.serials).Count) 1 -Msg '各自绑定自己的 SN，不应互串'
+    Assert-Equal (@($devH2.serials).Count) 1
+    Assert-Equal ([string](@($devH1.serials)[0].value)) 'SN-M-A'
+    Assert-Equal ([string](@($devH2.serials)[0].value)) 'SN-M-B'
+    Assert-Equal ([string]$devH1.lastHost) '10.0.0.10'
+    Assert-Equal ([string]$devH2.lastHost) '192.168.1.2'
+    # 同 host 同槽位换 SN → 仍回到各自的身份（Ruling-16 不回归）
+    $idH1b = Register-FruIdentityDevice -BackupDir $dir23 -Serial 'SN-M-A2' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10'
+    Assert-Equal ($idH1b -eq $idH1) $true -Msg '同 host 同槽位换 SN 应复用同一身份'
+    $reg23b = Read-RegistryJson -Dir $dir23
+    Assert-Equal ([int]$reg23b.devices.Count) 2 -Msg '同 host 复用不应新建身份'
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry $reg23b -Id $idH1).serials).Count)) 2 -Msg '新 SN 应入链（Ruling-16）'
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry $reg23b -Id $idH2).serials).Count)) 1 -Msg '另一台机器不受影响'
+    # 占位 SN 路径同样按 host 区分
+    $idPH1 = Register-FruIdentityDevice -BackupDir $dir23 -Serial 'N/A' -DeviceId 15 -DeviceName 'BMC' -Host '10.0.0.10'
+    $idPH2 = Register-FruIdentityDevice -BackupDir $dir23 -Serial 'N/A' -DeviceId 15 -DeviceName 'BMC' -Host '192.168.1.2'
+    Assert-Equal ($idPH1 -ne $idPH2) $true -Msg '占位 SN 的同号槽位也应按 host 区分'
+    $reg23c = Read-RegistryJson -Dir $dir23
+    Assert-Equal ([int]$reg23c.devices.Count) 4 -Msg '占位 SN 的两台机器应各有一条身份'
+    Assert-Equal (@((Get-DeviceEntry -Registry $reg23c -Id $idPH1).serials).Count) 0 -Msg '占位 SN 仍不进 serials'
+
+    # 命中身份 lastHost 为空、本次带 Host → 复用并补写 lastHost
+    $dir24 = New-TempDir
+    $idE1 = Register-FruIdentityDevice -BackupDir $dir24 -Serial 'SN-EMPTY-1' -DeviceId 9 -DeviceName 'RISERA'
+    $idE2 = Register-FruIdentityDevice -BackupDir $dir24 -Serial 'SN-EMPTY-2' -DeviceId 9 -DeviceName 'RISERA' -Host '10.0.0.10'
+    Assert-Equal ($idE1 -eq $idE2) $true -Msg '已登记身份 lastHost 为空时应复用'
+    $reg24 = Read-RegistryJson -Dir $dir24
+    Assert-Equal ([int]$reg24.devices.Count) 1
+    Assert-Equal ([string](Get-DeviceEntry -Registry $reg24 -Id $idE1).lastHost) '10.0.0.10' -Msg '复用时补写 lastHost'
+    Assert-Equal ([int](@((Get-DeviceEntry -Registry $reg24 -Id $idE1).serials).Count)) 2
+
+    # 两边都不带 -Host（都空）→ 视为同一台机器，复用（现有调用方行为不回归）
+    $dir25 = New-TempDir
+    $idN1 = Register-FruIdentityDevice -BackupDir $dir25 -Serial 'SN-NOHOST-1' -DeviceId 9 -DeviceName 'RISERA'
+    $idN2 = Register-FruIdentityDevice -BackupDir $dir25 -Serial 'SN-NOHOST-2' -DeviceId 9 -DeviceName 'RISERA'
+    Assert-Equal ($idN1 -eq $idN2) $true -Msg '两边都没有 host 时应视为同一台机器'
+    Assert-Equal ([int](Read-RegistryJson -Dir $dir25).devices.Count) 1
 }
 catch {
     Write-Output ('FAIL：{0}' -f $_.Exception.Message)

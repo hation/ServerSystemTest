@@ -210,9 +210,41 @@ function Find-FruIdentityByDevice {
     return $null
 }
 
+# 槽位兜底的「主机兼容」判定（Ruling-18）：同一备份目录会同时纳管多台机器，dev9/RISERA、dev15/BMC
+# 这类槽位在每台机器上都重复。命中身份的 lastHost 为空（来源不明，沿用旧行为）或与本次 -Host 相同
+# （Trim 后不区分大小写；两边都空视为相同）才视为同一台机器；lastHost 非空且与本次不同 → 另一台机器。
+function Test-FruIdentityHostCompatible {
+    param([string]$HitHost, [string]$InputHost)
+    $hit = ([string]$HitHost).Trim()
+    if ([string]::IsNullOrWhiteSpace($hit)) { return $true }
+    $input = ([string]$InputHost).Trim()
+    if ([string]::IsNullOrWhiteSpace($input)) { return $false }
+    return ($hit -ieq $input)
+}
+
+# 按「设备号 + 设备名 + 主机兼容」匹配设备条目（槽位兜底专用）：槽位相同且 host 兼容才算命中；
+# 未命中返回 $null（由调用方新建身份，绝不 throw —— 备份不能被挡）。
+function Find-FruIdentityByDeviceAndHost {
+    param($Identity, [int]$DeviceId, [string]$DeviceName, [string]$HostName)
+    if ($null -eq $Identity) { return $null }
+    if ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName)) { return $null }
+    foreach ($d in @($Identity.devices)) {
+        if ($null -eq $d) { continue }
+        $dId = -1
+        try { if ($null -ne $d.deviceId) { $dId = [int]$d.deviceId } } catch { $dId = -1 }
+        if ($dId -ne $DeviceId) { continue }
+        if ([string]$d.deviceName -ne $DeviceName) { continue }
+        if (-not (Test-FruIdentityHostCompatible -HitHost ([string]$d.lastHost) -InputHost $HostName)) { continue }
+        return $d
+    }
+    return $null
+}
+
 # 登记设备身份：内部 Read→改→Save，返回 identityId 字符串。
-# 匹配顺序：真实 SN 先按 SN 查，未命中再按 deviceId+deviceName 兜底（同一槽位不新建身份，并把该 SN 入链）；
-# 占位 SN（空白/N/A/NOSN/IPv4）跳过 SN 匹配、只按槽位查，且不写入 serials[]（currentSerial 照写）。
+# 匹配顺序：真实 SN 先按 SN 查，未命中再按 deviceId+deviceName+主机兼容兜底（同一台机器的同一槽位不新建
+# 身份，并把该 SN 入链）；占位 SN（空白/N/A/NOSN/IPv4）跳过 SN 匹配、只按槽位查，且不写入 serials[]
+# （currentSerial 照写）。槽位兜底命中身份的 lastHost 非空且与本次 -Host 不同 → 视为另一台机器的同号槽位，
+# 新建身份（不 throw，备份不能被挡）。
 # -Serial 为空白时 throw；占位 SN 且设备号/设备名无效时 throw（无法识别设备）。
 # 真实 SN 命中某身份但两侧槽位都有效却不一致 → throw（同一 SN 出现在两台设备，注册表不落盘）。
 # 注册表刚从备份恢复时输出告警但仍落盘（不阻断，避免备份链断掉）；字段无变化时不保存（不轮换 .bak）。
@@ -245,7 +277,8 @@ function Register-FruIdentityDevice {
         if ($null -ne $hit) { $matchedBy = 'serial' }
     }
     if ($null -eq $hit) {
-        $hit = Find-FruIdentityByDevice -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName
+        # Ruling-18：槽位兜底必须叠主机兼容判定，否则两台机器的 dev9/RISERA 会被合并成一条身份链
+        $hit = Find-FruIdentityByDeviceAndHost -Identity $identity -DeviceId $DeviceId -DeviceName $DeviceName -HostName $LastHost
         if ($null -ne $hit) { $matchedBy = 'device' }
     }
     if ($null -eq $hit -and $isPlaceholder -and ($DeviceId -lt 0 -or [string]::IsNullOrWhiteSpace($DeviceName))) {
@@ -349,7 +382,7 @@ function Get-FruIdentityForDevice {
 # 登记一个备份文件到 backups[]（按文件名去重，已存在则不重复追加，幂等）；
 # 追加项含 file/identityId/serialAtBackup/deviceId/deviceName/host/time（file 只存文件名）。
 # -File 为空白时 throw（备份登记必须有落盘文件名）；-BackupDir 为空白时 throw。
-# 注册表刚从备份恢复时输出告警但仍落盘（不阻断，避免备份链断掉）。
+# 注册表刚从备份恢复时输出告警（Identity 由调用方传入时同样告警）但仍落盘（不阻断，避免备份链断掉）。
 function Register-FruIdentityBackup {
     param(
         [string]$BackupDir,
@@ -369,9 +402,10 @@ function Register-FruIdentityBackup {
     }
     if ($null -eq $Identity) {
         $Identity = Read-FruIdentityFile -BackupDir $BackupDir
-        if (-not [string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) {
-            Write-Warning ('身份注册表已从备份恢复：{0}' -f $script:FruIdentityWarning)
-        }
+    }
+    # 告警与 Identity 来源无关：调用方传入对象（其此前已 Read 过）时同样提示一次，仍落盘
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) {
+        Write-Warning ('身份注册表已从备份恢复：{0}' -f $script:FruIdentityWarning)
     }
     $name = Split-Path -Leaf $File
     foreach ($b in @($Identity.backups)) {
@@ -422,12 +456,15 @@ function Update-FruBackupSidecarIdentity {
 }
 
 # 把旧 SN 关联到指定身份（只追加不合并）：
-#   0) -BackupDir 为空 → throw；注册表刚从备份恢复（告警非空）→ ok=false、reason 含「注册表已从备份恢复」，不落盘；
+#   0) -BackupDir 为空 → throw；-OldSerial 为占位 SN（空白/N/A/NOSN/IPv4）→ ok=false、reason 含「占位」，
+#      不落盘（占位值不是身份键，进 serials[] 会让按 SN 反查串号）；
 #   1) 身份不存在 → ok=false、reason 含「未找到」；
-#   2) 旧 SN 已在本身份 serials → ok=true、reason「已关联」（幂等）；
-#   3) 旧 SN 已属其它身份 → ok=false、reason 含「冲突」并回报 conflictIdentityId，注册表不落盘；
-#   4) 该 SN 名下备份的设备名（无则设备号）与本设备不一致 → 未 -Force 时 ok=false、reason 含「不一致」；
-#   5) 通过：追加 { value; firstSeen; linkedFrom=本设备 currentSerial; linkedAt }，把该 SN 名下 backups[].identityId
+#   2) 旧 SN 已在本身份 serials → ok=true、reason「已关联」（幂等；恢复态下同样返回成功且不写盘）；
+#   3) 注册表刚从备份恢复（告警非空）→ ok=false、reason 含「注册表已从备份恢复」，不落盘
+#      （放在幂等分支之后：只有新增写入才会固化残缺数据，重复关联本身不写盘）；
+#   4) 旧 SN 已属其它身份 → ok=false、reason 含「冲突」并回报 conflictIdentityId，注册表不落盘；
+#   5) 该 SN 名下备份的设备名（无则设备号）与本设备不一致 → 未 -Force 时 ok=false、reason 含「不一致」；
+#   6) 通过：追加 { value; firstSeen; linkedFrom=本设备 currentSerial; linkedAt }，把该 SN 名下 backups[].identityId
 #      指向本身份，落盘，并尽力更新相关 sidecar。movedFiles 恒为空（不改名/不移动任何文件）。
 function Add-FruIdentitySerial {
     param(
@@ -448,12 +485,11 @@ function Add-FruIdentitySerial {
         $result.reason = '旧序列号为空，无法关联'
         return $result
     }
-    $identity = Read-FruIdentityFile -BackupDir $BackupDir
-    if (-not [string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) {
-        # 注册表刚从 .bak 恢复：此时写回会固化成残缺数据，直接拒绝（要求人工核对后重试）
-        $result.reason = ('身份注册表已从备份恢复（{0}），为避免固化残缺数据本次不写入' -f $script:FruIdentityWarning)
+    if (Test-FruPlaceholderSerial -Serial $OldSerial) {
+        $result.reason = ('旧序列号 {0} 是占位值（空白/N/A/NOSN/IP 地址），不能作为身份键关联' -f $OldSerial)
         return $result
     }
+    $identity = Read-FruIdentityFile -BackupDir $BackupDir
     $target = $null
     foreach ($d in @($identity.devices)) {
         if ($null -eq $d) { continue }
@@ -470,6 +506,12 @@ function Add-FruIdentitySerial {
             $result.reason = '已关联'
             return $result
         }
+    }
+    # 恢复告警门放在幂等分支之后：重复关联不写盘，可以照常返回成功；只有新增写入才需要拦。
+    if (-not [string]::IsNullOrWhiteSpace([string]$script:FruIdentityWarning)) {
+        # 注册表刚从 .bak 恢复：此时写回会固化成残缺数据，直接拒绝（要求人工核对后重试）
+        $result.reason = ('身份注册表已从备份恢复（{0}），为避免固化残缺数据本次不写入' -f $script:FruIdentityWarning)
+        return $result
     }
     $other = Find-FruIdentityBySerial -Identity $identity -Serial $OldSerial
     if ($null -ne $other -and [string]$other.identityId -ne $IdentityId) {

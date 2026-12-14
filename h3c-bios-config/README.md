@@ -44,7 +44,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Config.ps1 -List
 
 ## v1.15.0 主要变化
 
-- FRU 新增 `-Action List` 多设备枚举：`devices[]` 固定 8 键，`-OutDir` 另落 `fru-devices-<ts>.json`；`-DeviceId` 贯通 Show/Set/Interactive/List 与 IPMI 库层 `-FruId`。
+- FRU 新增 `-Action List` 多设备枚举：`devices[]` 固定 8 键，`-OutDir` 另落 `fru-devices-<ts>.json`；`-DeviceId` 贯通 Show/Set/Interactive 与 IPMI 库层 `-FruId`，List 不选中设备。
 - IPMI 写入停用 `ipmitool fru edit`（本机版本会崩溃），改为「`fru read` 镜像 → 本地备份 → 改写 board/product 区 → 自检 → `fru write` → 回读比对，失败自动回滚」；可写字段收窄为 board 4 + product 6（chassis 区只读）。
 - 新增 SN 身份链 `scripts/H3C-Fru-Identity.ps1`：`<备份目录>\fru-identity.json`、`-Action Link` 关联旧 SN、`-Action Migrate` 存量迁移（默认 dry-run，`-Apply` 才写盘，不改名不删除备份）。
 - GUI：主窗口顶部 FRU 设备下拉（`名称（ID n）` + 制造商/序列号 + 「刷新设备」）、切换设备自动只读 Show；备份列表新增「设备」列与「关联旧备份」「迁移旧备份」；改 SN 提交成功后默认提示关联旧备份。

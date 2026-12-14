@@ -107,11 +107,10 @@ public class FruArgsBuilderTests
     [Fact]
     public void ListDevices_WithEnabledIpmi_AppendsIpmiArgs()
     {
+        // 整串精确断言：-Yes 恒传、-OutDir 在 IpmiArgs 之前、ipmi 段必须在末尾
         var s = FruArgsBuilder.ListDevices("https://10.0.0.10", "admin", "pwd", @"C:\out",
             new IpmiOptions("ipmitool.exe", "admin", "ipmi pwd"));
-        Assert.Contains("-Action List", s);
-        Assert.Contains("-Json", s);
-        Assert.EndsWith("-IpmiTool ipmitool.exe -IpmiUser admin -IpmiPass 'ipmi pwd' -IpmiPort 623", s);
+        Assert.Equal(@"-Base https://10.0.0.10 -User admin -Pass pwd -Action List -Json -Yes -OutDir C:\out -IpmiTool ipmitool.exe -IpmiUser admin -IpmiPass 'ipmi pwd' -IpmiPort 623", s);
     }
 
     [Fact]

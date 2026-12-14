@@ -52,7 +52,7 @@ public static class ResultParser
 
         string text;
         try { text = File.ReadAllText(resultPath); }
-        catch (IOException) { return new FruResult(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return new FruResult(); }
         if (string.IsNullOrWhiteSpace(text)) { return new FruResult(); }
 
         try

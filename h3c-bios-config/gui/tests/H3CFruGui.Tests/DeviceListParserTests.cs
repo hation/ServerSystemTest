@@ -70,22 +70,40 @@ public class DeviceListParserTests
             {
               "success": true,
               "devices": [
-                { "name": "NOID" },
                 "not-an-object",
                 { "id": 13, "name": "PSU2", "boardMfg": null, "boardProduct": null, "boardSerial": null }
               ]
             }
             """);
         var list = DeviceListParser.Parse(path);
-        Assert.Equal(2, list.Count);
-        Assert.Equal(0, list[0].Id);
-        Assert.Equal("NOID（ID 0）", list[0].Display);
-        Assert.Equal("", list[0].BoardMfg);
+        var d = Assert.Single(list);
         // 脚本侧缺失字段是 ''，但规范示例里也给过 null：一律视为空串
-        Assert.Equal(13, list[1].Id);
-        Assert.Equal("", list[1].BoardMfg);
-        Assert.Equal("", list[1].BoardProduct);
-        Assert.Equal("", list[1].BoardSerial);
+        Assert.Equal(13, d.Id);
+        Assert.Equal("", d.BoardMfg);
+        Assert.Equal("", d.BoardProduct);
+        Assert.Equal("", d.BoardSerial);
+    }
+
+    [Fact]
+    public void Parse_MissingOrInvalidId_SkipsEntryKeepingOthersInOrder()
+    {
+        // id 缺失/字符串/越界一律跳过：绝不臆造 Id=0（那是真实的 Builtin FRU Device，会写错设备）
+        using var dir = new TempDir();
+        var path = WriteJson(dir, """
+            {
+              "success": true,
+              "devices": [
+                { "id": 9, "name": "RISERA" },
+                { "name": "NOID" },
+                { "id": "10", "name": "STRINGID" },
+                { "id": 4294967296, "name": "TOOBIG" },
+                { "id": 15, "name": "PSU1" }
+              ]
+            }
+            """);
+        var list = DeviceListParser.Parse(path);
+        Assert.Equal(new[] { 9, 15 }, list.Select(d => d.Id));
+        Assert.Equal(new[] { "RISERA", "PSU1" }, list.Select(d => d.Name));
     }
 
     [Fact]

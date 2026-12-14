@@ -4,8 +4,8 @@ namespace H3CFruGui.Core;
 
 /// <summary>
 /// result.json <c>devices</c> 数组解析（<c>-Action List</c> 产物，GUI 设备下拉数据源）。
-/// 容错与 <see cref="ResultParser"/> 同风格：文件缺失、非法 JSON、非对象根、devices 缺失/非数组 → 空列表，绝不抛；
-/// 数组内非对象项跳过，缺键或非字符串值给空串。
+/// 容错与 <see cref="ResultParser"/> 同风格：文件缺失、读盘失败、非法 JSON、非对象根、devices 缺失/非数组 → 空列表，绝不抛；
+/// 数组内非对象项与 <c>id</c> 缺失/非数字/越界的条目跳过（不臆造设备号），其余字段缺失或非字符串给空串。
 /// </summary>
 public static class DeviceListParser
 {
@@ -16,7 +16,7 @@ public static class DeviceListParser
 
         string text;
         try { text = File.ReadAllText(resultPath); }
-        catch (IOException) { return Array.Empty<FruDeviceInfo>(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return Array.Empty<FruDeviceInfo>(); }
         if (string.IsNullOrWhiteSpace(text)) { return Array.Empty<FruDeviceInfo>(); }
 
         try
@@ -45,13 +45,25 @@ public static class DeviceListParser
         foreach (var item in el.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object) { continue; }
+            // id 缺失/非数字/越界 → 跳过整条：宁可少一台设备，也不臆造 Id=0（那是真实的 Builtin FRU Device，会写错设备）
+            if (!TryGetId(item, out var id)) { continue; }
             list.Add(new FruDeviceInfo(
-                ResultParser.Int(item, "id"),
+                id,
                 ResultParser.Str(item, "name"),
                 ResultParser.Str(item, "boardMfg"),
                 ResultParser.Str(item, "boardProduct"),
                 ResultParser.Str(item, "boardSerial")));
         }
         return list;
+    }
+
+    /// <summary>取设备号：仅接受 Number 且能装进 <see cref="int"/>；缺键/字符串/小数/越界 → false（调用方跳过该条目）。</summary>
+    private static bool TryGetId(JsonElement item, out int id)
+    {
+        id = 0;
+        if (!item.TryGetProperty("id", out var el) || el.ValueKind != JsonValueKind.Number) { return false; }
+        try { id = el.GetInt32(); return true; }
+        catch (FormatException) { return false; }
+        catch (OverflowException) { return false; }
     }
 }

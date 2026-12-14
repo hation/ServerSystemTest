@@ -38,9 +38,9 @@
     "biosWriteMode": "reboot-required",
     "biosJob": false,
     "assetTagWrite": true,
-    "passwordPolicyWrite": "unsupported",
-    "accountsWrite": false,
-    "accountsCreate": "unsupported",
+    "passwordPolicyWrite": "standard",
+    "accountsWrite": true,
+    "accountsCreate": "post",
     "dhcpWrite": "patch",
     "documented": false,
     "fruSource": "fruinfo"

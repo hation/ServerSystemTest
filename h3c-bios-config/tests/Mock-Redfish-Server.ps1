@@ -21,6 +21,7 @@
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
 #   PATCH /redfish/v1/AccountService  关闭 Oem.Public.PassWordRule 复杂度（需 -OemPasswordRule；-RejectComplexityPatch→400）
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
+#                                             -Brand Xorcore 亦暴露根资源（含 PasswordComplexityCheck），供复杂度关闭验证
 #   -EnforceComplexity：复杂度开启时，创建/改密用过于简单的密码→400（message 含 password complexity）
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
@@ -993,9 +994,37 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
 
-        # PasswordPolicy（仅 -PolicyEnabledOnly 暴露；只有 Enabled 字段，测标准品牌不得误关整个策略）
+        # PasswordPolicy：-Brand Xorcore 暴露根资源（含 PasswordComplexityCheck），语义与非品牌模式通用处理器一致；
+        # 其它品牌仅 -PolicyEnabledOnly 暴露且只带 Enabled（测标准品牌不得误关整个策略）。
         $ppRoutePath = '/redfish/v1/AccountService/PasswordPolicy'
         if ($lower -eq $ppRoutePath.ToLowerInvariant()) {
+            if ($cfg.Brand -eq 'Xorcore') {
+                if ($NoComplexity) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+                if ($Method -eq 'GET') {
+                    return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+                }
+                if ($Method -eq 'PATCH') {
+                    if ($RejectComplexityPatch) {
+                        return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
+                    }
+                    $patch = $null
+                    try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                    if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {
+                        return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体不是 JSON 对象"}}'; Headers = @{}; WriteOp = $false }
+                    }
+                    foreach ($prop in $patch.PSObject.Properties) {
+                        if ($Db.password_policy -is [System.Collections.IDictionary]) {
+                            $Db.password_policy[$prop.Name] = $prop.Value
+                        } elseif ($Db.password_policy.PSObject.Properties.Name -contains $prop.Name) {
+                            $Db.password_policy.$($prop.Name) = $prop.Value
+                        } else {
+                            $Db.password_policy | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                        }
+                    }
+                    return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+                }
+                return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+            }
             if (-not $PolicyEnabledOnly) {
                 return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
             }

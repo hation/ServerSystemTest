@@ -12,7 +12,7 @@
 #   7. -Groups 只保留指定分组、-RiskMax 过滤高风险；
 #   8. 目标表拼错字段 → state=unsupported 行 + 未知字段 warning；
 #   9. -CatalogPath 显式目录生效（删 1 项 → 142 行，具判别力），且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
-#  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=false 零账号读取；
+#  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=true 真实建号/改密；
 #  11. 首次 BIOS PATCH 412 时客户端重读 ETag 重试，写入不丢行（-FailFirstBiosPatch412）。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
@@ -298,15 +298,13 @@ try {
         $biosPatches = @($log9 | Select-Object -Skip $logBefore | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' })
         Assert-True ($biosPatches.Count -ge 5) ("Bios/Settings 应发生 ≥5 次成功 PATCH（实际 {0}）" -f $biosPatches.Count)
         Assert-Equal (@($log9 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '无账号配置时不应发账号写请求'
-        # accountsWrite=false：目录构建不得读取账号（账号列表/成员/密码策略均不得出现）
-        # 注：连接阶段 Resolve-RfResources 仍会解析 AccountService 根文档（H3C-Brand-Lib.ps1 既有行为），
-        #     该 1 次 GET /redfish/v1/AccountService 不属于“读账号”，待 Brand-Lib 支持能力门控后再收敛。
+        # accountsWrite=true：目录构建会读账号集合与成员（账号行 current 才有值）
         $log9Apply = @($log9 | Select-Object -Skip $logBefore)
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts' }).Count) 0 'accountsWrite=false 时不应读取账号列表'
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/[^/]+ ' }).Count) 0 'accountsWrite=false 时不应读取任何账号成员'
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/PasswordPolicy' }).Count) 0 'accountsWrite=false 时不应读取密码策略'
+        Assert-True (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts 200$' }).Count -ge 1) 'accountsWrite=true 时应读取账号集合'
+        Assert-True (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts/[^/]+ 200$' }).Count -ge 1) 'accountsWrite=true 时应读取账号成员'
+        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/PasswordPolicy' }).Count) 0 '目录构建不应读取密码策略（策略只在账号写入前读取）'
 
-        # 8.2 带 -ConfigPath（仅账号）：accountsWrite=false 的品牌必须整段跳过，不发任何账号请求
+        # 8.2 带 -ConfigPath（仅账号）：accountsWrite=true 的品牌必须真实 POST 建号
         $accCfg = [ordered]@{
             bios     = @()
             accounts = @([ordered]@{ username = 'accgate'; password = 'Acc@123456'; roleId = 'Administrator'; apply = $true })
@@ -320,11 +318,32 @@ try {
         if ($null -ne $doc10) {
             $accRows = @($doc10.rows | Where-Object { [string]$_.type -eq 'account' })
             Assert-Equal $accRows.Count 1 '应输出 1 个账号行'
-            if ($accRows.Count -eq 1) { Assert-Equal ([string]$accRows[0].verdict) '跳过-不支持' '品牌不支持账号写入时账号行 verdict 应为 跳过-不支持' }
-            Assert-True ((@($doc10.warnings) -join '|') -match '账号写入已跳过') '应输出账号写入已跳过的 warning'
+            if ($accRows.Count -eq 1) { Assert-Equal ([string]$accRows[0].verdict) '已写入' 'accountsWrite=true 时账号行 verdict 应为 已写入' }
+            Assert-True ((@($doc10.warnings) -join '|') -notmatch '账号写入已跳过') '不应再输出账号写入已跳过的 warning'
         }
         $log10 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2)
-        Assert-Equal (@($log10 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '账号能力门控：不得发账号写请求'
+        Assert-Equal (@($log10 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '应真实 POST 创建 1 个账号'
+        Assert-Equal (@($log10 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy 200$' }).Count) 1 '建号前应成功关闭密码复杂度'
+
+        # 8.2b 已存在账号（沿用 8.2 刚建的 accgate）：走 PATCH 改密且必须带 RoleId，不得重复 POST
+        $existCfg = [ordered]@{
+            bios     = @()
+            accounts = @([ordered]@{ username = 'accgate'; password = 'NewAcc@123'; roleId = 'Administrator'; apply = $true })
+        }
+        [IO.File]::WriteAllText($accCfgPath, ($existCfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+        $logBefore2b = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $r10b = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-ConfigPath', $accCfgPath, '-BackupPath', $snapPath, '-Yes'))
+        Assert-Equal $r10b.ExitCode 0 ("已存在账号改密的 Apply 应 exit 0（输出：{0}）" -f $r10b.Output)
+        $doc10b = ConvertFrom-JsonOutput $r10b.Output
+        Assert-True ($null -ne $doc10b) '改密 Apply 应输出单个可解析 JSON 对象'
+        if ($null -ne $doc10b) {
+            $accRowsB = @($doc10b.rows | Where-Object { [string]$_.type -eq 'account' })
+            Assert-Equal $accRowsB.Count 1 '应输出 1 个账号行'
+            if ($accRowsB.Count -eq 1) { Assert-Equal ([string]$accRowsB[0].verdict) '已写入' '已存在账号改密成功后 verdict 应为 已写入' }
+        }
+        $log10b = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2b)
+        Assert-Equal (@($log10b | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/Accounts/[^/]+ 200$' }).Count) 1 '已存在账号应 PATCH 改密成功（缺 RoleId 时 Mock 返回 400）'
+        Assert-Equal (@($log10b | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts' }).Count) 0 '已存在账号不应再 POST 创建'
 
         # 8.3 类型下发：Integer 项（PXEBootWaitTime=3600）按数值写、枚举项（Bitspersecond=9600）仍按字符串写
         #     Mock 对 Xorcore 做类型校验：Integer 收字符串 → 400，枚举收数字 → 400，故“已写入”即证明类型正确

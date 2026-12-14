@@ -34,7 +34,7 @@ param(
     [string]$User = 'admin',
     [string]$Pass,
     [string]$PasswordFile,
-    [ValidateSet('Show', 'Set', 'Interactive')][string]$Action = 'Show',
+    [ValidateSet('Show', 'Set', 'Interactive', 'List')][string]$Action = 'Show',
     [string[]]$Set = @(),
     [string]$JsonFile,
     [int]$DeviceId = -1,
@@ -140,6 +140,31 @@ function Get-FruFieldsForResult {
     return $list
 }
 
+# FRU 设备对象 → result.devices 元素（非 IPMI 数据源从 /api/fru 或 Redfish 映射；键与 Get-IpmiFruDeviceList 一致）
+function ConvertTo-FruDeviceSummary {
+    param([AllowNull()]$Fru)
+    $id = Get-FruFieldValue -Fru $Fru -Path @('device', 'id')
+    if ($null -eq $id) { $id = 0 }
+    $name = Get-FruFieldValue -Fru $Fru -Path @('device', 'name')
+    if ($null -eq $name) { $name = '' }
+    $boardMfg = Get-FruFieldValue -Fru $Fru -Path @('board', 'manufacturer')
+    $boardProduct = Get-FruFieldValue -Fru $Fru -Path @('board', 'product_name')
+    $boardSerial = Get-FruFieldValue -Fru $Fru -Path @('board', 'serial_number')
+    $productMfg = Get-FruFieldValue -Fru $Fru -Path @('product', 'manufacturer')
+    $productName = Get-FruFieldValue -Fru $Fru -Path @('product', 'product_name')
+    $productSerial = Get-FruFieldValue -Fru $Fru -Path @('product', 'serial_number')
+    return [pscustomobject]@{
+        id            = [int]$id
+        name          = [string]$name
+        boardMfg      = [string]$boardMfg
+        boardProduct  = [string]$boardProduct
+        boardSerial   = [string]$boardSerial
+        productMfg    = [string]$productMfg
+        productName   = [string]$productName
+        productSerial = [string]$productSerial
+    }
+}
+
 # 组装 result.json 公共结构
 function New-FruResultBody {
     param(
@@ -151,7 +176,9 @@ function New-FruResultBody {
         $Written = @(),
         [bool]$SkippedAssetTag = $false,
         [string]$BackupFile = '',
-        [int]$DeviceId = -1
+        [int]$DeviceId = -1,
+        [string]$DeviceName = '',
+        $Devices = @()
     )
     $mode = $null
     if ($script:FruWriteMode -eq 'Ipmi') { $mode = 'Ipmi' }
@@ -164,6 +191,7 @@ function New-FruResultBody {
         mode            = $mode
         vendor          = $vendor
         deviceId        = $DeviceId
+        deviceName      = [string]$DeviceName
         host            = (Get-NormalizedHost -Address $Base)
         fields          = @($Fields)
         writable        = @($Writable)
@@ -171,6 +199,7 @@ function New-FruResultBody {
         verify          = [string]$Verify
         skippedAssetTag = [bool]$SkippedAssetTag
         backupFile      = [string]$BackupFile
+        devices         = @($Devices)
     }
 }
 
@@ -204,7 +233,7 @@ function Get-FruReportLines {
 
 # ---- 主流程 ----
 # GUI 契约：-OutDir 提供时第一步即建目录并写首行 progress（此后每条退出路径都先写 result.json）
-$resultAction = if ($RestoreImage) { 'Restore' } elseif ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
+$resultAction = if ($RestoreImage) { 'Restore' } elseif ($Action -eq 'List') { 'List' } elseif ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
 $script:skippedAssetTag = $false
 $backupFileAbs = ''
 if ($OutDir) {
@@ -301,6 +330,34 @@ try {
     }
 
     try {
+        # 3.9 列出 FRU 设备（必须先于 Show/Set：List 不选中任何设备）
+        if ($Action -eq 'List') {
+            Write-FruProgress -Stage 'query'
+            if ($script:FruWriteMode -eq 'Ipmi') {
+                $devices = @(Get-IpmiFruDeviceList)
+            } else {
+                $devices = @(@(Get-FruInfo) | ForEach-Object { ConvertTo-FruDeviceSummary -Fru $_ })
+            }
+            if ($OutDir) {
+                $ts = Get-Date -Format 'yyyyMMddHHmmss'
+                $devJson = ConvertTo-Json -InputObject @($devices) -Depth 6
+                [IO.File]::WriteAllText((Join-Path $OutDir ("fru-devices-$ts.json")), $devJson, (New-Object System.Text.UTF8Encoding($true)))
+            }
+            if ($Json) {
+                if (-not $OutDir) { $devJson = ConvertTo-Json -InputObject @($devices) -Depth 6 }
+                Write-Output $devJson
+            } else {
+                foreach ($d in @($devices)) {
+                    Write-Host ("=== FRU 设备 id={0}，{1} ===" -f $d.id, $d.name)
+                    Write-Host ("  board_serial_number：{0}" -f $d.boardSerial)
+                    Write-Host ("  product_serial_number：{0}" -f $d.productSerial)
+                }
+            }
+            Write-FruProgress -Stage 'done'
+            Write-FruResult (New-FruResultBody -Success $true -Action 'List' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -Devices $devices)
+            return
+        }
+
         # 4. 镜像恢复（要求已启用 IPMI）：在 Show/Set 分支前处理
         if ($RestoreImage) {
             if ($script:FruWriteMode -ne 'Ipmi') {
@@ -309,7 +366,7 @@ try {
             if (-not $Yes -and -not $Force) {
                 if (-not (Read-YesNo -Prompt ("即将用镜像恢复 FRU EEPROM：{0}，继续？输入 Y 确认，直接回车取消" -f $RestoreImage))) {
                     Write-Host '已取消，未做任何修改。'
-                    Write-FruResult (New-FruResultBody -Success $true -Action 'Restore' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+                    Write-FruResult (New-FruResultBody -Success $true -Action 'Restore' -Verify 'noop' -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -DeviceName (Get-IpmiFruDeviceName -FruId $targetFruId))
                     return
                 }
             }
@@ -336,10 +393,15 @@ try {
             $restoreAfter = $null
             try { $restoreAfter = Get-FruInfo -DeviceId $DeviceId } catch { $restoreAfter = $null }
             $restoreResultFields = @()
-            if ($null -ne $restoreAfter) { $restoreResultFields = Get-FruFieldsForResult -Fru $restoreAfter }
+            $restoreDeviceName = ''
+            if ($null -ne $restoreAfter) {
+                $restoreResultFields = Get-FruFieldsForResult -Fru $restoreAfter
+                $restoreName = Get-FruFieldValue -Fru $restoreAfter -Path @('device', 'name')
+                if ($null -ne $restoreName) { $restoreDeviceName = [string]$restoreName }
+            }
             $restoreVerify = if ($restoreOk) { 'passed' } else { 'failed' }
             Write-FruProgress -Stage 'done'
-            Write-FruResult (New-FruResultBody -Success $restoreOk -Action 'Restore' -Verify $restoreVerify -Fields $restoreResultFields -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+            Write-FruResult (New-FruResultBody -Success $restoreOk -Action 'Restore' -Verify $restoreVerify -Fields $restoreResultFields -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -DeviceName $restoreDeviceName)
             if (-not $restoreOk) {
                 Write-Host ("错误：FRU 镜像恢复失败：{0}" -f $restoreErr) -ForegroundColor Red
                 exit 1
@@ -365,7 +427,9 @@ try {
                 foreach ($line in $reportLines) { Write-Host $line }
             }
             Write-FruProgress -Stage 'done'
-            Write-FruResult (New-FruResultBody -Success $true -Action 'Show' -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $frus[0]) -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId)
+            $showDeviceName = Get-FruFieldValue -Fru $frus[0] -Path @('device', 'name')
+            if ($null -eq $showDeviceName) { $showDeviceName = '' }
+            Write-FruResult (New-FruResultBody -Success $true -Action 'Show' -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $frus[0]) -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -DeviceName $showDeviceName)
             return
         }
 
@@ -483,7 +547,7 @@ try {
         if ($diffs.Count -eq 0) {
             Write-Host '未修改任何字段。'
             Write-FruProgress -Stage 'done'
-            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId -DeviceName $selDeviceName)
             return
         }
 
@@ -498,7 +562,7 @@ try {
         if (-not $Force -and -not $Yes) {
             if (-not (Read-YesNo -Prompt '确认写入 FRU（不可撤销）？输入 Y 确认，直接回车取消')) {
                 Write-Host '已取消，未做任何修改。'
-                Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+                Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'noop' -Fields (Get-FruFieldsForResult -Fru $fru) -Writable @(Get-FruWritableKeys) -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId -DeviceName $selDeviceName)
                 return
             }
         }
@@ -538,10 +602,10 @@ try {
         if ($mismatch.Count -eq 0) {
             Write-Host 'FRU 已更新，回读校验通过。'
             Write-FruProgress -Stage 'done'
-            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'passed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+            Write-FruResult (New-FruResultBody -Success $true -Action $resultAction -Verify 'passed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId -DeviceName $selDeviceName)
         } else {
             Write-Host ("FRU 回读校验失败：{0}" -f ($mismatch -join '；')) -ForegroundColor Red
-            Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'failed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId)
+            Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'failed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId -DeviceName $selDeviceName)
             exit 1
         }
     } finally {

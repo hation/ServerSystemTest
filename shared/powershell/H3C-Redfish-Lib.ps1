@@ -3113,22 +3113,26 @@ function Get-RedfishFru {
 # 查询 FRU：返回 /api/fru 的完整数组；-DeviceId >=0 时返回匹配 device.id 的单个对象。
 function Get-FruInfo {
     param([int]$DeviceId = -1)
-    # 纯 IPMI 会话（FRU 会话失败后的 IPMI 兜底）：无 Redfish 数据源，从 EEPROM 读 12 字段
+    # IPMI 通道统一设备号：未指定（-1）时读设备 0
+    $ipmiFruId = if ($DeviceId -ge 0) { $DeviceId } else { 0 }
+    # 纯 IPMI 会话（FRU 会话失败后的 IPMI 兜底）：无 Redfish 数据源，按设备号从 EEPROM 读 12 字段
     if ($script:FruWriteMode -eq 'Ipmi' -and $script:FruAuthMode -ne 'RedfishBmc') {
-        $one = Merge-IpmiFruValues -Fru $null
-        if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
-        return $one
+        return (Merge-IpmiFruValues -Fru $null -FruId $ipmiFruId -DeviceName (Get-IpmiFruDeviceName -FruId $ipmiFruId))
     }
     if ($script:FruAuthMode -eq 'RedfishBmc') {
+        # IPMI 写入模式：设备号交给 IPMI 通道读 EEPROM 实际值，设备名取 fru print 段头
+        if ($script:FruWriteMode -eq 'Ipmi') {
+            return (Merge-IpmiFruValues -Fru $null -FruId $ipmiFruId -DeviceName (Get-IpmiFruDeviceName -FruId $ipmiFruId))
+        }
         if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
-        $one = Get-RedfishFru
-        # IPMI 写入模式下展示 EEPROM 实际值（Redfish 只读字段可能与 EEPROM 不一致）
-        if ($script:FruWriteMode -eq 'Ipmi') { $one = Merge-IpmiFruValues -Fru $one }
-        if ($DeviceId -ge 0) { return $one }
-        return $one
+        return (Get-RedfishFru)
     }
     # 标准/OEM Redfish 品牌：从 ComputerSystem + Chassis 标准字段映射 13 个友好键
     if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') {
+        # IPMI 模式下放开任意设备号（Redfish 只暴露伪设备 0，独立 FRU 只存在于 EEPROM）
+        if ($script:FruWriteMode -eq 'Ipmi' -and $DeviceId -ge 0) {
+            return (Merge-IpmiFruValues -Fru $null -FruId $ipmiFruId -DeviceName (Get-IpmiFruDeviceName -FruId $ipmiFruId))
+        }
         if ($DeviceId -ge 0 -and $DeviceId -ne 0) { throw "未找到设备 ID 为 $DeviceId 的 FRU" }
         $brand = ''
         if ($null -ne $script:RfRes) {

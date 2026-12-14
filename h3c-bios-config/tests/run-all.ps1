@@ -43,6 +43,7 @@ $script:testFiles = @(
     'test-fru.ps1',
     'test-fru-contract.ps1',
     'test-fru-ipmi.ps1',
+    'test-fru-list.ps1',
     'test-multibrand-fru.ps1',
     'test-bios-snapshot.ps1',
     'test-multibrand-snapshot.ps1',

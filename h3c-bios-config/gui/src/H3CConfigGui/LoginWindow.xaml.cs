@@ -45,14 +45,14 @@ public partial class LoginWindow : HandyControl.Controls.Window
         var state = _stateStore.Load();
         _scanRanges = state.LastScanRanges;
 
-        // 主机下拉：HostsStore 与配置状态里的主机合并（去重保序）
+        // 主机下拉：HostsStore 与配置状态里的主机合并（去重保序），统一去 http(s):// 前缀后展示
         var hosts = _hostsStore.Load().ToList();
         foreach (var h in state.Hosts)
         {
             if (!hosts.Any(x => string.Equals(x, h, StringComparison.OrdinalIgnoreCase))) { hosts.Add(h); }
         }
-        Conn.Hosts = hosts;
-        Conn.HostText = state.LastHost;
+        Conn.Hosts = HostNormalizer.NormalizeAll(hosts);
+        Conn.HostText = HostNormalizer.Normalize(state.LastHost);
         Conn.UserName = state.LastUser;
         // Config 语义：勾选「保存凭据」= 在 config-state.json 记忆用户名（密码永不落盘），保持原默认勾选
         Conn.RememberCredential = true;
@@ -63,7 +63,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     private void RememberHost(string host)
     {
-        host = host?.Trim() ?? "";
+        host = HostNormalizer.Normalize(host);
         if (string.IsNullOrEmpty(host)) { return; }
         Conn.Hosts = _hostsStore.Add(host);
         Conn.HostText = host;   // 重绑下拉后重写显示值，防被清空
@@ -102,7 +102,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         state.LastScanRanges = _scanRanges.ToList();
         _stateStore.Save(state);
 
-        var baseUrl = dlg.SelectedBase ?? "";
+        // discovery 的 base 带 scheme（https://<ip>），地址栏/参数只放裸地址 host[:port]
+        var baseUrl = HostNormalizer.Normalize(dlg.SelectedBase);
         if (string.IsNullOrEmpty(baseUrl))
         {
             SetStatus("扫描完成；请在结果列表中点「登录」选择要连接的 BMC。", false);
@@ -128,7 +129,9 @@ public partial class LoginWindow : HandyControl.Controls.Window
     private async void Connect(object? sender, EventArgs e)
     {
         if (_busy) { return; }
-        var host = Conn.HostText.Trim();
+        // 归一化并写回地址栏：用户粘贴 https://<ip> 时，脚本参数与记忆地址只拿裸地址
+        var host = HostNormalizer.Normalize(Conn.HostText);
+        Conn.HostText = host;
         var user = Conn.UserName.Trim();
         var pass = Conn.Password;
 

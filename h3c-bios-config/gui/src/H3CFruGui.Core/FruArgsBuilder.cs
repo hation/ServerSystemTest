@@ -1,4 +1,5 @@
 ﻿using System.Text.RegularExpressions;
+using ServerTools.Gui.Core;
 
 namespace H3CFruGui.Core;
 
@@ -135,29 +136,13 @@ public static class FruArgsBuilder
     public static string Redact(string line)
         => IpmiPassRegex.Replace(PassRegex.Replace(line, "${1}***"), "${1}***");
 
-    /// <summary>规范化主机名：去 http(s):// 前缀、去尾斜杠、小写（与脚本 Get-NormalizedHost 一致，用于备份跨主机校验）。</summary>
-    public static string NormalizeHost(string address)
-    {
-        var s = address ?? string.Empty;
-        if (s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) { s = s["https://".Length..]; }
-        else if (s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) { s = s["http://".Length..]; }
-        return s.TrimEnd('/').ToLowerInvariant();
-    }
+    /// <summary>规范化主机名：去 http(s):// 前缀、去尾斜杠、小写（与脚本 Get-NormalizedHost 一致，用于备份跨主机校验）。
+    /// 委托共享 <see cref="HostNormalizer.Normalize"/>（FRU / Config 两个 GUI 共用同一份语义）。</summary>
+    public static string NormalizeHost(string address) => HostNormalizer.Normalize(address);
 
     /// <summary>批量规范化主机名（地址记忆列表用）：逐项 <c>Trim()</c> + <see cref="NormalizeHost"/>，
     /// 丢弃空串，按 <see cref="StringComparer.OrdinalIgnoreCase"/> 去重并保持首次出现顺序。</summary>
-    public static IReadOnlyList<string> NormalizeHosts(IEnumerable<string> hosts)
-    {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<string>();
-        foreach (var raw in hosts ?? Array.Empty<string>())
-        {
-            var host = NormalizeHost((raw ?? string.Empty).Trim());
-            if (host.Length == 0) { continue; }
-            if (seen.Add(host)) { result.Add(host); }
-        }
-        return result;
-    }
+    public static IReadOnlyList<string> NormalizeHosts(IEnumerable<string> hosts) => HostNormalizer.NormalizeAll(hosts);
 
     /// <summary>
     /// IPMI 参数：ipmi 为 null → 空；Enabled = false → <c>-NoIpmi</c>；Enabled = true → <c>-IpmiTool/-IpmiUser/-IpmiPass/-IpmiPort [-IpmiPreferred]</c>。

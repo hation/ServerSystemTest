@@ -303,7 +303,9 @@ public partial class LoginWindow : HandyControl.Controls.Window
             return;
         }
 
-        var host = Conn.HostText.Trim();
+        // 归一化并写回地址栏：用户粘贴 https://<ip> 时，脚本参数与记忆地址只拿裸地址
+        var host = HostNormalizer.Normalize(Conn.HostText);
+        Conn.HostText = host;
         if (string.IsNullOrEmpty(host)) { SetStatus("请输入 HDM 地址。", error: true); Growl.Warning("请输入 HDM 地址。"); return; }
         var user = Conn.UserName.Trim();
         var pass = Conn.Password;

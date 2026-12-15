@@ -431,16 +431,17 @@ public partial class LoginWindow : HandyControl.Controls.Window
                 onExit: code =>
                 {
                     // 用户直关登录页时应用会退出、Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
+                    // 与主窗口一致：Exited 线程不得同步等 UI
                     try
                     {
-                        Dispatcher.Invoke(() =>
+                        _ = Dispatcher.BeginInvoke(new Action(() =>
                         {
                             AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
                             SetRunning(false);
                             StageText.Text = "完成";
                             ProgressBar.Value = 1;
                             onCompleted(outDir);
-                        });
+                        }));
                     }
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
                     catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
@@ -479,7 +480,15 @@ public partial class LoginWindow : HandyControl.Controls.Window
         var safe = LogRedactor.RedactLine(line);
         // 直关登录页杀进程时，被杀进程的最后输出可能在 Dispatcher 关闭中到达：直接丢弃
         if (Dispatcher.HasShutdownStarted) { return; }
-        Dispatcher.Invoke(() => _log.AppendLine(safe));
+        // 与主窗口一致：输出回调线程不得同步等 UI。登录页目前只 Kill 不 Dispose，
+        // 但后续若补 Dispose，同步 Invoke 会立刻复现「Dispose 等输出收尾 / 输出回调等 UI」的同类死锁。
+        try
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() => _log.AppendLine(safe)));
+        }
+        catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+        catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+        catch (OperationCanceledException) { /* 关窗竞态：静默丢弃该行日志 */ }
     }
 
     /// <summary>命令日志落盘（AppData\H3CFruGui\cmdlog.txt）：写前经 FruArgsBuilder.Redact 打码，绝不落明文密码。</summary>

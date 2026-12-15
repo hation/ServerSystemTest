@@ -1,4 +1,4 @@
-FirPE Disk Cleaner (Native x86/x64) v38
+FirPE Disk Cleaner (Native x86/x64) v43
 =======================================
 
 IMPORTANT USAGE:
@@ -553,3 +553,56 @@ Diagnostic modes (run with a command line argument):
   protected; valid and unclassified entries are kept). It writes only
   firmware variables, never any disk - but do not run it on a machine you
   do not intend to modify.
+
+v39 changes (force delete also covers the current boot entry):
+- When the "强制删除（忽略“检测到系统”保护）" switch is on, the current
+  boot entry (BootCurrent) is now checkable and deletable too. Previously
+  BootCurrent was a hard protection and stayed uncheckable even with the
+  switch on.
+- The strong confirmation and the backup-then-delete flow are unchanged:
+  a protected/force-unlocked selection still shows one extra strong
+  confirmation (default button "No"), and everything is backed up first
+  and deleted only afterwards, fully restorable via "Restore Backup...".
+- The "系统存在判定" (is the owning system still present?) logic is
+  UNCHANGED - force delete still only unlocks the protection gate; it
+  never changes the system-existence verdict.
+- This switch exists in the GUI only; the CLI (-ueficlean) has no
+  force-delete switch.
+
+v40 changes (fix the misleading "BootCurrent protected" log line):
+- Fixed the cleanup-start log line in the requested-boot-entry cleanup
+  path (UefiCleanupBootNums): it used to always say "BootCurrent
+  protected", even when the force-delete switch was on and the current
+  boot entry was NOT protected. It now reflects the actual mode: with
+  force delete on it says "...; current boot entry allowed", otherwise
+  it keeps "...; BootCurrent protected".
+- This is a wording-only fix - the deletion, protection and backup
+  behaviour is otherwise unchanged.
+
+v41 changes (sort the Restore Backup list newest-first):
+- The "Restore Backup..." dialog now lists backups newest-first: the most
+  recent backup appears on top, so the latest state is easier to find and
+  restore. The list was previously shown in manifest (append) order, i.e.
+  oldest first.
+- Sorting is display-only and done in memory: the manifest.txt file on
+  disk is not rewritten or reordered, and the entry numbers / backup
+  directory names are unchanged. The backup, restore and delete behaviour
+  is identical to v40.
+
+v42 changes (Restore Backup dialog bottom margin):
+- The "Restore Backup..." dialog now lays out its list and bottom buttons
+  relative to the real client area, keeping a fixed bottom margin. The
+  bottom buttons no longer sit flush against the window edge, so they look
+  better and are easier to click.
+- The dialog window is slightly taller to make room for the margin.
+- Layout/geometry only - no functional change: the list contents,
+  selection, restore and delete behaviour are identical to v41.
+
+v43 changes (boot entry picker dialog bottom margin):
+- The boot entry picker dialog now lays out its list and bottom controls
+  relative to the real client area, keeping a fixed bottom margin. The
+  bottom row of controls no longer sits flush against the window edge, so
+  it looks better and is easier to click.
+- The dialog window is slightly taller to make room for the margin.
+- Layout/geometry only - no functional change: the list contents,
+  checkbox selection, delete and restore behaviour are identical to v42.

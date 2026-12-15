@@ -369,6 +369,23 @@ static int hex_val(char c)
     return -1;
 }
 
+/* V41：把 entries[0..n) 按 Date 降序排序（最新备份在前）。Date 为定宽零填充的
+ * YYYYMMDD-HHMMSS，字典序即时间序；插入排序，严格大于才后移，保证等值稳定。
+ * 仅排内存数组，不改写 manifest.txt，也不影响备份/还原逻辑。 */
+static void backup_list_sort_desc(BackupEntry* e, int n)
+{
+    int i, j;
+    for (i = 1; i < n; i++) {
+        BackupEntry key = e[i];
+        j = i - 1;
+        while (j >= 0 && strcmp(e[j].Date, key.Date) < 0) {
+            e[j + 1] = e[j];
+            j--;
+        }
+        e[j + 1] = key;
+    }
+}
+
 /* 解析 manifest 全部行 → entries[]。| 分隔 5 段；解析失败的行跳过。
  * 返回条目数（>=0）；manifest 打不开返回负值。 */
 int BackupList(BackupEntry* entries, int max)
@@ -473,6 +490,7 @@ int BackupList(BackupEntry* entries, int max)
 
         entries[n++] = be;
     }
+    backup_list_sort_desc(entries, n);  /* V41：返回给 GUI 前按 Date 最新在前 */
     fclose(f);
     return n;
 }

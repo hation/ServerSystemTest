@@ -2812,8 +2812,10 @@ int UefiCleanupInvalid(UefiCleanResult* out)
  * - 逐条：BootCurrent 保护 → 回读确认变量存在 → DeleteBootVar → BootOrder 维护；
  * - 不重判 Verdict（用户显式指定删除，不再按 valid/invalid 过滤）；
  * - 绝不动分区/文件；固件变量仅在删除路径内写。
+ * V39：allowBootCurrent!=0 时不再跳过当前启动项（随「强制删除」放开）。
  * ===================================================================== */
-int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count)
+int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count,
+                        int allowBootCurrent)
 {
     char b[200];
     int enumOk;
@@ -2830,7 +2832,11 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
     }
 
     ResolveFirmwareApi();
-    AppendLog("U5 cleanup start (delete requested boot entries; BootCurrent protected)");
+    /* V40：措辞修正——allowBootCurrent!=0 时当前启动项并非受保护，日志应反映实际模式 */
+    if (allowBootCurrent)
+        AppendLog("U5 cleanup start (delete requested boot entries; current boot entry allowed)");
+    else
+        AppendLog("U5 cleanup start (delete requested boot entries; BootCurrent protected)");
 
     /* ---- 前置门：任一不满足即降级，绝不尝试删除（与 UefiCleanupInvalid 相同） ---- */
     if (!out->IsUefi) {
@@ -2899,11 +2905,17 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
         }
         desc = (e && e->Description[0]) ? e->Description : "-";
 
-        /* 保护当前引导项（不计失败） */
-        if (e && e->IsBootCurrent) {
-            sprintf(b, "U5 skip %s (BootCurrent protected)", name);
+        /* 保护当前引导项：仅当未放开（allowBootCurrent==0）时跳过（不计失败）。
+         * V39：allowBootCurrent!=0 时改为强制删除该当前启动项 */
+        if (e && e->IsBootCurrent && !allowBootCurrent) {
+            sprintf(b, "V39 skip Boot%04X (current boot, protected)", (unsigned)num);
             AppendLog(b);
             continue;
+        }
+        if (e && e->IsBootCurrent) {
+            /* 放开保护：记录将删除当前启动项（随后走正常删除路径） */
+            sprintf(b, "V39 force delete Boot%04X (current boot entry)", (unsigned)num);
+            AppendLog(b);
         }
 
         /* 回读确认变量仍存在：不存在 → skip；读不可确认 → 按删除失败处理 */

@@ -1124,15 +1124,16 @@ static void dlg_font(HWND ctl)
     SendMessageA(ctl, WM_SETFONT, (WPARAM)g_logFont, TRUE);
 }
 
-/* V31：行是否可勾选——越界→0；Deletable→1；否则仅当开启「强制删除」
- * 且该行非当前引导项（BootCurrent 始终硬保护）→1。 */
+/* V31：行是否可勾选——越界→0；Deletable→1；否则仅当开启「强制删除」→1。
+ * V39：开启强制删除后放开所有受保护项（含当前引导项 BootCurrent）。 */
 static int picker_row_selectable(int row)
 {
     UefiBootEntry* e;
     if (row < 0 || row >= g_uefiResult.EntryCount) return 0;
     e = &g_uefiResult.Entries[row];
     if (e->Deletable) return 1;
-    return (g_pickerForce && !e->IsBootCurrent) ? 1 : 0;
+    /* V39：开启强制删除后放开所有受保护项（含当前引导项） */
+    return g_pickerForce ? 1 : 0;
 }
 
 /* V31：按「强制删除」开关状态刷新勾选框可见性/勾选态、判定列文本与汇总。
@@ -1197,6 +1198,39 @@ static void picker_refresh(HWND hwnd)
     if (g_pickerCtx.sumText) SetWindowTextA(g_pickerCtx.sumText, sumbuf);
 
     g_pickerRefreshing = 0;
+}
+
+/* V43：勾选对话框自适应布局——底部按钮保留固定下边距，不再贴底 */
+static void picker_layout(HWND hwnd)
+{
+    RECT rc;
+    int W, H, margin = 10, gap = 6, btnH = 30, bottomMargin = 16;
+    int btnY, sumY, lvTop = 32, lvH, delX;
+    HWND lv = g_pickerCtx.lv;
+    HWND sum = g_pickerCtx.sumText;
+    HWND chk = g_pickerCtx.forceChk;
+    HWND b1, b2, b3;
+
+    GetClientRect(hwnd, &rc);
+    W = rc.right - rc.left;
+    H = rc.bottom - rc.top;
+
+    btnY = H - bottomMargin - btnH;
+    sumY = btnY - 8 - 18;
+    lvH  = sumY - gap - lvTop;
+    if (lvH < 60) lvH = 60;   /* 极小窗口兜底，避免负高度 */
+
+    b1 = GetDlgItem(hwnd, IDD_PICKER_RESTORE);
+    b2 = GetDlgItem(hwnd, IDD_PICKER_DELETE);
+    b3 = GetDlgItem(hwnd, IDCANCEL);
+    delX = W - margin - 85 - 15 - 130;   /* 取消右对齐，删除按钮在其左 15px */
+
+    if (lv)  MoveWindow(lv, margin, lvTop, W - margin * 2, lvH, TRUE);
+    if (sum) MoveWindow(sum, margin, sumY, W - margin * 2, 18, TRUE);
+    if (chk) MoveWindow(chk, margin + 120, btnY + 2, 340, 26, TRUE);
+    if (b1)  MoveWindow(b1, margin, btnY, 110, btnH, TRUE);
+    if (b2)  MoveWindow(b2, delX, btnY, 130, btnH, TRUE);
+    if (b3)  MoveWindow(b3, W - margin - 85, btnY, 85, btnH, TRUE);
 }
 
 /* 勾选对话框窗口过程 */
@@ -1330,8 +1364,13 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
             625, 320, 85, 30, hwnd, (HMENU)(INT_PTR)IDCANCEL, g_hInst, NULL);
         dlg_font(btn);
         /* 默认按钮=取消（回车/聚焦先落取消，宁漏不删）；「删除勾选」为普通按钮 */
+        picker_layout(hwnd);
         break;
     }
+
+    case WM_SIZE:
+        picker_layout(hwnd);
+        break;
 
     case WM_COMMAND:
         if (LOWORD(wp) == IDD_PICKER_DELETE) {
@@ -1405,6 +1444,31 @@ static LRESULT CALLBACK BootPickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+/* V42：恢复对话框自适应布局——底部按钮保留固定下边距，不再贴底 */
+static void restore_layout(HWND hwnd)
+{
+    RECT rc;
+    int W, H, margin = 10, gap = 12, btnH = 30, bottomMargin = 16, btnY, lvH;
+    HWND lv, b1, b2, b3;
+
+    GetClientRect(hwnd, &rc);
+    W = rc.right - rc.left;
+    H = rc.bottom - rc.top;
+    btnY = H - bottomMargin - btnH;
+    lvH  = btnY - margin - gap;
+    if (lvH < 60) lvH = 60;   /* 极小窗口兜底，避免负高度 */
+
+    lv = GetDlgItem(hwnd, IDD_RESTORE_LIST);
+    b1 = GetDlgItem(hwnd, IDD_RESTORE_DO);
+    b2 = GetDlgItem(hwnd, IDD_RESTORE_DEL);
+    b3 = GetDlgItem(hwnd, IDCANCEL);
+
+    if (lv) MoveWindow(lv, margin, margin, W - margin * 2, lvH, TRUE);
+    if (b1) MoveWindow(b1, margin,   btnY, 100, btnH, TRUE);
+    if (b2) MoveWindow(b2, margin+110, btnY, 130, btnH, TRUE);
+    if (b3) MoveWindow(b3, W - margin - 85, btnY, 85, btnH, TRUE);
 }
 
 /* 恢复对话框窗口过程 */
@@ -1493,8 +1557,13 @@ static LRESULT CALLBACK RestorePickerProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
             EnableWindow(GetDlgItem(hwnd, IDD_RESTORE_DEL), FALSE);
             MessageBoxA(hwnd, CN_NO_BACKUP, CN_CLEANBOOT, MB_OK | MB_ICONINFORMATION);
         }
+        restore_layout(hwnd);
         break;
     }
+
+    case WM_SIZE:
+        restore_layout(hwnd);
+        break;
 
     case WM_COMMAND:
         if (LOWORD(wp) == IDD_RESTORE_DO) {
@@ -1704,7 +1773,7 @@ static void ExecuteBootDeletion(HWND parent, UefiBootEntry* sel[], int nsel)
 
     /* 4) 删引导项（主线程同步，含回读校验与 BootOrder 维护） */
     BootLog("V28 UefiCleanupBootNums start");
-    UefiCleanupBootNums(&g_uefiResult, nums, nsel);
+    UefiCleanupBootNums(&g_uefiResult, nums, nsel, g_pickerForce);
     BootLog("V28 UefiCleanupBootNums done");
 
     /* 5) 全删成功才继续；固件删失败 → 按 DeletedCount 分流（有实删则保留备份） */
@@ -1812,7 +1881,7 @@ static void RestorePicker(HWND parent)
 {
     HWND hDlg;
 
-    hDlg = CreateDlgFrame(parent, 720, 360, RESTORE_CLASS, CN_RESTORE_BTN);
+    hDlg = CreateDlgFrame(parent, 720, 392, RESTORE_CLASS, CN_RESTORE_BTN);
     if (!hDlg) {
         AppendLog("V28 restore picker create failed.");
         return;
@@ -1827,7 +1896,7 @@ static void BootPicker(HWND parent)
     HWND hDlg;
 
     memset(&g_pickerCtx, 0, sizeof(g_pickerCtx));
-    hDlg = CreateDlgFrame(parent, 720, 390, PICKER_CLASS,
+    hDlg = CreateDlgFrame(parent, 720, 420, PICKER_CLASS,
                           CN_PICKER_TITLE CN_PICKER_HINT);
     if (!hDlg) {
         AppendLog("V28 boot picker create failed.");

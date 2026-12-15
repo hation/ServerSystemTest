@@ -87,8 +87,11 @@ int UefiCleanupInvalid(UefiCleanResult* out);
  * 调用方负责收集编号并已向用户确认；本函数只执行删除。
  * 前置门与 UefiCleanupInvalid 相同；逐条回读校验 + BootCurrent 保护 +
  * BootOrder 维护 + 写入被拒降级停止。不重判 Verdict（用户显式指定）。
+ * V39：allowBootCurrent!=0 时不再跳过当前启动项（BootCurrent），
+ * 允许随「强制删除」一并删除该条目。
  * 返回 0 成功调用；失败置 out->Degraded。 */
-int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count);
+int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count,
+                        int allowBootCurrent);
 
 /* 对 out->Entries[0..EntryCount) 逐条填充 Family/FileExists/SystemExists/
  * Deletable/BlockReason（只读）。enumOk=0 → SystemExists 一律 -1、Deletable=0。

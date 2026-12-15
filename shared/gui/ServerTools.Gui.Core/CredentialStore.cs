@@ -6,8 +6,7 @@ namespace ServerTools.Gui.Core;
 public record StoredCredential(string User, string Pass);
 
 /// <summary>
-/// 凭据存储接口。真实实现将基于 Windows Credential Manager（P/Invoke，留实机验收，
-/// 页面层用接口注入）；此处仅定义契约，测试用 <see cref="MemoryCredentialStore"/>。
+/// 凭据存储接口。实现见 <see cref="FileCredentialStore"/>（Windows DPAPI 加密文件）。
 /// </summary>
 public interface ICredentialStore
 {
@@ -19,19 +18,4 @@ public interface ICredentialStore
 
     /// <summary>删除指定目标的凭据；不存在则无操作。</summary>
     void Delete(string target);
-}
-
-/// <summary>内存版凭据存储（单测/原型用，进程内有效）。</summary>
-public class MemoryCredentialStore : ICredentialStore
-{
-    private readonly Dictionary<string, StoredCredential> _credentials = new();
-
-    public StoredCredential? Read(string target)
-        => _credentials.TryGetValue(target, out var cred) ? cred : null;
-
-    public void Write(string target, string user, string pass)
-        => _credentials[target] = new StoredCredential(user, pass);
-
-    public void Delete(string target)
-        => _credentials.Remove(target);
 }

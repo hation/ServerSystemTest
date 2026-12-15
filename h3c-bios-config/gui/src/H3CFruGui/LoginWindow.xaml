@@ -26,16 +26,16 @@
     <StackPanel Grid.Row="0" Margin="{StaticResource Spacing.XS}">
       <TextBlock Text="H3C 服务器 FRU 工具"
                  FontSize="{StaticResource FontSize.Title}" FontWeight="Bold"/>
-      <TextBlock Text="连接 HDM（BMC）后进入主界面；连接参数、IPMI 配置与凭据管理都在本页。"
+      <TextBlock Text="连接 HDM（BMC）后进入主界面；连接参数、IPMI 配置与记住密码都在本页。"
                  Foreground="{DynamicResource SecondaryTextBrush}"
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"/>
     </StackPanel>
 
     <!-- 连接参数（共享面板）：RememberPassword 由代码按 login.json 的持久化记忆恢复（默认不记住密码）。
-         口令只在连接成功、或点「保存口令」时才落盘；取消勾选 / 清除登录状态会删掉本机已存密文。 -->
+         口令只在连接成功且勾选「记住密码」时落盘；取消勾选 / 清除登录状态会删掉本机已存密文。 -->
     <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
-                        ShowCredentialButtons="True" ConnectButtonText="连接并查看"/>
+                        ConnectButtonText="连接并查看"/>
 
     <!-- IPMI 配置：卡头只留短标题（长解释下沉到卡内一行说明），
          控件行用 WrapPanel：780 宽下放不下时自动换行，SizeToContent=Height 会自适应高度，不横向裁切。 -->

@@ -27,9 +27,9 @@
                  Margin="{StaticResource Spacing.XS}"/>
     </StackPanel>
 
-    <!-- 连接参数（共享面板）：Config 不显示凭据按钮，连接成功后由本页打开配置页并隐藏自己 -->
+    <!-- 连接参数（共享面板）：连接成功后由本页打开配置页并隐藏自己 -->
     <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
-                        ShowCredentialButtons="False" ConnectButtonText="连接"/>
+                        ConnectButtonText="连接"/>
 
     <!-- 密码提示 + 状态：面板行内放不下长提示，独立成行（Caption）避免被裁切 -->
     <StackPanel Grid.Row="2">

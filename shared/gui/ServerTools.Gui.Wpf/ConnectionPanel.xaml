@@ -41,7 +41,7 @@
                   VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
       </StackPanel>
 
-      <!-- 行 2：连接 / 清除登录状态 / 日志 / 可选凭据按钮 -->
+      <!-- 行 2：连接 / 清除登录状态 / 日志 -->
       <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
         <Button x:Name="ConnectBtn" Content="连接" Style="{StaticResource ButtonPrimary}"
                 Foreground="{StaticResource ButtonTextBrush}"
@@ -51,12 +51,6 @@
                 Width="116" Height="34" Click="ClearSession_Click" Margin="{StaticResource Spacing.XS}"/>
         <Button x:Name="LogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
                 Width="90" Height="34" Click="Log_Click" Margin="{StaticResource Spacing.XS}"/>
-        <Button x:Name="SaveCredBtn" Content="保存当前 HDM 密码" Style="{StaticResource ButtonDefault}"
-                Height="34" Visibility="Collapsed" Click="SaveCredential_Click"
-                Margin="{StaticResource Spacing.XS}"/>
-        <Button x:Name="DeleteCredBtn" Content="删除已存密码" Style="{StaticResource ButtonDefault}"
-                Height="34" Visibility="Collapsed" Click="DeleteCredential_Click"
-                Margin="{StaticResource Spacing.XS}"/>
       </WrapPanel>
 
       <!-- 行 3：空态提示 -->

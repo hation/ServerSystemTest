@@ -23,7 +23,7 @@ internal sealed record FruLoginState(string Host, string User, string Pass, int 
     string Status, bool StatusIsError, string Log);
 
 /// <summary>
-/// FRU 登录页：承载连接参数（共享 <see cref="ConnectionPanel"/>）、IPMI 配置、凭据管理、目标设备号，
+/// FRU 登录页：承载连接参数（共享 <see cref="ConnectionPanel"/>）、IPMI 配置、目标设备号，
 /// 并在这里跑 <c>H3C-FRU.ps1 Show</c>（进度 / 停止 / 日志）；成功后触发 <see cref="Connected"/>，
 /// 由 <see cref="App"/> 打开主窗口并隐藏本页。失败留在本页（红色状态 + 日志可查）。
 /// 关闭本页且未进入主窗口 → 应用退出（<c>ShutdownMode=OnLastWindowClose</c>）。
@@ -75,8 +75,6 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.LocalIpRequested += (_, _) => LocalIp();
         Conn.ClearSessionRequested += (_, _) => ClearSession();
         Conn.LogRequested += (_, _) => LogViewerDialog.Show(this, () => _log.ToString(), ScriptPaths.CmdLogPath);
-        Conn.SaveCredentialRequested += (_, _) => SaveCredential();
-        Conn.DeleteCredentialRequested += (_, _) => DeleteCredential();
         Conn.HostCommitted += (_, host) => RememberHost(host);
         Conn.HostSelectionChanged += (_, host) => FillCredentials(host);
         // 「记住密码」勾选变化：取消勾选立即删除该地址的已存密文（用户直接关窗也不残留）。
@@ -333,53 +331,6 @@ public partial class LoginWindow : HandyControl.Controls.Window
                 Growl.Error("清除登录状态失败，详见运行日志。");
             }
         }, ViewMilestones);
-    }
-
-    // ---------------- 凭据管理 ----------------
-
-    /// <summary>保存当前输入的 HDM 凭据（target = H3CFruGui/Bmc/&lt;host&gt;）。
-    /// 按钮语义 = 显式保存口令：写成功后同步勾上「记住密码」并落盘，避免「没勾选却记了口令」的界面/磁盘不一致。</summary>
-    private void SaveCredential()
-    {
-        var host = Conn.HostText.Trim();
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写 HDM 地址。"); return; }
-        var user = Conn.UserName.Trim();
-        var pass = Conn.Password;
-        if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)) { Growl.Warning("请先填写用户名与密码。"); return; }
-        try { _credentials.Write(CredTarget(host), user, pass); }
-        catch (Exception ex)
-        {
-            // 写盘失败（文件被占用/无权限）不得谎报成功，也不置勾选
-            AppendLog("保存 HDM 凭据失败：" + ex.Message);
-            Growl.Error("保存 HDM 凭据失败：" + ex.Message);
-            return;
-        }
-        Conn.RememberPassword = true;
-        try
-        {
-            var prefs = _loginPrefs.Load();
-            prefs.RememberPassword = true;
-            _loginPrefs.Save(prefs);
-        }
-        catch (Exception ex) { AppendLog("「记住密码」勾选状态保存失败：" + ex.Message); }
-        SetStatus($"已保存 {host} 的 HDM 凭据。", error: false);
-        Growl.Success($"已保存 {host} 的 HDM 凭据。");
-    }
-
-    /// <summary>删除当前 HDM 地址的已存凭据（无则无操作）。</summary>
-    private void DeleteCredential()
-    {
-        var host = Conn.HostText.Trim();
-        if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写 HDM 地址。"); return; }
-        try { _credentials.Delete(CredTarget(host)); }
-        catch (Exception ex)
-        {
-            AppendLog("删除 HDM 凭据失败：" + ex.Message);
-            Growl.Error("删除 HDM 凭据失败：" + ex.Message);
-            return;
-        }
-        SetStatus($"已删除 {host} 的 HDM 凭据。", error: false);
-        Growl.Success($"已删除 {host} 的 HDM 凭据。");
     }
 
     // ---------------- 连接（Show） ----------------

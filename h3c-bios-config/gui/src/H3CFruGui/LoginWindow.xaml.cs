@@ -30,10 +30,11 @@ internal sealed record FruLoginState(string Host, string User, string Pass, int 
 /// </summary>
 public partial class LoginWindow : HandyControl.Controls.Window
 {
-    // ---- 存储：HDM 地址记忆 / IPMI 配置 / 凭据（内存实现，真实凭据管理器留实机验收）----
+    // ---- 存储：HDM 地址记忆 / IPMI 配置 / 凭据（DPAPI 加密落盘）/ 登录记忆（地址 + 用户名 + 记住密码）----
     private readonly HostsStore _hostsStore = new(Path.Combine(ScriptPaths.AppDataDir, "hosts.json"));
     private readonly IpmiOptionsStore _ipmiStore = new(Path.Combine(ScriptPaths.AppDataDir, "ipmi.json"));
-    private readonly ICredentialStore _credentials = new MemoryCredentialStore();
+    private readonly ICredentialStore _credentials = new FileCredentialStore(Path.Combine(ScriptPaths.AppDataDir, "login-secret.json"));
+    private readonly LoginPreferencesStore _loginPrefs = new(Path.Combine(ScriptPaths.AppDataDir, "login.json"));
 
     /// <summary>构造时传入的重建状态；OnLoaded 回填完成后置空（避免日志字符串被第二份引用长期持有）。</summary>
     private FruLoginState? _state;
@@ -66,8 +67,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         InitializeComponent();
         _state = state;
 
-        // 面板默认勾选「保存凭据」；FRU 原行为是默认不勾选（密码走会话缓存复用），故显式关闭。
-        Conn.RememberCredential = false;
+        // FRU 默认不记住密码（密码走会话缓存复用）：实际勾选状态在 OnLoaded 由 login.json 的持久化记忆恢复。
+        Conn.RememberPassword = false;
 
         Conn.ConnectRequested += (_, _) => Connect();
         Conn.ScanRequested += (_, _) => ScanBmc();
@@ -78,6 +79,12 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.DeleteCredentialRequested += (_, _) => DeleteCredential();
         Conn.HostCommitted += (_, host) => RememberHost(host);
         Conn.HostSelectionChanged += (_, host) => FillCredentials(host);
+        // 「记住密码」勾选变化：取消勾选立即删除该地址的已存密文（用户直接关窗也不残留）。
+        // 程序化赋值同样会触发事件，故处理器只读勾选状态、不写复选框（天然无递归）且全程幂等。
+        Conn.RememberPasswordChanged += (_, _) =>
+        {
+            if (!Conn.RememberPassword) { DeleteStoredPassword(Conn.HostText); }
+        };
 
         // 关闭登录页即退出应用（预期语义）：仍有子进程时先杀进程树；不弹确认框阻塞退出。
         // 用代码订阅而非 XAML 属性，避免绑定到 HandyControl.Controls.Window 可能隐藏的同名事件。
@@ -122,9 +129,21 @@ public partial class LoginWindow : HandyControl.Controls.Window
         IpmiToolBox.Text = string.IsNullOrWhiteSpace(tool) ? AutoDetectBundledIpmiTool() : tool;
         IpmiPortBox.Value = _state?.IpmiPort ?? ipmi.Port;
         DeviceIdBox.Value = _state?.DeviceId ?? 0;
-        Conn.HostText = _state?.Host ?? "";
-        Conn.UserName = _state?.User ?? "";
+
+        // 上次登录记忆：地址 + 用户名 + 「记住密码」勾选状态（只在 OnLoaded 读取一次，须在重绑下拉之后写入输入框）
+        var prefs = _loginPrefs.Load();
+        Conn.HostText = _state?.Host ?? prefs.LastHost;
+        Conn.UserName = _state?.User ?? prefs.LastUser;
         Conn.Password = _state?.Pass ?? "";
+        // 主题重建时快照给的是当前输入，勾选状态仍以持久化记忆为准，避免换肤后勾选丢失
+        Conn.RememberPassword = prefs.RememberPassword;
+
+        // 记住密码且该地址有密文 → 自动填回（未记住/读不到/解密为空则留空，由用户手输）
+        if (_state is null && prefs.RememberPassword && !string.IsNullOrEmpty(prefs.LastHost))
+        {
+            var saved = _credentials.Read(CredTarget(prefs.LastHost));
+            if (saved is not null && !string.IsNullOrEmpty(saved.Pass)) { Conn.Password = saved.Pass; }
+        }
 
         _scanRanges = ScanRangesStore.Load(ScriptPaths.ScanRangesPath);
         Conn.FocusHost();
@@ -172,24 +191,75 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     // ---------------- 地址记忆 / 凭据填充 ----------------
 
-    /// <summary>新地址回车 / 连接 / 扫描选中后加入记忆列表，并顺带填充保存过的凭据。</summary>
-    private void RememberHost(string host)
+    /// <summary>新地址回车 / 连接 / 扫描选中后加入记忆列表，并（默认）顺带填充保存过的凭据。
+    /// <paramref name="fillCredential"/> 为 false 时只记忆地址：连接路径用用户刚输入的凭据，
+    /// 避免已存旧值覆盖输入框而让「界面口令」与「实际使用的口令」不一致。</summary>
+    private void RememberHost(string host, bool fillCredential = true)
     {
         host = FruArgsBuilder.NormalizeHost(host ?? "");
         if (string.IsNullOrEmpty(host)) return;
         var hosts = FruArgsBuilder.NormalizeHosts(_hostsStore.Add(host));
         Conn.Hosts = hosts;
         Conn.ShowHostHint = hosts.Count == 0;
-        FillCredentials(host);
+        if (fillCredential) { FillCredentials(host); }
     }
 
-    /// <summary>读取目标主机的 HDM 凭据回填面板（无保存则不覆盖用户输入）。</summary>
+    /// <summary>读取目标主机的 HDM 凭据回填面板（无保存则不覆盖用户输入）。
+    /// 未勾选「记住密码」时不读密文、不填口令：切换下拉 / 回车触发本方法也不会把口令偷偷填回。</summary>
     private void FillCredentials(string host)
     {
+        if (!Conn.RememberPassword) { return; }
         var hdm = _credentials.Read(CredTarget(host));
         if (hdm is null) { return; }
         Conn.UserName = hdm.User;
         Conn.Password = hdm.Pass;
+    }
+
+    /// <summary>
+    /// 连接成功后才落盘的登录记忆：勾选「记住密码」写本机密文，并记录地址 / 用户名 / 勾选状态。
+    /// 用调用方传入的「本次实际连接使用的」host / user / pass，避免回调期间用户改输入框导致记错。
+    /// 落盘失败只记日志，不影响已成功的连接。
+    /// </summary>
+    private void SaveLoginMemory(string host, string user, string pass, bool remember)
+    {
+        try
+        {
+            if (remember) { _credentials.Write(CredTarget(host), user, pass); }
+            _loginPrefs.Save(new LoginPreferences
+            {
+                LastHost = host,
+                LastUser = user,
+                RememberPassword = remember,
+            });
+        }
+        catch (Exception ex) { AppendLog("登录记忆保存失败（不影响本次连接）：" + ex.Message); }
+    }
+
+    /// <summary>
+    /// 等同「取消勾选记住密码」：取消勾选 + 删除该地址的本机密文 + 落盘 RememberPassword=false。
+    /// 幂等：重复调用（密文本就不存在）无副作用；失败只记日志，不阻断调用方流程。
+    /// </summary>
+    private void ForgetPassword(string host)
+    {
+        Conn.RememberPassword = false;
+        DeleteStoredPassword(host);
+    }
+
+    /// <summary>
+    /// 删除该地址的本机密文并落盘「不记住密码」（不改复选框，供勾选变化事件调用，故不会递归）。
+    /// 幂等：密文本就不存在时无副作用；失败只记日志，绝不把异常抛回 UI 事件。
+    /// </summary>
+    private void DeleteStoredPassword(string host)
+    {
+        try
+        {
+            var normalized = HostNormalizer.Normalize(host);
+            if (!string.IsNullOrEmpty(normalized)) { _credentials.Delete(CredTarget(normalized)); }
+            var prefs = _loginPrefs.Load();
+            prefs.RememberPassword = false;
+            _loginPrefs.Save(prefs);
+        }
+        catch (Exception ex) { AppendLog("删除本机已存口令失败：" + ex.Message); }
     }
 
     // ---------------- 扫描 BMC / 设置本机IP / 清除登录状态 ----------------
@@ -238,7 +308,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         if (result.Applied && !string.IsNullOrWhiteSpace(result.Ipv4)) { Conn.HostText = result.Ipv4; }
     }
 
-    /// <summary>清除登录状态：两键确认（确认按钮文本：确认清除）→ H3C-SessionCache.ps1 -Action Clear 全部清空。</summary>
+    /// <summary>清除登录状态：两键确认（确认按钮文本：确认清除）→ H3C-SessionCache.ps1 -Action Clear 全部清空；
+    /// 清空成功后再同步清掉本机已存口令（等同取消勾选「记住密码」），否则密文会残留。</summary>
     private void ClearSession()
     {
         if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
@@ -251,6 +322,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         {
             if (ResultParser.Parse(Path.Combine(dir, "result.json")).Success)
             {
+                // 会话缓存已清空 → 顺带清本机密文与「记住密码」勾选，避免「清了会话却还记得口令」
+                ForgetPassword(Conn.HostText);
                 SetStatus("已清除本机保存的 HDM 登录状态。", error: false);
                 Growl.Success("已清除本机保存的 HDM 登录状态。");
             }
@@ -264,7 +337,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     // ---------------- 凭据管理 ----------------
 
-    /// <summary>保存当前输入的 HDM 凭据（target = H3CFruGui/Bmc/&lt;host&gt;）。</summary>
+    /// <summary>保存当前输入的 HDM 凭据（target = H3CFruGui/Bmc/&lt;host&gt;）。
+    /// 按钮语义 = 显式保存口令：写成功后同步勾上「记住密码」并落盘，避免「没勾选却记了口令」的界面/磁盘不一致。</summary>
     private void SaveCredential()
     {
         var host = Conn.HostText.Trim();
@@ -272,7 +346,22 @@ public partial class LoginWindow : HandyControl.Controls.Window
         var user = Conn.UserName.Trim();
         var pass = Conn.Password;
         if (string.IsNullOrEmpty(user) || string.IsNullOrEmpty(pass)) { Growl.Warning("请先填写用户名与密码。"); return; }
-        _credentials.Write(CredTarget(host), user, pass);
+        try { _credentials.Write(CredTarget(host), user, pass); }
+        catch (Exception ex)
+        {
+            // 写盘失败（文件被占用/无权限）不得谎报成功，也不置勾选
+            AppendLog("保存 HDM 凭据失败：" + ex.Message);
+            Growl.Error("保存 HDM 凭据失败：" + ex.Message);
+            return;
+        }
+        Conn.RememberPassword = true;
+        try
+        {
+            var prefs = _loginPrefs.Load();
+            prefs.RememberPassword = true;
+            _loginPrefs.Save(prefs);
+        }
+        catch (Exception ex) { AppendLog("「记住密码」勾选状态保存失败：" + ex.Message); }
         SetStatus($"已保存 {host} 的 HDM 凭据。", error: false);
         Growl.Success($"已保存 {host} 的 HDM 凭据。");
     }
@@ -282,7 +371,13 @@ public partial class LoginWindow : HandyControl.Controls.Window
     {
         var host = Conn.HostText.Trim();
         if (string.IsNullOrEmpty(host)) { Growl.Warning("请先填写 HDM 地址。"); return; }
-        _credentials.Delete(CredTarget(host));
+        try { _credentials.Delete(CredTarget(host)); }
+        catch (Exception ex)
+        {
+            AppendLog("删除 HDM 凭据失败：" + ex.Message);
+            Growl.Error("删除 HDM 凭据失败：" + ex.Message);
+            return;
+        }
         SetStatus($"已删除 {host} 的 HDM 凭据。", error: false);
         Growl.Success($"已删除 {host} 的 HDM 凭据。");
     }
@@ -291,7 +386,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     /// <summary>
     /// 连接：校验地址/用户名（密码空时回退已存凭据，仍空则放行让脚本走会话缓存）→
-    /// 按勾选保存凭据 → 持久化 IPMI 配置 → 运行 <c>H3C-FRU.ps1 Show</c>（进度 + 停止 + 日志）。
+    /// 取消勾选「记住密码」时立刻删除已存密文 → 持久化 IPMI 配置 → 运行 <c>H3C-FRU.ps1 Show</c>（进度 + 停止 + 日志）。
+    /// 勾选时的密文与登录记忆一律等连接成功后再落盘（见 <see cref="SaveLoginMemory"/>）。
     /// </summary>
     private void Connect()
     {
@@ -324,8 +420,13 @@ public partial class LoginWindow : HandyControl.Controls.Window
         }
         if (string.IsNullOrEmpty(user)) { SetStatus("请输入用户名。", error: true); Growl.Warning("请输入用户名。"); return; }
 
-        RememberHost(host);   // 连接后地址加入记忆列表
-        if (Conn.RememberCredential) { _credentials.Write(CredTarget(host), user, pass); }
+        // 只记忆地址，不回填已存凭据：本方法上方已把「用户本次输入」写进 user/pass 局部变量，
+        // 若此处回填旧值会冲掉输入框，造成界面显示的口令与实际传参不一致。
+        RememberHost(host, fillCredential: false);
+        // 取消勾选 → 立刻删除该地址的密文（连接失败也删，绝不留下旧口令）；
+        // 勾选时的写入必须等连接成功再做，否则地址打错 / 口令输错会覆盖「上次成功连接」的记忆并写入错误口令。
+        var remember = Conn.RememberPassword;
+        if (!remember) { ForgetPassword(host); }
 
         var ipmi = CurrentIpmi();
         try { _ipmiStore.Save(ipmi); } catch { /* 持久化失败不阻断连接 */ }
@@ -340,15 +441,18 @@ public partial class LoginWindow : HandyControl.Controls.Window
         ProgressBar.Value = 0;
         StageText.Text = "连接中";
         RunTask(ScriptPaths.FruScript, args, outDir,
-            dir => ParseShowResult(dir, normalized, user, pass, deviceId, ipmi), ViewMilestones);
+            dir => ParseShowResult(dir, normalized, user, pass, deviceId, ipmi, remember), ViewMilestones);
     }
 
-    /// <summary>Show 结束：成功 → 触发 <see cref="Connected"/>（App 打开主窗口）；失败 → 留在本页并红色提示。</summary>
-    private void ParseShowResult(string outDir, string host, string user, string pass, int deviceId, IpmiOptions ipmi)
+    /// <summary>Show 结束：成功 → 先落盘登录记忆，再触发 <see cref="Connected"/>（App 打开主窗口）；
+    /// 失败 → 不写任何登录记忆 / 凭据（不覆盖已存的正确口令），留在本页并红色提示。</summary>
+    private void ParseShowResult(string outDir, string host, string user, string pass, int deviceId,
+        IpmiOptions ipmi, bool remember)
     {
         var result = ResultParser.Parse(Path.Combine(outDir, "result.json"));
         if (result.Success)
         {
+            SaveLoginMemory(host, user, pass, remember);
             SetStatus($"连接成功，已加载 {result.Fields.Count} 项 FRU 字段。", error: false);
             Connected?.Invoke(new FruSession(host, user, pass, deviceId, ipmi), result);
             return;

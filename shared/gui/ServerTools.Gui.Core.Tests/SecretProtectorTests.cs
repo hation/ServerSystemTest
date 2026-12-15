@@ -33,4 +33,39 @@ public sealed class SecretProtectorTests
         Assert.NotEqual("p@ssw0rd", cipher);
         Assert.Equal("p@ssw0rd", SecretProtector.Unprotect(cipher));
     }
+
+    [Fact]
+    public void Protect_Unprotect_RoundTrips_WithDefaultEntropy()
+    {
+        if (!OperatingSystem.IsWindows()) { return; }
+
+        const string plain = "p@ssw0rd";
+        var cipher = SecretProtector.Protect(plain, SecretProtector.DefaultEntropy);
+
+        Assert.Equal(plain, SecretProtector.Unprotect(cipher, SecretProtector.DefaultEntropy));
+    }
+
+    [Fact]
+    public void Protect_Unprotect_RoundTrips_WithCustomEntropy()
+    {
+        if (!OperatingSystem.IsWindows()) { return; }
+
+        const string plain = "p@ssw0rd";
+        var cipher = SecretProtector.Protect(plain, FileCredentialStore.CredentialsEntropy);
+
+        Assert.Equal(plain, SecretProtector.Unprotect(cipher, FileCredentialStore.CredentialsEntropy));
+    }
+
+    [Fact]
+    public void Protect_CustomEntropy_CannotBeUnprotectedWithDefaultEntropy()
+    {
+        if (!OperatingSystem.IsWindows()) { return; }
+
+        const string plain = "p@ssw0rd";
+        var cipher = SecretProtector.Protect(plain, FileCredentialStore.CredentialsEntropy);
+
+        // DPAPI 自带随机 IV，密文不同不能证明熵隔离；必须验证「换熵解不开」才可证伪
+        Assert.Equal("", SecretProtector.Unprotect(cipher, SecretProtector.DefaultEntropy));
+        Assert.Equal(plain, SecretProtector.Unprotect(cipher, FileCredentialStore.CredentialsEntropy));
+    }
 }

@@ -14,17 +14,22 @@ namespace H3CConfigGui;
 
 /// <summary>
 /// 登录页：主机记忆（<see cref="HostsStore"/>）+ 扫描 BMC（<see cref="ScanRangeDialog"/>）+
-/// 用户名/密码 + 保存凭据 + 清除登录状态 + 连接。
+/// 用户名/密码 + 记住密码 + 清除登录状态 + 连接。
 /// 连接 = <c>H3C-Config.ps1 -Action Preview</c> 只读校验，成功后打开 <see cref="ConfigWindow"/>。
 /// </summary>
 public partial class LoginWindow : HandyControl.Controls.Window
 {
     private readonly HostsStore _hostsStore = new(Path.Combine(ScriptPaths.AppDataDir, "hosts.json"));
     private readonly ConfigStateStore _stateStore = new(Path.Combine(ScriptPaths.AppDataDir, "config-state.json"));
+    // 密码记忆：勾选「记住密码」才把口令 DPAPI 加密写入 login-secret.json；勾选状态存 login.json（只含界面记忆）
+    private readonly ICredentialStore _credentials = new FileCredentialStore(Path.Combine(ScriptPaths.AppDataDir, "login-secret.json"));
+    private readonly LoginPreferencesStore _loginPrefs = new(Path.Combine(ScriptPaths.AppDataDir, "login.json"));
 
     private bool _busy;
     private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
     private readonly StringBuilder _sessionLog = new();
+    // 「记住密码」同步重入守卫：ClearSavedCredential 会程序化设置勾选状态并再次触发该事件
+    private bool _suppressRememberSync;
 
     public LoginWindow()
     {
@@ -37,6 +42,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.ClearSessionRequested += ClearSession;
         Conn.LogRequested += ShowLog;
         Conn.HostCommitted += (_, host) => RememberHost(host);
+        // 「记住密码」勾选变化：取消勾选立即删除已存密文（不必等连接成功/清除登录状态）
+        Conn.RememberPasswordChanged += (_, _) => OnRememberPasswordChanged();
         // HostSelectionChanged：Config 原「地址下拉选中」无动作，故不订阅，避免覆盖用户正在输入的内容。
     }
 
@@ -54,8 +61,14 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.Hosts = HostNormalizer.NormalizeAll(hosts);
         Conn.HostText = HostNormalizer.Normalize(state.LastHost);
         Conn.UserName = state.LastUser;
-        // Config 语义：勾选「保存凭据」= 在 config-state.json 记忆用户名（密码永不落盘），保持原默认勾选
-        Conn.RememberCredential = true;
+        // 「记住密码」勾选状态跟随上次选择（login.json）；勾选时用 DPAPI 解密已存口令回填，未勾选/无密文则保持空
+        Conn.RememberPassword = _loginPrefs.Load().RememberPassword;
+        if (Conn.RememberPassword)
+        {
+            // Conn.HostText 是归一化后的上次主机（与落盘凭据的 target 一致），避免历史数据带 scheme 时读不到
+            var cred = _credentials.Read(Conn.HostText);
+            if (cred != null && !string.IsNullOrEmpty(cred.Pass)) { Conn.Password = cred.Pass; }
+        }
         Conn.FocusHost();
     }
 
@@ -163,10 +176,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
                 return;
             }
 
-            // 成功：记忆主机 + 上次主机/用户名（密码永不落盘）；打开配置页并隐藏登录页
+            // 成功：记忆主机 + 上次主机/用户名/「记住密码」选择与（可选）加密口令；打开配置页并隐藏登录页
             Conn.Hosts = _hostsStore.Add(host);
             Conn.HostText = host;
-            SaveLoginState(host, user);
+            SaveLoginState(host, user, pass);
             SetStatus($"连接成功：{result.Server.Model} / SN {result.Server.SerialNumber} / BIOS {result.Server.BiosVersion}", false);
             OpenConfigWindow(new ConnectionContext
             {
@@ -196,13 +209,13 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Hide();
     }
 
-    // ---------------- 清除登录状态（会话缓存） ----------------
+    // ---------------- 清除登录状态（会话缓存 + 已存口令） ----------------
 
     private async void ClearSession(object? sender, EventArgs e)
     {
         if (_busy) { return; }
         var confirm = MessageBox.Show(this,
-            "将删除本机保存的 HDM 登录状态（会话缓存）。是否继续？",
+            "将删除本机保存的 HDM 登录状态（会话缓存）与已记住的密码。是否继续？",
             "确认清除", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (confirm != MessageBoxResult.Yes) { return; }
         if (!File.Exists(ScriptPaths.SessionCacheScript))
@@ -225,6 +238,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
             if (result.Success)
             {
                 Conn.Password = "";
+                ClearSavedCredential();
                 SetStatus("已清除本机保存的 HDM 登录状态。", false);
             }
             else
@@ -246,19 +260,93 @@ public partial class LoginWindow : HandyControl.Controls.Window
     // ---------------- 状态 / 运行 ----------------
 
     /// <summary>
-    /// 记忆上次主机/用户名到配置状态。
-    /// 注意：密码绝不落盘——勾选「保存凭据」仅表示在 <c>config-state.json</c> 中记住主机+用户名；
-    /// 密码由脚本侧 <c>H3C-SessionCache.ps1</c> 管理的会话缓存复用。
+    /// 记忆上次主机/用户名与「记住密码」选择。
+    /// 用户名恒存（不受勾选框影响）；密码仅在勾选「记住密码」时经 DPAPI 加密写入
+    /// <c>login-secret.json</c>，取消勾选即删除该主机的已存密文。
+    /// 记住密码相关落盘失败只记日志，不阻断已成功的登录。
     /// </summary>
-    private void SaveLoginState(string host, string user)
+    private void SaveLoginState(string host, string user, string pass)
     {
-        var rememberUser = Conn.RememberCredential;
+        var rememberPassword = Conn.RememberPassword;
         var state = _stateStore.Load();
         state.LastHost = host;
-        state.LastUser = rememberUser ? user : "";
+        state.LastUser = user;
         state.LastScanRanges = _scanRanges.ToList();
         state.Hosts = _hostsStore.Load().ToList();
         _stateStore.Save(state);
+
+        try
+        {
+            // 勾选 → 覆盖写本机密文；取消勾选 → 删除该主机的已存密文（不留旧口令）
+            if (rememberPassword) { _credentials.Write(host, user, pass); }
+            else { _credentials.Delete(host); }
+            _loginPrefs.Save(new LoginPreferences
+            {
+                LastHost = host,
+                LastUser = user,
+                RememberPassword = rememberPassword,
+            });
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"登录记忆保存失败：{ex.Message}"); /* 凭据/prefs 写失败不影响本次登录 */
+        }
+    }
+
+    /// <summary>清除本机已存的登录记忆：删除该主机密文 + 取消「记住密码」勾选；失败只记日志。</summary>
+    private void ClearSavedCredential()
+    {
+        Conn.RememberPassword = false;
+        try
+        {
+            var host = HostNormalizer.Normalize(Conn.HostText);
+            if (!string.IsNullOrEmpty(host)) { _credentials.Delete(host); }
+            var prefs = _loginPrefs.Load();
+            prefs.RememberPassword = false;
+            _loginPrefs.Save(prefs);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"清除已存口令失败：{ex.Message}"); /* 删密文失败不影响会话缓存清空结果 */
+        }
+    }
+
+    /// <summary>
+    /// 「记住密码」勾选变化（用户点击或 <see cref="ConnectionPanel.RememberPassword"/> 程序化设置都会触发，故必须幂等）：
+    /// 取消勾选 → 立即删除当前主机的已存密文并落盘 <c>rememberPassword=false</c>
+    /// （用户直接关窗或连接失败也不会残留旧口令）；勾选 → 只落盘 <c>true</c>，
+    /// 口令要等连接成功后由 <see cref="SaveLoginState"/> 写入，避免未验证的口令落盘。
+    /// 失败只记日志，绝不把异常抛回 UI 事件。
+    /// </summary>
+    private void OnRememberPasswordChanged()
+    {
+        // 重入守卫：本方法执行期间若再次触发（如内部程序化设置勾选状态），直接跳过，避免多层嵌套。
+        // 注：ClearSavedCredential 设 RememberPassword=false 时守卫为 false，本方法会正常执行一次，
+        // 随后 ClearSavedCredential 自己再执行一遍；「删密文 + 落盘 false」重复执行是幂等的。
+        if (_suppressRememberSync) { return; }
+        _suppressRememberSync = true;
+        try
+        {
+            var remember = Conn.RememberPassword;
+            if (!remember)
+            {
+                // 地址为空时不删（无从定位 target），只把偏好落盘为「不记住」
+                var host = HostNormalizer.Normalize(Conn.HostText);
+                if (!string.IsNullOrEmpty(host)) { _credentials.Delete(host); }
+            }
+            // 只改勾选状态，LastHost/LastUser 沿用已读到的值；重复写同一状态是幂等的
+            var prefs = _loginPrefs.Load();
+            prefs.RememberPassword = remember;
+            _loginPrefs.Save(prefs);
+        }
+        catch (Exception ex)
+        {
+            AppendLog($"「记住密码」状态保存失败：{ex.Message}"); /* 落盘失败不影响用户继续操作 */
+        }
+        finally
+        {
+            _suppressRememberSync = false;
+        }
     }
 
     private void SetBusy(bool busy)

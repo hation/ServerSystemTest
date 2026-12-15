@@ -10,7 +10,7 @@
       <TextBlock Text="连接与环境"
                  FontSize="{StaticResource FontSize.Subtitle}"
                  FontWeight="SemiBold"/>
-      <TextBlock Text="配置 CLI、PowerShell、输出目录与 BMC 凭据。口令仅保存在内存中，不会写入设置或日志。"
+      <TextBlock Text="配置 CLI、PowerShell、输出目录与 BMC 凭据。勾选「记住密码」时口令以 Windows DPAPI 密文单独保存在本机，绝不明文写入设置或日志。"
                  Foreground="{DynamicResource SecondaryTextBrush}"
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"/>
@@ -54,11 +54,15 @@
 
         <TextBlock Grid.Row="3" Grid.Column="0" Text="BMC 用户名" VerticalAlignment="Center" Margin="0,6"/>
         <TextBox Grid.Row="3" Grid.Column="1" x:Name="UserNameBox" Margin="0,6" VerticalContentAlignment="Center"
-                 TextChanged="OnSettingTextChanged"/>
+                 TextChanged="OnSettingTextChanged" LostFocus="OnCredentialLostFocus"/>
 
         <TextBlock Grid.Row="4" Grid.Column="0" Text="BMC 口令" VerticalAlignment="Center" Margin="0,6"/>
         <PasswordBox Grid.Row="4" Grid.Column="1" x:Name="SecretBox" Margin="0,6" VerticalContentAlignment="Center"
-                     PasswordChanged="OnSecretChanged"/>
+                     PasswordChanged="OnSecretChanged" LostFocus="OnCredentialLostFocus"/>
+        <CheckBox Grid.Row="4" Grid.Column="2" x:Name="RememberPasswordCheck" Content="记住密码" Margin="8,6,0,6"
+                  VerticalAlignment="Center"
+                  ToolTip="勾选后密码用 Windows DPAPI 加密保存在本机，仅当前 Windows 账号可解密"
+                  Checked="OnRememberPasswordChanged" Unchecked="OnRememberPasswordChanged"/>
 
         <TextBlock Grid.Row="5" Grid.Column="0" Text="凭据文件" VerticalAlignment="Center" Margin="0,6"/>
         <TextBox Grid.Row="5" Grid.Column="1" x:Name="CredentialsBox" Margin="0,6" VerticalContentAlignment="Center"

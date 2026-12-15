@@ -28,7 +28,7 @@
                 Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.XS}"/>
       </StackPanel>
 
-      <!-- 行 1：用户名 + 密码 + 保存凭据 -->
+      <!-- 行 1：用户名 + 密码 + 记住密码 -->
       <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
         <TextBlock Text="用户名" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
         <hc:TextBox x:Name="UserBox" Width="130" VerticalAlignment="Center"
@@ -36,7 +36,8 @@
         <TextBlock Text="密码" VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
         <hc:PasswordBox x:Name="PassBox" Width="130" VerticalAlignment="Center"
                         Margin="{StaticResource Spacing.XS}"/>
-        <CheckBox x:Name="SaveCredCheck" Content="保存凭据" IsChecked="True"
+        <CheckBox x:Name="SaveCredCheck" Content="记住密码" IsChecked="False"
+                  ToolTip="勾选后密码用 Windows DPAPI 加密保存在本机，仅当前 Windows 账号可解密"
                   VerticalAlignment="Center" Margin="{StaticResource Spacing.XS}"/>
       </StackPanel>
 

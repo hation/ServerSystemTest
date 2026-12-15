@@ -8,7 +8,7 @@ using System.Windows.Input;
 namespace ServerTools.Gui.Wpf;
 
 /// <summary>
-/// 共享「连接参数」面板：HDM 地址（可编辑下拉 + 回车记忆）、用户名/密码/保存凭据、
+/// 共享「连接参数」面板：HDM 地址（可编辑下拉 + 回车记忆）、用户名/密码/记住密码、
 /// 连接 / 清除登录状态 / 日志 / 可选凭据按钮。
 /// 只做 UI 与事件转发（<c>?.Invoke</c>）：脚本执行、存储、日志、网络全部由宿主 app 负责，
 /// 故本类不引用任何 <c>H3CFruGui.*</c>/<c>H3CConfigGui.*</c>。
@@ -28,6 +28,9 @@ public partial class ConnectionPanel : UserControl
     public ConnectionPanel()
     {
         InitializeComponent();
+        // 挂勾选/取消勾选：程序化设置 RememberPassword 属性同样会触发，宿主处理须幂等
+        SaveCredCheck.Checked += SaveCredCheck_Changed;
+        SaveCredCheck.Unchecked += SaveCredCheck_Changed;
     }
 
     /// <summary>连接按钮被点击。</summary>
@@ -50,6 +53,9 @@ public partial class ConnectionPanel : UserControl
 
     /// <summary>删除已存密码被点击。</summary>
     public event EventHandler? DeleteCredentialRequested;
+
+    /// <summary>「记住密码」勾选状态变化（宿主据此在取消勾选时立即删除已存密文）。</summary>
+    public event EventHandler? RememberPasswordChanged;
 
     /// <summary>地址框回车（参数为去空白的输入文本，可能为空）。</summary>
     public event EventHandler<string>? HostCommitted;
@@ -109,8 +115,8 @@ public partial class ConnectionPanel : UserControl
         set => PassBox.Password = value ?? "";
     }
 
-    /// <summary>「保存凭据」勾选状态（默认 true）。</summary>
-    public bool RememberCredential
+    /// <summary>「记住密码」勾选状态（默认 false）。</summary>
+    public bool RememberPassword
     {
         get => SaveCredCheck.IsChecked == true;
         set => SaveCredCheck.IsChecked = value;
@@ -237,4 +243,8 @@ public partial class ConnectionPanel : UserControl
     private void SaveCredential_Click(object sender, RoutedEventArgs e) => SaveCredentialRequested?.Invoke(this, EventArgs.Empty);
 
     private void DeleteCredential_Click(object sender, RoutedEventArgs e) => DeleteCredentialRequested?.Invoke(this, EventArgs.Empty);
+
+    /// <summary>勾选/取消勾选都转发；只发事件，绝不回写 <c>SaveCredCheck.IsChecked</c>（否则递归）。</summary>
+    private void SaveCredCheck_Changed(object sender, RoutedEventArgs e)
+        => RememberPasswordChanged?.Invoke(this, EventArgs.Empty);
 }

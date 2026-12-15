@@ -32,7 +32,8 @@
                  Margin="{StaticResource Spacing.XS}"/>
     </StackPanel>
 
-    <!-- 连接参数（共享面板）：RememberCredential 由代码显式关闭（FRU 默认不保存凭据） -->
+    <!-- 连接参数（共享面板）：RememberPassword 由代码按 login.json 的持久化记忆恢复（默认不记住密码）。
+         口令只在连接成功、或点「保存口令」时才落盘；取消勾选 / 清除登录状态会删掉本机已存密文。 -->
     <sw:ConnectionPanel Grid.Row="1" x:Name="Conn"
                         ShowCredentialButtons="True" ConnectButtonText="连接并查看"/>
 

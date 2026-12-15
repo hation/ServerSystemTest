@@ -222,7 +222,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 onExit: code =>
                 {
                     // 窗口关闭/回调自身异常都必须在后台线程吞掉并记日志，否则进程直接崩
-                    try { Dispatcher.Invoke(() => OnDeviceListLoaded(outDir, code, startUtc, runId)); }
+                    // 必须非阻塞：Exited 线程同步等 UI 会与 UI 线程上的进程释放互等，导致卡死
+                    try { _ = Dispatcher.BeginInvoke(new Action(() => OnDeviceListLoaded(outDir, code, startUtc, runId))); }
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
                     catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
                     catch (Exception ex) { try { AppendLog("设备列表回调异常：" + ex.Message); } catch { /* 关窗竞态下连日志都可能失败 */ } }
@@ -273,8 +274,16 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// <summary>释放 List 子进程句柄（退出 / 超时 / 启动失败三条路径共用）。</summary>
     private void ReleaseListProc()
     {
-        try { _listProc?.Dispose(); } catch { /* 已释放 */ }
+        var p = _listProc;
         _listProc = null;
+        if (p is null) return;
+        // 必须后台延迟释放：UI 线程同步 Dispose 会等异步输出流关闭（CancelOutputRead 投递的输出回调），
+        // 而输出回调里的 AppendLog 又要回 UI 线程，二者互等即死锁（登录后 List 完成时卡死的根因）。
+        _ = System.Threading.Tasks.Task.Run(async () =>
+        {
+            await System.Threading.Tasks.Task.Delay(300).ConfigureAwait(false);
+            try { p.Dispose(); } catch { /* 已释放 */ }
+        });
     }
 
     /// <summary>
@@ -469,9 +478,10 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 onExit: code =>
                 {
                     // 用户直关窗口时 App 会先 StopTask，Dispatcher 可能已关闭：忽略回调而不是在后台线程抛异常
+                    // 统一非阻塞约定：Exited 线程不得同步等 UI
                     try
                     {
-                        Dispatcher.Invoke(() =>
+                        _ = Dispatcher.BeginInvoke(new Action(() =>
                         {
                             AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
                             SetRunning(false);
@@ -479,7 +489,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                             ProgressBar.Value = 1;
                             ProgressText.Text = "100%";
                             onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
-                        });
+                        }));
                     }
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
                     catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
@@ -511,11 +521,18 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var safe = LogRedactor.RedactLine(line);
         // 直关窗口杀进程时，被杀进程的最后输出可能在 Dispatcher 关闭中到达：直接丢弃，避免后台线程抛异常
         if (Dispatcher.HasShutdownStarted) { return; }
-        Dispatcher.Invoke(() =>
+        // 必须非阻塞：进程输出回调线程若同步等 UI，会在 Process.Dispose 等待输出收尾时死锁
+        try
         {
-            LogBox.AppendText(safe + Environment.NewLine);
-            LogBox.ScrollToEnd();
-        });
+            _ = Dispatcher.BeginInvoke(new Action(() =>
+            {
+                LogBox.AppendText(safe + Environment.NewLine);
+                LogBox.ScrollToEnd();
+            }));
+        }
+        catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+        catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+        catch (OperationCanceledException) { /* 关窗竞态：静默丢弃该行日志 */ }
     }
 
     /// <summary>命令日志落盘（AppData\H3CFruGui\cmdlog.txt）：写前经 FruArgsBuilder.Redact 打码，绝不落明文密码。</summary>

@@ -17,7 +17,7 @@ namespace H3CFruGui;
 /// 登录页状态快照：主题切换重建登录页时回填输入、窗口位置、状态文案与已产生的运行日志
 /// （含密码与日志文本，仅在进程内存中传递，不落盘；日志文本只在重建时整体复制一次）。
 /// </summary>
-internal sealed record FruLoginState(string Host, string User, string Pass, int DeviceId,
+internal sealed record FruLoginState(string Host, string User, string Pass, bool RememberPassword, int DeviceId,
     bool IpmiEnabled, bool IpmiPreferred, string IpmiTool, int IpmiPort,
     double Left, double Top, double Width,
     string Status, bool StatusIsError, string Log);
@@ -67,7 +67,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         InitializeComponent();
         _state = state;
 
-        // FRU 默认不记住密码（密码走会话缓存复用）：实际勾选状态在 OnLoaded 由 login.json 的持久化记忆恢复。
+        // FRU 默认不记住密码（密码走会话缓存复用）：实际勾选状态在 OnLoaded 由重建快照或 login.json 恢复。
         Conn.RememberPassword = false;
 
         Conn.ConnectRequested += (_, _) => Connect();
@@ -129,25 +129,27 @@ public partial class LoginWindow : HandyControl.Controls.Window
         DeviceIdBox.Value = _state?.DeviceId ?? 0;
 
         // 上次登录记忆：地址 + 用户名 + 「记住密码」勾选状态（只在 OnLoaded 读取一次，须在重绑下拉之后写入输入框）
+        // 快照（主题重建）优先于持久化记忆，这样换肤不会丢掉用户当前输入；_state 稍后置空，故先取出引用
+        var snapshot = _state;
         var prefs = _loginPrefs.Load();
-        Conn.HostText = _state?.Host ?? prefs.LastHost;
-        Conn.UserName = _state?.User ?? prefs.LastUser;
-        Conn.Password = _state?.Pass ?? "";
-        // 主题重建时快照给的是当前输入，勾选状态仍以持久化记忆为准，避免换肤后勾选丢失
-        Conn.RememberPassword = prefs.RememberPassword;
+        Conn.HostText = snapshot?.Host ?? prefs.LastHost;
+        Conn.UserName = snapshot?.User ?? prefs.LastUser;
+        Conn.Password = snapshot?.Pass ?? "";
+        Conn.RememberPassword = snapshot?.RememberPassword ?? prefs.RememberPassword;
 
-        // 记住密码且该地址有密文 → 自动填回（未记住/读不到/解密为空则留空，由用户手输）
-        if (_state is null && prefs.RememberPassword && !string.IsNullOrEmpty(prefs.LastHost))
+        // 勾选「记住密码」且当前口令为空 → 从本机密文回填（主题重建 / 重启都适用）；
+        // 密文属于别的账号时不回填：用旧账号的口令去连只会认证失败
+        if (Conn.RememberPassword && string.IsNullOrEmpty(Conn.Password))
         {
-            var saved = _credentials.Read(CredTarget(prefs.LastHost));
-            if (saved is not null && !string.IsNullOrEmpty(saved.Pass)) { Conn.Password = saved.Pass; }
+            var saved = _credentials.Read(CredTarget(Conn.HostText));
+            if (CredentialMatchesUser(saved, Conn.UserName)) { Conn.Password = saved!.Pass; }
         }
 
         _scanRanges = ScanRangesStore.Load(ScriptPaths.ScanRangesPath);
         Conn.FocusHost();
 
         // 主题重建回填：状态文案（含错误色）与已产生的运行日志（整段复制一次，之后继续追加）
-        if (_state is { } snapshot)
+        if (snapshot is not null)
         {
             if (!string.IsNullOrEmpty(snapshot.Status)) { SetStatus(snapshot.Status, snapshot.StatusIsError); }
             if (!string.IsNullOrEmpty(snapshot.Log)) { _log.Append(snapshot.Log); }
@@ -164,6 +166,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         if (!_initialized && _state is { } pending) { return pending; }
         return new FruLoginState(
             Host: Conn.HostText, User: Conn.UserName, Pass: Conn.Password,
+            RememberPassword: Conn.RememberPassword,
             DeviceId: (int)DeviceIdBox.Value,
             IpmiEnabled: EnableIpmiCheck.IsChecked == true,
             IpmiPreferred: PreferredIpmiCheck.IsChecked == true,
@@ -175,6 +178,12 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     /// <summary>HDM 凭据 target 键：<c>H3CFruGui/Bmc/&lt;host&gt;</c>（与 IPMI 的 <c>:ipmi</c> 后缀区分）。</summary>
     private static string CredTarget(string host) => "H3CFruGui/Bmc/" + FruArgsBuilder.NormalizeHost(host);
+
+    /// <summary>密文里的用户名与当前账号不一致时视为不可用：
+    /// 用户改了账号却留空口令，用另一个账号的旧口令去连只会得到认证失败。</summary>
+    private static bool CredentialMatchesUser(StoredCredential? cred, string user) =>
+        cred is not null && !string.IsNullOrEmpty(cred.Pass)
+        && (string.IsNullOrEmpty(cred.User) || string.Equals(cred.User, user, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>探测部署包内 tools\ipmitool.exe 的绝对路径；不存在返回空串（留空由脚本回退自动选择）。</summary>
     private static string AutoDetectBundledIpmiTool()
@@ -234,26 +243,40 @@ public partial class LoginWindow : HandyControl.Controls.Window
     }
 
     /// <summary>
-    /// 等同「取消勾选记住密码」：取消勾选 + 删除该地址的本机密文 + 落盘 RememberPassword=false。
+    /// 「本次连接不勾选记住密码」：取消勾选 + 只删除该地址的本机密文（不动其他主机 / 上次地址的记忆）。
     /// 幂等：重复调用（密文本就不存在）无副作用；失败只记日志，不阻断调用方流程。
     /// </summary>
     private void ForgetPassword(string host)
     {
         Conn.RememberPassword = false;
-        DeleteStoredPassword(host);
+        DeleteStoredPassword(host, includeLastHost: false);
     }
 
     /// <summary>
-    /// 删除该地址的本机密文并落盘「不记住密码」（不改复选框，供勾选变化事件调用，故不会递归）。
+    /// 删除当前地址的本机密文，并落盘「不记住密码」（不改复选框，供勾选变化事件调用，故不会递归）。
+    /// <paramref name="includeLastHost"/> 区分两种语义：
+    /// <list type="bullet">
+    /// <item><c>true</c>（显式「取消记住」）：连带删除「上次成功连接的地址」的密文——地址栏可能已被改过 / 清空，
+    /// 只删当前地址会漏掉旧地址的密文，而勾选已关，用户没有别的入口清理。</item>
+    /// <item><c>false</c>（本次连接不勾选）：只影响本次连接的地址，绝不能误删其他主机已记住的密文。</item>
+    /// </list>
     /// 幂等：密文本就不存在时无副作用；失败只记日志，绝不把异常抛回 UI 事件。
     /// </summary>
-    private void DeleteStoredPassword(string host)
+    private void DeleteStoredPassword(string host, bool includeLastHost = true)
     {
         try
         {
+            var prefs = _loginPrefs.Load();
             var normalized = HostNormalizer.Normalize(host);
             if (!string.IsNullOrEmpty(normalized)) { _credentials.Delete(CredTarget(normalized)); }
-            var prefs = _loginPrefs.Load();
+            if (includeLastHost)
+            {
+                var last = HostNormalizer.Normalize(prefs.LastHost);
+                if (!string.IsNullOrEmpty(last) && !string.Equals(last, normalized, StringComparison.OrdinalIgnoreCase))
+                {
+                    _credentials.Delete(CredTarget(last));
+                }
+            }
             prefs.RememberPassword = false;
             _loginPrefs.Save(prefs);
         }
@@ -269,7 +292,13 @@ public partial class LoginWindow : HandyControl.Controls.Window
         var host = Conn.HostText.Trim();
         var user = Conn.UserName.Trim();
         var pass = Conn.Password;
-        if (string.IsNullOrEmpty(pass)) { pass = _credentials.Read(CredTarget(host))?.Pass ?? ""; }
+        // 未勾选「记住密码」时不读密文：扫描对话框里的口令框不能出现用户已明确不保存的旧口令；
+        // 密文属于别的账号时同样视为没有可用密文（不填、不报错）
+        if (string.IsNullOrEmpty(pass) && Conn.RememberPassword)
+        {
+            var saved = _credentials.Read(CredTarget(host));
+            if (CredentialMatchesUser(saved, user)) { pass = saved!.Pass; }
+        }
 
         var dlg = ScanRangeDialog.Show(this, new ScanRangeDialogOptions
         {
@@ -320,8 +349,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
         {
             if (ResultParser.Parse(Path.Combine(dir, "result.json")).Success)
             {
-                // 会话缓存已清空 → 顺带清本机密文与「记住密码」勾选，避免「清了会话却还记得口令」
-                ForgetPassword(Conn.HostText);
+                // 会话缓存已清空 → 顺带清本机密文与「记住密码」勾选，避免「清了会话却还记得口令」；
+                // 这是用户显式「取消记住」的入口，连同上次连接地址的密文一起清（includeLastHost: true）
+                Conn.RememberPassword = false;
+                DeleteStoredPassword(Conn.HostText, includeLastHost: true);
                 SetStatus("已清除本机保存的 HDM 登录状态。", error: false);
                 Growl.Success("已清除本机保存的 HDM 登录状态。");
             }
@@ -336,7 +367,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
     // ---------------- 连接（Show） ----------------
 
     /// <summary>
-    /// 连接：校验地址/用户名（密码空时回退已存凭据，仍空则放行让脚本走会话缓存）→
+    /// 连接：校验地址/用户名（勾选「记住密码」且密码为空时回退本机密文，仍空则放行让脚本走会话缓存）→
     /// 取消勾选「记住密码」时立刻删除已存密文 → 持久化 IPMI 配置 → 运行 <c>H3C-FRU.ps1 Show</c>（进度 + 停止 + 日志）。
     /// 勾选时的密文与登录记忆一律等连接成功后再落盘（见 <see cref="SaveLoginMemory"/>）。
     /// </summary>
@@ -356,15 +387,15 @@ public partial class LoginWindow : HandyControl.Controls.Window
         if (string.IsNullOrEmpty(host)) { SetStatus("请输入 HDM 地址。", error: true); Growl.Warning("请输入 HDM 地址。"); return; }
         var user = Conn.UserName.Trim();
         var pass = Conn.Password;
-        if (string.IsNullOrEmpty(pass))
+        if (string.IsNullOrEmpty(pass) && Conn.RememberPassword)
         {
-            // 密码空时回退读保存的凭据（免重复输入；v1.0 行为）
+            // 仅在勾选「记住密码」时回退读本机密文（未勾选说明用户已明确不记，不应偷偷填回）；
+            // 且只补口令不改用户名：用户可能刚把账号改成别的，用密文里的旧账号覆盖会导致「界面账号与实际连接账号不一致」；
+            // 密文属于别的账号时视为没有可用密文（否则会拿旧账号的口令去连，只得到认证失败）
             var cred = _credentials.Read(CredTarget(host));
-            if (cred != null)
+            if (CredentialMatchesUser(cred, user))
             {
-                user = cred.User;
-                pass = cred.Pass;
-                Conn.UserName = user;
+                pass = cred!.Pass;
                 Conn.Password = pass;
             }
             // 凭据也没有 → 放行空 Pass（v1.1 门禁放宽）：脚本走缓存登录，无缓存时脚本报认证错误不挂起

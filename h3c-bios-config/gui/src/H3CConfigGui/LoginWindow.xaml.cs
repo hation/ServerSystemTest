@@ -62,12 +62,22 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.HostText = HostNormalizer.Normalize(state.LastHost);
         Conn.UserName = state.LastUser;
         // 「记住密码」勾选状态跟随上次选择（login.json）；勾选时用 DPAPI 解密已存口令回填，未勾选/无密文则保持空
-        Conn.RememberPassword = _loginPrefs.Load().RememberPassword;
-        if (Conn.RememberPassword)
+        // 程序化设置勾选会触发 RememberPasswordChanged，而那里会「读 login.json → 回写」：
+        // 一旦读取失败（文件损坏/无权限）就会以默认值覆盖 lastHost/lastUser，故回填期间关闭该同步
+        _suppressRememberSync = true;
+        try
         {
-            // Conn.HostText 是归一化后的上次主机（与落盘凭据的 target 一致），避免历史数据带 scheme 时读不到
-            var cred = _credentials.Read(Conn.HostText);
-            if (cred != null && !string.IsNullOrEmpty(cred.Pass)) { Conn.Password = cred.Pass; }
+            Conn.RememberPassword = _loginPrefs.Load().RememberPassword;
+            if (Conn.RememberPassword)
+            {
+                // Conn.HostText 是归一化后的上次主机（与落盘凭据的 target 一致），避免历史数据带 scheme 时读不到
+                var cred = _credentials.Read(Conn.HostText);
+                if (cred != null && !string.IsNullOrEmpty(cred.Pass)) { Conn.Password = cred.Pass; }
+            }
+        }
+        finally
+        {
+            _suppressRememberSync = false;
         }
         Conn.FocusHost();
     }
@@ -299,9 +309,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
         Conn.RememberPassword = false;
         try
         {
-            var host = HostNormalizer.Normalize(Conn.HostText);
-            if (!string.IsNullOrEmpty(host)) { _credentials.Delete(host); }
             var prefs = _loginPrefs.Load();
+            DeleteStoredCredentials(Conn.HostText, prefs);
             prefs.RememberPassword = false;
             _loginPrefs.Save(prefs);
         }
@@ -312,8 +321,24 @@ public partial class LoginWindow : HandyControl.Controls.Window
     }
 
     /// <summary>
+    /// 删除「当前地址」与「上次成功连接的地址」两个 target 的本机密文：
+    /// 用户可能在取消勾选前改过 / 清空地址栏，只删当前地址会漏删上次连接的密文（旧口令既用不上也删不掉）。
+    /// 归一化后为空的 target 跳过；两者相同则只删一次。
+    /// </summary>
+    private void DeleteStoredCredentials(string host, LoginPreferences prefs)
+    {
+        var normalized = HostNormalizer.Normalize(host);
+        var last = HostNormalizer.Normalize(prefs.LastHost);
+        if (!string.IsNullOrEmpty(normalized)) { _credentials.Delete(normalized); }
+        if (!string.IsNullOrEmpty(last) && !string.Equals(last, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            _credentials.Delete(last);
+        }
+    }
+
+    /// <summary>
     /// 「记住密码」勾选变化（用户点击或 <see cref="ConnectionPanel.RememberPassword"/> 程序化设置都会触发，故必须幂等）：
-    /// 取消勾选 → 立即删除当前主机的已存密文并落盘 <c>rememberPassword=false</c>
+    /// 取消勾选 → 立即删除当前主机与上次连接主机的已存密文并落盘 <c>rememberPassword=false</c>
     /// （用户直接关窗或连接失败也不会残留旧口令）；勾选 → 只落盘 <c>true</c>，
     /// 口令要等连接成功后由 <see cref="SaveLoginState"/> 写入，避免未验证的口令落盘。
     /// 失败只记日志，绝不把异常抛回 UI 事件。
@@ -328,14 +353,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
         try
         {
             var remember = Conn.RememberPassword;
-            if (!remember)
-            {
-                // 地址为空时不删（无从定位 target），只把偏好落盘为「不记住」
-                var host = HostNormalizer.Normalize(Conn.HostText);
-                if (!string.IsNullOrEmpty(host)) { _credentials.Delete(host); }
-            }
-            // 只改勾选状态，LastHost/LastUser 沿用已读到的值；重复写同一状态是幂等的
             var prefs = _loginPrefs.Load();
+            // 取消勾选：地址栏可能已被改过/清空，故连同「上次成功连接的地址」的密文一并删除
+            if (!remember) { DeleteStoredCredentials(Conn.HostText, prefs); }
+            // 只改勾选状态，LastHost/LastUser 沿用已读到的值；重复写同一状态是幂等的
             prefs.RememberPassword = remember;
             _loginPrefs.Save(prefs);
         }

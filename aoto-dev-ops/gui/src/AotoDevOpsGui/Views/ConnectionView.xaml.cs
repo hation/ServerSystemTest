@@ -27,6 +27,9 @@ public partial class ConnectionView : UserControl
     /// <summary>加载已存口令期间为 true：此时不执行「保存/删除凭据」，避免赋值回填触发循环写盘。</summary>
     private bool _loadingCredentials;
 
+    /// <summary>已存密文当前挂在哪个账号下（凭据 target 就是用户名）：换账号时据此删除旧 key，避免密文变孤儿。</summary>
+    private string _rememberedUserKey = "";
+
     public ConnectionView()
     {
         InitializeComponent();
@@ -94,7 +97,8 @@ public partial class ConnectionView : UserControl
 
     private void OnRememberPasswordChanged(object sender, RoutedEventArgs e) => SyncRememberedSecret();
 
-    /// <summary>启动时恢复「记住密码」勾选状态与已存口令；用户名为空时不读凭据。</summary>
+    /// <summary>启动时恢复「记住密码」勾选状态与已存口令；账号优先取 settings.json，
+    /// 为空时回退 login.json 的 lastUser；仍为空则不读凭据。</summary>
     private void RestoreRememberedSecret()
     {
         _loadingCredentials = true;
@@ -104,6 +108,18 @@ public partial class ConnectionView : UserControl
             RememberPasswordCheck.IsChecked = prefs.RememberPassword;
 
             var user = UserNameBox.Text.Trim();
+            // settings.json 里没有账号时用 login.json 的上次账号回填（否则 LastUser 写了没人读）；
+            // 此处 _loadingCredentials 为 true，TextChanged 触发的同步不会写盘
+            if (string.IsNullOrEmpty(user) && !string.IsNullOrEmpty(prefs.LastUser))
+            {
+                user = prefs.LastUser.Trim();
+                UserNameBox.Text = user;
+            }
+
+            // 密文按用户名分键，归属即当前账号；此处用解析后的账号而不是 LastUser，
+            // 避免两者不一致时（settings 账号 ≠ login 的 lastUser）首次失焦被误判成换账号
+            _rememberedUserKey = user;
+
             if (!prefs.RememberPassword || string.IsNullOrEmpty(user))
             {
                 return;
@@ -134,7 +150,8 @@ public partial class ConnectionView : UserControl
 
     /// <summary>
     /// 按当前勾选状态写/删已存口令并保存勾选状态。target 为 BMC 用户名：
-    /// 用户名为空时不读不写凭据；「最终要记住的口令」为空时一律删除密文（不落空密文）。
+    /// 用户名为空时删除此前归属账号的密文并保留 lastUser；账号被改动时先删旧账号 key 的密文，避免孤儿密文与旧口令串到新账号。
+    /// 但「换账号 ≠ 要删除新账号的记录」：新账号此前保存的密文必须原样保留。
     /// </summary>
     private void SyncRememberedSecret()
     {
@@ -150,20 +167,47 @@ public partial class ConnectionView : UserControl
 
         try
         {
-            // 用户名为空时不动任何凭据（只保留勾选状态），避免写入无意义的键
-            if (!string.IsNullOrEmpty(user))
+            if (string.IsNullOrEmpty(user))
             {
-                if (remember && !string.IsNullOrEmpty(SecretBox.Password))
+                // 账号被清空：无从定位键，把此前归属账号的密文删掉，避免留下再也清不掉的孤儿密文
+                if (!string.IsNullOrEmpty(_rememberedUserKey))
                 {
-                    _credentials.Write(user, user, SecretBox.Password);
+                    _credentials.Delete(_rememberedUserKey);
+                    _rememberedUserKey = "";
                 }
-                else
-                {
-                    // 未勾选，或勾选但口令已被清空：都要删掉旧密文，
-                    // 否则下次启动会把用户已经删除的口令又填回来
-                    _credentials.Delete(user);
-                }
+                // 账号清空不覆盖 lastUser：否则重启后既没有账号可回退，也再也定位不到旧密文
+                var previous = _loginPrefs.Load();
+                _loginPrefs.Save(new LoginPreferences { LastUser = previous.LastUser, RememberPassword = remember });
+                return;
             }
+
+            var switchedAccount = !string.IsNullOrEmpty(_rememberedUserKey)
+                && !string.Equals(_rememberedUserKey, user, StringComparison.OrdinalIgnoreCase);
+
+            // 换了账号：旧 key 的密文会变孤儿（再也删不掉），且旧口令属于旧账号，
+            // 绝不能写到新 key 下——故先删旧 key 并清空输入框/内存里的旧口令
+            if (switchedAccount)
+            {
+                _credentials.Delete(_rememberedUserKey);
+                SecretBox.Password = "";
+                if (_state is not null) { _state.Secret = ""; }
+            }
+
+            if (remember && !string.IsNullOrEmpty(SecretBox.Password))
+            {
+                _credentials.Write(user, user, SecretBox.Password);
+            }
+            else if (!(remember && switchedAccount))
+            {
+                // 未勾选，或勾选但用户主动清空口令：都要删掉旧密文，
+                // 否则下次启动会把用户已经删除的口令又填回来。
+                // 例外：换账号且口令框为空（上面刚被清空，并非用户主动删除）→ 什么都不做，
+                // 保留新账号此前保存的密文，等用户输入口令后再覆盖。
+                _credentials.Delete(user);
+            }
+
+            // 密文（可能已删除）的归属账号统一记为当前输入
+            _rememberedUserKey = user;
 
             _loginPrefs.Save(new LoginPreferences { LastUser = user, RememberPassword = remember });
         }

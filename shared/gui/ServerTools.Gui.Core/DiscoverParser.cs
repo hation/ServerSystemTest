@@ -61,9 +61,12 @@ public static class DiscoverParser
         return new DiscoverResult
         {
             Command = parsed.Command ?? string.Empty,
+            Mode = string.IsNullOrWhiteSpace(parsed.Mode) ? "scan" : parsed.Mode,
             Ranges = parsed.Ranges ?? Array.Empty<string>(),
             Candidates = parsed.Candidates ?? Array.Empty<DiscoverCandidate>(),
             Scanned = parsed.Scanned ?? Array.Empty<DiscoverScan>(),
+            Leases = parsed.Leases ?? Array.Empty<DhcpLease>(),
+            Network = parsed.Network,
             Summary = parsed.Summary,
         };
     }

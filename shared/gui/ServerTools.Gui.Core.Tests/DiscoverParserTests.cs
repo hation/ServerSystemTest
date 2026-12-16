@@ -196,4 +196,40 @@ public sealed class DiscoverParserTests
     [InlineData("[1,2,3]")]
     public void Parse_InvalidOrEmpty_ReturnsNull(string input)
         => Assert.Null(DiscoverParser.Parse(input));
+
+    // DHCP 模式（§7.7 样本）：mode/leases[]/network/summary.leases+ignoredRelayed 解析到位。
+    [Fact]
+    public void Parse_DhcpMode_PopulatesModeLeasesNetwork()
+    {
+        var json = """
+        { "command":"discover","mode":"dhcp",
+          "ranges":["10.0.0.12/32"],
+          "candidates":[{"ip":"10.0.0.12","port":443,"brand":"H3C","source":"dhcp"}],
+          "scanned":[], "leases":[{"mac":"7C:6A:D7:E3:6C:A4","ip":"10.0.0.12",
+            "hostname":"HDM-XXXX","vendorClass":"H3C","messageType":"ACK","reserved":true,
+            "at":"2026-12-16T19:20:31+08:00"}],
+          "network":{"interfaceIndex":17,"interfaceAlias":"以太网","serverIp":"10.0.0.254",
+            "prefixLength":24,"poolStart":"10.0.0.10","poolEnd":"10.0.0.250",
+            "addedIp":true,"firewallRule":false,"restored":true,"reservations":1},
+          "summary":{"hosts":1,"targets":1,"open":1,"candidates":1,"elapsedSec":41.3,"leases":1,"ignoredRelayed":0} }
+        """;
+        var r = DiscoverParser.Parse(json)!;
+        Assert.Equal("dhcp", r.Mode);
+        var lease = Assert.Single(r.Leases);
+        Assert.Equal("7C:6A:D7:E3:6C:A4", lease.Mac);
+        Assert.True(lease.Reserved);
+        Assert.Equal(17, r.Network!.InterfaceIndex);
+        Assert.True(r.Network!.Restored);
+        Assert.Equal(1, r.Summary!.Leases);
+        Assert.Equal(0, r.Summary!.IgnoredRelayed);
+    }
+
+    [Fact]
+    public void Parse_ScanMode_DefaultsModeToScanAndEmptyLeases()
+    {
+        var r = DiscoverParser.Parse("""{ "command":"discover","candidates":[] }""")!;
+        Assert.Equal("scan", r.Mode);
+        Assert.Empty(r.Leases);
+        Assert.Null(r.Network);
+    }
 }

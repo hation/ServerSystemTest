@@ -87,6 +87,39 @@
 
 `closed`/`filtered` 行的 `brand` 为空串，除非该 `ip:port` 对应候选存在。
 
+### `mode` / `leases[]` / `network`（DHCP 模式）
+
+`mode` 取值 `scan`（扫描，缺省）或 `dhcp`（本地临时 DHCP 监听）。`scan` 模式下 `leases` 为空数组、`network` 为 `null`。本节字段为**只增不改**：`command` 恒为 `discover`，原 `ranges`/`candidates`/`scanned`/`summary` 字段语义不变。
+
+`leases[]` 字段：
+
+| 字段 | 说明 | 缺失时 |
+|---|---|---|
+| `mac` | 客户端 MAC（如 `7C:6A:D7:E3:6C:A4`） | 空串 |
+| `ip` | 下发的 IP | 空串 |
+| `hostname` | 客户端上报主机名 | 空串 |
+| `vendorClass` | DHCP vendor class 标识（如 `H3C`） | 空串 |
+| `messageType` | DHCP 报文类型（如 `ACK`） | 空串 |
+| `reserved` | 该 IP 是否为服务端保留地址 | `false` |
+| `at` | 捕获时间（ISO 8601 字符串） | 空串 |
+
+`network` 字段：
+
+| 字段 | 说明 | 缺失时 |
+|---|---|---|
+| `interfaceIndex` | 网卡接口索引 | `0` |
+| `interfaceAlias` | 网卡接口别名（如 `以太网`） | 空串 |
+| `serverIp` | DHCP 服务端 IP | 空串 |
+| `prefixLength` | 子网前缀长度 | `0` |
+| `poolStart` | 地址池起始 IP | 空串 |
+| `poolEnd` | 地址池结束 IP | 空串 |
+| `addedIp` | 是否已为本机临时添加服务端 IP | `false` |
+| `firewallRule` | 是否已添加防火墙规则 | `false` |
+| `restored` | 运行结束后是否已还原临时改动 | `false` |
+| `reservations` | 保留（reserved）租约数 | `0` |
+
+`candidates[].source` 在 DHCP 模式下可为 `dhcp`。
+
 ## `summary` 口径
 
 - `hosts`：`scanned` 去重 IP 数；`scanned` 为空时用输出候选的去重 IP 数。
@@ -94,6 +127,8 @@
 - `open`：`state=open` 的行数（认证失败也计 open）。
 - `candidates`：品牌过滤后的候选数。
 - `elapsedSec`：入口内秒表耗时，保留 1 位小数。
+- `leases`：DHCP 模式下的租约数（`scan` 模式为 0）。
+- `ignoredRelayed`：DHCP 模式下忽略的中继报文数（`scan` 模式为 0）。
 
 ## 结果落盘（`-OutDir`）
 

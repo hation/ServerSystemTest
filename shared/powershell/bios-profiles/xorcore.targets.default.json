@@ -1,0 +1,28 @@
+{
+  "brand": "XorcoreBMC",
+  "version": 1,
+  "source": "默认模板：26 项语义映射中可映射的 21 个字段（17 个语义项）；可复制后按业务修改",
+  "items": [
+    { "field": "BootType", "target": "UEFIBoot", "apply": true, "group": "boot", "note": "本机仅支持 UEFI，写入等价空操作" },
+    { "field": "IOMMU", "target": "Enabled", "apply": true, "group": "pcie", "note": "虚拟化/直通前提" },
+    { "field": "MemoryInterleaving", "target": "Socket", "apply": true, "group": "mem", "note": "常规机型为 Socket；MongoDB 机型改 Die" },
+    { "field": "SMTControl", "target": "Enabled", "apply": true, "group": "perf", "note": "" },
+    { "field": "GlobalSRIOVSupport", "target": "Enabled", "apply": true, "group": "pcie", "note": "" },
+    { "field": "CPUCstateControl", "target": "Disabled", "apply": true, "group": "perf", "note": "延迟优先；节能场景改 Auto" },
+    { "field": "RDSEEDandRDRANDControl", "target": "Enabled", "apply": true, "group": "perf", "note": "当前 Auto 等价启用" },
+    { "field": "TerminalType", "target": "VT100+", "apply": true, "group": "io", "note": "本机无纯 VT100" },
+    { "field": "Bitspersecond", "target": "115200", "apply": true, "group": "io", "note": "注册表 10 条重名，一次 PATCH 是否全端口生效待验证" },
+    { "field": "FlowControl", "target": "None", "apply": true, "group": "io", "note": "GrayOut，唯一取值" },
+    { "field": "ConsoleRedirection", "target": "Enabled", "apply": true, "group": "io", "note": "注册表 10 条重名" },
+    { "field": "FixPState", "target": "P0", "apply": true, "group": "perf", "note": "无 DeterminismSlider，语义近似；锁最高性能档" },
+    { "field": "CorePerformanceBoost", "target": "Auto", "apply": true, "group": "perf", "note": "本机无 Enabled，Auto=开启" },
+    { "field": "SVMControl", "target": "Enabled", "apply": true, "group": "pcie", "note": "AMD 虚拟化" },
+    { "field": "NetworkStack", "target": "Enabled", "apply": true, "group": "boot", "note": "" },
+    { "field": "IPv4PXESupport", "target": "Enabled", "apply": true, "group": "boot", "note": "" },
+    { "field": "BootTypeOrder0", "target": "HardDiskDrive", "apply": true, "group": "boot", "note": "Hidden；启动顺序 5 项成组表达" },
+    { "field": "BootTypeOrder1", "target": "PXE", "apply": true, "group": "boot", "note": "Hidden" },
+    { "field": "BootTypeOrder2", "target": "USBDrive", "apply": true, "group": "boot", "note": "Hidden；USBDrive 是独立取值" },
+    { "field": "BootTypeOrder3", "target": "DVDROMDrive", "apply": true, "group": "boot", "note": "Hidden" },
+    { "field": "BootTypeOrder4", "target": "Others", "apply": true, "group": "boot", "note": "Hidden" }
+  ]
+}

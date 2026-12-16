@@ -1,0 +1,30 @@
+{
+  "bios": [
+    { "key": "aes", "field": "AESMode", "target": "Enabled", "mode": "confirm", "note": "AES 指令集" },
+    { "key": "iommu", "field": "IOMMU", "target": "Enabled", "mode": "change", "note": "IO 虚拟化" },
+    { "key": "memory_interleaving", "field": "Memoryinterleaving", "target": "Socket", "mode": "change", "dieMode": false, "note": "Socket 模式（默认，非 MongoDB 机器；Socket 实测生效）" },
+    { "key": "memory_interleaving_die", "field": "Memoryinterleaving", "target": "Die", "mode": "change", "dieMode": true, "note": "Die 模式（MongoDB 机器；需 16/32 条内存，配合下方两行）" },
+    { "key": "channel_interleaving_hash", "field": "Channelinterleavinghash", "target": "Disabled", "mode": "change", "dieMode": true, "note": "Die 模式必配（信道交错哈希禁用）" },
+    { "key": "memory_interleaving_size", "field": "Memoryinterleavingsize", "target": "2 KB", "mode": "change", "dieMode": true, "note": "Die 模式必配（内存交错大小 2 KB，真机注册表允许值为带空格写法）" },
+    { "key": "terminal_type", "field": "TerminalType", "target": "VT100", "mode": "change" },
+    { "key": "p_state", "field": "DeterminismSlider", "target": "Performance", "mode": "change", "prereq": { "field": "DeterminismControl", "target": "Manual" } },
+    { "key": "usb_3_0", "field": "XHCIController1enable(Die1)", "target": "Enabled", "mode": "change" },
+    { "key": "usb_3_0", "field": "XHCI2enable(MCM1/Die0)", "target": "Enabled", "mode": "change" },
+    { "key": "usb_3_0", "field": "XHCI3enable(MCM1/Die1)", "target": "Enabled", "mode": "change" },
+    { "key": "rdrand", "field": "RDSEEDandRDRANDControl", "target": "Enabled", "mode": "change", "fallback": "Auto", "fallbackNote": "Auto 即默认启用" },
+    { "key": "core_performance_boost", "field": "CorePerformanceBoost", "target": "Auto", "mode": "change", "equivalent": "Enabled（本机仅支持 Auto/Disabled，Auto=开启；Disabled 的机器会被改回 Auto）" },
+    { "key": "boot_order", "field": "BootOrder", "target": "Hard Disk>Network>CD/DVD", "mode": "confirm", "note": "USB 归入 Hard Disk 类，不单独设项" }
+  ],
+  "accounts": [
+    { "username": "admin",  "mode": "reset-if-exists" },
+    { "username": "taobao", "mode": "create-or-reset" }
+  ],
+  "account_policy": { "password_complexity_check": false },
+  "bmc_network": [
+    { "key": "bmc_ip_source", "interface": "eth1", "addressOrigin": "DHCP" }
+  ],
+  "network_protocol": [
+    { "key": "ipmi_lan_access", "protocol": "IPMI", "enabled": true, "note": "IPMI LAN 通道（HDM Web 访问设置→IPMI/DCMI）" },
+    { "key": "ikvm", "protocol": "KVMIP", "enabled": true, "note": "iKVM 远程控制台服务（HDM Web 远程服务→服务设置）" }
+  ]
+}

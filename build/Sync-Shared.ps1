@@ -21,9 +21,16 @@
       shared/powershell/discovery/HdmDiscovery.contract.md
                                                      -> h3c-bios-config/scripts/discovery/HdmDiscovery.contract.md
                                                         aoto-dev-ops/components/HdmDiscovery/HdmDiscovery.contract.md
-
-    不物化（h3c 专属源文件，保持原状）：
-      h3c-bios-config/scripts/bios-profiles/**、h3c-bios-config/scripts/bios-targets.json
+      shared/powershell/H3C-Config.ps1               -> h3c-bios-config/scripts/H3C-Config.ps1
+                                                        aoto-dev-ops/vendor/H3C-Config.ps1
+      shared/powershell/H3C-FRU.ps1                  -> h3c-bios-config/scripts/H3C-FRU.ps1
+                                                        aoto-dev-ops/vendor/H3C-FRU.ps1
+      shared/powershell/H3C-Bios-Snapshot.ps1        -> h3c-bios-config/scripts/H3C-Bios-Snapshot.ps1
+                                                        aoto-dev-ops/vendor/H3C-Bios-Snapshot.ps1
+      shared/powershell/bios-targets.json            -> h3c-bios-config/scripts/bios-targets.json
+                                                        aoto-dev-ops/vendor/bios-targets.json
+      shared/powershell/bios-profiles/*              -> h3c-bios-config/scripts/bios-profiles/
+                                                        aoto-dev-ops/vendor/bios-profiles/
 
 .PARAMETER WhatIf
     预览将要执行的拷贝，不实际修改磁盘。
@@ -88,6 +95,23 @@ foreach ($bf in $brandFiles) {
     }
     if ($bf.Name -eq $brandSingleTarget.Only) {
         [void]$operations.Add((New-Op -Label $brandSingleTarget.Label -Source $bf.FullName -TargetRel $brandSingleTarget.Rel))
+    }
+}
+
+# 3) 其它目录映射
+foreach ($dm in $SharedSync_DirMap) {
+    $srcDir = Join-Path $shared $dm.DirRel
+    if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+        Write-Error "canonical 目录缺失: $srcDir"; exit 1
+    }
+    $files = Get-ChildItem -LiteralPath $srcDir -File | Sort-Object Name
+    if ($files.Count -eq 0) {
+        Write-Error "canonical 目录为空: $srcDir"; exit 1
+    }
+    foreach ($f in $files) {
+        foreach ($t in $dm.Targets) {
+            [void]$operations.Add((New-Op -Label $t.Label -Source $f.FullName -TargetRel (Join-Path $t.Rel $f.Name)))
+        }
     }
 }
 

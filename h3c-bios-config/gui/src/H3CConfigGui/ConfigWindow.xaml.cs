@@ -524,6 +524,44 @@ public partial class ConfigWindow : HandyControl.Controls.Window
         SetStatus($"已定位设备：{newBase}（地址已复制，Context 已更新）。", false);
     }
 
+    // ---------------- DHCP 发现 ----------------
+
+    private void DhcpDiscover_Click(object sender, RoutedEventArgs e) => DhcpDiscover();
+
+    private void DhcpDiscover()
+    {
+        if (_busy) { return; }
+        var resPath = DhcpReservationStore.DefaultPath();
+        var options = new DhcpDiscoverDialogOptions
+        {
+            Service = new ConfigDhcpDiscoverService(Path.GetDirectoryName(ScriptPaths.ConfigScript)!),
+            User = Context.User,
+            Password = Context.Pass,       // 会话口令（内存传递；当前脚本侧不消费，见 ledger Task10 Important2）
+            ShowPasswordBox = false,
+            Reservations = DhcpReservationStore.Load(resPath),
+            ReservationsPath = resPath,
+            EnableBatchButtons = true,
+            EnableAddToHostsCsv = false,
+        };
+        var dlg = DhcpDiscoverDialog.Show(this, options);
+        if (dlg.NetworkNotRestored) { SetStatus("临时网络配置未完全还原，请在弹窗点「清理残留」。", true); }
+
+        var newBase = HostNormalizer.Normalize(dlg.SelectedHost);
+        if (newBase.Length == 0)
+        {
+            SetStatus("DHCP 发现完成；请在结果列表点「登录」选择要连接的 BMC。", false);
+            return;
+        }
+        // 复用 Rescan 的地址回填：更新 Context/地址栏/基线并保存（不调用扫描专用的序列号匹配与弹窗）
+        Context.BaseUrl = newBase;
+        _baseline.LastHost = newBase;
+        AddressText.Text = newBase;
+        _previewed = false;
+        _lastPreviewedSignature = "";
+        SaveState();
+        SetStatus($"已选择 BMC：{newBase}（请重新连接或继续操作）。", false);
+    }
+
     // ---------------- 日志 ----------------
 
     private void ViewLog_Click(object sender, RoutedEventArgs e)
@@ -741,7 +779,7 @@ public partial class ConfigWindow : HandyControl.Controls.Window
         foreach (var button in new[]
                  {
                      ImportBtn, ExportBtn, TemplateBtn, PreviewBtn, ApplyBtn,
-                     RestoreBtn, RescanBtn, ViewLogBtn, AddAccountBtn, RemoveAccountBtn,
+                     RestoreBtn, RescanBtn, DhcpDiscoverBtn, ViewLogBtn, AddAccountBtn, RemoveAccountBtn,
                  })
         {
             button.IsEnabled = !busy;

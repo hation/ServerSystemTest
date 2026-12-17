@@ -104,6 +104,8 @@
                 Width="100" Height="34" Click="Restore_Click" Margin="{StaticResource Spacing.S}"/>
         <Button x:Name="RescanBtn" Content="扫描找回" Style="{StaticResource ButtonDefault}"
                 Width="110" Height="34" Click="Rescan_Click" Margin="{StaticResource Spacing.S}"/>
+        <Button x:Name="DhcpDiscoverBtn" Content="DHCP 发现" Style="{StaticResource ButtonDefault}"
+                Width="110" Height="34" Click="DhcpDiscover_Click" Margin="{StaticResource Spacing.S}"/>
         <Button x:Name="ViewLogBtn" Content="日志" Style="{StaticResource ButtonDefault}"
                 Width="90" Height="34" Click="ViewLog_Click" Margin="{StaticResource Spacing.S}"/>
       </WrapPanel>

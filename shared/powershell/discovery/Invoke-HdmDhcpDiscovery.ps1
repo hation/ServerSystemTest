@@ -250,14 +250,32 @@ function Invoke-HdmDhcpCleanup {
 
     $ruleName = [string]$state.firewallRule
     if (-not [string]::IsNullOrWhiteSpace($ruleName)) {
-        try { Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue } catch { }
+        # 先探测存在性：不存在则跳过（幂等）；存在才删，删除用 -ErrorAction Stop，真实失败将向上抛出。
+        $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
+        if ($null -ne $existingRule) {
+            Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction Stop
+        }
     }
 
     $addedIp = [string]$state.addedIp
     $ifIndex = 0
     try { $ifIndex = [int]$state.interfaceIndex } catch { $ifIndex = 0 }
-    if (-not [string]::IsNullOrWhiteSpace($addedIp) -and $ifIndex -gt 0) {
-        try { Remove-NetIPAddress -IPAddress $addedIp -InterfaceIndex $ifIndex -Confirm:$false -ErrorAction SilentlyContinue } catch { }
+    if (-not [string]::IsNullOrWhiteSpace($addedIp)) {
+        # 先探测存在性：不存在则跳过（幂等）；ifIndex 有效时按接口过滤，否则按 IP 全局探测。
+        if ($ifIndex -gt 0) {
+            $existingIp = Get-NetIPAddress -IPAddress $addedIp -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue
+        }
+        else {
+            $existingIp = Get-NetIPAddress -IPAddress $addedIp -ErrorAction SilentlyContinue
+        }
+        if ($null -ne $existingIp) {
+            if ($ifIndex -gt 0) {
+                Remove-NetIPAddress -IPAddress $addedIp -InterfaceIndex $ifIndex -Confirm:$false -ErrorAction Stop
+            }
+            else {
+                Remove-NetIPAddress -IPAddress $addedIp -Confirm:$false -ErrorAction Stop
+            }
+        }
     }
 
     Remove-HdmDhcpState -StatePath $StatePath

@@ -30,6 +30,18 @@ try {
     [System.IO.File]::WriteAllText($stateFile, $stateJson, (New-Object System.Text.UTF8Encoding($false)))
     Assert-Equal (Invoke-Discovery -CliArgs @('-Action', 'Cleanup', '-StatePath', $stateFile, '-Json')) 0 'Cleanup 幂等（不存在的 IP/规则）'
 
+    # 真实删除失败 → exit 2（用存在但不可删除的回环地址 127.0.0.1 触发真实失败）
+    $lo = Get-NetIPAddress -IPAddress '127.0.0.1' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -ne $lo) {
+        $failState = Join-Path $tmp 'dhcp-state-fail.json'
+        $failJson = '{"interfaceIndex":' + $lo.InterfaceIndex + ',"addedIp":"127.0.0.1","firewallRule":""}'
+        [System.IO.File]::WriteAllText($failState, $failJson, (New-Object System.Text.UTF8Encoding($false)))
+        Assert-Equal (Invoke-Discovery -CliArgs @('-Action', 'Cleanup', '-StatePath', $failState, '-Json')) 2 'Cleanup 真实删除失败 → exit 2'
+        Assert-Equal (Test-Path -LiteralPath $failState) $true 'Cleanup 失败时 state 保留'
+    } else {
+        Write-Output 'WARN: 未探测到 127.0.0.1，跳过「真实删除失败」用例'
+    }
+
     # DryRun 合法 → exit 0 且 stdout 含 mode=dhcp 计划
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -InterfaceIndex 1 -PoolStart 10.0.0.10 -PoolEnd 10.0.0.250 -PrefixLength 24 -DryRun -Json
     Assert-Equal $LASTEXITCODE 0 'DryRun 退出码'

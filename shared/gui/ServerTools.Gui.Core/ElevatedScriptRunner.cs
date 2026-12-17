@@ -143,9 +143,10 @@ public static class ElevatedScriptRunner
             TryWriteStopFile(stopFile);
 
             // 第二段：固定宽限等待脚本自行退出；不再响应取消，给脚本完成还原的机会。
+            // 若第一段因 ct 取消，仍须保留 cancelled=true（避免把用户取消误报为正常完成）。
             if (WaitForExit(process, TimeSpan.FromMilliseconds(StopWaitMs), CancellationToken.None, out _))
             {
-                return new ElevatedRunResult(true, false, false, SafeExitCode(process), TryReadResult(resultPath));
+                return new ElevatedRunResult(true, cancelled, false, SafeExitCode(process), TryReadResult(resultPath));
             }
 
             // 第二段仍未退出：标记「等待清理」；仅非取消（grace 超时）时置 TimedOut。

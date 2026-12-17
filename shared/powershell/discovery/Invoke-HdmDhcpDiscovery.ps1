@@ -84,6 +84,233 @@ function ConvertTo-HdmMacCanonical {
     return ($Text -replace '-', ':').ToUpperInvariant()
 }
 
+function Read-HdmDhcpPacket {
+    # 解析 BOOTP/DHCP 报文（§7.6）：BOOTP 头 236 字节 + magic cookie(236) + options(240)。
+    # 返回 hashtable，键严格为 Op/Xid/Chaddr/Giaddr/MessageType/RequestedIp/ServerId/Hostname/VendorClass。
+    # 纯函数：不做任何网络 I/O。
+    param([byte[]]$Bytes)
+
+    $result = @{
+        Op          = 0
+        Xid         = [uint32]0
+        Chaddr      = ''
+        Giaddr      = ''
+        MessageType = 0
+        RequestedIp = ''
+        ServerId    = ''
+        Hostname    = ''
+        VendorClass = ''
+    }
+    if ($null -eq $Bytes -or $Bytes.Length -lt 240) { return $result }
+
+    $result.Op = [int]$Bytes[0]
+    $result.Xid = ([uint32]$Bytes[4] -shl 24) -bor ([uint32]$Bytes[5] -shl 16) -bor ([uint32]$Bytes[6] -shl 8) -bor [uint32]$Bytes[7]
+    $result.Giaddr = ('{0}.{1}.{2}.{3}' -f $Bytes[24], $Bytes[25], $Bytes[26], $Bytes[27])
+    $macParts = @()
+    for ($i = 28; $i -lt 34; $i++) { $macParts += ('{0:X2}' -f $Bytes[$i]) }
+    $result.Chaddr = ($macParts -join ':')
+
+    $i = 240
+    while ($i -lt $Bytes.Length) {
+        $code = [int]$Bytes[$i]
+        if ($code -eq 255) { break }
+        if ($code -eq 0) { $i++; continue }
+        if ($i + 1 -ge $Bytes.Length) { break }
+        $len = [int]$Bytes[$i + 1]
+        $valStart = $i + 2
+        if ($valStart + $len -gt $Bytes.Length) { break }
+        switch ($code) {
+            53 { if ($len -ge 1) { $result.MessageType = [int]$Bytes[$valStart] } }
+            50 { if ($len -ge 4) { $result.RequestedIp = ('{0}.{1}.{2}.{3}' -f $Bytes[$valStart], $Bytes[$valStart + 1], $Bytes[$valStart + 2], $Bytes[$valStart + 3]) } }
+            54 { if ($len -ge 4) { $result.ServerId = ('{0}.{1}.{2}.{3}' -f $Bytes[$valStart], $Bytes[$valStart + 1], $Bytes[$valStart + 2], $Bytes[$valStart + 3]) } }
+            12 { if ($len -ge 1) { $result.Hostname = [System.Text.Encoding]::ASCII.GetString($Bytes, $valStart, $len) } }
+            60 { if ($len -ge 1) { $result.VendorClass = [System.Text.Encoding]::ASCII.GetString($Bytes, $valStart, $len) } }
+        }
+        $i = $valStart + $len
+    }
+    return $result
+}
+
+function New-HdmDhcpReply {
+    # 构造 BOOTP/DHCP 应答（§7.6）：op=2，复制请求 xid/chaddr，广播，选项顺序 53/54/51/58/59/1[/3][/6]/255。
+    # 总长补足 300 字节；返回 [byte[]]。
+    param(
+        [hashtable]$Request = @{},
+        [string]$Yiaddr = '',
+        [int]$MessageType = 2,
+        [string]$ServerIp = '',
+        [int]$PrefixLength = 24,
+        [string]$Gateway = '',
+        [string]$DnsServer = ''
+    )
+
+    $opt = New-Object System.Collections.Generic.List[byte]
+    # 53 消息类型
+    $opt.Add([byte]53); $opt.Add([byte]1); $opt.Add([byte]$MessageType)
+    # 54 服务器标识
+    if (-not [string]::IsNullOrWhiteSpace($ServerIp)) {
+        $sip = [System.Net.IPAddress]::Parse($ServerIp).GetAddressBytes()
+        $opt.Add([byte]54); $opt.Add([byte]4)
+        foreach ($b in $sip) { $opt.Add([byte]$b) }
+    }
+    # 51 租期 600s
+    $opt.Add([byte]51); $opt.Add([byte]4); foreach ($b in ([byte[]](0, 0, 2, 88))) { $opt.Add([byte]$b) }
+    # 58 T1=300
+    $opt.Add([byte]58); $opt.Add([byte]4); foreach ($b in ([byte[]](0, 0, 1, 44))) { $opt.Add([byte]$b) }
+    # 59 T2=525
+    $opt.Add([byte]59); $opt.Add([byte]4); foreach ($b in ([byte[]](0, 0, 2, 13))) { $opt.Add([byte]$b) }
+    # 1 子网掩码（按前缀逐位构造，避免 PS5.1 下 [uint32]0xFFFFFFFF 的 int32 解析问题）
+    $maskBytes = [byte[]]@(0, 0, 0, 0)
+    for ($bit = 0; $bit -lt $PrefixLength -and $bit -lt 32; $bit++) {
+        $byteIndex = [int][math]::Floor($bit / 8)
+        $maskBytes[$byteIndex] = [byte]($maskBytes[$byteIndex] -bor (1 -shl (7 - ($bit % 8))))
+    }
+    $opt.Add([byte]1); $opt.Add([byte]4)
+    foreach ($b in $maskBytes) { $opt.Add([byte]$b) }
+    # 3 网关
+    if (-not [string]::IsNullOrWhiteSpace($Gateway)) {
+        $gw = [System.Net.IPAddress]::Parse($Gateway).GetAddressBytes()
+        $opt.Add([byte]3); $opt.Add([byte]4)
+        foreach ($b in $gw) { $opt.Add([byte]$b) }
+    }
+    # 6 DNS
+    if (-not [string]::IsNullOrWhiteSpace($DnsServer)) {
+        $dns = [System.Net.IPAddress]::Parse($DnsServer).GetAddressBytes()
+        $opt.Add([byte]6); $opt.Add([byte]4)
+        foreach ($b in $dns) { $opt.Add([byte]$b) }
+    }
+    # 255 结束
+    $opt.Add([byte]255)
+
+    $total = [Math]::Max(300, 240 + $opt.Count)
+    $buf = New-Object byte[] $total
+
+    $buf[0] = 2                      # op = BOOTREPLY
+    $buf[1] = 1                      # htype = Ethernet
+    $buf[2] = 6                      # hlen = 6
+    # hops(3)=0；secs(8-9)=0
+    $buf[10] = 0x80; $buf[11] = 0x00 # flags = 广播
+
+    # xid 复制
+    if ($null -ne $Request -and $Request.ContainsKey('Xid')) {
+        $xid = [uint32]$Request['Xid']
+        $buf[4] = [byte](($xid -shr 24) -band 0xFF)
+        $buf[5] = [byte](($xid -shr 16) -band 0xFF)
+        $buf[6] = [byte](($xid -shr 8) -band 0xFF)
+        $buf[7] = [byte]($xid -band 0xFF)
+    }
+    # yiaddr
+    if (-not [string]::IsNullOrWhiteSpace($Yiaddr)) {
+        $yi = [System.Net.IPAddress]::Parse($Yiaddr).GetAddressBytes()
+        for ($k = 0; $k -lt 4; $k++) { $buf[16 + $k] = $yi[$k] }
+    }
+    # siaddr = ServerIp
+    if (-not [string]::IsNullOrWhiteSpace($ServerIp)) {
+        $si = [System.Net.IPAddress]::Parse($ServerIp).GetAddressBytes()
+        for ($k = 0; $k -lt 4; $k++) { $buf[20 + $k] = $si[$k] }
+    }
+    # chaddr 复制（字节 28-33）
+    if ($null -ne $Request -and -not [string]::IsNullOrWhiteSpace([string]$Request['Chaddr'])) {
+        $macHex = ([string]$Request['Chaddr']) -split '[:-]'
+        if ($macHex.Count -eq 6) {
+            for ($k = 0; $k -lt 6; $k++) { $buf[28 + $k] = [Convert]::ToByte($macHex[$k], 16) }
+        }
+    }
+    # magic cookie
+    $buf[236] = 0x63; $buf[237] = 0x82; $buf[238] = 0x53; $buf[239] = 0x63
+    # options
+    for ($k = 0; $k -lt $opt.Count; $k++) { $buf[240 + $k] = $opt[$k] }
+
+    return , $buf
+}
+
+function Get-HdmDhcpReservationMap {
+    # 解析固定分配表：MAC（大写冒号）→ IP。
+    # 来源：-FilePath（JSON：数组 [{"mac":..,"ip":..}] 或对象 {"MAC":"IP"}）先解析，
+    # 再由 -Inline（"MAC=IP"，`-`/`:` 分隔均可）覆盖。
+    param(
+        [string[]]$Inline = @(),
+        [string]$FilePath = ''
+    )
+
+    $map = @{}
+
+    if (-not [string]::IsNullOrWhiteSpace($FilePath) -and (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        $raw = Get-Content -LiteralPath $FilePath -Raw -Encoding UTF8
+        if (-not [string]::IsNullOrWhiteSpace($raw)) {
+            try {
+                $data = $raw | ConvertFrom-Json
+                if ($data -is [System.Array]) {
+                    foreach ($item in $data) {
+                        $m = [string]$item.mac
+                        $ip = [string]$item.ip
+                        if ((Test-HdmMac $m) -and (Test-HdmIPv4 $ip)) {
+                            $map[(ConvertTo-HdmMacCanonical $m)] = $ip
+                        }
+                    }
+                }
+                else {
+                    foreach ($prop in $data.PSObject.Properties) {
+                        $m = $prop.Name
+                        $ip = [string]$prop.Value
+                        if ((Test-HdmMac $m) -and (Test-HdmIPv4 $ip)) {
+                            $map[(ConvertTo-HdmMacCanonical $m)] = $ip
+                        }
+                    }
+                }
+            }
+            catch { }
+        }
+    }
+
+    foreach ($entry in $Inline) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $parts = $entry -split '=', 2
+        if ($parts.Count -ne 2) { continue }
+        $m = $parts[0].Trim()
+        $ip = $parts[1].Trim()
+        if ((Test-HdmMac $m) -and (Test-HdmIPv4 $ip)) {
+            $map[(ConvertTo-HdmMacCanonical $m)] = $ip
+        }
+    }
+
+    return $map
+}
+
+function Get-HdmDhcpLeaseIp {
+    # 分配策略（§7.6）：保留命中 → 会话内同 MAC 复用 → 池顺序跳过已占用/服务器地址 → 无可用返回 ''。
+    param(
+        [hashtable]$Map = @{},
+        [string[]]$PoolSequence = @(),
+        [string]$Mac = '',
+        [hashtable]$SessionLeases = @{},
+        [string[]]$Occupied = @(),
+        [string]$ServerIp = ''
+    )
+
+    $canon = $Mac
+    if (Test-HdmMac $Mac) { $canon = ConvertTo-HdmMacCanonical $Mac }
+
+    if ($null -ne $Map -and $Map.ContainsKey($canon)) {
+        $ip = [string]$Map[$canon]
+        if (-not [string]::IsNullOrWhiteSpace($ip)) { return $ip }
+    }
+
+    if ($null -ne $SessionLeases -and $SessionLeases.ContainsKey($canon)) {
+        $ip = [string]$SessionLeases[$canon]
+        if (-not [string]::IsNullOrWhiteSpace($ip)) { return $ip }
+    }
+
+    foreach ($cand in $PoolSequence) {
+        if ([string]::IsNullOrWhiteSpace($cand)) { continue }
+        if ($Occupied -contains $cand) { continue }
+        if (-not [string]::IsNullOrWhiteSpace($ServerIp) -and $cand -eq $ServerIp) { continue }
+        return $cand
+    }
+
+    return ''
+}
+
 function Get-HdmDhcpPlan {
     # 组装 -DryRun 的计划对象（契约 §7.7 形状，network 为其子集；plan 为 DryRun 附加的计划明细）。
     param(

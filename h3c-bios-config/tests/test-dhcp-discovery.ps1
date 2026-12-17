@@ -46,6 +46,59 @@ try {
     $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script -InterfaceIndex 1 -PoolStart 10.0.0.10 -PoolEnd 10.0.0.250 -PrefixLength 24 -DryRun -Json
     Assert-Equal $LASTEXITCODE 0 'DryRun 退出码'
     Assert-Equal (($out | Out-String) -match '"mode"\s*:\s*"dhcp"') $true 'DryRun 含 mode=dhcp'
+
+    # ---- Task 4：DHCP 报文编解码与地址分配（纯函数，dot-source 加载）----
+    # lib-only 守卫：只加载函数、不执行主流程。
+    $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
+    # 前置断言：Task 4 纯函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。
+    foreach ($fn in @('Read-HdmDhcpPacket', 'New-HdmDhcpReply', 'Get-HdmDhcpReservationMap', 'Get-HdmDhcpLeaseIp')) {
+        Assert-Equal ([bool](Get-Command $fn -ErrorAction SilentlyContinue)) $true ("lib-only 未加载函数: {0}" -f $fn)
+    }
+
+    # 固定 DISCOVER 样本（标准 BOOTP 头 236B + magic cookie(236) + options + 0xFF；见 Spec §7.6）
+    # 布局：op/htype/hlen/hops(0-3) xid(4-7) secs/flags(8-11) ciaddr(12-15)
+    #       yiaddr(16-19) siaddr(20-23) giaddr(24-27) chaddr(28-43) sname(44-107) file(108-235)
+    $discover = [byte[]]@(
+        1, 1, 6, 0, 0x11, 0x22, 0x33, 0x44, 0, 0, 0, 0, 0, 0, 0, 0,   # op/htype/hlen/hops + xid + secs/flags + ciaddr
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                            # yiaddr + siaddr + giaddr
+        0x7C, 0x6A, 0xD7, 0xE3, 0x6C, 0xA4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   # chaddr(16)
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,                # sname(64)+file(128) = 192 字节
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0x63, 0x82, 0x53, 0x63,                                        # magic cookie
+        53, 1, 1, 60, 4, 0x48, 0x33, 0x43, 0x00, 12, 4, 0x48, 0x44, 0x4D, 0x31, 50, 4, 10, 0, 0, 12, 54, 4, 10, 0, 0, 254, 255)
+    $p = Read-HdmDhcpPacket $discover
+    Assert-Equal $p.MessageType 1 'DISCOVER 53'
+    Assert-Equal $p.Chaddr '7C:6A:D7:E3:6C:A4' 'chaddr'
+    Assert-Equal $p.Hostname 'HDM1' 'option12'
+    Assert-Equal $p.RequestedIp '10.0.0.12' 'option50'
+
+    # 构造 OFFER → 校验字节
+    $offer = New-HdmDhcpReply -Request $p -Yiaddr '10.0.0.12' -MessageType 2 -ServerIp '10.0.0.254' -PrefixLength 24
+    Assert-Equal ($offer.Length -ge 300) $true '长度>=300'
+    Assert-Equal (($offer[236] -eq 0x63) -and ($offer[237] -eq 0x82)) $true 'magic cookie'
+    # 加固：校验 option 1 子网掩码 = 255.255.255.0（防止掩码构造回归）
+    Assert-Equal (($offer -join ',') -match '(^|,)1,4,255,255,255,0(,|$)') $true '子网掩码 255.255.255.0'
+    $rt = Read-HdmDhcpPacket $offer
+    Assert-Equal $rt.MessageType 2 'OFFER 53'
+    Assert-Equal $rt.Chaddr '7C:6A:D7:E3:6C:A4' 'OFFER chaddr 回填'
+
+    # 分配：保留优先 / 同 MAC 复用 / 占用跳过 / 池耗尽
+    $pool = @('10.0.0.10', '10.0.0.11', '10.0.0.12')
+    $map = @{ '7C:6A:D7:E3:6C:A4' = '10.0.0.11' }
+    Assert-Equal (Get-HdmDhcpLeaseIp -Map $map -PoolSequence $pool -Mac '7C:6A:D7:E3:6C:A4' -SessionLeases @{} -Occupied @() -ServerIp '10.0.0.254') '10.0.0.11' '保留命中'
+    Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence $pool -Mac 'AA:AA:AA:AA:AA:01' -SessionLeases @{} -Occupied @('10.0.0.10') -ServerIp '10.0.0.254') '10.0.0.11' '占用跳过'
+    Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence $pool -Mac 'AA:AA:AA:AA:AA:01' -SessionLeases @{ 'AA:AA:AA:AA:AA:01' = '10.0.0.12' } -Occupied @() -ServerIp '10.0.0.254') '10.0.0.12' '同 MAC 复用'
+    Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence @('10.0.0.10') -Mac 'BB:BB:BB:BB:BB:02' -SessionLeases @{} -Occupied @('10.0.0.10') -ServerIp '10.0.0.254') '' '池耗尽返回空'
 }
 finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

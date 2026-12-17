@@ -153,4 +153,80 @@ public sealed class AotoDhcpDiscoverServiceTests
         gate.Set();
         Assert.NotNull(await discoverTask);
     }
+
+    /// <summary>同步进度收集器：加锁收集，命中目标 phase 时对 <see cref="Seen"/> 置位。</summary>
+    private sealed class CollectingProgress : IProgress<DhcpProgress>
+    {
+        private readonly object _lock = new();
+        private readonly List<DhcpProgress> _items = new();
+        private readonly string _signalPhase;
+
+        public CollectingProgress(string signalPhase)
+        {
+            _signalPhase = signalPhase;
+            Seen = new ManualResetEventSlim(false);
+        }
+
+        public ManualResetEventSlim Seen { get; }
+
+        public IReadOnlyList<DhcpProgress> Items
+        {
+            get { lock (_lock) { return _items.ToArray(); } }
+        }
+
+        public void Report(DhcpProgress value)
+        {
+            lock (_lock) { _items.Add(value); }
+            if (string.Equals(value.Phase, _signalPhase, StringComparison.Ordinal))
+            {
+                Seen.Set();
+            }
+        }
+    }
+
+    /// <summary>由 resultPath 推 outDir 写 progress.json，再阻塞在 gate 的假 runner。</summary>
+    private sealed class ProgressRunner : IElevatedScriptRunner
+    {
+        private readonly ManualResetEventSlim _gate;
+
+        public ProgressRunner(ManualResetEventSlim gate) => _gate = gate;
+
+        public ElevatedRunResult Run(string scriptPath, IReadOnlyList<string> args, string resultPath,
+            TimeSpan grace, string? stopFile, CancellationToken ct)
+        {
+            var outDir = Path.GetDirectoryName(resultPath);
+            if (!string.IsNullOrEmpty(outDir))
+            {
+                File.WriteAllText(Path.Combine(outDir, "progress.json"),
+                    """{"phase":"probe","elapsedSec":2.0,"packets":5,"leases":1,"message":"探测中"}""");
+            }
+
+            _gate.Wait(TimeSpan.FromSeconds(5));
+            var json =
+                "{\"command\":\"discover\",\"mode\":\"dhcp\",\"ranges\":[\"10.0.0.12/32\"]," +
+                "\"candidates\":[{\"ip\":\"" + CandidateIp + "\",\"port\":443,\"brand\":\"H3C\",\"source\":\"dhcp\"}]," +
+                "\"scanned\":[],\"leases\":[],\"network\":{\"restored\":true,\"reservations\":0}}";
+            if (!string.IsNullOrEmpty(resultPath))
+            {
+                File.WriteAllText(resultPath, json);
+            }
+
+            return new ElevatedRunResult(true, false, false, 0, json);
+        }
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_ReportsProgressFromProgressJson()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        var svc = new AotoDhcpDiscoverService(CreateFakeAotoRoot(), new ProgressRunner(gate));
+        var collector = new CollectingProgress("probe");
+
+        var task = svc.DiscoverAsync(Request(), collector, CancellationToken.None);
+
+        Assert.True(collector.Seen.Wait(TimeSpan.FromSeconds(5)), "未回报 progress.json 中的进度");
+        gate.Set();
+        Assert.NotNull(await task);
+        Assert.Contains(collector.Items, p => p.Phase == "probe");
+    }
 }

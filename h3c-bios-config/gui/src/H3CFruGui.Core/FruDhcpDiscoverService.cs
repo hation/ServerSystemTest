@@ -28,6 +28,7 @@ public sealed class FruDhcpDiscoverService : IDhcpDiscoverService
 
     /// <summary>
     /// 执行一次 DHCP 发现：临时目录拼参数 → 提权运行脚本 → 结果经共享解析器转为契约结果。
+    /// 运行期间每 ~200ms 轮询 <c>&lt;outDir&gt;\progress.json</c>，经 <see cref="DhcpProgressReader"/> 回报真实进度（spec §7.5）。
     /// 取消（UAC 取消或调用方取消）返回 <c>null</c>；超时且无 result 时解析自然返回 <c>null</c>。
     /// grace 取「监听窗口 <c>TimeoutSec</c> + 60s 探测/还原预算」，避免截断监听窗口。
     /// </summary>
@@ -46,7 +47,8 @@ public sealed class FruDhcpDiscoverService : IDhcpDiscoverService
         progress?.Report(new DhcpProgress("listen", 0, 0, 0, "正在监听 DHCP 请求…"));
 
         var grace = TimeSpan.FromSeconds(request.TimeoutSec + 60);
-        var r = await Task.Run(() => _runner.Run(ScriptPath, args, resultPath, grace, stopFile, ct), ct);
+        var r = await DhcpScriptRun.RunWithProgressAsync(
+            _runner, ScriptPath, args, resultPath, Path.Combine(outDir, "progress.json"), grace, stopFile, progress, ct);
         if (r.Cancelled)
         {
             return null;

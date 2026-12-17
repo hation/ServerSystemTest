@@ -78,4 +78,63 @@ public sealed class ConfigBatchMutationServiceTests
         Assert.False(outcome.Results[0].Ok);
         Assert.Equal(0, outcome.Ok);
     }
+
+    [Fact]
+    public async Task ApplyAsync_ConfigHasNonEmptyNetwork_RejectsWithoutRunning()
+    {
+        var cfgDir = Path.Combine(Path.GetTempPath(), "h3c-bios-batch-test-c-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cfgDir);
+        var cfgPath = Path.Combine(cfgDir, "bios.json");
+        File.WriteAllText(cfgPath,
+            "{\"bios\":[{\"name\":\"BootMode\",\"value\":\"Uefi\"}],\"network\":[{\"AddressOrigin\":\"Static\"}]}");
+
+        var outRoot = Path.Combine(Path.GetTempPath(), "h3c-bios-batch-test-c-out-" + Guid.NewGuid().ToString("N"));
+        var calls = new List<(string Script, string Args)>();
+        var svc = new ConfigBatchMutationService(ConfigScript, SnapshotScript, outRoot,
+            (script, args, outDir, ct) =>
+            {
+                calls.Add((script, args));
+                return Task.FromResult(0);
+            });
+
+        var outcome = await svc.ApplyAsync(
+            new BatchMutationRequest(new[] { "10.0.0.12" }, BatchRequestFactory.Bios, "admin", "p",
+                cfgPath, null, null),
+            null, CancellationToken.None);
+
+        // 守卫拦截：未调用任何子进程（快照/应用均未启动）
+        Assert.Empty(calls);
+        Assert.Equal(0, outcome.Ok);
+        Assert.False(outcome.Results[0].Ok);
+        Assert.Contains("network", outcome.Results[0].Reason);
+    }
+
+    [Fact]
+    public async Task ApplyAsync_BiosOnlyConfig_PassesAndRunsSnapshotThenApply()
+    {
+        var cfgDir = Path.Combine(Path.GetTempPath(), "h3c-bios-batch-test-d-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(cfgDir);
+        var cfgPath = Path.Combine(cfgDir, "bios.json");
+        File.WriteAllText(cfgPath,
+            "{\"bios\":[{\"name\":\"BootMode\",\"value\":\"Uefi\"}],\"accounts\":[]}");
+
+        var outRoot = Path.Combine(Path.GetTempPath(), "h3c-bios-batch-test-d-out-" + Guid.NewGuid().ToString("N"));
+        var calls = new List<(string Script, string Args)>();
+        var svc = new ConfigBatchMutationService(ConfigScript, SnapshotScript, outRoot,
+            (script, args, outDir, ct) =>
+            {
+                calls.Add((script, args));
+                return Task.FromResult(0);
+            });
+
+        var outcome = await svc.ApplyAsync(
+            new BatchMutationRequest(new[] { "10.0.0.12" }, BatchRequestFactory.Bios, "admin", "p",
+                cfgPath, null, null),
+            null, CancellationToken.None);
+
+        // BIOS-only 配置放行：正常先快照、后应用
+        Assert.Equal(2, calls.Count);
+        Assert.Equal(1, outcome.Ok);
+        Assert.True(outcome.Results[0].Ok);
+    }
 }

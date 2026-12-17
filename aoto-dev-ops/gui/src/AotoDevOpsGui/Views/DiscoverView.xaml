@@ -49,6 +49,8 @@
       <Button x:Name="DiscoverButton" Content="扫描" Style="{StaticResource ButtonPrimary}"
               Foreground="{StaticResource ButtonTextBrush}" Padding="18,5" Margin="0,0,8,6"
               Click="OnDiscoverClick"/>
+      <Button x:Name="DhcpDiscoverButton" Content="DHCP 发现" Padding="14,4" Margin="0,0,8,6"
+              Click="OnDhcpDiscoverClick"/>
       <Button x:Name="CancelButton" Content="取消" Padding="18,5" Margin="0,0,16,6"
               IsEnabled="False" Click="OnCancelClick"/>
       <Button x:Name="SelectAllButton" Content="全选" Padding="14,4" Margin="0,0,8,6"

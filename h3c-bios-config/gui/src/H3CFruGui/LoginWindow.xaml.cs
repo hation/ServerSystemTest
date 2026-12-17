@@ -349,6 +349,9 @@ public partial class LoginWindow : HandyControl.Controls.Window
             ReservationsPath = resPath,
             EnableBatchButtons = true,
             EnableAddToHostsCsv = false,
+            BatchService = new FruBatchMutationService(ScriptPaths.FruScript,
+                Path.Combine(Path.GetTempPath(), "h3c-fru-batch")),
+            DefaultDeviceId = 1,
         };
         var dlg = DhcpDiscoverDialog.Show(this, options);
         if (!string.IsNullOrWhiteSpace(dlg.SelectedHost)) { Conn.HostText = dlg.SelectedHost!; }

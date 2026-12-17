@@ -311,6 +311,177 @@ function Get-HdmDhcpLeaseIp {
     return ''
 }
 
+function Select-HdmDhcpServerAddress {
+    # 选定服务器地址（§7.3 3a/3b/3c），纯函数。
+    # 3a：既有地址中「同网段且池外」的 → 直接复用（AddedIp=$false）。
+    # 3b：否则从广播地址（末位 .255）之下一地址起向下找空闲地址
+    #     （跳过网络地址/广播地址/池内地址/Occupied），最多尝试 5 个 → AddedIp=$true。
+    # 3c：用尽仍无 → ServerIp=''、AddedIp=$false。
+    # -Explicit 显式指定（合法 IPv4）时直接采用，不再加 IP。
+    param(
+        [string[]]$ExistingIps = @(),
+        [string]$PoolStart = '',
+        [string]$PoolEnd = '',
+        [int]$PrefixLength = 24,
+        [string[]]$Occupied = @(),
+        [string]$Explicit = ''
+    )
+
+    $result = @{ ServerIp = ''; AddedIp = $false }
+
+    if (-not [string]::IsNullOrWhiteSpace($Explicit) -and (Test-HdmIPv4 $Explicit)) {
+        $result.ServerIp = $Explicit
+        return $result
+    }
+
+    if (-not (Test-HdmIPv4 $PoolStart) -or -not (Test-HdmIPv4 $PoolEnd)) { return $result }
+
+    $maskU = [uint32]((4294967295L -shl (32 - $PrefixLength)) -band 4294967295L)
+    $startU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolStart)
+    $endU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolEnd)
+    $netU = [uint32]($startU -band $maskU)
+    $wildcard = [uint32]([long]4294967295L -bxor [long]$maskU)
+    $broadcastU = [uint32]($netU -bor $wildcard)
+
+    # 3a：既有地址同网段且池外
+    foreach ($ip in @($ExistingIps)) {
+        if (-not (Test-HdmIPv4 $ip)) { continue }
+        $u = [uint32](ConvertTo-HdmIPv4UInt32 $ip)
+        if ([uint32]($u -band $maskU) -ne $netU) { continue }
+        if ($u -ge $startU -and $u -le $endU) { continue }
+        $result.ServerIp = $ip
+        return $result
+    }
+
+    # 3b：从广播地址之下一地址起向下，最多尝试 5 个
+    $cand = [uint32]($broadcastU - 1)
+    $tries = 0
+    while ($cand -gt $netU -and $tries -lt 5) {
+        $tries++
+        $candIp = '{0}.{1}.{2}.{3}' -f [int](($cand -shr 24) -band 0xFF), [int](($cand -shr 16) -band 0xFF), [int](($cand -shr 8) -band 0xFF), [int]($cand -band 0xFF)
+        if (-not ($cand -ge $startU -and $cand -le $endU) -and -not ($Occupied -contains $candIp)) {
+            $result.ServerIp = $candIp
+            $result.AddedIp = $true
+            return $result
+        }
+        $cand = [uint32]($cand - 1)
+    }
+
+    return $result
+}
+
+function Add-HdmDhcpTempIp {
+    # 添加临时 IP（New-NetIPAddress）。被系统拒绝（如地址冲突）则末位递减换下一地址重试，
+    # 最多 5 次；返回最终是否成功。
+    param(
+        [int]$InterfaceIndex = 0,
+        [string]$ServerIp = '',
+        [int]$PrefixLength = 24
+    )
+
+    if ($InterfaceIndex -lt 1 -or -not (Test-HdmIPv4 $ServerIp)) { return $false }
+
+    $cand = [uint32](ConvertTo-HdmIPv4UInt32 $ServerIp)
+    $tries = 0
+    while ($tries -lt 5) {
+        $tries++
+        $lastOctet = [int]($cand -band 0xFF)
+        if ($cand -eq [uint32]0 -or $lastOctet -eq 0 -or $lastOctet -eq 255) { break }
+        $candIp = '{0}.{1}.{2}.{3}' -f [int](($cand -shr 24) -band 0xFF), [int](($cand -shr 16) -band 0xFF), [int](($cand -shr 8) -band 0xFF), $lastOctet
+        try {
+            New-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $candIp -PrefixLength $PrefixLength -ErrorAction Stop | Out-Null
+            return $true
+        } catch {
+            $cand = [uint32]($cand - 1)
+        }
+    }
+
+    return $false
+}
+
+function Remove-HdmDhcpTempIp {
+    # 幂等删除临时 IP：不存在 = 成功（跳过）；存在则 -ErrorAction Stop 删除，真实失败向上抛出。
+    param([string]$ServerIp)
+
+    if ([string]::IsNullOrWhiteSpace($ServerIp) -or -not (Test-HdmIPv4 $ServerIp)) { return }
+
+    $existing = Get-NetIPAddress -IPAddress $ServerIp -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        Remove-NetIPAddress -IPAddress $ServerIp -Confirm:$false -ErrorAction Stop
+    }
+}
+
+function Test-HdmDhcpFirewallEnabled {
+    # 是否存在已启用的防火墙配置文件（§7.3 步骤 7）。
+    try {
+        $on = @(Get-NetFirewallProfile -Enabled True -ErrorAction Stop)
+        return ($on.Count -gt 0)
+    } catch {
+        return $false
+    }
+}
+
+function Add-HdmDhcpFirewall {
+    # 添加临时入站规则（UDP 67，绑定当前 powershell.exe，Profile=Any），返回规则名。
+    # 注：参数不能命名为 $Pid（与 PS 只读自动变量 $PID 冲突），故用 $ProcessId。
+    param([int]$ProcessId)
+
+    $ruleName = 'H3C-DHCP-Discovery-{0}' -f $ProcessId
+    $program = Join-Path $PSHOME 'powershell.exe'
+    New-NetFirewallRule -DisplayName $ruleName -Direction Inbound -Protocol UDP -LocalPort 67 `
+        -Program $program -Profile Any -Action Allow -ErrorAction Stop | Out-Null
+    return $ruleName
+}
+
+function Remove-HdmDhcpFirewall {
+    # 幂等删除防火墙规则：不存在 = 成功（跳过）；存在则 -ErrorAction Stop 删除，真实失败向上抛出。
+    param([string]$RuleName)
+
+    if ([string]::IsNullOrWhiteSpace($RuleName)) { return }
+
+    $existing = Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue
+    if ($null -ne $existing) {
+        Remove-NetFirewallRule -DisplayName $RuleName -ErrorAction Stop
+    }
+}
+
+function Clear-HdmDhcpResidualState {
+    # 启动时清理残留（§7.4）：扫 %TEMP%\hdm-dhcp-discovery\*.json，记录进程已不存在则按记录还原；
+    # 清理失败只告警、不阻断。进程仍在（记录 pid 存在）则跳过，不动活动会话。
+    $tempDir = Join-Path $env:TEMP 'hdm-dhcp-discovery'
+    if (-not (Test-Path -LiteralPath $tempDir -PathType Container)) { return }
+
+    $files = @(Get-ChildItem -LiteralPath $tempDir -Filter '*.json' -File -ErrorAction SilentlyContinue)
+    foreach ($f in $files) {
+        $state = $null
+        try {
+            $raw = Get-Content -LiteralPath $f.FullName -Raw -Encoding UTF8
+            if (-not [string]::IsNullOrWhiteSpace($raw)) { $state = $raw | ConvertFrom-Json }
+        } catch {
+            $state = $null
+        }
+
+        if ($null -eq $state) {
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            continue
+        }
+
+        $statePid = 0
+        try { $statePid = [int]$state.pid } catch { $statePid = 0 }
+        if ($statePid -gt 0 -and $null -ne (Get-Process -Id $statePid -ErrorAction SilentlyContinue)) {
+            continue
+        }
+
+        try {
+            Remove-HdmDhcpFirewall -RuleName ([string]$state.firewallRule)
+            Remove-HdmDhcpTempIp -ServerIp ([string]$state.addedIp)
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+        } catch {
+            Write-Warning ("清理残留 DHCP 临时配置失败（{0}）：{1}" -f $f.Name, $_.Exception.Message)
+        }
+    }
+}
+
 function Get-HdmDhcpPlan {
     # 组装 -DryRun 的计划对象（契约 §7.7 形状，network 为其子集；plan 为 DryRun 附加的计划明细）。
     param(
@@ -436,7 +607,8 @@ function Write-HdmDhcpResult {
 }
 
 function Write-HdmDhcpState {
-    # 状态文件（dhcp-state.json）落盘：UTF-8 无 BOM。
+    # 状态文件落盘：写入 <StatePath>（UTF-8 无 BOM），并复制一份到
+    # %TEMP%\hdm-dhcp-discovery\<pid>.json 作为异常残留自清理入口（§7.4）。
     param([string]$StatePath, $State)
     $jsonText = $State | ConvertTo-Json -Depth 6
     $dir = Split-Path -Parent $StatePath
@@ -444,6 +616,17 @@ function Write-HdmDhcpState {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null
     }
     [System.IO.File]::WriteAllText($StatePath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
+
+    try {
+        $tempDir = Join-Path $env:TEMP 'hdm-dhcp-discovery'
+        if (-not (Test-Path -LiteralPath $tempDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
+        }
+        $tempPath = Join-Path $tempDir ('{0}.json' -f $PID)
+        [System.IO.File]::WriteAllText($tempPath, $jsonText, (New-Object System.Text.UTF8Encoding($false)))
+    } catch {
+        Write-Warning ("写残留状态副本失败：{0}" -f $_.Exception.Message)
+    }
 }
 
 function Read-HdmDhcpState {
@@ -465,8 +648,8 @@ function Remove-HdmDhcpState {
 }
 
 function Invoke-HdmDhcpCleanup {
-    # 幂等清理：读 state → 删临时防火墙规则 → 删临时 IP → 删 state 文件。
-    # 目标（IP/规则）不存在时也视为成功（不报错）。
+    # 幂等清理：读 state → 删临时防火墙规则 → 删临时 IP → 删 state 文件（与 %TEMP% 副本）。
+    # 目标（IP/规则）不存在时也视为成功（不报错）；真实删除失败向上抛出（主流程 exit 2，state 保留）。
     param([string]$StatePath)
 
     $state = Read-HdmDhcpState -StatePath $StatePath
@@ -475,37 +658,20 @@ function Invoke-HdmDhcpCleanup {
         return
     }
 
-    $ruleName = [string]$state.firewallRule
-    if (-not [string]::IsNullOrWhiteSpace($ruleName)) {
-        # 先探测存在性：不存在则跳过（幂等）；存在才删，删除用 -ErrorAction Stop，真实失败将向上抛出。
-        $existingRule = Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContinue
-        if ($null -ne $existingRule) {
-            Remove-NetFirewallRule -DisplayName $ruleName -ErrorAction Stop
-        }
-    }
-
-    $addedIp = [string]$state.addedIp
-    $ifIndex = 0
-    try { $ifIndex = [int]$state.interfaceIndex } catch { $ifIndex = 0 }
-    if (-not [string]::IsNullOrWhiteSpace($addedIp)) {
-        # 先探测存在性：不存在则跳过（幂等）；ifIndex 有效时按接口过滤，否则按 IP 全局探测。
-        if ($ifIndex -gt 0) {
-            $existingIp = Get-NetIPAddress -IPAddress $addedIp -InterfaceIndex $ifIndex -ErrorAction SilentlyContinue
-        }
-        else {
-            $existingIp = Get-NetIPAddress -IPAddress $addedIp -ErrorAction SilentlyContinue
-        }
-        if ($null -ne $existingIp) {
-            if ($ifIndex -gt 0) {
-                Remove-NetIPAddress -IPAddress $addedIp -InterfaceIndex $ifIndex -Confirm:$false -ErrorAction Stop
-            }
-            else {
-                Remove-NetIPAddress -IPAddress $addedIp -Confirm:$false -ErrorAction Stop
-            }
-        }
-    }
+    Remove-HdmDhcpFirewall -RuleName ([string]$state.firewallRule)
+    Remove-HdmDhcpTempIp -ServerIp ([string]$state.addedIp)
 
     Remove-HdmDhcpState -StatePath $StatePath
+
+    # 同步删除 %TEMP% 残留副本
+    $statePid = 0
+    try { $statePid = [int]$state.pid } catch { $statePid = 0 }
+    if ($statePid -gt 0) {
+        $tempFile = Join-Path (Join-Path $env:TEMP 'hdm-dhcp-discovery') ('{0}.json' -f $statePid)
+        if (Test-Path -LiteralPath $tempFile -PathType Leaf) {
+            Remove-Item -LiteralPath $tempFile -Force -ErrorAction SilentlyContinue
+        }
+    }
     return
 }
 

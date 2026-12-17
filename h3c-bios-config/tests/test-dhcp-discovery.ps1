@@ -99,6 +99,32 @@ try {
     Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence $pool -Mac 'AA:AA:AA:AA:AA:01' -SessionLeases @{} -Occupied @('10.0.0.10') -ServerIp '10.0.0.254') '10.0.0.11' '占用跳过'
     Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence $pool -Mac 'AA:AA:AA:AA:AA:01' -SessionLeases @{ 'AA:AA:AA:AA:AA:01' = '10.0.0.12' } -Occupied @() -ServerIp '10.0.0.254') '10.0.0.12' '同 MAC 复用'
     Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence @('10.0.0.10') -Mac 'BB:BB:BB:BB:BB:02' -SessionLeases @{} -Occupied @('10.0.0.10') -ServerIp '10.0.0.254') '' '池耗尽返回空'
+
+    # ---- Task 5：服务器地址选择（§7.3 3a/3b/3c，纯函数）----
+    $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
+    # 前置断言：Task 5 函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。
+    foreach ($fn in @('Select-HdmDhcpServerAddress', 'Add-HdmDhcpTempIp', 'Remove-HdmDhcpTempIp',
+            'Test-HdmDhcpFirewallEnabled', 'Add-HdmDhcpFirewall', 'Remove-HdmDhcpFirewall', 'Clear-HdmDhcpResidualState')) {
+        Assert-Equal ([bool](Get-Command $fn -ErrorAction SilentlyContinue)) $true ("lib-only 未加载函数: {0}" -f $fn)
+    }
+    # 3a：已有同网段且池外 → 直接用，不加 IP
+    $s = Select-HdmDhcpServerAddress -ExistingIps @('10.0.0.5', '192.168.9.9') -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @() -Explicit ''
+    Assert-Equal $s.ServerIp '10.0.0.5' '3a 复用池外地址'
+    Assert-Equal $s.AddedIp $false '3a 不加 IP'
+    # 3b：池内地址不可用 → 从 .254 向下挑
+    $s2 = Select-HdmDhcpServerAddress -ExistingIps @('10.0.0.12') -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @('10.0.0.254') -Explicit ''
+    Assert-Equal $s2.ServerIp '10.0.0.253' '3b 向下顺延'
+    Assert-Equal $s2.AddedIp $true '3b 需加 IP'
+    # 3c：找不到 → ServerIp 为空
+    $s3 = Select-HdmDhcpServerAddress -ExistingIps @() -PoolStart '10.0.0.2' -PoolEnd '10.0.0.3' -PrefixLength 24 -Occupied @('10.0.0.254', '10.0.0.253', '10.0.0.252', '10.0.0.251', '10.0.0.250', '10.0.0.249') -Explicit ''
+    Assert-Equal $s3.ServerIp '' '3c 找不到'
+    Assert-Equal $s3.AddedIp $false '3c 不加 IP'
+
+    # 子进程：Cleanup 幂等（无 interfaceIndex，state 指向不存在的 IP/规则名）→ exit 0
+    $idemState = Join-Path $tmp 'dhcp-state-idem.json'
+    $idemJson = '{"serverIp":"203.0.113.77","addedIp":"203.0.113.77","firewallRule":"H3C-DHCP-Discovery-888888","pid":999999}'
+    [System.IO.File]::WriteAllText($idemState, $idemJson, (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Invoke-Discovery -CliArgs @('-Action', 'Cleanup', '-StatePath', $idemState, '-Json')) 0 'Cleanup 幂等（无 interfaceIndex + 不存在 IP/规则）'
 }
 finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

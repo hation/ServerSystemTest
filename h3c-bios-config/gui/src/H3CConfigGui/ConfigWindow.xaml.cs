@@ -542,6 +542,8 @@ public partial class ConfigWindow : HandyControl.Controls.Window
             ReservationsPath = resPath,
             EnableBatchButtons = true,
             EnableAddToHostsCsv = false,
+            BatchService = new ConfigBatchMutationService(ScriptPaths.ConfigScript, ScriptPaths.SnapshotScript,
+                Path.Combine(Path.GetTempPath(), "h3c-bios-batch")),
         };
         var dlg = DhcpDiscoverDialog.Show(this, options);
         if (dlg.NetworkNotRestored) { SetStatus("临时网络配置未完全还原，请在弹窗点「清理残留」。", true); }

@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using AotoDevOpsGui.Core.Cli;
+using AotoDevOpsGui.Core.Dhcp;
 using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
 using AotoDevOpsGui.Core.Parsing;
@@ -293,6 +294,88 @@ public partial class DiscoverView : UserControl
             StatusText.Text = LogRedactor.Redact("写入 hosts.csv 失败：" + ex.Message);
             Growl.Error("写入 hosts.csv 失败，详情见日志。");
         }
+    }
+
+    private void OnDhcpDiscoverClick(object sender, RoutedEventArgs e)
+    {
+        if (_state is null || _running)
+        {
+            return;
+        }
+
+        var cli = _state.Settings.CliPath;
+        if (string.IsNullOrWhiteSpace(cli) || !File.Exists(cli))
+        {
+            Growl.Warning("请先在“连接”页完成环境检查（CLI 脚本不存在）。");
+            return;
+        }
+
+        var user = (_state.Settings.BmcUserName ?? string.Empty).Trim();
+        if (user.Length == 0)
+        {
+            Growl.Warning("请先在“连接”页填写 BMC 用户名。");
+            return;
+        }
+
+        var root = Path.GetDirectoryName(cli)!;
+        var resPath = DhcpReservationStore.DefaultPath();
+        var options = new DhcpDiscoverDialogOptions
+        {
+            Service = new AotoDhcpDiscoverService(root),
+            User = user,
+            Password = string.IsNullOrEmpty(_state.Secret) ? null : _state.Secret,
+            ShowPasswordBox = true,
+            EnableBatchButtons = false,
+            EnableAddToHostsCsv = false,
+            Reservations = DhcpReservationStore.Load(resPath),
+            ReservationsPath = resPath,
+        };
+
+        var dlg = DhcpDiscoverDialog.Show(System.Windows.Window.GetWindow(this), options);
+        if (dlg.NetworkNotRestored)
+        {
+            Growl.Warning("网络配置未完全恢复，请检查本机网络后再重试。");
+        }
+
+        AddDhcpDiscoverRows(dlg.Outcome);
+    }
+
+    private void AddDhcpDiscoverRows(DhcpDiscoverOutcome? outcome)
+    {
+        if (outcome is null)
+        {
+            return;
+        }
+
+        _rows.Clear();
+
+        // 候选行：复用既有 DiscoverRowBuilder（仅 H3C 默认勾选）。
+        foreach (var row in DiscoverRowBuilder.Build(outcome.Result))
+        {
+            _rows.Add(row);
+        }
+
+        // 租约行：与候选一并展示、可多选；与已有 IP 去重。
+        foreach (var lease in outcome.Leases)
+        {
+            if (_rows.Any(r => string.Equals(r.Ip, lease.Ip, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            _rows.Add(new DiscoverRow
+            {
+                Target = lease.Ip,
+                Ip = lease.Ip,
+                Brand = string.Empty,
+                Source = "dhcp",
+                StatusText = "租约",
+                CanSelect = true,
+                IsSelected = false,
+            });
+        }
+
+        StatusText.Text = $"DHCP 发现：{_rows.Count} 台（候选 {outcome.Result.Candidates.Count}，租约 {outcome.Leases.Count}）。";
     }
 
     private void OnFillLocalClick(object sender, RoutedEventArgs e)

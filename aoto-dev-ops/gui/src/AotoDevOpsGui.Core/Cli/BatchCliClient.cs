@@ -141,6 +141,38 @@ public sealed class BatchCliClient
             options,
             ct);
 
+    public Task<ProcessResult> BiosApplyAsync(
+        string plan,
+        string configPath,
+        string? secret,
+        ProcessRunnerOptions? options = null,
+        CancellationToken ct = default,
+        string? user = null,
+        string? outputDir = null)
+        => ExecuteAsync(
+            "bios-apply",
+            _argBuilder.BuildBiosApply(user ?? string.Empty, plan, configPath, outputDir),
+            secret,
+            newSecret: null,
+            options,
+            ct);
+
+    public Task<ProcessResult> FruSetAsync(
+        string plan,
+        string fruSet,
+        string? secret,
+        ProcessRunnerOptions? options = null,
+        CancellationToken ct = default,
+        string? user = null,
+        string? outputDir = null)
+        => ExecuteAsync(
+            "fru-set",
+            _argBuilder.BuildFruSet(user ?? string.Empty, plan, fruSet, outputDir),
+            secret,
+            newSecret: null,
+            options,
+            ct);
+
     private async Task<ProcessResult> ExecuteAsync(
         string command,
         IReadOnlyList<string> args,

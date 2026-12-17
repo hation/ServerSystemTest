@@ -37,6 +37,9 @@ public partial class ConnectionPanel : UserControl
     /// <summary>扫描 BMC 被点击。</summary>
     public event EventHandler? ScanRequested;
 
+    /// <summary>「DHCP 发现」被点击。</summary>
+    public event EventHandler? DhcpDiscoverRequested;
+
     /// <summary>设置本机IP 被点击。</summary>
     public event EventHandler? LocalIpRequested;
 
@@ -148,6 +151,7 @@ public partial class ConnectionPanel : UserControl
         PassBox.IsEnabled = enabled;
         SaveCredCheck.IsEnabled = enabled;
         ScanBmcBtn.IsEnabled = enabled;
+        DhcpDiscoverBtn.IsEnabled = enabled;
         LocalIpBtn.IsEnabled = enabled;
         ConnectBtn.IsEnabled = enabled;
         ClearSessionBtn.IsEnabled = enabled;
@@ -204,6 +208,8 @@ public partial class ConnectionPanel : UserControl
     private void Connect_Click(object sender, RoutedEventArgs e) => ConnectRequested?.Invoke(this, EventArgs.Empty);
 
     private void Scan_Click(object sender, RoutedEventArgs e) => ScanRequested?.Invoke(this, EventArgs.Empty);
+
+    private void DhcpDiscover_Click(object sender, RoutedEventArgs e) => DhcpDiscoverRequested?.Invoke(this, EventArgs.Empty);
 
     private void LocalIp_Click(object sender, RoutedEventArgs e) => LocalIpRequested?.Invoke(this, EventArgs.Empty);
 

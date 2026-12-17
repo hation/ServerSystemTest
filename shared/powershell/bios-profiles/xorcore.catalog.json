@@ -1,0 +1,2475 @@
+{
+    "brand":  "XorcoreBMC",
+    "source":  "input/BIOSConfig/biosRegistry.json（2026-12-12 导出，RegistryVersion SLH2041028）",
+    "registryId":  "BiosAttributeRegistrySLH2041028",
+    "groups":  [
+                   {
+                       "key":  "perf",
+                       "label":  "性能与电源",
+                       "order":  10,
+                       "menu":  "./Chipset"
+                   },
+                   {
+                       "key":  "mem",
+                       "label":  "内存与 NUMA",
+                       "order":  20,
+                       "menu":  "./Chipset/DFCommonOptions"
+                   },
+                   {
+                       "key":  "ras",
+                       "label":  "RAS 与错误管理",
+                       "order":  30,
+                       "menu":  "./Chipset/ErrorManagement"
+                   },
+                   {
+                       "key":  "pcie",
+                       "label":  "PCIe 与虚拟化",
+                       "order":  40,
+                       "menu":  "./Advanced/PCIConfiguration"
+                   },
+                   {
+                       "key":  "boot",
+                       "label":  "启动与 PXE",
+                       "order":  50,
+                       "menu":  "./Boot"
+                   },
+                   {
+                       "key":  "io",
+                       "label":  "串口/存储/USB",
+                       "order":  60,
+                       "menu":  "./Advanced/SystemConfiguration"
+                   },
+                   {
+                       "key":  "sec",
+                       "label":  "安全",
+                       "order":  70,
+                       "menu":  "./Security"
+                   },
+                   {
+                       "key":  "dbg",
+                       "label":  "调试与厂商专用",
+                       "order":  80,
+                       "menu":  "./HYGONCBS"
+                   }
+               ],
+    "items":  [
+                  {
+                      "key":  "smt_control",
+                      "label":  "SMT Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "SMTControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  12,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rdseed_and_rdrand_control",
+                      "label":  "RDSEED and RDRAND Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "RDSEEDandRDRANDControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  16,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "cpu_cstate_control",
+                      "label":  "CPU C-state Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "CPUCstateControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  18,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "允许值只有 Disabled/Auto，无 Enabled"
+                  },
+                  {
+                      "key":  "core_performance_boost",
+                      "label":  "Core Performance Boost",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "CorePerformanceBoost",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  20,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "无 Enabled（Auto=开启）"
+                  },
+                  {
+                      "key":  "fix_pstate",
+                      "label":  "Fix P-State",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "FixPState",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "P0",
+                                     "P1",
+                                     "P2"
+                                 ],
+                      "curated":  true,
+                      "priority":  40,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "无 DeterminismSlider；P0=锁定最高性能档，属语义近似"
+                  },
+                  {
+                      "key":  "tdp_boost",
+                      "label":  "TDP Boost",
+                      "group":  "perf",
+                      "menu":  "./Chipset/NBIOCommonOptions",
+                      "field":  "TDPBoost",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  48,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "mmio_limit_bit_set",
+                      "label":  "MMIO Limit Bit Set",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "MMIOLimitBitSet",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "43BIT MMIO Limit",
+                                     "44BIT MMIO Limit",
+                                     "45BIT MMIO Limit"
+                                 ],
+                      "curated":  true,
+                      "priority":  54,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "application_profile_configuration",
+                      "label":  "Application Profile Configuration",
+                      "group":  "perf",
+                      "menu":  "./Advanced/ApplicationProfileConfiguration",
+                      "field":  "ApplicationProfileConfiguration",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Manual Mode",
+                                     "BIOS Default Mode",
+                                     "Balanced Mode",
+                                     "Power Efficiency Mode",
+                                     "High Performance Mode",
+                                     "Virtualization Mode"
+                                 ],
+                      "curated":  true,
+                      "priority":  58,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "非 Manual 模式会覆盖手工单项；同批次不得再写受其覆盖的项"
+                  },
+                  {
+                      "key":  "dynamic_power_manage",
+                      "label":  "Dynamic Power Manage",
+                      "group":  "perf",
+                      "menu":  "./Advanced",
+                      "field":  "DynamicPowerManage",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  60,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "core_bist_halt_control",
+                      "label":  "CoreBist Halt Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "CoreBistHaltControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  100,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "core_watchdog_control",
+                      "label":  "Core Watchdog Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "CoreWatchdogControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  101,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "ctdp_control",
+                      "label":  "cTDP Control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/NBIOCommonOptions",
+                      "field":  "cTDPControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Manual",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  102,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "仅 Manual 时 cTDP 生效"
+                  },
+                  {
+                      "key":  "downcorecontrol",
+                      "label":  "Downcore control",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions/Core/ThreadEnablement/Agree",
+                      "field":  "Downcorecontrol",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "2 (per CDD)",
+                                     "3 (per CDD)",
+                                     "4 (per CDD)",
+                                     "5 (per CDD)",
+                                     "6 (per CDD)",
+                                     "7 (per CDD)",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  103,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "l1_stream_hw_prefetcher",
+                      "label":  "L1 Stream HW Prefetcher",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions/Prefetchersettings",
+                      "field":  "L1StreamHWPrefetcher",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  104,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "l2_stream_hw_prefetcher",
+                      "label":  "L2 Stream HW Prefetcher",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions/Prefetchersettings",
+                      "field":  "L2StreamHWPrefetcher",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  105,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "local_apic_mode",
+                      "label":  "Local APIC Mode",
+                      "group":  "perf",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "LocalAPICMode",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "xAPIC",
+                                     "x2APIC",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  106,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rtc_dynamic_wakeup_minute",
+                      "label":  "RTC Dynamic Wakeup Minute",
+                      "group":  "perf",
+                      "menu":  "./Advanced/RTCWakeup",
+                      "field":  "RTCDynamicWakeupMinute",
+                      "type":  "Integer",
+                      "lowerBound":  1,
+                      "upperBound":  5,
+                      "curated":  false,
+                      "priority":  107,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rtc_wakeup_control",
+                      "label":  "RTC Wakeup Control",
+                      "group":  "perf",
+                      "menu":  "./Advanced/RTCWakeup",
+                      "field":  "RTCWakeupControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Dynamic Time",
+                                     "Fixed Time",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  108,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rtc_wakeup_hour",
+                      "label":  "RTC Wakeup Hour",
+                      "group":  "perf",
+                      "menu":  "./Advanced/RTCWakeup",
+                      "field":  "RTCWakeupHour",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  23,
+                      "curated":  false,
+                      "priority":  109,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rtc_wakeup_minute",
+                      "label":  "RTC Wakeup Minute",
+                      "group":  "perf",
+                      "menu":  "./Advanced/RTCWakeup",
+                      "field":  "RTCWakeupMinute",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  59,
+                      "curated":  false,
+                      "priority":  110,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "rtc_wakeup_second",
+                      "label":  "RTC Wakeup Second",
+                      "group":  "perf",
+                      "menu":  "./Advanced/RTCWakeup",
+                      "field":  "RTCWakeupSecond",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  59,
+                      "curated":  false,
+                      "priority":  111,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "spread_spectrum_clock",
+                      "label":  "Spread Spectrum Clock",
+                      "group":  "perf",
+                      "menu":  "./Advanced",
+                      "field":  "SpreadSpectrumClock",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  112,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "ctdp",
+                      "label":  "cTDP",
+                      "group":  "perf",
+                      "menu":  "./Chipset/NBIOCommonOptions",
+                      "field":  "cTDP",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  4294967295,
+                      "curated":  false,
+                      "priority":  215,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "0=无效值；需按机型散热能力填写；默认只读展示，专家模式显式点名才写"
+                  },
+                  {
+                      "key":  "memory_interleaving",
+                      "label":  "Memory interleaving",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "MemoryInterleaving",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "None",
+                                     "Channel",
+                                     "Die",
+                                     "Socket",
+                                     "Portion Die",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  22,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "常规机型 Socket；MongoDB 机型目标改 Die；目录按字段唯一，机型差异由目标表决定"
+                  },
+                  {
+                      "key":  "df_cstate_control",
+                      "label":  "DF C-state Control",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "DFCstateControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  42,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "numa_mode",
+                      "label":  "NUMA Mode",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "NUMAMode",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  44,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "power_down_enable",
+                      "label":  "Power Down Enable",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DDR5CommonOptions/DRAMControllerConfiguration/DRAMPowerOptions",
+                      "field":  "PowerDownEnable",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  46,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "address_hash_bank",
+                      "label":  "Address Hash Bank",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DRAMMemoryMapping",
+                      "field":  "AddressHashBank",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  113,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "address_hash_cs",
+                      "label":  "Address Hash CS",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DRAMMemoryMapping",
+                      "field":  "AddressHashCS",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Auto",
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  114,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "bank_group_swap",
+                      "label":  "BankGroupSwap",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DRAMMemoryMapping",
+                      "field":  "BankGroupSwap",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  115,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "cc6memoryregionencryption",
+                      "label":  "CC6 memory region encryption",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "CC6memoryregionencryption",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  116,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "chipselect_interleaving",
+                      "label":  "Chipselect Interleaving",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DRAMMemoryMapping",
+                      "field":  "ChipselectInterleaving",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  117,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "locationofprivatememoryregions",
+                      "label":  "Location of private memory regions",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "Locationofprivatememoryregions",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Distributed",
+                                     "Consolidated",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  118,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "mca_bank_control",
+                      "label":  "MCA Bank Control",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "MCABankControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Normal Mode",
+                                     "Legacy Mode",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  119,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "memory_interleaving_size",
+                      "label":  "Memory interleaving size",
+                      "group":  "mem",
+                      "menu":  "./Chipset/DFCommonOptions",
+                      "field":  "MemoryInterleavingSize",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "256 Bytes",
+                                     "512 Bytes",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  120,
+                      "risk":  "high",
+                      "readonly":  false,
+                      "note":  "允许值只有 256/512 Bytes/Auto，H3C 的 2KB 目标不成立"
+                  },
+                  {
+                      "key":  "overclock",
+                      "label":  "Overclock",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DDR5CommonOptions/DRAMTimingConfiguration/IAccept",
+                      "field":  "Overclock",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Auto",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  121,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "memory_clock_speed",
+                      "label":  "Memory Clock Speed",
+                      "group":  "mem",
+                      "menu":  "./Chipset/UMCCommonOptions/DDR5CommonOptions/DRAMTimingConfiguration/IAccept",
+                      "field":  "MemoryClockSpeed",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Auto",
+                                     "3200MT/s",
+                                     "3600MT/s",
+                                     "4000MT/s",
+                                     "4400MT/s",
+                                     "4800MT/s",
+                                     "5200MT/s"
+                                 ],
+                      "curated":  false,
+                      "priority":  214,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "Hidden；默认只读展示，专家模式显式点名才写"
+                  },
+                  {
+                      "key":  "dram_ecc_enable",
+                      "label":  "DRAM ECC Enable",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/DDRCommonRAS/DDR5CommonRAS/ECCConfiguration",
+                      "field":  "DRAMECCEnable",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  62,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "sddc1",
+                      "label":  "SDDC + 1",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/DDRCommonRAS/DDR5CommonRAS",
+                      "field":  "SDDC1",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled",
+                                     "Manual"
+                                 ],
+                      "curated":  true,
+                      "priority":  64,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "data_poisoning",
+                      "label":  "Data Poisoning",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/DDRCommonRAS/DDR5CommonRAS",
+                      "field":  "DataPoisoning",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  66,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "post_package_repair_enable",
+                      "label":  "Post Package Repair Enable",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/DDRCommonRAS/DDR5CommonRAS",
+                      "field":  "PostPackageRepairEnable",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  68,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "platform_first_error_handling",
+                      "label":  "Platform First Error Handling",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "PlatformFirstErrorHandling",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  70,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "os_native_aer_support",
+                      "label":  "OS Native AER Support",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "OSNativeAERSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  72,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "memory_ce_accumulation_threshold",
+                      "label":  "Memory CE Accumulation Threshold",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "MemoryCEAccumulationThreshold",
+                      "type":  "Integer",
+                      "lowerBound":  1,
+                      "upperBound":  65534,
+                      "curated":  true,
+                      "priority":  74,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "memory_leaky_bucket_interval",
+                      "label":  "Memory Leaky Bucket Interval",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "MemoryLeakyBucketInterval",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  24,
+                      "curated":  true,
+                      "priority":  76,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pcie_corrected_error_threshold",
+                      "label":  "PCIe Corrected Error Threshold",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "PCIeCorrectedErrorThreshold",
+                      "type":  "Integer",
+                      "lowerBound":  1,
+                      "upperBound":  65535,
+                      "curated":  true,
+                      "priority":  78,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pcie_leaky_bucket_interval",
+                      "label":  "PCIe Leaky Bucket Interval",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "PcieLeakyBucketInterval",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  24,
+                      "curated":  true,
+                      "priority":  80,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pcie_leaky_bucket_drop_out_cnt",
+                      "label":  "PCIe Leaky Bucket Drop Out Count",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "PcieLeakyBucketDropOutCnt",
+                      "type":  "Integer",
+                      "lowerBound":  1,
+                      "upperBound":  65535,
+                      "curated":  true,
+                      "priority":  82,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "dram_ecc_symbol_size",
+                      "label":  "DRAM ECC Symbol Size",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/DDRCommonRAS/DDR5CommonRAS/ECCConfiguration",
+                      "field":  "DRAMECCSymbolSize",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "x4",
+                                     "x8",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  122,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "fault_core_isolation_validation",
+                      "label":  "Fault Core Isolation Validation",
+                      "group":  "ras",
+                      "menu":  "./Chipset/RASCommonOptions/CORECommonRAS",
+                      "field":  "FaultCoreIsolationValidation",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  123,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "mca_error_threshold_count",
+                      "label":  "MCA Error Threshold Count",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "MCAErrorThresholdCount",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "0",
+                                     "1",
+                                     "4",
+                                     "16",
+                                     "128",
+                                     "1024"
+                                 ],
+                      "curated":  false,
+                      "priority":  124,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "memory_dq_error_action",
+                      "label":  "Memory DQ Error Action",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "MemoryDQErrorAction",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do Nothing",
+                                     "Hang Action"
+                                 ],
+                      "curated":  false,
+                      "priority":  125,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "separate_aer_log",
+                      "label":  "Separate AER Log",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "SeparateAERLog",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  126,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "separate_dimmecc_log",
+                      "label":  "Separate DIMM ECC Log",
+                      "group":  "ras",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "SeparateDIMMECCLog",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  127,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "iommu",
+                      "label":  "IOMMU",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions",
+                      "field":  "IOMMU",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  10,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "svm_control",
+                      "label":  "SVM Control",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "SVMControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  14,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "global_sriov_support",
+                      "label":  "Global SR-IOV Support",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "GlobalSRIOVSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  24,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "above_4gb",
+                      "label":  "Above 4GB",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "Above4GB",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled",
+                                     "Specific Mode"
+                                 ],
+                      "curated":  true,
+                      "priority":  50,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "resizable_bar",
+                      "label":  "Resizable Bar",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "ResizableBar",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  52,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pci_buses_number_of_system",
+                      "label":  "PCI Buses Number of System",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "PCIBusesNumberofSystem",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "128Bus",
+                                     "256Bus"
+                                 ],
+                      "curated":  true,
+                      "priority":  56,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "option_rom_other_pci_devices",
+                      "label":  "Other PCI Devices",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "OptionROMOtherPCIDevices",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI"
+                                 ],
+                      "curated":  true,
+                      "priority":  96,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b01d00_f00_option_rom",
+                      "label":  "  B01|D00|F00 Option Rom",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B01D00F00OptionRom",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  128,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b01d00_f01_option_rom",
+                      "label":  "  B01|D00|F01 Option Rom",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B01D00F01OptionRom",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  129,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b01d00_ld223018i_tri_mode_hba",
+                      "label":  "B01|D00:LD 2230-18i Tri-Mode HBA",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B01D00LD223018iTriModeHBA",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  130,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b04d00_f00_option_rom",
+                      "label":  "  B04|D00|F00 Option Rom",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B04D00F00OptionRom",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  131,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b04d00_f01_option_rom",
+                      "label":  "  B04|D00|F01 Option Rom",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B04D00F01OptionRom",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  132,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "b04d00_net_swift_wx1860a2_2port_1g_rj45_nic",
+                      "label":  "B04|D00:Net-Swift WX1860A2 2-port 1G RJ45 NIC",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B04D00NetSwiftWX1860A22port1GRJ45NIC",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  133,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "dl_feature",
+                      "label":  "DL Feature",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "DLFeature",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Per-Port"
+                                 ],
+                      "curated":  false,
+                      "priority":  134,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "global_cto_value_setting",
+                      "label":  "Global CTO Value Setting",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "GlobalCTOValueSetting",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "50us-50ms",
+                                     "50us-100us",
+                                     "1ms-10ms",
+                                     "16ms-55ms",
+                                     "65ms-210ms",
+                                     "260ms-900ms",
+                                     "1s-3.5s",
+                                     "4s-13s",
+                                     "17s-64s",
+                                     "Per-Port"
+                                 ],
+                      "curated":  false,
+                      "priority":  135,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "link_training_retry",
+                      "label":  "Link Training Retry",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "LinkTrainingRetry",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "2",
+                                     "3",
+                                     "5"
+                                 ],
+                      "curated":  false,
+                      "priority":  136,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "link_training_timeout_us",
+                      "label":  "Link Training Timeout (uS)",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "LinkTrainingTimeoutuS",
+                      "type":  "Integer",
+                      "lowerBound":  10,
+                      "upperBound":  10000,
+                      "curated":  false,
+                      "priority":  137,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "option_rom_network",
+                      "label":  "Network",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "OptionROMNetwork",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI"
+                                 ],
+                      "curated":  false,
+                      "priority":  138,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "option_rom_storage",
+                      "label":  "Storage",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "OptionROMStorage",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Do not launch",
+                                     "UEFI"
+                                 ],
+                      "curated":  false,
+                      "priority":  139,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pcie_hotplug_support",
+                      "label":  "PCIe Hotplug support",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "PCIeHotplugSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  140,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pcie_max_payload_size",
+                      "label":  "PCIe Max Payload Size",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions",
+                      "field":  "PCIeMaxPayloadSize",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Auto",
+                                     "128 Bytes",
+                                     "256 Bytes",
+                                     "512 Bytes"
+                                 ],
+                      "curated":  false,
+                      "priority":  141,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "reserve_buses_for_sriov_device",
+                      "label":  "Reserve Buses for SR-IOV Device",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIConfiguration",
+                      "field":  "ReserveBusesforSRIOVDevice",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  142,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "ignore_sideband",
+                      "label":  "Ignore sideband",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "IgnoreSideband",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  208,
+                      "risk":  "medium",
+                      "readonly":  true
+                  },
+                  {
+                      "key":  "disable_l1wa",
+                      "label":  "Disable L1 w/a",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "DisableL1wa",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  209,
+                      "risk":  "medium",
+                      "readonly":  true
+                  },
+                  {
+                      "key":  "disable_bridge_dis",
+                      "label":  "Disable BridgeDis",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "DisableBridgeDis",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  210,
+                      "risk":  "medium",
+                      "readonly":  true
+                  },
+                  {
+                      "key":  "disableirq_polling",
+                      "label":  "Disable irq polling",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "DisableirqPolling",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  211,
+                      "risk":  "medium",
+                      "readonly":  true
+                  },
+                  {
+                      "key":  "irq_sets_bridge_dis",
+                      "label":  "IRQ sets BridgeDis",
+                      "group":  "pcie",
+                      "menu":  "./Chipset/NBIOCommonOptions/HotPlugflags",
+                      "field":  "IRQSetsBridgeDis",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  212,
+                      "risk":  "medium",
+                      "readonly":  true
+                  },
+                  {
+                      "key":  "b04d00_sriov_support",
+                      "label":  "  B04|D00 SR-IOV Support",
+                      "group":  "pcie",
+                      "menu":  "./Advanced/PCIeUEFIDriverPolicy",
+                      "field":  "B04D00SRIOVSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  213,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "设备级 SR-IOV，受 GlobalSRIOVSupport 限制；默认只读"
+                  },
+                  {
+                      "key":  "network_stack",
+                      "label":  "Network Stack",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "NetworkStack",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  26,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "pxe 语义需与 IPv4PXESupport 同批设置"
+                  },
+                  {
+                      "key":  "ipv4_pxe_support",
+                      "label":  "Ipv4 PXE Support",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "IPv4PXESupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  28,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "pxe 语义需与 NetworkStack 同批设置"
+                  },
+                  {
+                      "key":  "boot_type_order0",
+                      "label":  "BootTypeOrder0",
+                      "group":  "boot",
+                      "menu":  "",
+                      "field":  "BootTypeOrder0",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "USBDrive",
+                                     "HardDiskDrive",
+                                     "PXE",
+                                     "DVDROMDrive",
+                                     "Others"
+                                 ],
+                      "curated":  true,
+                      "priority":  34,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；USBDrive 为独立值，可精确表达 HDD 优先于 Network 优先于 USB 的顺序；槽位运行时可能缺项"
+                  },
+                  {
+                      "key":  "boot_type_order1",
+                      "label":  "BootTypeOrder1",
+                      "group":  "boot",
+                      "menu":  "",
+                      "field":  "BootTypeOrder1",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "USBDrive",
+                                     "HardDiskDrive",
+                                     "PXE",
+                                     "DVDROMDrive",
+                                     "Others"
+                                 ],
+                      "curated":  true,
+                      "priority":  36,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；USBDrive 为独立值，可精确表达 HDD 优先于 Network 优先于 USB 的顺序；槽位运行时可能缺项"
+                  },
+                  {
+                      "key":  "boot_type_order2",
+                      "label":  "BootTypeOrder2",
+                      "group":  "boot",
+                      "menu":  "",
+                      "field":  "BootTypeOrder2",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "USBDrive",
+                                     "HardDiskDrive",
+                                     "PXE",
+                                     "DVDROMDrive",
+                                     "Others"
+                                 ],
+                      "curated":  true,
+                      "priority":  38,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；USBDrive 为独立值，可精确表达 HDD 优先于 Network 优先于 USB 的顺序；槽位运行时可能缺项"
+                  },
+                  {
+                      "key":  "efi_internal_shell_boot",
+                      "label":  "EFI Internal Shell Boot",
+                      "group":  "boot",
+                      "menu":  "./Boot",
+                      "field":  "EFIInternalShellBoot",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  84,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "boot_device_sort_type",
+                      "label":  "Boot Device Sort Type",
+                      "group":  "boot",
+                      "menu":  "./Boot",
+                      "field":  "BootDeviceSortType",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Fixed Mode",
+                                     "Dynamic Mode"
+                                 ],
+                      "curated":  false,
+                      "priority":  143,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "boot_type",
+                      "label":  "Boot Mode",
+                      "group":  "boot",
+                      "menu":  "./Boot",
+                      "field":  "BootType",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "UEFIBoot"
+                                 ],
+                      "curated":  false,
+                      "priority":  144,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "唯一取值 UEFIBoot；写入等价空操作，仅核对"
+                  },
+                  {
+                      "key":  "boot_type_order3",
+                      "label":  "BootTypeOrder3",
+                      "group":  "boot",
+                      "menu":  "",
+                      "field":  "BootTypeOrder3",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "USBDrive",
+                                     "HardDiskDrive",
+                                     "PXE",
+                                     "DVDROMDrive",
+                                     "Others"
+                                 ],
+                      "curated":  false,
+                      "priority":  145,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；USBDrive 为独立值，可精确表达 HDD 优先于 Network 优先于 USB 的顺序；槽位运行时可能缺项"
+                  },
+                  {
+                      "key":  "boot_type_order4",
+                      "label":  "BootTypeOrder4",
+                      "group":  "boot",
+                      "menu":  "",
+                      "field":  "BootTypeOrder4",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "USBDrive",
+                                     "HardDiskDrive",
+                                     "PXE",
+                                     "DVDROMDrive",
+                                     "Others"
+                                 ],
+                      "curated":  false,
+                      "priority":  146,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；USBDrive 为独立值，可精确表达 HDD 优先于 Network 优先于 USB 的顺序；槽位运行时可能缺项"
+                  },
+                  {
+                      "key":  "ipv4_http_support",
+                      "label":  "Ipv4 HTTP Support",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "Ipv4HTTPSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  147,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "ipv6_http_support",
+                      "label":  "Ipv6 HTTP Support",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "Ipv6HTTPSupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  148,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "ipv6_pxe_support",
+                      "label":  "Ipv6 PXE Support",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "IPv6PXESupport",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  149,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "media_detect_count",
+                      "label":  "Media Detect Count",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "MediaDetectCount",
+                      "type":  "Integer",
+                      "lowerBound":  1,
+                      "upperBound":  50,
+                      "curated":  false,
+                      "priority":  150,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pxe_boot_wait_time",
+                      "label":  "PXE Boot Wait Time",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "PXEBootWaitTime",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  5,
+                      "curated":  false,
+                      "priority":  151,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "pxe_retry_count",
+                      "label":  "PXE Retry Count",
+                      "group":  "boot",
+                      "menu":  "./Advanced/NetworkStackConfiguration",
+                      "field":  "PXERetryCount",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  65535,
+                      "curated":  false,
+                      "priority":  152,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "quiet_boot",
+                      "label":  "Quiet Boot",
+                      "group":  "boot",
+                      "menu":  "./Boot",
+                      "field":  "QuietBoot",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  153,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "console_redirection",
+                      "label":  "Console Redirection",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration",
+                      "field":  "ConsoleRedirection",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  30,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "重名 10 条（1 条可见 + 9 条 Hidden），一次 PATCH 是否全端口生效待真机"
+                  },
+                  {
+                      "key":  "bitspersecond",
+                      "label":  "Bits per second",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "Bitspersecond",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "9600",
+                                     "115200"
+                                 ],
+                      "curated":  true,
+                      "priority":  32,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "重名 10 条（COM0~COM9），一次 PATCH 是否全端口生效待真机"
+                  },
+                  {
+                      "key":  "usb_removable_disk",
+                      "label":  "USB Removable Disk",
+                      "group":  "io",
+                      "menu":  "./Advanced/SystemConfiguration/USBConfiguration",
+                      "field":  "USBRemovableDisk",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  true,
+                      "priority":  86,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "bmc_time_sync_mode",
+                      "label":  "BMC Time Sync Mode",
+                      "group":  "io",
+                      "menu":  "./Advanced/BMCConfiguration",
+                      "field":  "BMCTimeSyncMode",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Local Time",
+                                     "UTC"
+                                 ],
+                      "curated":  false,
+                      "priority":  154,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "data_bits",
+                      "label":  "Data Bits",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "DataBits",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "8"
+                                 ],
+                      "curated":  false,
+                      "priority":  155,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "GrayOut 唯一取值，恒为已满足/只读展示"
+                  },
+                  {
+                      "key":  "flow_control",
+                      "label":  "Flow Control",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "FlowControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "None"
+                                 ],
+                      "curated":  false,
+                      "priority":  156,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "GrayOut 唯一取值，恒为已满足/只读展示"
+                  },
+                  {
+                      "key":  "parity",
+                      "label":  "Parity",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "Parity",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "None"
+                                 ],
+                      "curated":  false,
+                      "priority":  157,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "GrayOut 唯一取值，恒为已满足/只读展示"
+                  },
+                  {
+                      "key":  "sata_controller0",
+                      "label":  "SATA Controller 0",
+                      "group":  "io",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/SATAConfigurationOptions",
+                      "field":  "SATAController0",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  158,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "sata_controller1",
+                      "label":  "SATA Controller 1",
+                      "group":  "io",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/SATAConfigurationOptions",
+                      "field":  "SATAController1",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  159,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "sata_controller2",
+                      "label":  "SATA Controller 2",
+                      "group":  "io",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/SATAConfigurationOptions",
+                      "field":  "SATAController2",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  160,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "sata_controller3",
+                      "label":  "SATA Controller 3",
+                      "group":  "io",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/SATAConfigurationOptions",
+                      "field":  "SATAController3",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  161,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "sata_hot_plug_mode_select",
+                      "label":  "SATA HotPlug Mode Select",
+                      "group":  "io",
+                      "menu":  "./Advanced/SystemConfiguration/SATAConfiguration",
+                      "field":  "SATAHotPlugModeSelect",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  162,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "serial_port_select",
+                      "label":  "SerialPort Select",
+                      "group":  "io",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "SerialPortSelect",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Uart 0 Enable",
+                                     "Uart 1 Enable"
+                                 ],
+                      "curated":  false,
+                      "priority":  163,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "Hidden；调试串口选择"
+                  },
+                  {
+                      "key":  "set_console_output_mode",
+                      "label":  "Set Console Output Mode",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration",
+                      "field":  "SetConsoleOutputMode",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "80 x 25",
+                                     "100 x 31",
+                                     "128 x 40",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  164,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "smart_self_test",
+                      "label":  "SMART Self Test",
+                      "group":  "io",
+                      "menu":  "./Advanced/SystemConfiguration/SATAConfiguration",
+                      "field":  "SMARTSelfTest",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  165,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "stop_bits",
+                      "label":  "Stop Bits",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "StopBits",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "1"
+                                 ],
+                      "curated":  false,
+                      "priority":  166,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "GrayOut 唯一取值，恒为已满足/只读展示"
+                  },
+                  {
+                      "key":  "terminal_type",
+                      "label":  "Terminal Type",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration/COM0",
+                      "field":  "TerminalType",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "VT100+",
+                                     "VT-UTF8"
+                                 ],
+                      "curated":  false,
+                      "priority":  167,
+                      "risk":  "low",
+                      "readonly":  false,
+                      "note":  "无纯 VT100（仅 VT100+/VT-UTF8）；重名 10 条（COM0~COM9），一次 PATCH 是否全端口生效待真机"
+                  },
+                  {
+                      "key":  "time_zone_utc_offset",
+                      "label":  "Time Zone(UTC Offset)",
+                      "group":  "io",
+                      "menu":  "./Advanced/BMCConfiguration",
+                      "field":  "TimeZoneUTCOffset",
+                      "type":  "String",
+                      "curated":  false,
+                      "priority":  168,
+                      "risk":  "medium",
+                      "readonly":  false,
+                      "note":  "String 类型，取值格式由 BMC 决定（注册表默认 0x7FFF）"
+                  },
+                  {
+                      "key":  "vga_select",
+                      "label":  "VGA Select",
+                      "group":  "io",
+                      "menu":  "./Advanced",
+                      "field":  "VGASelect",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Onboard and External,External First",
+                                     "Onboard and External,Onboard First",
+                                     "Onboard or External,External First"
+                                 ],
+                      "curated":  false,
+                      "priority":  169,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "volatile_write_cache",
+                      "label":  "Volatile Write Cache",
+                      "group":  "io",
+                      "menu":  "./Advanced/SystemConfiguration/SATAConfiguration",
+                      "field":  "VolatileWriteCache",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  170,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "waitfor_bmc",
+                      "label":  "Wait for BMC",
+                      "group":  "io",
+                      "menu":  "./Advanced/BMCConfiguration",
+                      "field":  "WaitforBMC",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  171,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "windows_emergency_management_services_ems_console_redirection",
+                      "label":  "Windows Emergency Management Services(EMS) Console Redirection",
+                      "group":  "io",
+                      "menu":  "./Advanced/ConsoleRedirectionConfiguration",
+                      "field":  "WindowsEmergencyManagementServicesEMSConsoleRedirection",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  172,
+                      "risk":  "low",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "screen_lock_time",
+                      "label":  "Screen Lock Time",
+                      "group":  "sec",
+                      "menu":  "./Security",
+                      "field":  "ScreenLockTime",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "1 minute",
+                                     "2 minutes",
+                                     "3 minutes",
+                                     "4 minutes",
+                                     "5 minutes",
+                                     "10 minutes",
+                                     "15 minutes",
+                                     "20 minutes",
+                                     "25 minutes",
+                                     "30 minutes",
+                                     "45 minutes",
+                                     "1 hour",
+                                     "2 hours",
+                                     "3 hours",
+                                     "4 hours",
+                                     "5 hours"
+                                 ],
+                      "curated":  true,
+                      "priority":  88,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "password_unlock_time",
+                      "label":  "Password Unlock Time",
+                      "group":  "sec",
+                      "menu":  "./Security",
+                      "field":  "PasswordUnlockTime",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  36000,
+                      "curated":  true,
+                      "priority":  90,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "tpcm_control",
+                      "label":  "TPCM Control",
+                      "group":  "sec",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "TPCMControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  92,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "tsme",
+                      "label":  "TSME",
+                      "group":  "sec",
+                      "menu":  "./Chipset/UMCCommonOptions/DDR5CommonOptions/Security",
+                      "field":  "TSME",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  true,
+                      "priority":  94,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "data_scramble",
+                      "label":  "Data Scramble",
+                      "group":  "sec",
+                      "menu":  "./Chipset/UMCCommonOptions/DDR5CommonOptions/Security",
+                      "field":  "DataScramble",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  173,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "psp_secure_firmware_control",
+                      "label":  "Psp Secure Firmware Control",
+                      "group":  "sec",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "PspSecureFirmwareControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled",
+                                     "Auto"
+                                 ],
+                      "curated":  false,
+                      "priority":  174,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "smee_control",
+                      "label":  "SMEE Control",
+                      "group":  "sec",
+                      "menu":  "./Chipset/CORECommonOptions",
+                      "field":  "SMEEControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  175,
+                      "risk":  "high",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "secure_flash",
+                      "label":  "Secure Flash",
+                      "group":  "sec",
+                      "menu":  "./Security",
+                      "field":  "SecureFlash",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  216,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "GrayOut；默认只读展示"
+                  },
+                  {
+                      "key":  "option_rom",
+                      "label":  "Option ROM",
+                      "group":  "sec",
+                      "menu":  "./Security/SecureBootConfiguration/ImageExecutionPolicy",
+                      "field":  "OptionROM",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Always Execute",
+                                     "Always Deny",
+                                     "Deny execute"
+                                 ],
+                      "curated":  false,
+                      "priority":  217,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "Hidden；Secure Boot 镜像执行策略，默认只读"
+                  },
+                  {
+                      "key":  "removable_media",
+                      "label":  "Removable Media",
+                      "group":  "sec",
+                      "menu":  "./Security/SecureBootConfiguration/ImageExecutionPolicy",
+                      "field":  "RemovableMedia",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Always Execute",
+                                     "Always Deny",
+                                     "Deny execute"
+                                 ],
+                      "curated":  false,
+                      "priority":  218,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "Hidden；Secure Boot 镜像执行策略，默认只读"
+                  },
+                  {
+                      "key":  "fixed_media",
+                      "label":  "Fixed Media",
+                      "group":  "sec",
+                      "menu":  "./Security/SecureBootConfiguration/ImageExecutionPolicy",
+                      "field":  "FixedMedia",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Always Execute",
+                                     "Always Deny",
+                                     "Deny execute"
+                                 ],
+                      "curated":  false,
+                      "priority":  219,
+                      "risk":  "high",
+                      "readonly":  true,
+                      "note":  "Hidden；Secure Boot 镜像执行策略，默认只读"
+                  },
+                  {
+                      "key":  "cpu_validate_dfx_feature",
+                      "label":  "Cpu Validate DFx Feature",
+                      "group":  "dbg",
+                      "menu":  "./Chipset/ErrorManagement",
+                      "field":  "CpuValidateDFxFeature",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Enabled",
+                                     "Disabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  176,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "debug_mode_control",
+                      "label":  "Debug Mode Control",
+                      "group":  "dbg",
+                      "menu":  "./Advanced/DebugModeSetting",
+                      "field":  "DebugModeControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Normal",
+                                     "Debug"
+                                 ],
+                      "curated":  false,
+                      "priority":  177,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "hygon_hbl_control",
+                      "label":  "Hygon HBL Control",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonHBLControl",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "Disabled",
+                                     "Enabled"
+                                 ],
+                      "curated":  false,
+                      "priority":  178,
+                      "risk":  "medium",
+                      "readonly":  false
+                  },
+                  {
+                      "key":  "debugmode",
+                      "label":  "DEBUG MODE",
+                      "group":  "dbg",
+                      "menu":  "./Advanced/DebugModeSetting",
+                      "field":  "DEBUGMODE",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  4294967295,
+                      "curated":  false,
+                      "priority":  200,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；厂商调试项，仅按厂商指导修改"
+                  },
+                  {
+                      "key":  "debuglevel",
+                      "label":  "DEBUG LEVEL",
+                      "group":  "dbg",
+                      "menu":  "./Advanced/DebugModeSetting",
+                      "field":  "DEBUGLEVEL",
+                      "type":  "Integer",
+                      "lowerBound":  0,
+                      "upperBound":  4294967295,
+                      "curated":  false,
+                      "priority":  201,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；厂商调试项，仅按厂商指导修改"
+                  },
+                  {
+                      "key":  "hygon_hbl_debug_die_type",
+                      "label":  "Hygon HBL Debug Die Type",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonHBLDebugDieType",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "IOD",
+                                     "Full IOD",
+                                     "CDD"
+                                 ],
+                      "curated":  false,
+                      "priority":  202,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；需 HygonHBLControl=Enabled"
+                  },
+                  {
+                      "key":  "hygon_hbl_debug_socketid",
+                      "label":  "Hygon HBL Debug SOCKET ID",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonHBLDebugSOCKETID",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "SOCKET ID 0",
+                                     "SOCKET ID 1",
+                                     "SOCKET ID 2",
+                                     "SOCKET ID 3",
+                                     "SOCKET ID 4",
+                                     "SOCKET ID 5",
+                                     "SOCKET ID 6",
+                                     "SOCKET ID 7"
+                                 ],
+                      "curated":  false,
+                      "priority":  203,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；需先确定 HygonHBLDebugDieType"
+                  },
+                  {
+                      "key":  "hygon_hbl_debug_iodid",
+                      "label":  "Hygon HBL Debug IOD ID",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonHBLDebugIODID",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "IOD ID 0",
+                                     "IOD ID 1",
+                                     "IOD ID 2",
+                                     "IOD ID 3"
+                                 ],
+                      "curated":  false,
+                      "priority":  204,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；需先确定 HygonHBLDebugDieType"
+                  },
+                  {
+                      "key":  "hygon_hbl_debug_cddid",
+                      "label":  "Hygon HBL Debug CDD ID",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonHBLDebugCDDID",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "CDD ID 0",
+                                     "CDD ID 1",
+                                     "CDD ID 2",
+                                     "CDD ID 4",
+                                     "CDD ID 5",
+                                     "CDD ID 6"
+                                 ],
+                      "curated":  false,
+                      "priority":  205,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；需先确定 HygonHBLDebugDieType"
+                  },
+                  {
+                      "key":  "hygon_psplogcategory",
+                      "label":  "Hygon PSP LOG CATEGORY ",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonPSPLOGCATEGORY",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "All Disable",
+                                     "All Enable",
+                                     "UMC Enable",
+                                     "DF Enable",
+                                     "HSIO Enable"
+                                 ],
+                      "curated":  false,
+                      "priority":  206,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；厂商调试项，仅按厂商指导修改"
+                  },
+                  {
+                      "key":  "hygon_psploglevel",
+                      "label":  "Hygon PSP LOG LEVEL",
+                      "group":  "dbg",
+                      "menu":  "./HYGONCBS/FCHCommonOptions/UartConfigurationOptions",
+                      "field":  "HygonPSPLOGLEVEL",
+                      "type":  "Enumeration",
+                      "values":  [
+                                     "PSP Error Log",
+                                     "PSP Warn Log",
+                                     "PSP Info Log",
+                                     "PSP Debug Log"
+                                 ],
+                      "curated":  false,
+                      "priority":  207,
+                      "risk":  "medium",
+                      "readonly":  true,
+                      "note":  "Hidden；厂商调试项，仅按厂商指导修改"
+                  }
+              ]
+}

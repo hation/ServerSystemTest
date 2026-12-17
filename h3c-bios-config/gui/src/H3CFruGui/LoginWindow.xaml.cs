@@ -22,7 +22,18 @@ namespace H3CFruGui;
 internal sealed record FruLoginState(string Host, string User, string Pass, bool RememberPassword, int DeviceId,
     bool IpmiEnabled, bool IpmiPreferred, string IpmiTool, int IpmiPort,
     double Left, double Top, double Width,
-    string Status, bool StatusIsError, string Log);
+    string Status, bool StatusIsError, string Log)
+{
+    /// <summary>覆写 ToString 以脱敏，避免口令经 record 自动 ToString 泄露（Pass 恒以 *** 呈现）。</summary>
+    public override string ToString()
+        => $"{nameof(FruLoginState)} {{ " +
+           $"{nameof(Host)} = {Host}, {nameof(User)} = {User}, {nameof(Pass)} = ***, " +
+           $"{nameof(RememberPassword)} = {RememberPassword}, {nameof(DeviceId)} = {DeviceId}, " +
+           $"{nameof(IpmiEnabled)} = {IpmiEnabled}, {nameof(IpmiPreferred)} = {IpmiPreferred}, " +
+           $"{nameof(IpmiTool)} = {IpmiTool}, {nameof(IpmiPort)} = {IpmiPort}, " +
+           $"{nameof(Left)} = {Left}, {nameof(Top)} = {Top}, {nameof(Width)} = {Width}, " +
+           $"{nameof(Status)} = {Status}, {nameof(StatusIsError)} = {StatusIsError}, {nameof(Log)} = {Log} }}";
+}
 
 /// <summary>
 /// FRU 登录页：承载连接参数（共享 <see cref="ConnectionPanel"/>）、IPMI 配置、目标设备号，
@@ -60,6 +71,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
     // ---- 扫描 BMC：上次使用的扫描范围（只存范围，不存密码）----
     private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
 
+    // ---- DHCP 发现：提权脚本服务（实现置于 FRU Core，不引用 WPF）----
+    private readonly IDhcpDiscoverService _dhcpService =
+        new FruDhcpDiscoverService(Path.GetDirectoryName(ScriptPaths.FruScript)!);
+
     /// <summary>查看场景进度段（ProgressScanner 7 阶段表下标）：连接→查询→完成。</summary>
     private static readonly (string Label, int StageIdx)[] ViewMilestones =
         { ("连接中", 0), ("查询中", 1), ("完成", 6) };
@@ -81,6 +96,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
         Conn.ConnectRequested += (_, _) => Connect();
         Conn.ScanRequested += (_, _) => ScanBmc();
+        Conn.DhcpDiscoverRequested += (_, _) => DhcpDiscover();
         Conn.LocalIpRequested += (_, _) => LocalIp();
         Conn.ClearSessionRequested += (_, _) => ClearSession();
         Conn.LogRequested += (_, _) => LogViewerDialog.Show(this, () => _log.ToString(), ScriptPaths.CmdLogPath);
@@ -335,6 +351,31 @@ public partial class LoginWindow : HandyControl.Controls.Window
             Conn.Password = "";
             Growl.Warning("已填充地址与账号；该主机未保存密码，请手动输入。");
         }
+    }
+
+    /// <summary>「DHCP 发现」：弹共享弹窗（本机临时充当 DHCP 服务器为 BMC 管理口分配地址）。
+    /// 选中主机回填地址；临时网络未还原时红字提示到弹窗「清理残留」。口令只随请求内存传递、绝不落盘。</summary>
+    private void DhcpDiscover()
+    {
+        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        var resPath = DhcpReservationStore.DefaultPath();
+        var options = new DhcpDiscoverDialogOptions
+        {
+            Service = _dhcpService,
+            User = Conn.UserName,
+            Password = Conn.Password,
+            ShowPasswordBox = true,
+            Reservations = DhcpReservationStore.Load(resPath),
+            ReservationsPath = resPath,
+            EnableBatchButtons = true,
+            EnableAddToHostsCsv = false,
+            BatchService = new FruBatchMutationService(ScriptPaths.FruScript,
+                Path.Combine(Path.GetTempPath(), "h3c-fru-batch")),
+            DefaultDeviceId = 1,
+        };
+        var dlg = DhcpDiscoverDialog.Show(this, options);
+        if (!string.IsNullOrWhiteSpace(dlg.SelectedHost)) { Conn.HostText = dlg.SelectedHost!; }
+        if (dlg.NetworkNotRestored) { SetStatus("临时网络配置未完全还原，请在弹窗点「清理残留」。", error: true); }
     }
 
     /// <summary>打开「设置本机IP」弹窗（仅有线以太网卡）；带入当前 HDM 地址用于默认网卡选择；成功应用后回填新 IP。</summary>

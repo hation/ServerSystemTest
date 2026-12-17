@@ -29,6 +29,11 @@ public partial class LoginWindow : HandyControl.Controls.Window
 
     private bool _busy;
     private IReadOnlyList<string> _scanRanges = Array.Empty<string>();
+
+    // ---- DHCP 发现：提权脚本服务（实现置于 Config Core，不引用 WPF）----
+    private readonly IDhcpDiscoverService _dhcpService =
+        new ConfigDhcpDiscoverService(Path.GetDirectoryName(ScriptPaths.ConfigScript)!);
+
     private readonly StringBuilder _sessionLog = new();
     // 「记住密码」同步重入守卫：ClearSavedCredential 会程序化设置勾选状态并再次触发该事件
     private bool _suppressRememberSync;
@@ -44,6 +49,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         // 共享面板只做 UI：脚本执行、存储、日志、错误语义全部留在本页（业务与原 handler 一致）。
         Conn.ConnectRequested += Connect;
         Conn.ScanRequested += ScanBmc;
+        Conn.DhcpDiscoverRequested += (_, _) => DhcpDiscover();
         Conn.LocalIpRequested += LocalIp;
         Conn.ClearSessionRequested += ClearSession;
         Conn.LogRequested += ShowLog;
@@ -142,6 +148,30 @@ public partial class LoginWindow : HandyControl.Controls.Window
         // 通过行尾「登录」或「选中该主机」选定：填入地址框，登录成功后才加入下拉
         Conn.HostText = baseUrl;
         SetStatus($"已选择 BMC：{baseUrl}（登录成功后才会加入地址下拉）", false);
+    }
+
+    // ---------------- DHCP 发现 ----------------
+
+    /// <summary>「DHCP 发现」：弹共享弹窗（本机临时充当 DHCP 服务器为 BMC 管理口分配地址）。
+    /// 选中主机回填地址；临时网络未还原时红字提示到弹窗「清理残留」。口令只随请求内存传递、绝不落盘。</summary>
+    private void DhcpDiscover()
+    {
+        if (_busy) { return; }
+        var resPath = DhcpReservationStore.DefaultPath();
+        var options = new DhcpDiscoverDialogOptions
+        {
+            Service = _dhcpService,
+            User = Conn.UserName.Trim(),
+            Password = null,                 // Config 走脚本侧会话缓存；与 ScanBmc 一致，不传口令
+            ShowPasswordBox = false,
+            Reservations = DhcpReservationStore.Load(resPath),
+            ReservationsPath = resPath,
+            EnableBatchButtons = true,
+            EnableAddToHostsCsv = false,
+        };
+        var dlg = DhcpDiscoverDialog.Show(this, options);
+        if (!string.IsNullOrWhiteSpace(dlg.SelectedHost)) { Conn.HostText = dlg.SelectedHost!; }
+        if (dlg.NetworkNotRestored) { SetStatus("临时网络配置未完全还原，请在弹窗点「清理残留」。", true); }
     }
 
     // ---------------- 设置本机IP ----------------

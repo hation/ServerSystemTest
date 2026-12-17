@@ -76,6 +76,28 @@ foreach ($bf in $brandFiles) {
     }
 }
 
+# 3) 其它目录映射
+foreach ($dm in $SharedSync_DirMap) {
+    $srcDir = Join-Path $shared $dm.DirRel
+    if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) {
+        Write-Output "ERR: canonical 目录缺失: $srcDir"
+        exit 1
+    }
+    $files = Get-ChildItem -LiteralPath $srcDir -File | Sort-Object Name
+    if ($files.Count -eq 0) {
+        Write-Output "ERR: canonical 目录为空: $srcDir"
+        exit 1
+    }
+    foreach ($f in $files) {
+        foreach ($t in $dm.Targets) {
+            [void]$operations.Add([pscustomobject]@{
+                Source = $f.FullName
+                Target = (Join-Path $repoRoot (Join-Path $t.Rel $f.Name))
+            })
+        }
+    }
+}
+
 # ---- 逐项重算哈希比对 ----
 $drifts = New-Object System.Collections.ArrayList
 $checked = 0

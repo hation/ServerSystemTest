@@ -15,10 +15,10 @@ if (-not (Test-Path -LiteralPath $common -PathType Leaf)) {
 . $common
 Import-BatCommon -Root $root
 
-$validCommands = @('help', 'discover', 'prepare', 'install', 'status', 'retry', 'cleanup', 'bmc-account')
+$validCommands = @('help', 'discover', 'prepare', 'install', 'status', 'retry', 'cleanup', 'bmc-account', 'bios-apply', 'fru-set')
 if ($validCommands -notcontains $Command) {
     Write-BatLog "未知命令：$Command（Unknown command: $Command）" 'ERROR'
-    Write-BatLog '可用命令：help/discover/prepare/install/status/retry/cleanup/bmc-account' 'ERROR'
+    Write-BatLog '可用命令：help/discover/prepare/install/status/retry/cleanup/bmc-account/bios-apply/fru-set' 'ERROR'
     exit 2
 }
 
@@ -545,6 +545,101 @@ function Invoke-BmcAccountCommand {
     $script:CliExitCode = if ([int]$result.Failed -gt 0) { 1 } else { 0 }
 }
 
+function Invoke-BatchApplyCommand {
+    param($Map, [bool]$Json, [bool]$Mock, [string]$Kind)
+
+    $planPath = Require-CliValue -Map $Map -Name 'Plan'
+    $plan = Read-CliPlan -Path $planPath
+    $planDir = Get-CliPlanDir -Path $planPath
+    $user = Require-CliValue -Map $Map -Name 'User'
+    $pass = Get-CliValue -Map $Map -Name 'Pass'
+    $outputDir = Get-CliValue -Map $Map -Name 'OutputDir'
+    if ([string]::IsNullOrWhiteSpace($outputDir)) {
+        $outputDir = Join-Path $planDir 'batch-apply'
+    }
+
+    $command = if ($Kind -eq 'bios') { 'bios-apply' } else { 'fru-set' }
+
+    $configPath = ''
+    $fruSet = ''
+    if ($Kind -eq 'bios') {
+        $configPath = Require-CliValue -Map $Map -Name 'ConfigPath'
+        # BIOS 护栏：在任何编排/子进程启动之前拒绝含网络/协议/账号字段的配置（错误文案含字段名）。
+        $config = (Get-Content -LiteralPath $configPath -Raw -Encoding UTF8) | ConvertFrom-Json
+        foreach ($field in @('network', 'protocol', 'accounts')) {
+            $prop = $config.PSObject.Properties[$field]
+            if ($null -eq $prop) { continue }
+            $items = @($prop.Value | Where-Object { $null -ne $_ })
+            if ($items.Count -gt 0) {
+                throw ("BIOS 配置含非空 '{0}' 数组（批量 bios-apply 仅接受 BIOS 专用字段，拒绝网络/协议/账号写入）" -f $field)
+            }
+        }
+    } else {
+        $fruSet = Require-CliValue -Map $Map -Name 'FruSet'
+    }
+
+    $hosts = @(Get-CliHostRows -Plan $plan | ForEach-Object { [string]$_.ip } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+
+    if ($Mock) {
+        $results = @($hosts | ForEach-Object { [pscustomobject]@{ host = $_; ok = $true; reason = '' } })
+        $result = [pscustomobject]@{
+            command = $command
+            kind    = $Kind
+            total   = $hosts.Count
+            ok      = $hosts.Count
+            failed  = 0
+            results = $results
+        }
+    } else {
+        Import-BatVendorForRealRun
+        if (-not (Test-Path -LiteralPath $outputDir -PathType Container)) {
+            New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
+        }
+        $component = Join-Path $root 'components/HdmBatch/Invoke-HdmBatchApply.ps1'
+        if (-not (Test-Path -LiteralPath $component -PathType Leaf)) {
+            throw '前置条件不满足：缺少 HdmBatch 批量编排组件'
+        }
+        $hostsPath = Join-Path $outputDir 'hosts.json'
+        [System.IO.File]::WriteAllText($hostsPath, ($hosts | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+
+        $componentArgs = @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $component,
+            '-Kind', $Kind, '-Hosts', $hostsPath, '-User', $user,
+            '-Pass', $pass, '-OutDir', $outputDir,
+            '-ScriptsDir', (Join-Path $root 'vendor')
+        )
+        if ($Kind -eq 'bios') {
+            $componentArgs += @('-ConfigPath', $configPath)
+        } else {
+            $componentArgs += @('-FruSet', $fruSet)
+        }
+        & powershell.exe @componentArgs
+
+        $resultPath = Join-Path $outputDir 'result.json'
+        if (-not (Test-Path -LiteralPath $resultPath -PathType Leaf)) {
+            throw ('批量编排未生成结果文件：{0}' -f $resultPath)
+        }
+        $result = Get-Content -LiteralPath $resultPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    }
+
+    if ($Json) {
+        Write-CliJson ([pscustomobject]@{
+            command = $command
+            kind    = $Kind
+            total   = [int]$result.total
+            ok      = [int]$result.ok
+            failed  = [int]$result.failed
+            results = @($result.results)
+        })
+    } else {
+        Write-Output ("{0} 结束：total={1} ok={2} failed={3}" -f $command, [int]$result.total, [int]$result.ok, [int]$result.failed)
+        foreach ($row in @($result.results)) {
+            Write-Output ("  {0}  {1}  {2}" -f [string]$row.host, [string]$row.ok, [string]$row.reason)
+        }
+    }
+    $script:CliExitCode = if ([int]$result.failed -gt 0) { 1 } else { 0 }
+}
+
 $jsonMode = [bool](Test-CliSwitch -Map $cli -Name 'Json')
 if ($jsonMode) { Set-BatLogQuiet -Quiet $true }
 $mockMode = [bool](Test-CliSwitch -Map $cli -Name 'Mock')
@@ -567,6 +662,8 @@ try {
         'retry' { Invoke-InstallCommand -Map $cli -Json $jsonMode -MockRuntime $mockRuntimeMode -CommandName 'retry' -ForceOnlyFailed $true }
         'cleanup' { Invoke-CleanupCommand -Map $cli -Json $jsonMode -Mock $mockMode }
         'bmc-account' { Invoke-BmcAccountCommand -Map $cli -Json $jsonMode -Mock $mockMode }
+        'bios-apply' { Invoke-BatchApplyCommand -Map $cli -Json $jsonMode -Mock $mockMode -Kind 'bios' }
+        'fru-set' { Invoke-BatchApplyCommand -Map $cli -Json $jsonMode -Mock $mockMode -Kind 'fru' }
     }
 } catch {
     Write-BatLog ("{0} 失败：{1}" -f $Command, $_.Exception.Message) 'ERROR'

@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "description": "跨品牌 BIOS 语义需求清单（品牌无关）。H3C 运行时仍以 scripts/bios-targets.json 为准；非 H3C 由 Get-ActiveManifest 结合 bios-profiles/<brand>.map.json 编译。",
+  "items": [
+    { "key": "aes", "label": "AES 指令集", "intent": "必须开启", "mode": "make-sure", "defaultTarget": "Enabled" },
+    { "key": "boot_mode", "label": "启动模式", "intent": "UEFI", "mode": "make-sure", "defaultTarget": "UEFI" },
+    { "key": "iommu", "label": "IO 虚拟化", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "memory_interleaving", "label": "内存交错", "intent": "按机型", "mode": "change" },
+    { "key": "memory_interleaving_die", "label": "内存交错 Die 模式", "intent": "MongoDB 机型", "mode": "change", "defaultTarget": "Die" },
+    { "key": "channel_interleaving_hash", "label": "信道交错哈希", "intent": "Die 模式必配禁用", "mode": "change", "defaultTarget": "Disabled" },
+    { "key": "memory_interleaving_size", "label": "内存交错大小", "intent": "2 KB", "mode": "change", "defaultTarget": "2 KB" },
+    { "key": "smt", "label": "超线程", "intent": "开启", "mode": "make-sure", "defaultTarget": "Enabled" },
+    { "key": "usb3", "label": "USB 3.0", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "usb_3_0", "label": "USB 3.0（H3C 清单键）", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "sr_iov", "label": "SR-IOV", "intent": "开启", "mode": "make-sure", "defaultTarget": "Enabled" },
+    { "key": "c_state", "label": "C-State", "intent": "关闭", "mode": "make-sure", "defaultTarget": "Disabled" },
+    { "key": "rdrand", "label": "RDRAND/RDSEED", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "terminal_type", "label": "串口终端类型", "intent": "VT100", "mode": "change", "defaultTarget": "VT100" },
+    { "key": "terminal_bit_rate", "label": "串口波特率", "intent": "115200", "mode": "make-sure", "defaultTarget": "115200" },
+    { "key": "terminal_flow_control", "label": "串口流控", "intent": "None", "mode": "make-sure", "defaultTarget": "None" },
+    { "key": "console_redirection", "label": "串口控制台重定向", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "p_state", "label": "P-State 性能策略", "intent": "Performance", "mode": "change", "defaultTarget": "Performance" },
+    { "key": "core_performance_boost", "label": "Core Performance Boost", "intent": "开启", "mode": "change", "defaultTarget": "Enabled" },
+    { "key": "svm", "label": "AMD SVM 虚拟化", "intent": "开启", "mode": "make-sure", "defaultTarget": "Enabled" },
+    { "key": "pxe", "label": "PXE 网络启动", "intent": "开启", "mode": "make-sure", "defaultTarget": "Enabled" },
+    { "key": "raid_mode", "label": "RAID 模式", "intent": "按机型", "mode": "make-sure" },
+    { "key": "raid_cache", "label": "RAID 缓存策略", "intent": "按机型", "mode": "make-sure" },
+    { "key": "boot_order", "label": "启动顺序", "intent": "HDD>Network>USB", "mode": "make-sure" },
+    { "key": "bmc_ip_source", "label": "BMC 地址来源", "intent": "DHCP", "mode": "change", "defaultTarget": "DHCP" },
+    { "key": "bmc_mgmt_port", "label": "BMC 管理口", "intent": "专用口", "mode": "make-sure", "defaultTarget": "Dedicated" }
+  ],
+  "accounts": [
+    { "username": "admin", "mode": "reset-if-exists" },
+    { "username": "taobao", "mode": "create-or-reset" }
+  ],
+  "account_policy": { "password_complexity_check": false }
+}

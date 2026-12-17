@@ -10,7 +10,14 @@ namespace ServerTools.Gui.Wpf;
 /// <param name="Password">扫描口令（可空；无口令时为空/<c>null</c>）。</param>
 /// <param name="Ranges">扫描范围（用户原始输入文本拆分项，未经规范化）。</param>
 /// <param name="TimeoutSec">单次探测超时秒数。</param>
-public sealed record DiscoverScanRequest(string User, string? Password, IReadOnlyList<string> Ranges, int TimeoutSec);
+public sealed record DiscoverScanRequest(string User, string? Password, IReadOnlyList<string> Ranges, int TimeoutSec)
+{
+    /// <summary>覆写 ToString 以脱敏，避免口令经 record 自动 ToString 泄露（Password 恒以 *** 呈现）。</summary>
+    public override string ToString()
+        => $"{nameof(DiscoverScanRequest)} {{ " +
+           $"{nameof(User)} = {User}, {nameof(Password)} = ***, " +
+           $"{nameof(Ranges)} = {Ranges}, {nameof(TimeoutSec)} = {TimeoutSec} }}";
+}
 
 /// <summary>
 /// 发现扫描执行器：由各壳（Config/Fru）实现，负责壳专属的脚本路径、ps1 参数构造、

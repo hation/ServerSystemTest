@@ -1,0 +1,33 @@
+{
+  "brand": "H3C",
+  "declarationOnly": true,
+  "source": "scripts/bios-targets.json（H3C 运行时清单；本文件仅作语义一致性声明，Get-ActiveManifest 对 H3C 仍走 Legacy 清单）",
+  "items": {
+    "aes": { "status": "mapped", "attributes": [ { "name": "AESMode", "target": "Enabled" } ] },
+    "boot_mode": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含启动模式项" },
+    "iommu": { "status": "mapped", "attributes": [ { "name": "IOMMU", "target": "Enabled" } ] },
+    "memory_interleaving": { "status": "mapped", "attributes": [ { "name": "Memoryinterleaving", "target": "Socket" } ] },
+    "memory_interleaving_die": { "status": "mapped", "attributes": [ { "name": "Memoryinterleaving", "target": "Die" } ] },
+    "channel_interleaving_hash": { "status": "mapped", "attributes": [ { "name": "Channelinterleavinghash", "target": "Disabled" } ] },
+    "memory_interleaving_size": { "status": "mapped", "attributes": [ { "name": "Memoryinterleavingsize", "target": "2 KB" } ] },
+    "smt": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含超线程项" },
+    "usb3": { "status": "mapped", "attributes": [ { "name": "XHCIController1enable(Die1)", "target": "Enabled" }, { "name": "XHCI2enable(MCM1/Die0)", "target": "Enabled" }, { "name": "XHCI3enable(MCM1/Die1)", "target": "Enabled" } ] },
+    "usb_3_0": { "status": "not-applicable", "attributes": [], "reason": "H3C 清单键别名（语义同 usb3），运行时由 bios-targets.json 承担" },
+    "sr_iov": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含 SR-IOV 项" },
+    "c_state": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含 C-State 项" },
+    "rdrand": { "status": "mapped", "attributes": [ { "name": "RDSEEDandRDRANDControl", "target": "Enabled", "fallback": "Auto" } ] },
+    "terminal_type": { "status": "mapped", "attributes": [ { "name": "TerminalType", "target": "VT100" } ] },
+    "terminal_bit_rate": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含串口波特率项" },
+    "terminal_flow_control": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含串口流控项" },
+    "console_redirection": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含串口重定向项" },
+    "p_state": { "status": "mapped", "attributes": [ { "name": "DeterminismSlider", "target": "Performance", "prereq": { "field": "DeterminismControl", "target": "Manual" } } ] },
+    "core_performance_boost": { "status": "mapped", "attributes": [ { "name": "CorePerformanceBoost", "target": "Auto", "note": "本机仅支持 Auto/Disabled，Auto=开启" } ] },
+    "svm": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含 AMD SVM 项" },
+    "pxe": { "status": "not-applicable", "attributes": [], "reason": "H3C 运行时清单未包含 PXE 项" },
+    "raid_mode": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "raid_cache": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "boot_order": { "status": "mapped", "attributes": [ { "name": "BootOrder", "target": "Hard Disk>Network>CD/DVD" } ] },
+    "bmc_ip_source": { "status": "not-applicable", "attributes": [], "reason": "由清单 bmc_network 处理，非 BIOS 属性" },
+    "bmc_mgmt_port": { "status": "not-applicable", "attributes": [], "reason": "由清单 bmc_network 处理，非 BIOS 属性" }
+  }
+}

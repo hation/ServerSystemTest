@@ -24,6 +24,9 @@
         <Button x:Name="ScanBmcBtn" Content="扫描 BMC" Style="{StaticResource ButtonPrimary}"
                 Foreground="{StaticResource ButtonTextBrush}"
                 Width="96" Height="34" Click="Scan_Click" Margin="{StaticResource Spacing.XS}"/>
+        <Button x:Name="DhcpDiscoverBtn" Content="DHCP 发现" Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="96" Height="34" Click="DhcpDiscover_Click" Margin="{StaticResource Spacing.XS}"/>
         <Button x:Name="LocalIpBtn" Content="设置本机IP" Style="{StaticResource ButtonDefault}"
                 Width="110" Height="34" Click="LocalIp_Click" Margin="{StaticResource Spacing.XS}"/>
       </StackPanel>

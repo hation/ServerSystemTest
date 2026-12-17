@@ -1,0 +1,32 @@
+{
+  "brand": "HPE",
+  "source": "docs/redfish-manual/vendors/hpe/iLO5-REST-API-文字版.md（§Bios 属性章节，属性名与允许值均按文档）",
+  "items": {
+    "aes": { "status": "mapped", "attributes": [ { "name": "ProcAes", "target": "Enabled", "note": "§ProcAes：Enabled/Disabled" } ] },
+    "boot_mode": { "status": "mapped", "attributes": [ { "name": "BootMode", "target": "Uefi", "note": "§BootMode：Uefi/LegacyBios" } ] },
+    "iommu": { "status": "mapped", "attributes": [ { "name": "IntelProcVtd", "target": "Enabled", "note": "§IntelProcVtd（Intel VT-d）：Enabled/Disabled" } ] },
+    "memory_interleaving": { "status": "needs-confirm", "attributes": [], "reason": "文档仅有 NvDimmNMemInterleaving（NVDIMM 专用），通用内存交错等价项需现场注册表确认" },
+    "memory_interleaving_die": { "status": "not-applicable", "attributes": [], "reason": "H3C 专用 Die 交错变体，HPE 文档无对应项" },
+    "channel_interleaving_hash": { "status": "not-applicable", "attributes": [], "reason": "H3C Die 模式专用项，HPE 文档无对应项" },
+    "memory_interleaving_size": { "status": "not-applicable", "attributes": [], "reason": "H3C Die 模式专用项，HPE 文档无对应项" },
+    "smt": { "status": "mapped", "attributes": [ { "name": "ProcHyperthreading", "target": "Enabled", "note": "§ProcHyperthreading：Enabled/Disabled" } ] },
+    "usb3": { "status": "mapped", "attributes": [ { "name": "UsbControl", "target": "UsbEnabled", "note": "HPE 无 USB3.0 单项；§UsbControl 仅 UsbEnabled/UsbDisabled/ExternalUsbDisabled/InternalUsbDisabled，取全部 USB 启用" } ] },
+    "usb_3_0": { "status": "not-applicable", "attributes": [], "reason": "H3C 清单键别名（语义同 usb3），运行时由 bios-targets.json 承担" },
+    "sr_iov": { "status": "mapped", "attributes": [ { "name": "Sriov", "target": "Enabled", "note": "§Sriov：Enabled/Disabled" } ] },
+    "c_state": { "status": "mapped", "attributes": [ { "name": "MinProcIdlePower", "target": "NoCStates", "prereq": { "field": "WorkloadProfile", "target": "Custom" }, "note": "§MinProcIdlePower：NoCStates；仅 WorkloadProfile=Custom 时可改" } ] },
+    "rdrand": { "status": "needs-confirm", "attributes": [], "reason": "iLO5 参考手册未列 RDRAND/RDSEED 等价属性，需现场注册表确认" },
+    "terminal_type": { "status": "mapped", "attributes": [ { "name": "SerialConsoleEmulation", "target": "Vt100", "note": "§SerialConsoleEmulation：Vt100/Ansi/Vt100Plus/VtUtf8" } ] },
+    "terminal_bit_rate": { "status": "mapped", "attributes": [ { "name": "SerialConsoleBaudRate", "target": "BaudRate115200", "note": "§SerialConsoleBaudRate：BaudRate9600..BaudRate115200" } ] },
+    "terminal_flow_control": { "status": "needs-confirm", "attributes": [], "reason": "参考手册串口章节未列流控属性，需现场确认" },
+    "console_redirection": { "status": "needs-confirm", "attributes": [ { "name": "SerialConsolePort", "target": "Auto", "note": "§SerialConsolePort：Auto/Disabled/Physical/Virtual；与“开启”语义等价性待确认" } ], "reason": "属性名与取值已确认，但与需求“重定向开启”的对应关系待真机确认" },
+    "p_state": { "status": "needs-confirm", "attributes": [ { "name": "PowerRegulator", "target": "StaticHighPerf", "prereq": { "field": "WorkloadProfile", "target": "Custom" }, "note": "§PowerRegulator：StaticHighPerf；与 H3C P-State 性能策略语义不完全等价" } ], "reason": "PowerRegulator 与 P-State 语义不完全等价，仅核对不写" },
+    "core_performance_boost": { "status": "mapped", "attributes": [ { "name": "ProcTurbo", "target": "Enabled", "note": "§ProcTurbo（Turbo Boost）：Enabled/Disabled" } ] },
+    "svm": { "status": "unsupported", "attributes": [], "reason": "HPE iLO5 参考手册为 Intel 平台；AMD SVM 无文档等价项" },
+    "pxe": { "status": "needs-confirm", "attributes": [], "reason": "参考手册未列 PXE 启用单项（PreBootNetwork 仅网卡选择），需现场确认" },
+    "raid_mode": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "raid_cache": { "status": "unsupported", "attributes": [], "reason": "RAID 由阵列卡/存储控制器管理，非 BIOS 属性" },
+    "boot_order": { "status": "needs-confirm", "attributes": [], "reason": "参考手册未列启动顺序属性（BootOrderPolicy 非启动顺序），需现场注册表确认" },
+    "bmc_ip_source": { "status": "not-applicable", "attributes": [], "reason": "由 bmc_network（管理口 DHCP）处理，非 BIOS 属性" },
+    "bmc_mgmt_port": { "status": "not-applicable", "attributes": [], "reason": "由 bmc_network（管理口声明）处理，非 BIOS 属性" }
+  }
+}

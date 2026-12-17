@@ -19,9 +19,9 @@ public sealed class FruBatchMutationServiceTests
     public async Task ApplyAsync_Serial_WritesJsonPerHost_AndMapsExitCode()
     {
         var captured = new List<(string Script, string Args)>();
-        var svc = new H3CFruGui.Core.FruBatchMutationService(@"C:\fru\H3C-FRU.ps1",
-            Path.Combine(Path.GetTempPath(), "fru-batch"),
-            (script, args, outDir, ct) => { captured.Add((script, args)); return Task.FromResult(args.Contains("13") ? 1 : 0); });
+        var outRoot = Path.Combine(Path.GetTempPath(), "fru-batch-test-" + Guid.NewGuid().ToString("N"));
+        var svc = new H3CFruGui.Core.FruBatchMutationService(@"C:\fru\H3C-FRU.ps1", outRoot,
+            (script, args, outDir, ct) => { captured.Add((script, args)); return Task.FromResult(args.Contains("10.0.0.13") ? 1 : 0); });
 
         var outcome = await svc.ApplyAsync(
             new BatchMutationRequest(new[] { "10.0.0.12", "10.0.0.13" }, "fru", "admin", "p", null,
@@ -31,8 +31,17 @@ public sealed class FruBatchMutationServiceTests
         Assert.Equal(2, outcome.Results.Count);
         Assert.True(outcome.Results[0].Ok);
         Assert.False(outcome.Results[1].Ok);
+        Assert.False(string.IsNullOrEmpty(outcome.Results[1].Reason)); // 失败台须给出非空原因
+
+        Assert.Equal(2, captured.Count); // 恰各 host 各一次子进程调用（captured 与 host 顺序对应）
         Assert.All(captured, c => Assert.Contains("-JsonFile", c.Args));
         Assert.All(captured, c => Assert.DoesNotContain("-Set ", c.Args)); // 字段走 JsonFile，不携带内联 -Set
+
+        // 每台的 -JsonFile 指向该 host 自己的 <outRoot>\<host>\fields.json
+        var jsonFile12 = H3CFruGui.Core.ArgsBuilder.JoinArgs(new[] { Path.Combine(outRoot, "10.0.0.12", "fields.json") });
+        var jsonFile13 = H3CFruGui.Core.ArgsBuilder.JoinArgs(new[] { Path.Combine(outRoot, "10.0.0.13", "fields.json") });
+        Assert.Contains(jsonFile12, captured[0].Args);
+        Assert.Contains(jsonFile13, captured[1].Args);
     }
 
     [Fact]

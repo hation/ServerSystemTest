@@ -2,16 +2,16 @@
 .SYNOPSIS
     本机临时 DHCP 给 BMC 配址并发现——唯一契约实现（canonical）。
 .DESCRIPTION
-    骨架阶段（Task 3）实现：CLI 参数校验、-DryRun 计划输出、-Action Cleanup 幂等清理、
-    dhcp-state.json 与 result.json 契约输出。
-    监听 / BOOTP-DHCP 编解码 / 地址分配 / 探测由后续任务补全；当前非 DryRun / 非 Cleanup 分支
-    仅输出最小契约占位并以退出码 1（0 候选）收尾。
+    在本机选定网卡上临时起一个最小 DHCP 服务：应答 DISCOVER/REQUEST，分配地址并记录租约；
+    租约产生后在临时 IP 仍在的窗口内先做 Redfish 探测（source=dhcp），最后还原临时网络配置。
+    完整实现：CLI 参数校验、-DryRun 计划输出、-Action Cleanup 幂等清理、
+    监听循环 / 租约 / progress.json / 停止文件 / 先探测后还原 / result.json 契约输出。
 
     物化：本文件经 build/Sync-Shared.ps1 拷贝到
       h3c-bios-config/scripts/discovery/ 与 aoto-dev-ops/components/HdmDiscovery/。
       请勿直接手改物化副本。
 .NOTES
-    退出码：0=有候选 / DryRun 成功 / Cleanup 成功；1=正常结束 0 候选（含未实现占位）；2=参数或环境错误。
+    退出码：0=有候选 / DryRun 成功 / Cleanup 成功；1=正常结束 0 候选；2=参数或环境错误。
 #>
 [CmdletBinding()]
 param(
@@ -589,40 +589,139 @@ function Get-HdmDhcpPlan {
     }
 }
 
-function Get-HdmDhcpPlaceholderResult {
-    # 未实现监听/探测时的最小契约占位（0 候选），供非 DryRun / 非 Cleanup 分支使用。
-    param(
-        [int]$InterfaceIndex,
-        [string]$InterfaceAlias,
-        [string]$ServerIp,
-        [string]$PoolStart,
-        [string]$PoolEnd,
-        [int]$PrefixLength
-    )
-    return [ordered]@{
-        command = 'discover'
-        mode    = 'dhcp'
-        ranges  = @()
-        candidates = @()
-        scanned = @()
-        leases  = @()
-        network = [ordered]@{
-            interfaceIndex = $InterfaceIndex
-            interfaceAlias = $InterfaceAlias
-            serverIp       = $ServerIp
-            prefixLength   = $PrefixLength
-            poolStart      = $PoolStart
-            poolEnd        = $PoolEnd
-            addedIp        = $false
-            firewallRule   = $false
-            restored       = $true
-            reservations   = 0
-        }
-        summary = [ordered]@{
-            hosts = 0; targets = 0; open = 0; candidates = 0
-            elapsedSec = 0.0; leases = 0; ignoredRelayed = 0
-        }
+function Resolve-HdmDhcpLibPath {
+    # 定位 H3C-Redfish-Lib.ps1（供探测阶段 dot-source）：显式 -LibDir 优先，
+    # 其余按脚本所在目录的常见物化布局依次尝试（canonical / h3c / aoto）。找不到返回 ''。
+    param([string]$LibDir = '')
+
+    $candidates = New-Object System.Collections.ArrayList
+    if (-not [string]::IsNullOrWhiteSpace($LibDir)) { [void]$candidates.Add((Join-Path $LibDir 'H3C-Redfish-Lib.ps1')) }
+    [void]$candidates.Add((Join-Path $PSScriptRoot 'H3C-Redfish-Lib.ps1'))
+    [void]$candidates.Add((Join-Path $PSScriptRoot '..\H3C-Redfish-Lib.ps1'))
+    [void]$candidates.Add((Join-Path $PSScriptRoot '..\..\vendor\H3C-Redfish-Lib.ps1'))
+    [void]$candidates.Add((Join-Path $PSScriptRoot '..\..\H3C-Redfish-Lib.ps1'))
+    [void]$candidates.Add((Join-Path $PSScriptRoot '..\vendor\H3C-Redfish-Lib.ps1'))
+
+    foreach ($c in $candidates) {
+        if (Test-Path -LiteralPath $c -PathType Leaf) { return $c }
     }
+    return ''
+}
+
+function Write-HdmDhcpProgress {
+    # 进度文件（§7.5）：覆盖写 <Path>（UTF-8 无 BOM）。Path 为空时跳过。
+    param(
+        [string]$Path,
+        [string]$Phase,
+        [int]$Packets,
+        [int]$Leases,
+        [string]$Message,
+        [double]$ElapsedSec
+    )
+
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+
+    $obj = [ordered]@{
+        phase      = $Phase
+        elapsedSec = [Math]::Round($ElapsedSec, 1)
+        packets    = $Packets
+        leases     = $Leases
+        message    = $Message
+    }
+    try {
+        $dir = Split-Path -Parent $Path
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+            New-Item -ItemType Directory -Path $dir -Force | Out-Null
+        }
+        [System.IO.File]::WriteAllText($Path, ($obj | ConvertTo-Json -Depth 4), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+}
+
+function Send-HdmDhcpReply {
+    # 发送 DHCP 应答（§7.6）：报文强制广播位；目标为收到请求的远端地址（单播回发送方），
+    # 远端为 0.0.0.0/广播时退回 255.255.255.255:68（真实未配置客户端）。
+    # 单播回发送方既满足真实客户端，又让回环单测能在同一 socket 上收到应答。
+    param(
+        [System.Net.Sockets.UdpClient]$Udp,
+        [byte[]]$Bytes,
+        [System.Net.IPEndPoint]$Remote
+    )
+
+    $target = $null
+    if ($null -ne $Remote) {
+        $addr = $Remote.Address.ToString()
+        if ($addr -ne '0.0.0.0' -and $addr -ne '255.255.255.255') { $target = $Remote }
+    }
+    if ($null -eq $target) { $target = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Broadcast, 68) }
+    [void]$Udp.Send($Bytes, $Bytes.Length, $target)
+}
+
+function Invoke-HdmDhcpProbeLeases {
+    # 先探测（§7.3 步骤 11）：对每个租约 IP 以 /32 调 Find-HdmScan，命中候选 Source 覆写为 'dhcp'。
+    # 返回 @{ Candidates; ScanDetails }。LibDir 缺失时抛错（环境错误）。
+    param(
+        [string[]]$LeaseIps = @(),
+        [string]$LibDir = '',
+        [string]$SessionCachePath = '',
+        [string]$User = '',
+        [string]$Pass = ''
+    )
+
+    if (@($LeaseIps).Count -eq 0) { return [pscustomobject]@{ Candidates = @(); ScanDetails = @() } }
+
+    $libPath = Resolve-HdmDhcpLibPath -LibDir $LibDir
+    if ([string]::IsNullOrWhiteSpace($libPath)) { throw '未找到 H3C-Redfish-Lib.ps1（请用 -LibDir 指定）' }
+    . $libPath
+
+    $subnets = @($LeaseIps | ForEach-Object { "$_/32" })
+    $scan = Find-HdmScan -Subnets $subnets -CommonTargets @() -Ports @(443, 80) -TimeoutSec 10 `
+        -User $User -Pass $Pass -SessionCachePath $SessionCachePath
+    if ($null -eq $scan) { return [pscustomobject]@{ Candidates = @(); ScanDetails = @() } }
+
+    $candidates = New-Object System.Collections.ArrayList
+    foreach ($c in @($scan.Candidates)) {
+        if ($null -eq $c) { continue }
+        [void]$candidates.Add([pscustomobject]@{
+                ip           = [string]$c.Ip
+                port         = [int]$c.Port
+                brand        = [string]$c.Vendor
+                base         = [string]$c.Base
+                source       = 'dhcp'
+                authRequired = [bool]$c.AuthRequired
+                scheme       = [string]$c.Scheme
+                user         = [string]$User
+                product      = [string]$c.Product
+                serial       = [string]$c.Serial
+                vendor       = [string]$c.Vendor
+            })
+    }
+
+    $scanned = New-Object System.Collections.ArrayList
+    foreach ($d in @($scan.ScanDetails)) {
+        if ($null -eq $d) { continue }
+        $state = 'error'
+        $reason = ''
+        if ($d.Found) {
+            $state = 'open'
+        } else {
+            switch ([string]$d.Status) {
+                '未响应' { $state = 'closed'; $reason = '未响应' }
+                '未扫描（超时）' { $state = 'error'; $reason = [string]$d.Status }
+                '端口开放，非 BMC 或认证失败' { $state = 'open'; $reason = [string]$d.Status }
+                default { $state = 'error'; $reason = [string]$d.Status }
+            }
+        }
+        [void]$scanned.Add([pscustomobject]@{
+                target = ("{0}:{1}" -f $d.Ip, $d.Port)
+                ip     = [string]$d.Ip
+                port   = [int]$d.Port
+                state  = $state
+                brand  = [string]$d.Vendor
+                reason = $reason
+            })
+    }
+
+    return [pscustomobject]@{ Candidates = @($candidates.ToArray()); ScanDetails = @($scanned.ToArray()) }
 }
 
 function Write-HdmDhcpResult {
@@ -909,11 +1008,345 @@ if ($DryRun) {
     exit 0
 }
 
-# 占位：监听 / 编解码 / 探测由后续任务补全，当前输出最小契约（0 候选）后 exit 1
-$placeholder = Get-HdmDhcpPlaceholderResult -InterfaceIndex $InterfaceIndex -InterfaceAlias $InterfaceAlias `
-    -ServerIp $ServerIp -PoolStart $PoolStart -PoolEnd $PoolEnd -PrefixLength $PrefixLength
-Write-HdmDhcpResult -Result $placeholder -OutDir $OutDir -Json:$Json
-if (-not $Json) {
-    Write-Output 'DHCP 监听/探测尚未实现（骨架）：0 候选。'
+# ============================================================
+# 主流程：Discover（监听 → 租约 → 先探测 → 还原 → 结果）
+# ============================================================
+
+# 启动时清理上次异常残留（进程已不存在），失败只告警不阻断
+Clear-HdmDhcpResidualState
+
+$stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+
+# 输出通道：state / progress / stop 均落在 -OutDir 下（§7.4/§7.5）；OutDir 为空时用临时目录承载 state。
+$stateDir = $OutDir
+if ([string]::IsNullOrWhiteSpace($stateDir)) { $stateDir = Join-Path $env:TEMP ('hdm-dhcp-discovery-' + $PID) }
+$statePath = Join-Path $stateDir 'dhcp-state.json'
+$progressPath = ''
+if (-not [string]::IsNullOrWhiteSpace($OutDir)) { $progressPath = Join-Path $OutDir 'progress.json' }
+$stopFlagPath = $StopFile
+if ([string]::IsNullOrWhiteSpace($stopFlagPath) -and -not [string]::IsNullOrWhiteSpace($OutDir)) {
+    $stopFlagPath = Join-Path $OutDir 'stop.flag'
 }
+
+# 状态变量（try/catch/finally 与结果聚合共用）
+$alias = $InterfaceAlias
+$serverIpResolved = ''
+$addedIp = ''
+$ruleName = ''
+$restored = $false
+$restoreError = $false
+$fatal = 0
+$stopped = $false
+$packets = 0
+$ignoredRelayed = 0
+$leaseList = New-Object System.Collections.ArrayList
+$leaseIndex = @{}
+$sessionLeases = @{}
+$candidates = @()
+$scanned = @()
+$ranges = @()
+$udp = $null
+$skipped = $SkipNetworkChange.IsPresent
+
+try {
+    # ---- 2. 读取网卡（别名 + 既有地址）----
+    $existingIps = @()
+    try {
+        $adapter = Get-NetAdapter -InterfaceIndex $InterfaceIndex -ErrorAction Stop
+        if ([string]::IsNullOrWhiteSpace($alias)) { $alias = [string]$adapter.Name }
+        $existingIps = @(Get-NetIPAddress -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                ForEach-Object { [string]$_.IPAddress })
+    } catch {
+        # -SkipNetworkChange 下（CI 回环）容忍网卡不存在（如 Index=1 回环伪接口）
+        if (-not $skipped) { throw ("读取网卡 {0} 失败：{1}" -f $InterfaceIndex, $_.Exception.Message) }
+    }
+
+    # ---- 3. 选定服务器地址 ----
+    $sel = Select-HdmDhcpServerAddress -ExistingIps $existingIps -PoolStart $PoolStart -PoolEnd $PoolEnd `
+        -PrefixLength $PrefixLength -Occupied @() -Explicit $ServerIp
+    if ([string]::IsNullOrWhiteSpace([string]$sel.ServerIp)) {
+        throw '无法确定服务器地址：整段无空闲地址，请手工指定 -ServerIp'
+    }
+    $serverIpResolved = [string]$sel.ServerIp
+    $needsAddIp = [bool]$sel.AddedIp
+    if ($skipped) { $needsAddIp = $false }
+
+    # ---- 5. 管理员校验（-SkipNetworkChange 跳过）----
+    if (-not $skipped) {
+        $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+            [Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $isAdmin) { throw '需要管理员权限：请以管理员身份运行（用于添加临时 IP 与防火墙规则）' }
+    }
+
+    # ---- 4. 记录原始状态（加 IP 之前写入，供 Cleanup 兜底）----
+    $stateObj = [ordered]@{
+        pid            = $PID
+        interfaceIndex = $InterfaceIndex
+        interfaceAlias = $alias
+        serverIp       = $serverIpResolved
+        addedIp        = ''
+        firewallRule   = ''
+        poolStart      = $PoolStart
+        poolEnd        = $PoolEnd
+        prefixLength   = $PrefixLength
+        at             = (Get-Date).ToString('o')
+    }
+    Write-HdmDhcpState -StatePath $statePath -State $stateObj
+
+    # 邻居表占用集合（供服务器地址选取与租约分配跳过）
+    $occupied = @()
+    try {
+        $occupied = @(Get-NetNeighbor -InterfaceIndex $InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+                Where-Object { $_.State -eq 'Reachable' -or $_.State -eq 'Stale' } |
+                ForEach-Object { [string]$_.IPAddress })
+    } catch { $occupied = @() }
+
+    # ---- 6. 加临时 IP（记入 state.addedIp 的实际地址）----
+    if ($needsAddIp) {
+        $addedIp = [string](Add-HdmDhcpTempIp -InterfaceIndex $InterfaceIndex -ServerIp $serverIpResolved `
+                -PrefixLength $PrefixLength -PoolStart $PoolStart -PoolEnd $PoolEnd -Occupied $occupied)
+        if ([string]::IsNullOrWhiteSpace($addedIp)) {
+            throw ("临时 IP 添加失败（首选 {0}）" -f $serverIpResolved)
+        }
+        $serverIpResolved = $addedIp
+        $stateObj.addedIp = $addedIp
+        Write-HdmDhcpState -StatePath $statePath -State $stateObj
+    }
+
+    # ---- 7. 防火墙为启用状态时加临时入站规则 ----
+    if (-not $skipped -and (Test-HdmDhcpFirewallEnabled)) {
+        $ruleName = [string](Add-HdmDhcpFirewall -ProcessId $PID)
+        $stateObj.firewallRule = $ruleName
+        Write-HdmDhcpState -StatePath $statePath -State $stateObj
+    }
+
+    # ---- 8. 绑定 UDP 0.0.0.0:<ListenPort> ----
+    $udp = New-Object System.Net.Sockets.UdpClient
+    $udp.Client.SetSocketOption([System.Net.Sockets.SocketOptionLevel]::Socket,
+        [System.Net.Sockets.SocketOptionName]::ReuseAddress, $true)
+    $udp.EnableBroadcast = $true
+    try {
+        $udp.Client.Bind((New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, $ListenPort)))
+    } catch {
+        throw ("绑定 UDP 端口 {0} 失败（可能已被其它 DHCP 服务占用）：{1}" -f $ListenPort, $_.Exception.Message)
+    }
+
+    # ---- 9. 监听循环 ----
+    $reservationMap = Get-HdmDhcpReservationMap -Inline $Reservations -FilePath $ReservationsFile
+
+    $poolSeq = New-Object System.Collections.ArrayList
+    $uStart = [uint32](ConvertTo-HdmIPv4UInt32 $PoolStart)
+    $uEnd = [uint32](ConvertTo-HdmIPv4UInt32 $PoolEnd)
+    for ($u = $uStart; $u -le $uEnd; $u++) { [void]$poolSeq.Add((ConvertFrom-HdmIPv4UInt32 ([uint32]$u))) }
+    $poolSeq = @($poolSeq.ToArray())
+
+    Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets 0 -Leases 0 `
+        -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message '等待 BMC 发起 DHCP 请求…'
+
+    $lastProgress = 0.0
+    $done = $false
+    while (-not $done) {
+        if ($stopwatch.Elapsed.TotalSeconds -ge $TimeoutSec) { break }
+        if (-not [string]::IsNullOrWhiteSpace($stopFlagPath) -and (Test-Path -LiteralPath $stopFlagPath -PathType Leaf)) {
+            $stopped = $true
+            break
+        }
+
+        $readable = $false
+        try { $readable = $udp.Client.Poll(300000, [System.Net.Sockets.SelectMode]::SelectRead) } catch { break }
+
+        if ($readable) {
+            $remote = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+            $bytes = $null
+            try { $bytes = $udp.Receive([ref]$remote) } catch { $bytes = $null }
+
+            if ($null -ne $bytes -and $bytes.Length -ge 240) {
+                $packets++
+                $pkt = Read-HdmDhcpPacket $bytes
+                $mt = [int]$pkt.MessageType
+
+                if (-not [string]::IsNullOrWhiteSpace([string]$pkt.Giaddr) -and [string]$pkt.Giaddr -ne '0.0.0.0') {
+                    $ignoredRelayed++   # 中继请求（giaddr!=0）记录后忽略
+                } elseif ($mt -eq 1 -or $mt -eq 3) {
+                    $allow = $true
+                    if (@($ClientKeywords).Count -gt 0) {
+                        $allow = $false
+                        foreach ($kw in @($ClientKeywords)) {
+                            if ([string]::IsNullOrWhiteSpace($kw)) { continue }
+                            if (([string]$pkt.Hostname -like "*$kw*") -or ([string]$pkt.VendorClass -like "*$kw*")) { $allow = $true; break }
+                        }
+                    }
+                    $mac = [string]$pkt.Chaddr
+                    if ($allow -and (Test-HdmMac $mac)) {
+                        $canon = ConvertTo-HdmMacCanonical $mac
+                        $reserved = $reservationMap.ContainsKey($canon)
+
+                        if ($mt -eq 1) {
+                            # DISCOVER → OFFER
+                            $ip = Get-HdmDhcpLeaseIp -Map $reservationMap -PoolSequence $poolSeq -Mac $mac `
+                                -SessionLeases $sessionLeases -Occupied $occupied -ServerIp $serverIpResolved
+                            if ([string]::IsNullOrWhiteSpace($ip)) {
+                                Write-Warning '地址池已耗尽，无法分配更多地址'
+                            } else {
+                                $sessionLeases[$canon] = $ip
+                                $reply = New-HdmDhcpReply -Request $pkt -Yiaddr $ip -MessageType 2 -ServerIp $serverIpResolved `
+                                    -PrefixLength $PrefixLength -Gateway $Gateway -DnsServer $DnsServer
+                                Send-HdmDhcpReply -Udp $udp -Bytes $reply -Remote $remote
+                                $at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+                                if ($leaseIndex.ContainsKey($canon)) {
+                                    $rec = $leaseIndex[$canon]
+                                    $rec.ip = $ip; $rec.messageType = 'OFFER'; $rec.reserved = $reserved; $rec.at = $at
+                                } else {
+                                    $rec = [pscustomobject]@{
+                                        mac = $canon; ip = $ip; hostname = [string]$pkt.Hostname
+                                        vendorClass = [string]$pkt.VendorClass; messageType = 'OFFER'; reserved = $reserved; at = $at
+                                    }
+                                    [void]$leaseList.Add($rec); $leaseIndex[$canon] = $rec
+                                }
+                            }
+                        } else {
+                            # REQUEST → ACK（仅回应本机；option 54 指向别处则忽略，不 NAK）
+                            $serverId = [string]$pkt.ServerId
+                            $leaseIp = ''
+                            if ($sessionLeases.ContainsKey($canon)) { $leaseIp = [string]$sessionLeases[$canon] }
+                            if ([string]::IsNullOrWhiteSpace($serverId) -or $serverId -eq $serverIpResolved) {
+                                if (-not [string]::IsNullOrWhiteSpace($leaseIp) -and
+                                    (([string]::IsNullOrWhiteSpace($serverId) -and [string]$pkt.RequestedIp -eq $leaseIp) -or ($serverId -eq $serverIpResolved))) {
+                                    $reply = New-HdmDhcpReply -Request $pkt -Yiaddr $leaseIp -MessageType 5 -ServerIp $serverIpResolved `
+                                        -PrefixLength $PrefixLength -Gateway $Gateway -DnsServer $DnsServer
+                                    Send-HdmDhcpReply -Udp $udp -Bytes $reply -Remote $remote
+                                    $at = (Get-Date).ToString('yyyy-MM-ddTHH:mm:sszzz')
+                                    if ($leaseIndex.ContainsKey($canon)) {
+                                        $rec = $leaseIndex[$canon]
+                                        $rec.ip = $leaseIp; $rec.messageType = 'ACK'; $rec.reserved = $reserved; $rec.at = $at
+                                    } else {
+                                        $rec = [pscustomobject]@{
+                                            mac = $canon; ip = $leaseIp; hostname = [string]$pkt.Hostname
+                                            vendorClass = [string]$pkt.VendorClass; messageType = 'ACK'; reserved = $reserved; at = $at
+                                        }
+                                        [void]$leaseList.Add($rec); $leaseIndex[$canon] = $rec
+                                    }
+                                    if (-not $KeepListening) { $done = $true }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $elapsed = $stopwatch.Elapsed.TotalSeconds
+        if (($elapsed - $lastProgress) -ge 1) {
+            $lastProgress = $elapsed
+            Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets $packets -Leases $leaseList.Count `
+                -ElapsedSec $elapsed -Message '等待 BMC 发起 DHCP 请求…'
+        }
+    }
+
+    # ---- 10. 关闭 socket ----
+    if ($null -ne $udp) { $udp.Close(); $udp = $null }
+
+    # ---- 11. 先探测、后还原（停止时跳过探测）----
+    if (-not $stopped -and $leaseList.Count -gt 0) {
+        Write-HdmDhcpProgress -Path $progressPath -Phase 'probe' -Packets $packets -Leases $leaseList.Count `
+            -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message 'Redfish 探测租约地址（临时 IP 仍在）…'
+
+        $leaseIps = @($leaseList | ForEach-Object { [string]$_.ip } | Sort-Object -Unique)
+        $ranges = @($leaseIps | ForEach-Object { "$_/32" })
+
+        $pass = if ($PassEnv -and (Test-Path "env:$PassEnv")) { [string](Get-Item "env:$PassEnv").Value } else { '' }
+        $probeCache = $SessionCachePath
+        if ([string]::IsNullOrWhiteSpace($probeCache)) {
+            $probeCache = Join-Path $env:TEMP ("hdm-dhcp-probe-{0}.json" -f $PID)
+            $env:H3C_NO_SESSION_CACHE = '1'
+        }
+
+        $probe = Invoke-HdmDhcpProbeLeases -LeaseIps $leaseIps -LibDir $LibDir `
+            -SessionCachePath $probeCache -User $User -Pass $pass
+        $candidates = @($probe.Candidates)
+        $scanned = @($probe.ScanDetails)
+    }
+} catch {
+    Write-Error ("DHCP 发现失败：{0}" -f $_.Exception.Message)
+    $fatal = 2
+} finally {
+    # ---- 12. 还原：删防火墙规则 → 删临时 IP（仅本次加的）→ 删 state ----
+    if ($null -ne $udp) { try { $udp.Close() } catch { } }
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($ruleName)) { Remove-HdmDhcpFirewall -RuleName $ruleName }
+        if (-not [string]::IsNullOrWhiteSpace($addedIp)) { Remove-HdmDhcpTempIp -ServerIp $addedIp }
+        Remove-HdmDhcpState -StatePath $statePath
+        # 同步删除 %TEMP% 残留副本，避免下次启动被残余清理误处理
+        $tempStateFile = Join-Path (Join-Path $env:TEMP 'hdm-dhcp-discovery') ('{0}.json' -f $PID)
+        if (Test-Path -LiteralPath $tempStateFile -PathType Leaf) {
+            Remove-Item -LiteralPath $tempStateFile -Force -ErrorAction SilentlyContinue
+        }
+        if (-not [string]::IsNullOrWhiteSpace($stopFlagPath)) {
+            Remove-Item -LiteralPath $stopFlagPath -Force -ErrorAction SilentlyContinue
+        }
+        $restored = $true
+    } catch {
+        Write-Error ("还原临时网络配置失败：{0}" -f $_.Exception.Message)
+        $restoreError = $true
+    }
+}
+
+# ---- 13. 结果聚合与契约输出 ----
+$resultPhase = if ($fatal -ne 0) { 'error' } else { 'done' }
+Write-HdmDhcpProgress -Path $progressPath -Phase $resultPhase -Packets $packets -Leases $leaseList.Count `
+    -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message $(if ($fatal -ne 0) { '发现失败' } else { '完成' })
+
+$hosts = 0
+if ($scanned.Count -gt 0) {
+    $hosts = @($scanned | ForEach-Object { [string]$_.ip } | Sort-Object -Unique).Count
+} elseif ($candidates.Count -gt 0) {
+    $hosts = @($candidates | ForEach-Object { [string]$_.ip } | Sort-Object -Unique).Count
+}
+$candidateCount = $candidates.Count
+$summary = [ordered]@{
+    hosts          = $hosts
+    targets        = $scanned.Count
+    open           = @($scanned | Where-Object { $_.state -eq 'open' }).Count
+    candidates     = $candidateCount
+    elapsedSec     = [Math]::Round($stopwatch.Elapsed.TotalSeconds, 1)
+    leases         = $leaseList.Count
+    ignoredRelayed = $ignoredRelayed
+}
+$network = [ordered]@{
+    interfaceIndex = $InterfaceIndex
+    interfaceAlias = $alias
+    serverIp       = $serverIpResolved
+    prefixLength   = $PrefixLength
+    poolStart      = $PoolStart
+    poolEnd        = $PoolEnd
+    addedIp        = (-not [string]::IsNullOrWhiteSpace($addedIp))
+    firewallRule   = (-not [string]::IsNullOrWhiteSpace($ruleName))
+    restored       = [bool]$restored
+    reservations   = [int]$script:HdmDhcpReservationCount
+}
+$result = [ordered]@{
+    command    = 'discover'
+    mode       = 'dhcp'
+    ranges     = @($ranges)
+    candidates = @($candidates)
+    scanned    = @($scanned)
+    leases     = @($leaseList.ToArray())
+    network    = $network
+    summary    = $summary
+}
+
+Write-HdmDhcpResult -Result $result -OutDir $OutDir -Json:$Json
+if (-not $Json) {
+    if ($candidateCount -gt 0) {
+        Write-Output '发现候选：'
+        foreach ($c in @($candidates)) { Write-Output ("  {0}:{1}  {2}  DHCP" -f $c.ip, $c.port, $c.brand) }
+    } else {
+        Write-Output '未发现 BMC 候选。'
+    }
+    Write-Output ("租约 {0} 笔，探测目标 {1} 个，端口开放 {2} 个，耗时 {3} 秒。" -f `
+            $leaseList.Count, $scanned.Count, $summary.open, $summary.elapsedSec)
+}
+
+if ($fatal -ne 0 -or $restoreError) { exit 2 }
+if ($candidateCount -gt 0) { exit 0 }
 exit 1

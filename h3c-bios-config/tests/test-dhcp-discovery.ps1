@@ -1,5 +1,5 @@
 ﻿# tests/test-dhcp-discovery.ps1
-# Task 3：DHCP 发现脚本骨架——参数校验 / -DryRun / -Action Cleanup 的真实子进程退出码断言。
+# DHCP 发现脚本——参数校验 / -DryRun / -Action Cleanup / 编解码与分配 / 服务器地址选择 / 回环 DORA 的真实断言。
 # 测试通过真实调用子进程（powershell -File）并断言退出码与 stdout，不做空断言。
 . "$PSScriptRoot\test-helpers.ps1"
 
@@ -11,6 +11,25 @@ function Invoke-Discovery {
     $all = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script) + $CliArgs
     $p = Start-Process powershell -ArgumentList $all -PassThru -Wait -NoNewWindow
     return $p.ExitCode
+}
+
+# 构造标准 DISCOVER 报文（BOOTP 头 236B + magic cookie + options：53=1、60、12；见 Spec §7.6），
+# 供回环 DORA 用例使用（uint xid + chaddr）。
+function New-TestDiscoverPacket {
+    param([string]$Mac = '00:11:22:33:44:55', [uint32]$Xid = 0x11223344)
+    $buf = New-Object byte[] 300
+    $buf[0] = 1; $buf[1] = 1; $buf[2] = 6   # op=BOOTREQUEST / htype=Ethernet / hlen=6
+    $buf[4] = [byte](($Xid -shr 24) -band 0xFF)
+    $buf[5] = [byte](($Xid -shr 16) -band 0xFF)
+    $buf[6] = [byte](($Xid -shr 8) -band 0xFF)
+    $buf[7] = [byte]($Xid -band 0xFF)
+    $macParts = $Mac -split '[:-]'
+    for ($i = 0; $i -lt 6; $i++) { $buf[28 + $i] = [Convert]::ToByte($macParts[$i], 16) }
+    $buf[236] = 0x63; $buf[237] = 0x82; $buf[238] = 0x53; $buf[239] = 0x63
+    # 53=1(DISCOVER)、60="H3C"、12="HDM1"、255
+    $opts = [byte[]]@(53, 1, 1, 60, 4, 0x48, 0x33, 0x43, 0x00, 12, 4, 0x48, 0x44, 0x4D, 0x31, 255)
+    for ($i = 0; $i -lt $opts.Length; $i++) { $buf[240 + $i] = $opts[$i] }
+    return , $buf
 }
 
 $tmp = Join-Path $env:TEMP ('hdmdhcp-' + [guid]::NewGuid().ToString('N'))
@@ -141,6 +160,50 @@ try {
     $idemJson = '{"serverIp":"203.0.113.77","addedIp":"203.0.113.77","firewallRule":"H3C-DHCP-Discovery-888888","pid":999999}'
     [System.IO.File]::WriteAllText($idemState, $idemJson, (New-Object System.Text.UTF8Encoding($false)))
     Assert-Equal (Invoke-Discovery -CliArgs @('-Action', 'Cleanup', '-StatePath', $idemState, '-Json')) 0 'Cleanup 幂等（无 interfaceIndex + 不存在 IP/规则）'
+
+    # ---- Task 6：回环 DORA + 进度 + 停止（-SkipNetworkChange，不做真实网络变更）----
+    $out = Join-Path $env:TEMP ('hdmdhcp-out-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $out -Force | Out-Null
+    $proc = Start-Process powershell -PassThru -NoNewWindow -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script,
+        '-InterfaceIndex', '1', '-ServerIp', '10.0.0.254', '-PoolStart', '10.0.0.10', '-PoolEnd', '10.0.0.250',
+        '-ListenPort', '1067', '-SkipNetworkChange', '-TimeoutSec', '30', '-Json', '-OutDir', $out)
+    $progressPath = Join-Path $out 'progress.json'
+    # 等待监听就绪（progress.json 落盘）
+    $deadline = (Get-Date).AddSeconds(25)
+    while (-not (Test-Path -LiteralPath $progressPath) -and (Get-Date) -lt $deadline -and -not $proc.HasExited) {
+        Start-Sleep -Milliseconds 200
+    }
+    Assert-Equal (Test-Path -LiteralPath $progressPath) $true 'progress.json 存在'
+    $progress = Get-Content -LiteralPath $progressPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $progress.phase 'listen' 'progress.phase=listen'
+
+    $cli = New-Object System.Net.Sockets.UdpClient
+    $cli.EnableBroadcast = $true
+    $cli.Client.ReceiveTimeout = 5000
+    $offerInfo = $null
+    for ($attempt = 0; $attempt -lt 3 -and $null -eq $offerInfo; $attempt++) {
+        $discover = New-TestDiscoverPacket -Mac '00:11:22:33:44:55'
+        [void]$cli.Send($discover, $discover.Length, '127.0.0.1', 1067)
+        $ep = New-Object System.Net.IPEndPoint([System.Net.IPAddress]::Any, 0)
+        try {
+            $offer = $cli.Receive([ref]$ep)
+            $offerInfo = Read-HdmDhcpPacket $offer
+            if ($offerInfo.MessageType -ne 2) { $offerInfo = $null }
+        } catch {
+            $offerInfo = $null
+        }
+    }
+    Assert-Equal $offerInfo.MessageType 2 '收到 OFFER'
+
+    # 停止：写 stop.flag → 脚本优雅退出并还原
+    Set-Content -Path (Join-Path $out 'stop.flag') -Value 'stop'
+    $proc.WaitForExit(15000) | Out-Null
+    $result = Get-Content -LiteralPath (Join-Path $out 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    Assert-Equal $result.mode 'dhcp' 'result mode'
+    Assert-Equal $result.network.restored $true 'restored=true'
+    $cli.Close()
+    Remove-Item -Recurse -Force $out -ErrorAction SilentlyContinue
 }
 finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

@@ -84,6 +84,23 @@ function ConvertTo-HdmMacCanonical {
     return ($Text -replace '-', ':').ToUpperInvariant()
 }
 
+function Expand-HdmCsvList {
+    # 纯函数：把「单 token 逗号分隔」的多值参数展开为扁平 [string[]]。
+    # PS5.1 `-File` 绑定限制：多值参数只能以单 token 逗号分隔传入（重复具名参数报错、多裸 token 静默错配），
+    # 故消费侧需对每个元素再按 ',' 拆分、对每段 Trim、丢弃空白项。空输入返回空数组（不是 $null）。
+    param([string[]]$Values = @())
+
+    $out = New-Object System.Collections.ArrayList
+    foreach ($v in @($Values)) {
+        if ($null -eq $v) { continue }
+        foreach ($seg in ([string]$v -split ',')) {
+            $t = $seg.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($t)) { [void]$out.Add($t) }
+        }
+    }
+    return , $out.ToArray()
+}
+
 function Read-HdmDhcpPacket {
     # 解析 BOOTP/DHCP 报文（§7.6）：BOOTP 头 236 字节 + magic cookie(236) + options(240)。
     # 返回 hashtable，键严格为 Op/Xid/Chaddr/Giaddr/MessageType/RequestedIp/ServerId/Hostname/VendorClass。
@@ -241,6 +258,7 @@ function Get-HdmDhcpReservationMap {
             try {
                 $data = $raw | ConvertFrom-Json
                 if ($data -is [System.Array]) {
+                    # 裸数组 [ {mac,ip} ]
                     foreach ($item in $data) {
                         $m = [string]$item.mac
                         $ip = [string]$item.ip
@@ -249,7 +267,19 @@ function Get-HdmDhcpReservationMap {
                         }
                     }
                 }
+                elseif ($null -ne $data.PSObject.Properties['reservations']) {
+                    # GUI 存储的对象包裹 { "reservations": [ {mac,ip} ] }（与 Test-HdmDhcpParams 同口径）
+                    foreach ($item in @($data.reservations)) {
+                        if ($null -eq $item) { continue }
+                        $m = [string]$item.mac
+                        $ip = [string]$item.ip
+                        if ((Test-HdmMac $m) -and (Test-HdmIPv4 $ip)) {
+                            $map[(ConvertTo-HdmMacCanonical $m)] = $ip
+                        }
+                    }
+                }
                 else {
+                    # 对象映射 { "MAC":"IP" }
                     foreach ($prop in $data.PSObject.Properties) {
                         $m = $prop.Name
                         $ip = [string]$prop.Value
@@ -263,7 +293,7 @@ function Get-HdmDhcpReservationMap {
         }
     }
 
-    foreach ($entry in $Inline) {
+    foreach ($entry in (Expand-HdmCsvList -Values $Inline)) {
         if ([string]::IsNullOrWhiteSpace($entry)) { continue }
         $parts = $entry -split '=', 2
         if ($parts.Count -ne 2) { continue }
@@ -903,7 +933,7 @@ function Test-HdmDhcpParams {
     # ---- 保留表：-Reservations（优先）与 -ReservationsFile 合并 ----
     $entries = New-Object System.Collections.ArrayList
     $seenMac = @{}
-    foreach ($item in @($Reservations)) {
+    foreach ($item in (Expand-HdmCsvList -Values $Reservations)) {
         if ([string]::IsNullOrWhiteSpace($item)) { continue }
         $parts = ([string]$item) -split '=', 2
         if ($parts.Count -ne 2) { Write-Error ("非法保留项（应为 MAC=IP）：{0}" -f $item); return $false }
@@ -1136,6 +1166,7 @@ try {
 
     # ---- 9. 监听循环 ----
     $reservationMap = Get-HdmDhcpReservationMap -Inline $Reservations -FilePath $ReservationsFile
+    $keywordList = Expand-HdmCsvList -Values $ClientKeywords
 
     $poolSeq = New-Object System.Collections.ArrayList
     $uStart = [uint32](ConvertTo-HdmIPv4UInt32 $PoolStart)
@@ -1173,10 +1204,9 @@ try {
                     $ignoredRelayed++   # 中继请求（giaddr!=0）记录后忽略
                 } elseif ($mt -eq 1 -or $mt -eq 3) {
                     $allow = $true
-                    if (@($ClientKeywords).Count -gt 0) {
+                    if ($keywordList.Count -gt 0) {
                         $allow = $false
-                        foreach ($kw in @($ClientKeywords)) {
-                            if ([string]::IsNullOrWhiteSpace($kw)) { continue }
+                        foreach ($kw in $keywordList) {
                             if (([string]$pkt.Hostname -like "*$kw*") -or ([string]$pkt.VendorClass -like "*$kw*")) { $allow = $true; break }
                         }
                     }

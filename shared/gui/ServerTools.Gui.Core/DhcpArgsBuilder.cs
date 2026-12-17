@@ -6,7 +6,10 @@ namespace ServerTools.Gui.Core;
 /// 把 <see cref="DhcpDiscoverRequest"/> 拼成 <c>Invoke-HdmDhcpDiscovery.ps1</c> 的参数列表。
 /// 返回扁平 token 列表：每个开关与每个取值各占一个元素；
 /// 路径参数一律经 <see cref="Path.GetFullPath(string)"/> 归一为绝对路径（提权后工作目录会变化）；
-/// <c>-ServerIp</c>/<c>-ReservationsFile</c> 为空时不传；保留项逐条生成 <c>-Reservations "MAC=IP"</c>；
+/// <c>-ServerIp</c>/<c>-ReservationsFile</c> 为空时不传；
+/// 多值参数以「单 token 逗号分隔」传递（PS5.1 <c>-File</c> 绑定限制，脚本内部 <c>-split ','</c> 展开）：
+/// <c>-ClientKeywords</c> 为过滤后关键字的 <c>string.Join(",", ...)</c>；
+/// <c>-Reservations</c> 为各条 <c>"MAC=IP"</c>（MAC 归一大写冒号）的 <c>string.Join(",", ...)</c>；
 /// <c>-KeepListening</c> 仅在 <see cref="DhcpDiscoverRequest.KeepListening"/> 为真时加入。
 /// 口令不随命令行传递（走环境变量由脚本读取）。
 /// </summary>
@@ -57,21 +60,22 @@ public static class DhcpArgsBuilder
         {
             var keywords = request.ClientKeywords
                 .Where(keyword => !string.IsNullOrWhiteSpace(keyword))
+                .Select(keyword => keyword.Trim())
                 .ToArray();
             if (keywords.Length > 0)
             {
                 args.Add("-ClientKeywords");
-                args.AddRange(keywords);
+                args.Add(string.Join(",", keywords));
             }
         }
 
         if (request.Reservations is { Count: > 0 })
         {
-            foreach (var reservation in request.Reservations)
-            {
-                args.Add("-Reservations");
-                args.Add($"{NormalizeMac(reservation.Mac)}={reservation.Ip}");
-            }
+            var pairs = request.Reservations
+                .Select(reservation => $"{NormalizeMac(reservation.Mac)}={reservation.Ip}")
+                .ToArray();
+            args.Add("-Reservations");
+            args.Add(string.Join(",", pairs));
         }
 
         if (!string.IsNullOrWhiteSpace(reservationsFile))

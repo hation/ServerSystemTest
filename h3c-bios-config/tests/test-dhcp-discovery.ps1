@@ -70,7 +70,7 @@ try {
     # lib-only 守卫：只加载函数、不执行主流程。
     $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
     # 前置断言：Task 4 纯函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。
-    foreach ($fn in @('Read-HdmDhcpPacket', 'New-HdmDhcpReply', 'Get-HdmDhcpReservationMap', 'Get-HdmDhcpLeaseIp')) {
+    foreach ($fn in @('Read-HdmDhcpPacket', 'New-HdmDhcpReply', 'Get-HdmDhcpReservationMap', 'Get-HdmDhcpLeaseIp', 'Expand-HdmCsvList')) {
         Assert-Equal ([bool](Get-Command $fn -ErrorAction SilentlyContinue)) $true ("lib-only 未加载函数: {0}" -f $fn)
     }
 
@@ -133,6 +133,20 @@ try {
     [System.IO.File]::WriteAllText($resBadFile, $resBadJson, (New-Object System.Text.UTF8Encoding($false)))
     Assert-Equal (Test-HdmDhcpParams -Action Discover -InterfaceIndex 1 -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -ReservationsFile $resBadFile 2>$null) $false '对象包裹非法 MAC → 校验失败'
 
+    # ---- Task 7 Fix-2：多值参数「单 token 逗号分隔」契约 ----
+    # 展开纯函数：拆分 / Trim / 去空；空输入返回空数组（不是 $null）
+    Assert-Equal ((Expand-HdmCsvList -Values @('a,b', ' c ', '')) -join ',') 'a,b,c' 'Expand-HdmCsvList 拆分/Trim/去空'
+    Assert-Equal ((Expand-HdmCsvList -Values @()) -join ',') '' 'Expand-HdmCsvList 空输入返回空数组'
+    # -Reservations 单 token 内含逗号 → 展开为 2 条生效保留
+    Assert-Equal (Test-HdmDhcpParams -Action Discover -InterfaceIndex 1 -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Reservations @('7C:6A:D7:E3:6C:A4=10.0.0.11,AA:BB:CC:DD:EE:01=10.0.0.12')) $true '单 token 逗号 -Reservations 校验通过'
+    Assert-Equal $script:HdmDhcpReservationCount 2 '单 token 逗号 -Reservations 生效条数=2'
+    # 保留表读取：对象包裹（-FilePath）命中 1 条；-Inline 单 token 逗号命中 2 条
+    $resMapWrapFile = Join-Path $tmp 'dhcp-resmap-wrap.json'
+    $resMapWrapJson = '{"reservations":[{"mac":"7C:6A:D7:E3:6C:A4","ip":"10.0.0.11"}]}'
+    [System.IO.File]::WriteAllText($resMapWrapFile, $resMapWrapJson, (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Get-HdmDhcpReservationMap -FilePath $resMapWrapFile).Count 1 'ReservationMap 对象包裹命中 1 条'
+    Assert-Equal (Get-HdmDhcpReservationMap -Inline @('7C:6A:D7:E3:6C:A4=10.0.0.11,AA:BB:CC:DD:EE:01=10.0.0.12')).Count 2 'ReservationMap -Inline 单 token 逗号命中 2 条'
+
     # ---- Task 5：服务器地址选择（§7.3 3a/3b/3c，纯函数）----
     $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
     # 前置断言：Task 5 函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。
@@ -181,6 +195,7 @@ try {
     $proc = Start-Process powershell -PassThru -NoNewWindow -ArgumentList @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $script,
         '-InterfaceIndex', '1', '-ServerIp', '10.0.0.254', '-PoolStart', '10.0.0.10', '-PoolEnd', '10.0.0.250',
+        '-ClientKeywords', 'H3C,HPE',
         '-ListenPort', '1067', '-SkipNetworkChange', '-TimeoutSec', '30', '-Json', '-OutDir', $out)
     $progressPath = Join-Path $out 'progress.json'
     # 等待监听就绪（progress.json 落盘）

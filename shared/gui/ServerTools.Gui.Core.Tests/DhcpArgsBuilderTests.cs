@@ -55,12 +55,44 @@ public sealed class DhcpArgsBuilderTests
         Assert.Contains(Path.GetFullPath(@"C:\o\dhcp-state.json"), args);
         Assert.Contains(Path.GetFullPath(@"C:\lib"), args);
 
-        // 多关键字逐个入列；MAC 中的 '-' 归一为冒号并大写
-        Assert.Contains("H3C", args);
-        Assert.Contains("HPE", args);
+        // 多关键字以单 token 逗号连接（PS5.1 -File 绑定限制）
+        Assert.Contains("H3C,HPE", args);
+        Assert.DoesNotContain("H3C", args);
+        Assert.DoesNotContain("HPE", args);
         Assert.Contains("AA:BB:CC:DD:EE:01=10.0.0.12", args);
 
         // 不落任何明文口令
         Assert.DoesNotContain("-Password", args);
+    }
+
+    [Fact]
+    public void Build_EmitsSingleCommaJoinedReservationToken()
+    {
+        var req = new DhcpDiscoverRequest(17, "eth", "10.0.0.254", "10.0.0.10", "10.0.0.250", 24, 60,
+            false, "admin", null, [],
+            [new DhcpReservation("aa-bb-cc-dd-ee-01", "10.0.0.12"), new DhcpReservation("AA:BB:CC:DD:EE:02", "10.0.0.13")]);
+
+        var args = DhcpArgsBuilder.Build(req, @"C:\o", @"C:\o\stop.flag", @"C:\o\dhcp-state.json", null, @"C:\lib");
+
+        // -Reservations 恰好出现 1 次，其后紧跟单个逗号连接的 token（顺序与输入一致，MAC 大写冒号）
+        Assert.Equal(1, args.Count(a => a == "-Reservations"));
+        var list = args.ToList();
+        var idx = list.IndexOf("-Reservations");
+        Assert.Equal("AA:BB:CC:DD:EE:01=10.0.0.12,AA:BB:CC:DD:EE:02=10.0.0.13", list[idx + 1]);
+    }
+
+    [Fact]
+    public void Build_EmitsSingleCommaJoinedClientKeywordToken()
+    {
+        var req = new DhcpDiscoverRequest(17, "eth", "10.0.0.254", "10.0.0.10", "10.0.0.250", 24, 60,
+            false, "admin", null, ["H3C", " HPE ", ""], []);
+
+        var args = DhcpArgsBuilder.Build(req, @"C:\o", @"C:\o\stop.flag", @"C:\o\dhcp-state.json", null, @"C:\lib");
+
+        // -ClientKeywords 恰好出现 1 次且为逗号连接（去空白、Trim）
+        Assert.Equal(1, args.Count(a => a == "-ClientKeywords"));
+        var list = args.ToList();
+        var idx = list.IndexOf("-ClientKeywords");
+        Assert.Equal("H3C,HPE", list[idx + 1]);
     }
 }

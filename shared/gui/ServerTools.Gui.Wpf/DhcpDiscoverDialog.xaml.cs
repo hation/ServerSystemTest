@@ -90,8 +90,9 @@ public partial class DhcpDiscoverDialog : HandyControl.Controls.Window
         PasswordBox.Visibility = options.ShowPasswordBox ? Visibility.Visible : Visibility.Collapsed;
         PasswordLabel.Visibility = PasswordBox.Visibility;
 
-        BatchBtn.Visibility = options.EnableBatchButtons ? Visibility.Visible : Visibility.Collapsed;
+        BatchSection.Visibility = options.EnableBatchButtons ? Visibility.Visible : Visibility.Collapsed;
         AddHostsCsvBtn.Visibility = options.EnableAddToHostsCsv ? Visibility.Visible : Visibility.Collapsed;
+        InitBatchSection(options);
 
         LoadReservations();
         UpdateKeywordState();
@@ -413,8 +414,107 @@ public partial class DhcpDiscoverDialog : HandyControl.Controls.Window
 
     // ──────────────────────────────── 批量接缝 ────────────────────────────────
 
-    private void Batch_Click(object sender, RoutedEventArgs e)
-        => SetStatus("批量下发由后续任务接管，本弹窗暂为占位。", false);
+    /// <summary>初始化「批量执行」区：BIOS/FRU 分支切换、默认配置路径与默认 DeviceId。</summary>
+    private void InitBatchSection(DhcpDiscoverDialogOptions options)
+    {
+        BatchBiosRadio.Checked += (_, _) => UpdateBatchKindPanels();
+        BatchFruRadio.Checked += (_, _) => UpdateBatchKindPanels();
+        UpdateBatchKindPanels();
+
+        BiosConfigBox.Text = options.DefaultBiosConfigPath ?? "";
+        DeviceIdBox.Text = (options.DefaultDeviceId ?? 1).ToString(CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>按 RadioButton 选择切换 BIOS / FRU 分支面板可见性。</summary>
+    private void UpdateBatchKindPanels()
+    {
+        var fru = BatchFruRadio.IsChecked == true;
+        BiosPanel.Visibility = fru ? Visibility.Collapsed : Visibility.Visible;
+        FruPanel.Visibility = fru ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void BrowseBios_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择 BIOS 配置文件",
+            Filter = "JSON 文件 (*.json)|*.json|所有文件 (*.*)|*.*",
+        };
+        if (dialog.ShowDialog(this) == true) { BiosConfigBox.Text = dialog.FileName; }
+    }
+
+    /// <summary>「批量下发」：校验参数 → 串行调用壳提供的批量服务 → 展示进度与逐台结果。</summary>
+    private async void OnBatchApplyClick(object sender, RoutedEventArgs e)
+    {
+        var service = _options.BatchService;
+        if (service is null)
+        {
+            MessageBox.Show(this, "当前窗口未提供批量执行服务。");
+            return;
+        }
+
+        var hosts = SelectedHosts;
+        if (hosts.Count == 0)
+        {
+            MessageBox.Show(this, "请先勾选至少一台主机。");
+            return;
+        }
+
+        BatchMutationRequest request;
+        try
+        {
+            var kind = BatchFruRadio.IsChecked == true ? BatchRequestFactory.Fru : BatchRequestFactory.Bios;
+            request = kind == BatchRequestFactory.Fru
+                ? BatchRequestFactory.Build(BatchRequestFactory.Fru, hosts, _options.User, _options.Password,
+                    null, DeviceIdOrNull(), FruSetBox.Text)
+                : BatchRequestFactory.Build(BatchRequestFactory.Bios, hosts, _options.User, _options.Password,
+                    BiosConfigBox.Text, null, null);
+        }
+        catch (ArgumentException ex)
+        {
+            MessageBox.Show(this, ex.Message);
+            return;
+        }
+
+        SetBatchBusy(true);
+        try
+        {
+            var progress = new Progress<BatchHostProgress>(p =>
+            {
+                BatchProgress.Value = p.Total == 0 ? 0 : p.Index * 100.0 / p.Total;
+                BatchStatus.Text = $"[{p.Index}/{p.Total}] {p.Host} {p.Phase}";
+            });
+
+            var outcome = await service.ApplyAsync(request, progress, CancellationToken.None);
+
+            BatchResults.ItemsSource = outcome.Results
+                .Select(r => $"{r.Host} — {(r.Ok ? "通过" : "失败：" + r.Reason)}")
+                .ToList();
+            BatchStatus.Text = $"完成：{outcome.Ok} 成功 / {outcome.Failed} 失败，用时 {outcome.ElapsedSec:0.0}s。";
+        }
+        finally
+        {
+            SetBatchBusy(false);
+        }
+    }
+
+    /// <summary>解析 DeviceId 数字框：空/非数字返回 null（下游按 1 处理）。</summary>
+    private int? DeviceIdOrNull()
+        => int.TryParse(DeviceIdBox.Text?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var id)
+            ? id
+            : null;
+
+    /// <summary>批量下发过程中的控件忙闲切换。</summary>
+    private void SetBatchBusy(bool busy)
+    {
+        BatchApplyBtn.IsEnabled = !busy;
+        BatchBiosRadio.IsEnabled = !busy;
+        BatchFruRadio.IsEnabled = !busy;
+        BiosConfigBox.IsEnabled = !busy;
+        BrowseBiosBtn.IsEnabled = !busy;
+        FruSetBox.IsEnabled = !busy;
+        DeviceIdBox.IsEnabled = !busy;
+    }
 
     private void AddHostsCsv_Click(object sender, RoutedEventArgs e)
     {

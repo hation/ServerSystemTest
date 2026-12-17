@@ -14,4 +14,13 @@ public sealed record DhcpDiscoverDialogOptions
     public bool EnableBatchButtons { get; init; }
     public bool EnableAddToHostsCsv { get; init; }
     public Action<IReadOnlyList<DiscoverCandidate>, IReadOnlyList<DhcpLease>>? OnAddToHostsCsv { get; init; }
+
+    /// <summary>壳提供的批量变更服务（空则不启用「批量执行」）。</summary>
+    public IBatchMutationService? BatchService { get; init; }
+
+    /// <summary>BIOS 批量下发的默认配置文件路径（弹窗内「浏览…」可覆盖）。</summary>
+    public string? DefaultBiosConfigPath { get; init; }
+
+    /// <summary>FRU 批量下发的默认 DeviceId（空则按 1 处理）。</summary>
+    public int? DefaultDeviceId { get; init; }
 }

@@ -19,6 +19,7 @@
       <RowDefinition Height="*" MinHeight="120"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
     <!-- 网卡 -->
@@ -221,8 +222,73 @@
                  Foreground="{DynamicResource ThirdlyTextBrush}" IsHitTestVisible="False"/>
     </Grid>
 
+    <!-- 批量执行（勾选主机后批量下发 BIOS/FRU） -->
+    <hc:Card Grid.Row="7" x:Name="BatchSection" Header="批量执行（勾选主机后批量下发 BIOS/FRU）"
+             Visibility="Collapsed" Margin="{StaticResource Spacing.XS}">
+      <StackPanel Margin="{StaticResource Spacing.XS}">
+        <StackPanel Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+          <RadioButton x:Name="BatchBiosRadio" Content="BIOS" IsChecked="True"
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <RadioButton x:Name="BatchFruRadio" Content="FRU"
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+        </StackPanel>
+
+        <!-- BIOS 分支 -->
+        <Grid x:Name="BiosPanel" Margin="{StaticResource Spacing.XS}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="配置" VerticalAlignment="Center"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+          <hc:TextBox Grid.Column="1" x:Name="BiosConfigBox" IsReadOnly="True"
+                      hc:InfoElement.Placeholder="BIOS 配置文件（*.json）"
+                      VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <Button Grid.Column="2" x:Name="BrowseBiosBtn" Content="浏览…" Width="80" Height="32"
+                  Click="BrowseBios_Click"
+                  Style="{StaticResource ButtonDefault}" Margin="{StaticResource Spacing.XS}"/>
+        </Grid>
+
+        <!-- FRU 分支 -->
+        <Grid x:Name="FruPanel" Visibility="Collapsed" Margin="{StaticResource Spacing.XS}">
+          <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+            <ColumnDefinition Width="90"/>
+          </Grid.ColumnDefinitions>
+          <TextBlock Grid.Column="0" Text="键值" VerticalAlignment="Center"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+          <hc:TextBox Grid.Column="1" x:Name="FruSetBox"
+                      hc:InfoElement.Placeholder="k=v,... 如 ProductName=R4900,SerialNumber=9"
+                      VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <TextBlock Grid.Column="2" Text="DeviceId" VerticalAlignment="Center"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+          <hc:TextBox Grid.Column="3" x:Name="DeviceIdBox"
+                      hc:InfoElement.Placeholder="1"
+                      VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+        </Grid>
+
+        <StackPanel Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+          <Button x:Name="BatchApplyBtn" Content="批量下发" Width="110" Height="34"
+                  Click="OnBatchApplyClick"
+                  Style="{StaticResource ButtonPrimary}"
+                  Foreground="{StaticResource ButtonTextBrush}"
+                  Margin="{StaticResource Spacing.XS}"/>
+          <ProgressBar x:Name="BatchProgress" Width="360" Height="18" Maximum="100"
+                       VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+          <TextBlock x:Name="BatchStatus" VerticalAlignment="Center"
+                     Foreground="{DynamicResource SecondaryTextBrush}"
+                     Margin="{StaticResource Spacing.S}"/>
+        </StackPanel>
+
+        <ItemsControl x:Name="BatchResults" Margin="{StaticResource Spacing.XS}"/>
+      </StackPanel>
+    </hc:Card>
+
     <!-- 固定分配 -->
-    <hc:Card Grid.Row="7" Header="固定分配（MAC → 固定 IP，持久化到本机）" Margin="{StaticResource Spacing.XS}">
+    <hc:Card Grid.Row="8" Header="固定分配（MAC → 固定 IP，持久化到本机）" Margin="{StaticResource Spacing.XS}">
       <Grid Margin="{StaticResource Spacing.XS}">
         <Grid.RowDefinitions>
           <RowDefinition Height="Auto"/>
@@ -267,7 +333,7 @@
     </hc:Card>
 
     <!-- 状态 + 底部按钮 -->
-    <Grid Grid.Row="8" Margin="{StaticResource Spacing.S}">
+    <Grid Grid.Row="9" Margin="{StaticResource Spacing.S}">
       <Grid.ColumnDefinitions>
         <ColumnDefinition Width="*"/>
         <ColumnDefinition Width="Auto"/>
@@ -279,9 +345,6 @@
                  Margin="{StaticResource Spacing.S}"/>
       <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
         <Button x:Name="CleanupBtn" Content="清理残留" Width="100" Height="32" Click="Cleanup_Click"
-                Style="{StaticResource ButtonDefault}" Visibility="Collapsed"
-                Margin="{StaticResource Spacing.XS}"/>
-        <Button x:Name="BatchBtn" Content="批量下发 BIOS / FRU" Width="170" Height="32" Click="Batch_Click"
                 Style="{StaticResource ButtonDefault}" Visibility="Collapsed"
                 Margin="{StaticResource Spacing.XS}"/>
         <Button x:Name="AddHostsCsvBtn" Content="多选加入 hosts.csv" Width="170" Height="32" Click="AddHostsCsv_Click"

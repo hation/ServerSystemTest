@@ -131,6 +131,8 @@ function Show-BatHelp {
     Write-Output '  retry        只重试失败主机（等价 install -OnlyFailed）'
     Write-Output '  cleanup      卸载虚拟介质并删除临时应答盘'
     Write-Output '  bmc-account  BMC 账号批量管理'
+    Write-Output '  bios-apply   批量下发 BIOS 设置项（-Plan -User -ConfigPath [-OutputDir] [-Json]）'
+    Write-Output '  fru-set      批量下发 FRU 字段（-Plan -User -FruSet "k=v,..." [-OutputDir] [-Json]）'
     Write-Output ''
     Write-Output '常用参数:'
     Write-Output '  discover    [-User <账号>] [-Pass <口令>] [-Brands h3c,sugon] [-Subnets <范围>] [-Ports 443,80] [-TimeoutSec <秒>] [-Json]'
@@ -157,7 +159,7 @@ function Show-BatHelp {
 function ConvertFrom-BatCliArgs {
     param([AllowNull()]$Arguments)
 
-    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands', 'Subnets', 'Ports')
+    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands', 'Subnets', 'Ports', 'ConfigPath', 'FruSet')
     $numberNames = @('Concurrency', 'InstallTimeoutSec', 'TimeoutSec')
     $switchNames = @('Yes', 'Json', 'Mock', 'MockRuntime', 'OnlyFailed', 'StopOnError')
 

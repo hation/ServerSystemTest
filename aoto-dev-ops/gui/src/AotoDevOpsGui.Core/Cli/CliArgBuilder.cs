@@ -172,6 +172,60 @@ public sealed class CliArgBuilder
         return args;
     }
 
+    public IReadOnlyList<string> BuildBiosApply(string user, string plan, string configPath, string? outputDir = null)
+    {
+        var args = new List<string> { "-Plan", RequireRootedPath(plan, "-Plan") };
+
+        if (string.IsNullOrWhiteSpace(user))
+        {
+            throw new CliValidationException("-User 不能为空。");
+        }
+
+        args.Add("-User");
+        args.Add(user);
+        args.Add("-ConfigPath");
+        args.Add(RequireRootedPath(configPath, "-ConfigPath"));
+
+        AddOptionalOutputDir(args, outputDir);
+        args.Add("-Json");
+        return args;
+    }
+
+    public IReadOnlyList<string> BuildFruSet(string user, string plan, string fruSet, string? outputDir = null)
+    {
+        var args = new List<string> { "-Plan", RequireRootedPath(plan, "-Plan") };
+
+        if (string.IsNullOrWhiteSpace(user))
+        {
+            throw new CliValidationException("-User 不能为空。");
+        }
+
+        if (string.IsNullOrWhiteSpace(fruSet))
+        {
+            throw new CliValidationException("-FruSet 不能为空。");
+        }
+
+        args.Add("-User");
+        args.Add(user);
+        args.Add("-FruSet");
+        args.Add(fruSet);
+
+        AddOptionalOutputDir(args, outputDir);
+        args.Add("-Json");
+        return args;
+    }
+
+    private static void AddOptionalOutputDir(List<string> args, string? outputDir)
+    {
+        if (string.IsNullOrWhiteSpace(outputDir))
+        {
+            return;
+        }
+
+        args.Add("-OutputDir");
+        args.Add(RequireRootedPath(outputDir, "-OutputDir"));
+    }
+
     private static List<string> BuildInstallCore(string plan, int concurrency, int timeoutSec, bool yes, bool stopOnError)
     {
         if (concurrency <= 0)
@@ -210,6 +264,22 @@ public sealed class CliArgBuilder
         if (string.IsNullOrWhiteSpace(value))
         {
             throw new CliValidationException($"参数 {paramName} 不能为空。");
+        }
+
+        return Path.GetFullPath(value);
+    }
+
+    /// <summary>批量变更命令要求路径已是绝对的（相对路径一律拒绝），避免工作目录歧义。</summary>
+    private static string RequireRootedPath(string value, string paramName)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new CliValidationException($"参数 {paramName} 不能为空。");
+        }
+
+        if (!Path.IsPathRooted(value))
+        {
+            throw new CliValidationException($"参数 {paramName} 必须是绝对路径。");
         }
 
         return Path.GetFullPath(value);

@@ -7,7 +7,7 @@ using ServerTools.Gui.Core;
 namespace H3CConfigGui.Core;
 
 /// <summary>
-/// FRU 的 DHCP 发现服务：拼参数 → 提权运行共享脚本 <c>discovery\Invoke-HdmDhcpDiscovery.ps1</c> → 解析结果。
+/// BIOS Config 的 DHCP 发现服务：拼参数 → 提权运行共享脚本 <c>discovery\Invoke-HdmDhcpDiscovery.ps1</c> → 解析结果。
 /// 仅依赖共享 Core 模型与 <see cref="IElevatedScriptRunner"/> 抽象，不引用 WPF，便于 <c>net8.0</c> 测试工程引用。
 /// 口令仅随 <see cref="DhcpDiscoverRequest"/> 内存传递，绝不落盘/写日志。
 /// </summary>

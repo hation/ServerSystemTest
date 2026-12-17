@@ -23,4 +23,14 @@ public sealed record DhcpDiscoverDialogOptions
 
     /// <summary>FRU 批量下发的默认 DeviceId（空则按 1 处理）。</summary>
     public int? DefaultDeviceId { get; init; }
+
+    /// <summary>覆写 ToString 以脱敏，避免口令经 record 自动 ToString 泄露（Password 恒以 *** 呈现）。</summary>
+    public override string ToString()
+        => $"{nameof(DhcpDiscoverDialogOptions)} {{ " +
+           $"{nameof(Service)} = {Service}, {nameof(User)} = {User}, {nameof(Password)} = ***, " +
+           $"{nameof(ShowPasswordBox)} = {ShowPasswordBox}, {nameof(Reservations)} = {Reservations}, " +
+           $"{nameof(ReservationsPath)} = {ReservationsPath}, {nameof(EnableBatchButtons)} = {EnableBatchButtons}, " +
+           $"{nameof(EnableAddToHostsCsv)} = {EnableAddToHostsCsv}, {nameof(OnAddToHostsCsv)} = {OnAddToHostsCsv}, " +
+           $"{nameof(BatchService)} = {BatchService}, {nameof(DefaultBiosConfigPath)} = {DefaultBiosConfigPath}, " +
+           $"{nameof(DefaultDeviceId)} = {DefaultDeviceId} }}";
 }

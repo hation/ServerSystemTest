@@ -1140,8 +1140,9 @@ try {
     for ($u = $uStart; $u -le $uEnd; $u++) { [void]$poolSeq.Add((ConvertFrom-HdmIPv4UInt32 ([uint32]$u))) }
     $poolSeq = @($poolSeq.ToArray())
 
+    $lastLeaseMessage = '等待 BMC 发起 DHCP 请求…'
     Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets 0 -Leases 0 `
-        -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message '等待 BMC 发起 DHCP 请求…'
+        -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message $lastLeaseMessage
 
     $lastProgress = 0.0
     $done = $false
@@ -1203,6 +1204,10 @@ try {
                                     }
                                     [void]$leaseList.Add($rec); $leaseIndex[$canon] = $rec
                                 }
+                                $lastLeaseMessage = ("租约 OFFER MAC {0} → IP {1}（主机名 {2}，厂商类 {3}）" -f `
+                                        $canon, $ip, [string]$pkt.Hostname, [string]$pkt.VendorClass)
+                                Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets $packets -Leases $leaseList.Count `
+                                    -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message $lastLeaseMessage
                             }
                         } else {
                             # REQUEST → ACK（仅回应本机；option 54 指向别处则忽略，不 NAK）
@@ -1226,6 +1231,10 @@ try {
                                         }
                                         [void]$leaseList.Add($rec); $leaseIndex[$canon] = $rec
                                     }
+                                    $lastLeaseMessage = ("租约 ACK MAC {0} → IP {1}（主机名 {2}，厂商类 {3}）" -f `
+                                            $canon, $leaseIp, [string]$pkt.Hostname, [string]$pkt.VendorClass)
+                                    Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets $packets -Leases $leaseList.Count `
+                                        -ElapsedSec $stopwatch.Elapsed.TotalSeconds -Message $lastLeaseMessage
                                     if (-not $KeepListening) { $done = $true }
                                 }
                             }
@@ -1239,7 +1248,7 @@ try {
         if (($elapsed - $lastProgress) -ge 1) {
             $lastProgress = $elapsed
             Write-HdmDhcpProgress -Path $progressPath -Phase 'listen' -Packets $packets -Leases $leaseList.Count `
-                -ElapsedSec $elapsed -Message '等待 BMC 发起 DHCP 请求…'
+                -ElapsedSec $elapsed -Message $lastLeaseMessage
         }
     }
 

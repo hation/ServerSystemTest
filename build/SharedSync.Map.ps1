@@ -10,6 +10,7 @@
 #                                                     aoto-dev-ops/gui/brands/h3c.brand.json（仅该文件）
 #   shared/powershell/discovery/Invoke-HdmDiscovery.ps1   -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
 #   shared/powershell/discovery/HdmDiscovery.contract.md  -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
+#   shared/powershell/discovery/Invoke-HdmDhcpDiscovery.ps1 -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
 #   shared/powershell/H3C-Config.ps1               -> h3c-bios-config/scripts/H3C-Config.ps1、aoto-dev-ops/vendor/H3C-Config.ps1
 #   shared/powershell/H3C-FRU.ps1                  -> h3c-bios-config/scripts/H3C-FRU.ps1、aoto-dev-ops/vendor/H3C-FRU.ps1
 #   shared/powershell/H3C-Bios-Snapshot.ps1        -> h3c-bios-config/scripts/H3C-Bios-Snapshot.ps1、aoto-dev-ops/vendor/H3C-Bios-Snapshot.ps1
@@ -30,6 +31,8 @@ $SharedSync_SingleFileMap = @(
     @{ Name = 'discovery\Invoke-HdmDiscovery.ps1';  Label = 'aoto-dev-ops/components/HdmDiscovery'; TargetRel = 'aoto-dev-ops\components\HdmDiscovery\Invoke-HdmDiscovery.ps1' }
     @{ Name = 'discovery\HdmDiscovery.contract.md'; Label = 'h3c-bios-config/scripts/discovery';   TargetRel = 'h3c-bios-config\scripts\discovery\HdmDiscovery.contract.md' }
     @{ Name = 'discovery\HdmDiscovery.contract.md'; Label = 'aoto-dev-ops/components/HdmDiscovery'; TargetRel = 'aoto-dev-ops\components\HdmDiscovery\HdmDiscovery.contract.md' }
+    @{ Name = 'discovery\Invoke-HdmDhcpDiscovery.ps1'; Label = 'h3c-bios-config/scripts/discovery';   TargetRel = 'h3c-bios-config\scripts\discovery\Invoke-HdmDhcpDiscovery.ps1' }
+    @{ Name = 'discovery\Invoke-HdmDhcpDiscovery.ps1'; Label = 'aoto-dev-ops/components/HdmDiscovery'; TargetRel = 'aoto-dev-ops\components\HdmDiscovery\Invoke-HdmDhcpDiscovery.ps1' }
     @{ Name = 'H3C-Config.ps1';        Label = 'h3c-bios-config/scripts'; TargetRel = 'h3c-bios-config\scripts\H3C-Config.ps1' }
     @{ Name = 'H3C-Config.ps1';        Label = 'aoto-dev-ops/vendor';     TargetRel = 'aoto-dev-ops\vendor\H3C-Config.ps1' }
     @{ Name = 'H3C-FRU.ps1';           Label = 'h3c-bios-config/scripts'; TargetRel = 'h3c-bios-config\scripts\H3C-FRU.ps1' }

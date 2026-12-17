@@ -11,4 +11,5 @@ aoto-dev-ops/vendor/H3C-Brand-Lib.ps1
 aoto-dev-ops/vendor/brands/
 aoto-dev-ops/components/HdmDiscovery/Invoke-HdmDiscovery.ps1
 aoto-dev-ops/components/HdmDiscovery/HdmDiscovery.contract.md
+aoto-dev-ops/components/HdmDiscovery/Invoke-HdmDhcpDiscovery.ps1
 aoto-dev-ops/gui/brands/h3c.brand.json

@@ -21,6 +21,9 @@
       shared/powershell/discovery/HdmDiscovery.contract.md
                                                      -> h3c-bios-config/scripts/discovery/HdmDiscovery.contract.md
                                                         aoto-dev-ops/components/HdmDiscovery/HdmDiscovery.contract.md
+      shared/powershell/discovery/Invoke-HdmDhcpDiscovery.ps1
+                                                     -> h3c-bios-config/scripts/discovery/Invoke-HdmDhcpDiscovery.ps1
+                                                        aoto-dev-ops/components/HdmDiscovery/Invoke-HdmDhcpDiscovery.ps1
       shared/powershell/H3C-Config.ps1               -> h3c-bios-config/scripts/H3C-Config.ps1
                                                         aoto-dev-ops/vendor/H3C-Config.ps1
       shared/powershell/H3C-FRU.ps1                  -> h3c-bios-config/scripts/H3C-FRU.ps1

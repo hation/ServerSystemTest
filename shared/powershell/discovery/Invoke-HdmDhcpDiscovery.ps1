@@ -311,12 +311,57 @@ function Get-HdmDhcpLeaseIp {
     return ''
 }
 
+function ConvertFrom-HdmIPv4UInt32 {
+    # 纯函数：[uint32] → 点分十进制 IPv4 字符串。
+    param([uint32]$Value)
+    return '{0}.{1}.{2}.{3}' -f [int](($Value -shr 24) -band 0xFF), [int](($Value -shr 16) -band 0xFF), [int](($Value -shr 8) -band 0xFF), [int]($Value -band 0xFF)
+}
+
+function Get-HdmDhcpNextFreeAddress {
+    # 纯函数：在子网 [网络地址+1 .. StartIp] 内向下逐地址查找首个「空闲候选」。
+    # 候选须跳过：网络地址、广播地址、地址池内地址（PoolStart..PoolEnd）、Occupied 列表中的地址。
+    # 返回候选 IP 字符串；用尽（无可用）返回 ''。StartIp 无效或超出子网广播地址时按边界收敛。
+    param(
+        [string]$StartIp = '',
+        [string]$PoolStart = '',
+        [string]$PoolEnd = '',
+        [int]$PrefixLength = 24,
+        [string[]]$Occupied = @()
+    )
+
+    if (-not (Test-HdmIPv4 $StartIp)) { return '' }
+    if (-not (Test-HdmIPv4 $PoolStart) -or -not (Test-HdmIPv4 $PoolEnd)) { return '' }
+    if ($PrefixLength -lt 1 -or $PrefixLength -gt 32) { return '' }
+
+    $maskU = [uint32]((4294967295L -shl (32 - $PrefixLength)) -band 4294967295L)
+    $startU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolStart)
+    $endU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolEnd)
+    $netU = [uint32]($startU -band $maskU)
+    $wildcard = [uint32]([long]4294967295L -bxor [long]$maskU)
+    $broadcastU = [uint32]($netU -bor $wildcard)
+
+    $cand = [uint32](ConvertTo-HdmIPv4UInt32 $StartIp)
+    if ($cand -gt $broadcastU) { $cand = $broadcastU }
+
+    while ($cand -gt $netU) {
+        if ($cand -ne $broadcastU) {
+            $candIp = ConvertFrom-HdmIPv4UInt32 $cand
+            if (-not ($cand -ge $startU -and $cand -le $endU) -and -not ($Occupied -contains $candIp)) {
+                return $candIp
+            }
+        }
+        $cand = [uint32]($cand - 1)
+    }
+
+    return ''
+}
+
 function Select-HdmDhcpServerAddress {
     # 选定服务器地址（§7.3 3a/3b/3c），纯函数。
     # 3a：既有地址中「同网段且池外」的 → 直接复用（AddedIp=$false）。
-    # 3b：否则从广播地址（末位 .255）之下一地址起向下找空闲地址
-    #     （跳过网络地址/广播地址/池内地址/Occupied），最多尝试 5 个 → AddedIp=$true。
-    # 3c：用尽仍无 → ServerIp=''、AddedIp=$false。
+    # 3b：否则从广播地址之下一地址起、向下扫完整段（跳过网络/广播/池内/Occupied）取首个空闲
+    #     → AddedIp=$true。
+    # 3c：整段用尽仍无 → ServerIp=''、AddedIp=$false。
     # -Explicit 显式指定（合法 IPv4）时直接采用，不再加 IP。
     param(
         [string[]]$ExistingIps = @(),
@@ -340,8 +385,6 @@ function Select-HdmDhcpServerAddress {
     $startU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolStart)
     $endU = [uint32](ConvertTo-HdmIPv4UInt32 $PoolEnd)
     $netU = [uint32]($startU -band $maskU)
-    $wildcard = [uint32]([long]4294967295L -bxor [long]$maskU)
-    $broadcastU = [uint32]($netU -bor $wildcard)
 
     # 3a：既有地址同网段且池外
     foreach ($ip in @($ExistingIps)) {
@@ -353,50 +396,49 @@ function Select-HdmDhcpServerAddress {
         return $result
     }
 
-    # 3b：从广播地址之下一地址起向下，最多尝试 5 个
-    $cand = [uint32]($broadcastU - 1)
-    $tries = 0
-    while ($cand -gt $netU -and $tries -lt 5) {
-        $tries++
-        $candIp = '{0}.{1}.{2}.{3}' -f [int](($cand -shr 24) -band 0xFF), [int](($cand -shr 16) -band 0xFF), [int](($cand -shr 8) -band 0xFF), [int]($cand -band 0xFF)
-        if (-not ($cand -ge $startU -and $cand -le $endU) -and -not ($Occupied -contains $candIp)) {
-            $result.ServerIp = $candIp
-            $result.AddedIp = $true
-            return $result
-        }
-        $cand = [uint32]($cand - 1)
+    # 3b：从广播地址之下一地址起向下扫整段（由 helper 判定空闲候选）
+    $wildcard = [uint32]([long]4294967295L -bxor [long]$maskU)
+    $broadcastU = [uint32]($netU -bor $wildcard)
+    $startIp = ConvertFrom-HdmIPv4UInt32 ([uint32]($broadcastU - 1))
+
+    $free = Get-HdmDhcpNextFreeAddress -StartIp $startIp -PoolStart $PoolStart -PoolEnd $PoolEnd -PrefixLength $PrefixLength -Occupied $Occupied
+    if (-not [string]::IsNullOrEmpty($free)) {
+        $result.ServerIp = $free
+        $result.AddedIp = $true
     }
 
     return $result
 }
 
 function Add-HdmDhcpTempIp {
-    # 添加临时 IP（New-NetIPAddress）。被系统拒绝（如地址冲突）则末位递减换下一地址重试，
-    # 最多 5 次；返回最终是否成功。
+    # 添加临时 IP（New-NetIPAddress），返回「实际加入的 IP」；失败返回 ''。
+    # 首选 $ServerIp；被系统拒绝（如地址冲突）时用 helper 换下一个空闲候选（跳过池内/Occupied），
+    # 最多尝试 5 次。候选由 helper 保证不落在地址池内、不在 Occupied 中。
     param(
         [int]$InterfaceIndex = 0,
         [string]$ServerIp = '',
-        [int]$PrefixLength = 24
+        [int]$PrefixLength = 24,
+        [string]$PoolStart = '',
+        [string]$PoolEnd = '',
+        [string[]]$Occupied = @()
     )
 
-    if ($InterfaceIndex -lt 1 -or -not (Test-HdmIPv4 $ServerIp)) { return $false }
+    if ($InterfaceIndex -lt 1 -or -not (Test-HdmIPv4 $ServerIp)) { return '' }
 
-    $cand = [uint32](ConvertTo-HdmIPv4UInt32 $ServerIp)
+    $candidate = $ServerIp
     $tries = 0
-    while ($tries -lt 5) {
+    while ($tries -lt 5 -and -not [string]::IsNullOrEmpty($candidate)) {
         $tries++
-        $lastOctet = [int]($cand -band 0xFF)
-        if ($cand -eq [uint32]0 -or $lastOctet -eq 0 -or $lastOctet -eq 255) { break }
-        $candIp = '{0}.{1}.{2}.{3}' -f [int](($cand -shr 24) -band 0xFF), [int](($cand -shr 16) -band 0xFF), [int](($cand -shr 8) -band 0xFF), $lastOctet
         try {
-            New-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $candIp -PrefixLength $PrefixLength -ErrorAction Stop | Out-Null
-            return $true
+            New-NetIPAddress -InterfaceIndex $InterfaceIndex -IPAddress $candidate -PrefixLength $PrefixLength -ErrorAction Stop | Out-Null
+            return $candidate
         } catch {
-            $cand = [uint32]($cand - 1)
+            $nextStart = ConvertFrom-HdmIPv4UInt32 ([uint32](([uint32](ConvertTo-HdmIPv4UInt32 $candidate)) - 1))
+            $candidate = Get-HdmDhcpNextFreeAddress -StartIp $nextStart -PoolStart $PoolStart -PoolEnd $PoolEnd -PrefixLength $PrefixLength -Occupied $Occupied
         }
     }
 
-    return $false
+    return ''
 }
 
 function Remove-HdmDhcpTempIp {

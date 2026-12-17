@@ -103,7 +103,7 @@ try {
     # ---- Task 5：服务器地址选择（§7.3 3a/3b/3c，纯函数）----
     $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
     # 前置断言：Task 5 函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。
-    foreach ($fn in @('Select-HdmDhcpServerAddress', 'Add-HdmDhcpTempIp', 'Remove-HdmDhcpTempIp',
+    foreach ($fn in @('Select-HdmDhcpServerAddress', 'Get-HdmDhcpNextFreeAddress', 'Add-HdmDhcpTempIp', 'Remove-HdmDhcpTempIp',
             'Test-HdmDhcpFirewallEnabled', 'Add-HdmDhcpFirewall', 'Remove-HdmDhcpFirewall', 'Clear-HdmDhcpResidualState')) {
         Assert-Equal ([bool](Get-Command $fn -ErrorAction SilentlyContinue)) $true ("lib-only 未加载函数: {0}" -f $fn)
     }
@@ -115,10 +115,26 @@ try {
     $s2 = Select-HdmDhcpServerAddress -ExistingIps @('10.0.0.12') -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @('10.0.0.254') -Explicit ''
     Assert-Equal $s2.ServerIp '10.0.0.253' '3b 向下顺延'
     Assert-Equal $s2.AddedIp $true '3b 需加 IP'
-    # 3c：找不到 → ServerIp 为空
-    $s3 = Select-HdmDhcpServerAddress -ExistingIps @() -PoolStart '10.0.0.2' -PoolEnd '10.0.0.3' -PrefixLength 24 -Occupied @('10.0.0.254', '10.0.0.253', '10.0.0.252', '10.0.0.251', '10.0.0.250', '10.0.0.249') -Explicit ''
-    Assert-Equal $s3.ServerIp '' '3c 找不到'
+    # 3b 扫整段：连续占用/池内跨过 5 个以上，仍应继续向下找到低位空闲地址（.9），不再受“最多 5 次”限制
+    $s4 = Select-HdmDhcpServerAddress -ExistingIps @() -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @('10.0.0.254', '10.0.0.253', '10.0.0.252', '10.0.0.251') -Explicit ''
+    Assert-Equal $s4.ServerIp '10.0.0.9' '3b 扫整段落到低位空闲地址'
+    Assert-Equal $s4.AddedIp $true '3b 扫整段需加 IP'
+    # 3c：整段无可用（池占满段内除网络/广播外的全部地址）→ ServerIp 为空
+    $s3 = Select-HdmDhcpServerAddress -ExistingIps @() -PoolStart '10.0.0.1' -PoolEnd '10.0.0.254' -PrefixLength 24 -Occupied @() -Explicit ''
+    Assert-Equal $s3.ServerIp '' '3c 整段无可用'
     Assert-Equal $s3.AddedIp $false '3c 不加 IP'
+
+    # Get-HdmDhcpNextFreeAddress 纯函数单测（不依赖管理员权限）
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.254' -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @()) '10.0.0.254' 'helper 首选空闲'
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.254' -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @('10.0.0.254')) '10.0.0.253' 'helper 跳过 Occupied'
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.11' -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @()) '10.0.0.9' 'helper 整段向下跳过池内落到低位'
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.255' -PoolStart '10.0.0.1' -PoolEnd '10.0.0.1' -PrefixLength 24 -Occupied @()) '10.0.0.254' 'helper 跳过广播地址'
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.254' -PoolStart '10.0.0.1' -PoolEnd '10.0.0.254' -PrefixLength 24 -Occupied @()) '' 'helper 用尽返回空'
+    Assert-Equal (Get-HdmDhcpNextFreeAddress -StartIp '10.0.0.0' -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -Occupied @()) '' 'helper 起点为网络地址返回空'
+
+    # Add-HdmDhcpTempIp：无效输入直接返回空（不触发网络命令，无需管理员）
+    Assert-Equal (Add-HdmDhcpTempIp -InterfaceIndex 0 -ServerIp '10.0.0.5') '' 'Add 无效接口返回空'
+    Assert-Equal (Add-HdmDhcpTempIp -InterfaceIndex 1 -ServerIp 'not-an-ip') '' 'Add 无效 IP 返回空'
 
     # 子进程：Cleanup 幂等（无 interfaceIndex，state 指向不存在的 IP/规则名）→ exit 0
     $idemState = Join-Path $tmp 'dhcp-state-idem.json'

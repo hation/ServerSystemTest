@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired] [-OemPasswordRule] [-EnforceComplexity] [-FruProbeMode 401|LoginHtml|OkNegative] [-WebCookieNoPath]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired] [-OemPasswordRule] [-EnforceComplexity] [-FruProbeMode 401|LoginHtml|OkNegative] [-WebCookieNoPath] [-RequireIfMatchAccountService]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -24,6 +24,7 @@
 #                                     -Brand Xorcore 品牌模式接受 Oem.<节点>.PassWordRule.<字段> 并持久化到 state
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
 #                                             -Brand Xorcore 亦暴露根资源（含 PasswordComplexityCheck），供复杂度关闭验证
+#          -RequireIfMatchAccountService→GET 响应带 ETag、PATCH 需 If-Match 与当前 ETag 一致（缺/错→412，成功递增）
 #   -EnforceComplexity：复杂度开启时，创建/改密用过于简单的密码→400（message 含 password complexity）
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
@@ -62,6 +63,7 @@ param(
     [switch]$FailFirstFruPatch412,
     [switch]$FailFirstBiosPatch412,
     [switch]$RequireIfMatch,
+    [switch]$RequireIfMatchAccountService,
     [string]$FailDellJobFor = '',
     # 品牌模式测试扩展：仅 Root/Manager 文档暴露的 OEM 键（验证 Resolve-RfResources 的 Manager/Root 识别）；
     # 品牌账号暴露仅含 Enabled 的 PasswordPolicy（验证标准品牌不会误关整个密码策略）。
@@ -291,6 +293,13 @@ function Initialize-MockXorcoreBios {
 function Get-MockBiosEtag {
     $n = 1
     if ($null -ne $script:MockBiosEtag) { $n = [int]$script:MockBiosEtag }
+    return ('W/"' + [string]$n + '"')
+}
+
+# AccountService/PasswordPolicy 写入会话态弱 ETag：-RequireIfMatchAccountService 时初始 W/"1"，每次成功 PATCH 递增
+function Get-MockAccountEtag {
+    $n = 1
+    if ($null -ne $script:MockAccountEtag) { $n = [int]$script:MockAccountEtag }
     return ('W/"' + [string]$n + '"')
 }
 
@@ -610,6 +619,7 @@ function Start-Mock {
         [switch]$FailFirstFruPatch412,
         [switch]$FailFirstBiosPatch412,
         [switch]$RequireIfMatch,
+        [switch]$RequireIfMatchAccountService,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -650,6 +660,7 @@ function Start-Mock {
         "FailFirstFruPatch412=$([bool]$FailFirstFruPatch412)",
         "FailFirstBiosPatch412=$([bool]$FailFirstBiosPatch412)",
         "RequireIfMatch=$([bool]$RequireIfMatch)",
+        "RequireIfMatchAccountService=$([bool]$RequireIfMatchAccountService)",
         "FailDellJobFor=$FailDellJobFor",
         "ExtraRootOemKey=$ExtraRootOemKey",
         "ExtraManagerOemKey=$ExtraManagerOemKey",
@@ -713,6 +724,7 @@ function Start-Mock {
     if ($FailFirstFruPatch412) { $argList += '-FailFirstFruPatch412' }
     if ($FailFirstBiosPatch412) { $argList += '-FailFirstBiosPatch412' }
     if ($RequireIfMatch) { $argList += '-RequireIfMatch' }
+    if ($RequireIfMatchAccountService) { $argList += '-RequireIfMatchAccountService' }
     if (-not [string]::IsNullOrWhiteSpace($FailDellJobFor)) { $argList += @('-FailDellJobFor', $FailDellJobFor) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $argList += @('-ExtraRootOemKey', $ExtraRootOemKey) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraManagerOemKey)) { $argList += @('-ExtraManagerOemKey', $ExtraManagerOemKey) }
@@ -784,6 +796,7 @@ function Resolve-MockRoute {
         [bool]$FailFirstFruPatch412,
         [bool]$FailFirstBiosPatch412,
         [bool]$RequireIfMatch,
+        [bool]$RequireIfMatchAccountService,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -1075,7 +1088,9 @@ function Resolve-MockRoute {
                 $val = 'false'
                 if ($enabled) { $val = 'true' }
                 $body = '{"@odata.id":"' + $ppRoutePath + '","Id":"PasswordPolicy","Name":"Password Policy","Enabled":' + $val + '}'
-                return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+                $ppHeaders = @{}
+                if ($RequireIfMatchAccountService) { $ppHeaders = @{ 'ETag' = (Get-MockAccountEtag) } }
+                return [pscustomobject]@{ Status = 200; Body = $body; Headers = $ppHeaders; WriteOp = $false }
             }
             if ($Method -eq 'PATCH') {
                 $patch = $null
@@ -1083,10 +1098,19 @@ function Resolve-MockRoute {
                 if ($null -eq $patch -or $patch -is [string] -or -not ($patch.PSObject.Properties.Name -contains 'Enabled')) {
                     return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Enabled 缺失"}}'; Headers = @{}; WriteOp = $false }
                 }
+                # -RequireIfMatchAccountService：If-Match 必须与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
+                if ($RequireIfMatchAccountService -and ([string]::IsNullOrWhiteSpace($IfMatchHeader) -or $IfMatchHeader -cne (Get-MockAccountEtag))) {
+                    return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
+                }
                 $newVal = 'false'
                 if ([bool]$patch.Enabled) { $newVal = 'true' }
                 $Db | Add-Member -NotePropertyName 'policy_enabled' -NotePropertyValue ([bool]$patch.Enabled) -Force
-                return [pscustomobject]@{ Status = 200; Body = '{"Enabled":' + $newVal + '}'; Headers = @{}; WriteOp = $true }
+                $ppOkHeaders = @{}
+                if ($RequireIfMatchAccountService) {
+                    $script:MockAccountEtag = [int]$script:MockAccountEtag + 1
+                    $ppOkHeaders = @{ 'ETag' = (Get-MockAccountEtag) }
+                }
+                return [pscustomobject]@{ Status = 200; Body = '{"Enabled":' + $newVal + '}'; Headers = $ppOkHeaders; WriteOp = $true }
             }
             return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
         }
@@ -1857,27 +1881,40 @@ function Resolve-MockRoute {
     }
 
     # PasswordPolicy：-NoComplexity → 404；-RejectComplexityPatch → PATCH 400（GET 正常）
+    # -RequireIfMatchAccountService：GET 响应带 ETag；PATCH 需 If-Match 与当前 ETag 一致（缺/错→412，成功递增）
     if ($lower -eq '/redfish/v1/accountservice/passwordpolicy') {
         if ($NoComplexity) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
         if ($Method -eq 'GET') {
-            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+            $ppHeaders = @{}
+            if ($RequireIfMatchAccountService) { $ppHeaders = @{ 'ETag' = (Get-MockAccountEtag) } }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = $ppHeaders; WriteOp = $false }
         }
         if ($Method -eq 'PATCH') {
             if ($RejectComplexityPatch) {
                 return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
             }
             if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            # -RequireIfMatchAccountService：If-Match 必须与当前 ETag 完全一致（保留 W/ 与引号）；缺失/不一致 → 412
+            if ($RequireIfMatchAccountService -and ([string]::IsNullOrWhiteSpace($IfMatchHeader) -or $IfMatchHeader -cne (Get-MockAccountEtag))) {
+                return [pscustomobject]@{ Status = 412; Body = '{"error":{"code":"Base.1.0.PreconditionFailed","message":"If-Match 与当前 ETag 不一致"}}'; Headers = @{}; WriteOp = $false }
+            }
             $patch = $BodyText | ConvertFrom-Json
             foreach ($prop in $patch.PSObject.Properties) {
                 $Db.password_policy.$($prop.Name) = $prop.Value
             }
-            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+            $ppOkHeaders = @{}
+            if ($RequireIfMatchAccountService) {
+                $script:MockAccountEtag = [int]$script:MockAccountEtag + 1
+                $ppOkHeaders = @{ 'ETag' = (Get-MockAccountEtag) }
+            }
+            return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = $ppOkHeaders; WriteOp = $true }
         }
         return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
     # Reset → 204
     if ($Method -eq 'POST' -and $lower -eq '/redfish/v1/systems/1/actions/computersystem.reset') {
+        $script:MockAccountEtag = 1
         return [pscustomobject]@{ Status = 204; Body = $null; Headers = @{}; WriteOp = $false }
     }
 
@@ -2070,6 +2107,7 @@ function Start-MockServer {
         [bool]$FailFirstFruPatch412,
         [bool]$FailFirstBiosPatch412,
         [bool]$RequireIfMatch,
+        [bool]$RequireIfMatchAccountService,
         [string]$FailDellJobFor = '',
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
@@ -2088,6 +2126,7 @@ function Start-MockServer {
     # -Brand Xorcore：用样本覆盖 BIOS 属性/注册表 id 与允许值；BIOS ETag 为本进程会话态
     if ($Brand -eq 'Xorcore') { Initialize-MockXorcoreBios -Db $db }
     $script:MockBiosEtag = 1
+    $script:MockAccountEtag = 1
     # 内存会话表：QSESSIONID → CSRFToken；已下发 authcode 密文列表
     $script:MockSessions = @{}
     $script:MockAuthcodes = New-Object System.Collections.ArrayList
@@ -2128,6 +2167,7 @@ function Start-MockServer {
                     Initialize-MockBrandAccountSlots -Db $db -Brand $Brand
                     if ($Brand -eq 'Xorcore') { Initialize-MockXorcoreBios -Db $db }
                     $script:MockBiosEtag = 1
+                    $script:MockAccountEtag = 1
                     $script:MockSessions = @{}
                     $script:MockAuthcodes = New-Object System.Collections.ArrayList
                     $script:MockFru412Fired = $false
@@ -2170,7 +2210,7 @@ function Start-MockServer {
                 if ($null -ne $req.Headers['If-Match']) { $ifMatchHeader = [string]$req.Headers['If-Match'] }
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
-                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
+                    -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -RequireIfMatchAccountService:$RequireIfMatchAccountService -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
                     -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass -FruProbeMode $FruProbeMode `
                     -WebCookieNoPath:$WebCookieNoPath `
                     -Query ([string]$req.Url.Query)
@@ -2211,7 +2251,7 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailFirstBiosPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly, FruProbeMode, WebCookieNoPath, TlsOnly, TlsPort, TlsCertThumbprint, TlsRequestCount -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailFirstBiosPatch412, RequireIfMatch, RequireIfMatchAccountService, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly, FruProbeMode, WebCookieNoPath, TlsOnly, TlsPort, TlsCertThumbprint, TlsRequestCount -Scope Script -ErrorAction SilentlyContinue
 } else {
     if ($TlsOnly) {
         # 最小 TLS 模式：不读写 StateFile/LogFile，也不需要 HttpListener
@@ -2228,6 +2268,6 @@ if ($isDotSourced) {
         Initialize-H3CBlowfish
         $AuthMode = $savedAuthMode
         Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-            -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass -FruProbeMode $FruProbeMode -WebCookieNoPath:$WebCookieNoPath -DelayMs $DelayMs
+            -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -RequireIfMatchAccountService:$RequireIfMatchAccountService -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass -FruProbeMode $FruProbeMode -WebCookieNoPath:$WebCookieNoPath -DelayMs $DelayMs
     }
 }

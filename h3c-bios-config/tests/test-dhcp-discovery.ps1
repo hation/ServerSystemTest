@@ -119,6 +119,20 @@ try {
     Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence $pool -Mac 'AA:AA:AA:AA:AA:01' -SessionLeases @{ 'AA:AA:AA:AA:AA:01' = '10.0.0.12' } -Occupied @() -ServerIp '10.0.0.254') '10.0.0.12' '同 MAC 复用'
     Assert-Equal (Get-HdmDhcpLeaseIp -Map @{} -PoolSequence @('10.0.0.10') -Mac 'BB:BB:BB:BB:BB:02' -SessionLeases @{} -Occupied @('10.0.0.10') -ServerIp '10.0.0.254') '' '池耗尽返回空'
 
+    # ---- Task 7 契约：-ReservationsFile 同时支持对象包裹 { "reservations": [...] } 与裸数组 ----
+    # (a) GUI 存储的对象包裹格式：校验通过且生效保留条数=1
+    $resWrapFile = Join-Path $tmp 'dhcp-reservations-wrap.json'
+    $resWrapJson = '{"reservations":[{"mac":"7C:6A:D7:E3:6C:A4","ip":"10.0.0.11"}]}'
+    [System.IO.File]::WriteAllText($resWrapFile, $resWrapJson, (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Test-HdmDhcpParams -Action Discover -InterfaceIndex 1 -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -ReservationsFile $resWrapFile) $true '对象包裹 -ReservationsFile 校验通过'
+    Assert-Equal $script:HdmDhcpReservationCount 1 '对象包裹生效保留条数=1'
+
+    # (b) 对象包裹内的非法 MAC → 校验失败（Write-Error 走 error 流，此处静默）
+    $resBadFile = Join-Path $tmp 'dhcp-reservations-bad.json'
+    $resBadJson = '{"reservations":[{"mac":"ZZ:ZZ:ZZ:ZZ:ZZ:ZZ","ip":"10.0.0.11"}]}'
+    [System.IO.File]::WriteAllText($resBadFile, $resBadJson, (New-Object System.Text.UTF8Encoding($false)))
+    Assert-Equal (Test-HdmDhcpParams -Action Discover -InterfaceIndex 1 -PoolStart '10.0.0.10' -PoolEnd '10.0.0.250' -PrefixLength 24 -ReservationsFile $resBadFile 2>$null) $false '对象包裹非法 MAC → 校验失败'
+
     # ---- Task 5：服务器地址选择（§7.3 3a/3b/3c，纯函数）----
     $env:HDM_DHCP_LIB_ONLY = '1'; . $script; Remove-Item Env:HDM_DHCP_LIB_ONLY
     # 前置断言：Task 5 函数必须已随 lib-only 加载（否则后续用例会因 PS5.1 try/finally 语义被静默跳过）。

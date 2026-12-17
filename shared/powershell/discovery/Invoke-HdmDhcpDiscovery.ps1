@@ -922,7 +922,10 @@ function Test-HdmDhcpParams {
             Write-Error ("-ReservationsFile 解析失败：{0}" -f $_.Exception.Message)
             return $false
         }
-        foreach ($e in @($parsed)) {
+        # 兼容 GUI 存储的对象包裹格式 { "reservations": [ {mac,ip} ] }；裸数组（旧格式）向后兼容。
+        $list = @($parsed)
+        if ($null -ne $parsed -and $null -ne $parsed.PSObject.Properties['reservations']) { $list = @($parsed.reservations) }
+        foreach ($e in $list) {
             if ($null -eq $e) { continue }
             $mac = ([string]$e.mac).Trim()
             $rip = ([string]$e.ip).Trim()

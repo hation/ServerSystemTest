@@ -31,7 +31,7 @@ public sealed class FruDhcpDiscoverService : IDhcpDiscoverService
     /// 取消（UAC 取消或调用方取消）返回 <c>null</c>；超时且无 result 时解析自然返回 <c>null</c>。
     /// grace 取「监听窗口 <c>TimeoutSec</c> + 60s 探测/还原预算」，避免截断监听窗口。
     /// </summary>
-    public Task<DhcpDiscoverOutcome?> DiscoverAsync(
+    public async Task<DhcpDiscoverOutcome?> DiscoverAsync(
         DhcpDiscoverRequest request, IProgress<DhcpProgress>? progress, CancellationToken ct)
     {
         var outDir = Path.Combine(Path.GetTempPath(), "hdm-dhcp-" + Guid.NewGuid().ToString("N"));
@@ -46,20 +46,20 @@ public sealed class FruDhcpDiscoverService : IDhcpDiscoverService
         progress?.Report(new DhcpProgress("listen", 0, 0, 0, "正在监听 DHCP 请求…"));
 
         var grace = TimeSpan.FromSeconds(request.TimeoutSec + 60);
-        var r = _runner.Run(ScriptPath, args, resultPath, grace, stopFile, ct);
+        var r = await Task.Run(() => _runner.Run(ScriptPath, args, resultPath, grace, stopFile, ct), ct);
         if (r.Cancelled)
         {
-            return Task.FromResult<DhcpDiscoverOutcome?>(null);
+            return null;
         }
 
-        return Task.FromResult(DhcpOutcomeParser.Parse(r.ResultJson, statePath));
+        return DhcpOutcomeParser.Parse(r.ResultJson, statePath);
     }
 
     /// <summary>清理指定状态文件（还原网络）；调脚本 <c>-Action Cleanup</c>，返回退出码是否为 0（不抛）。</summary>
-    public Task<bool> CleanupAsync(string statePath, CancellationToken ct)
+    public async Task<bool> CleanupAsync(string statePath, CancellationToken ct)
     {
         var args = new[] { "-Action", "Cleanup", "-StatePath", statePath };
-        var r = _runner.Run(ScriptPath, args, "", TimeSpan.FromSeconds(60), null, ct);
-        return Task.FromResult(r.ExitCode == 0);
+        var r = await Task.Run(() => _runner.Run(ScriptPath, args, "", TimeSpan.FromSeconds(60), null, ct), ct);
+        return r.ExitCode == 0;
     }
 }

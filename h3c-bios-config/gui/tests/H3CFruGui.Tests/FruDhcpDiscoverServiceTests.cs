@@ -68,4 +68,48 @@ public sealed class FruDhcpDiscoverServiceTests
 
         Assert.Null(await svc.DiscoverAsync(req, null, CancellationToken.None));
     }
+
+    /// <summary>阻塞直到被放行的 runner：用于证明 <c>DiscoverAsync</c> 不阻塞调用线程。</summary>
+    private sealed class BlockingRunner : IElevatedScriptRunner
+    {
+        private const string ResultJson =
+            "{\"command\":\"discover\",\"mode\":\"dhcp\",\"ranges\":[\"10.0.0.12/32\"]," +
+            "\"candidates\":[{\"ip\":\"10.0.0.12\",\"port\":443,\"brand\":\"H3C\",\"source\":\"dhcp\"}]," +
+            "\"scanned\":[],\"leases\":[],\"network\":{\"restored\":true,\"reservations\":0}}";
+
+        private readonly ManualResetEventSlim _gate;
+
+        public BlockingRunner(ManualResetEventSlim gate) => _gate = gate;
+
+        public ElevatedRunResult Run(string scriptPath, IReadOnlyList<string> args, string resultPath,
+            TimeSpan grace, string? stopFile, CancellationToken ct)
+        {
+            _gate.Wait(ct);
+            if (!string.IsNullOrEmpty(resultPath))
+            {
+                File.WriteAllText(resultPath, ResultJson);
+            }
+
+            return new ElevatedRunResult(true, false, false, 0, ResultJson);
+        }
+    }
+
+    [Fact]
+    public async Task DiscoverAsync_DoesNotBlockCallingThread()
+    {
+        using var gate = new ManualResetEventSlim(false);
+        var runner = new BlockingRunner(gate);
+        var svc = new FruDhcpDiscoverService(@"C:\scripts", runner);
+        var req = new DhcpDiscoverRequest(3, "eth0", "", "10.0.0.10", "10.0.0.250", 24, 60, false,
+            "admin", "pw", Array.Empty<string>(), Array.Empty<DhcpReservation>());
+
+        var discoverTask = svc.DiscoverAsync(req, null, CancellationToken.None);
+
+        // 放行前：调用线程可继续，discoverTask 尚未完成（delay 先返回）。
+        var completed = await Task.WhenAny(discoverTask, Task.Delay(300));
+        Assert.NotSame(discoverTask, completed);
+
+        gate.Set();
+        Assert.NotNull(await discoverTask);
+    }
 }

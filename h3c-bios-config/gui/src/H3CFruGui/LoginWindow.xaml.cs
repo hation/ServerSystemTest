@@ -20,7 +20,18 @@ namespace H3CFruGui;
 internal sealed record FruLoginState(string Host, string User, string Pass, bool RememberPassword, int DeviceId,
     bool IpmiEnabled, bool IpmiPreferred, string IpmiTool, int IpmiPort,
     double Left, double Top, double Width,
-    string Status, bool StatusIsError, string Log);
+    string Status, bool StatusIsError, string Log)
+{
+    /// <summary>覆写 ToString 以脱敏，避免口令经 record 自动 ToString 泄露（Pass 恒以 *** 呈现）。</summary>
+    public override string ToString()
+        => $"{nameof(FruLoginState)} {{ " +
+           $"{nameof(Host)} = {Host}, {nameof(User)} = {User}, {nameof(Pass)} = ***, " +
+           $"{nameof(RememberPassword)} = {RememberPassword}, {nameof(DeviceId)} = {DeviceId}, " +
+           $"{nameof(IpmiEnabled)} = {IpmiEnabled}, {nameof(IpmiPreferred)} = {IpmiPreferred}, " +
+           $"{nameof(IpmiTool)} = {IpmiTool}, {nameof(IpmiPort)} = {IpmiPort}, " +
+           $"{nameof(Left)} = {Left}, {nameof(Top)} = {Top}, {nameof(Width)} = {Width}, " +
+           $"{nameof(Status)} = {Status}, {nameof(StatusIsError)} = {StatusIsError}, {nameof(Log)} = {Log} }}";
+}
 
 /// <summary>
 /// FRU 登录页：承载连接参数（共享 <see cref="ConnectionPanel"/>）、IPMI 配置、目标设备号，

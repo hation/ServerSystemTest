@@ -8,7 +8,17 @@ public sealed record DhcpDiscoverRequest(
     int InterfaceIndex, string InterfaceAlias, string ServerIp,
     string PoolStart, string PoolEnd, int PrefixLength, int TimeoutSec,
     bool KeepListening, string User, string? Password,
-    IReadOnlyList<string> ClientKeywords, IReadOnlyList<DhcpReservation> Reservations);
+    IReadOnlyList<string> ClientKeywords, IReadOnlyList<DhcpReservation> Reservations)
+{
+    /// <summary>覆写 ToString 以脱敏，避免口令经 record 自动 ToString 泄露（Password 恒以 *** 呈现）。</summary>
+    public override string ToString()
+        => $"{nameof(DhcpDiscoverRequest)} {{ " +
+           $"{nameof(InterfaceIndex)} = {InterfaceIndex}, {nameof(InterfaceAlias)} = {InterfaceAlias}, " +
+           $"{nameof(ServerIp)} = {ServerIp}, {nameof(PoolStart)} = {PoolStart}, {nameof(PoolEnd)} = {PoolEnd}, " +
+           $"{nameof(PrefixLength)} = {PrefixLength}, {nameof(TimeoutSec)} = {TimeoutSec}, " +
+           $"{nameof(KeepListening)} = {KeepListening}, {nameof(User)} = {User}, {nameof(Password)} = ***, " +
+           $"{nameof(ClientKeywords)} = {ClientKeywords}, {nameof(Reservations)} = {Reservations} }}";
+}
 
 /// <summary>固定分配（保留地址）：MAC → 固定 IP，BMC 保持 DHCP 不变。</summary>
 public sealed record DhcpReservation(string Mac, string Ip);

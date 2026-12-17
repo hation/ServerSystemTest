@@ -68,8 +68,29 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # lib 顶层 $script:Base 与脚本 param $Base 同名，dot-source 前先保存后恢复
 $paramBase = $Base
-. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+# 常驻 host（Session-Host.ps1）进程内 lib 只允许加载一次：dot-source 会把 $script:Token /
+# $script:HdmSessionReady 等会话态重置为空，等于每个动作都要重新登录，所以 host 模式下跳过。
+if (-not $script:PsiHostLoad) {
+    . "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+}
 $Base = $paramBase
+
+# Redfish 会话复用：常驻 host 内同一 Base+User 且认证指纹未变时不再打一次 login:redfish；
+# CLI 单独运行（无 host）时 $script:HdmSessionReady 恒为 $null，等价于直接 Connect-HDM，行为不变。
+# $script:HdmSessionReused 必须与 Config / Bios-Snapshot 里的同名函数保持同一语义：
+# host 会 dot-source 多份同名 Ensure-HdmSession，后定义的覆盖先定义的，漏维护就是护栏静默失效。
+function Ensure-HdmSession {
+    param(
+        [string]$Base = '',
+        [string]$User = '',
+        [AllowEmptyString()][string]$Pass = '',
+        [switch]$NonInteractive,
+        [switch]$Quiet
+    )
+    $script:HdmSessionReused = $false
+    if (Test-HdmSessionReadyFor -Base $Base -User $User) { $script:HdmSessionReused = $true; return }
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$NonInteractive -Quiet:$Quiet
+}
 
 # SecureString → 明文（内存中即时使用，不落盘）
 function Get-PlainText {
@@ -125,9 +146,31 @@ function Get-FruSn {
 # 追加一行 progress.jsonl（JSON Lines：{"type":"stage","data":{"stage":"<stage>"}}；无 BOM 保证每行独立）
 function Write-FruProgress {
     param([string]$Stage)
+    # 常驻 host 下额外透传一条管道进度事件（progress.jsonl 仍是权威记录，事件只是让 UI 不必轮询文件）
+    Send-PsiProgress -Type 'stage' -Stage $Stage
     if (-not $OutDir) { return }
     $line = @{ type = 'stage'; data = @{ stage = $Stage } } | ConvertTo-Json -Compress
     [IO.File]::AppendAllText((Join-Path $OutDir 'progress.jsonl'), ($line + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 追加一行 timer 耗时记录（JSON Lines：{"type":"timer","data":{"step":...,"ms":...,<extra>}}）。
+# 由 H3C-Redfish-Lib.ps1 的 Write-RfTiming 经 Get-Command 钩子回调；不受 H3C_TIMING 开关影响（由调用方判断）。
+# 只新增行，不改 stage 行格式；写文件失败一律吞掉，不影响业务与退出码。
+function Write-FruTimer {
+    param([string]$Step, [int]$ElapsedMs, [hashtable]$Extra = @{})
+    # 常驻 host 下额外透传一条 timer 事件（data 里带 ms 与附加字段）
+    $evtData = @{ ms = $ElapsedMs }
+    if ($null -ne $Extra) { foreach ($k in @($Extra.Keys)) { $evtData[[string]$k] = $Extra[$k] } }
+    Send-PsiProgress -Type 'timer' -Stage $Step -Data $evtData
+    if (-not $OutDir) { return }
+    try {
+        $data = @{ step = $Step; ms = $ElapsedMs }
+        if ($null -ne $Extra) {
+            foreach ($k in @($Extra.Keys)) { $data[[string]$k] = $Extra[$k] }
+        }
+        $line = @{ type = 'timer'; data = $data } | ConvertTo-Json -Compress -Depth 6
+        [IO.File]::AppendAllText((Join-Path $OutDir 'progress.jsonl'), ($line + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
 }
 
 # 写 result.json（GUI 结论唯一来源；结构见设计规格第 5 节）
@@ -248,7 +291,44 @@ function Get-FruReportLines {
     return $lines
 }
 
-# ---- 主流程 ----
+# ---- 主流程（抽成函数：常驻 host 直接调用，不再 dot-source 整个脚本重复求值）----
+# 退出码走 $script:PsiActionResult 而不是 return 值：函数里的 Write-Output（-Json 时的纯 JSON）
+# 必须继续落到标准输出，一旦用 $code = Invoke-FruAction 捕获返回值就会把 JSON 一并吞掉。
+function Invoke-FruAction {
+    [CmdletBinding()]
+    param(
+        [string]$Base = '',
+        [string]$User = 'admin',
+        [string]$Pass,
+        [string]$PasswordFile,
+        [ValidateSet('Show', 'Set', 'Interactive', 'List')][string]$Action = 'Show',
+        [string[]]$Set = @(),
+        [string]$JsonFile,
+        [int]$DeviceId = -1,
+        [switch]$Force,
+        [switch]$Json,
+        [switch]$Yes,
+        [string]$OutDir,
+        [string]$BackupFile,
+        [string]$IpmiTool,
+        [string]$IpmiUser,
+        [string]$IpmiPass,
+        [int]$IpmiPort = 623,
+        [switch]$NoIpmi,
+        [switch]$IpmiPreferred,
+        [string]$BackupDir,
+        [string]$RestoreImage
+    )
+    $script:PsiActionResult = 0
+    # IPMI 参数在上面是脚本作用域变量（dot-source lib 前保存的那份）；函数里必须按本次参数重算，
+    # 否则 host 模式下读到的是 host 作用域的陈旧空值。
+    $optIpmiTool = $IpmiTool
+    $optIpmiUser = $IpmiUser
+    $optIpmiPass = $IpmiPass
+    $optIpmiPort = $IpmiPort
+    # 取消安全边界 ①：动作入口（尚未连接、未写主机）
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
+
 # GUI 契约：-OutDir 提供时第一步即建目录并写首行 progress（此后每条退出路径都先写 result.json）
 $resultAction = if ($RestoreImage) { 'Restore' } elseif ($Action -eq 'List') { 'List' } elseif ($Action -eq 'Show') { 'Show' } elseif ($JsonFile) { 'Restore' } else { 'Set' }
 $script:skippedAssetTag = $false
@@ -271,7 +351,19 @@ try {
     # 2. 先验证 Redfish 凭据（失败即报错）；-Base 为空时由 Connect-HDM 自动发现 BMC，
     #    -Yes / -OutDir（GUI 非交互）下发现多台直接报错，不会挂起等待输入；
     #    -Json 时传 -Quiet，避免自动发现提示混入标准输出（保持纯 JSON 可解析）
-    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir) -Quiet:([bool]$Json)
+    Ensure-HdmSession -Base $Base -User $User -Pass $Pass -NonInteractive:([bool]$Yes -or [bool]$OutDir) -Quiet:([bool]$Json)
+    # 自动发现只写 $script:Base（Connect-HDM 的约定）。抽成函数后 $Base 是函数参数，不再与 $script:Base
+    # 同体，必须显式回填：否则 result.json 的 host 会是空的（护栏测试 test-auto-discover-e2e 盯着这条）。
+    # 但只允许在「本次确实新建了会话」时回填：复用会话时回填等于把「换了主机却没传 Base」悄悄变成
+    # 沿用上一次的地址（写 FRU 场景下的错主机风险），此时必须由调用方显式传 Base。
+    if ([string]::IsNullOrWhiteSpace($Base)) {
+        if ($script:HdmSessionReused) {
+            throw '常驻会话已复用但未传 Base：必须显式传 Base（不自动沿用上一次连接的主机）'
+        }
+        if ($script:Base) { $Base = [string]$script:Base }
+    }
+    # 取消安全边界 ②：连接完成、尚未开始任何 FRU 读写
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
 
     # IPMI 通道统一设备号：-DeviceId 不传（-1）时为设备 0；后续所有 IPMI 读写/备份/恢复都用它
     $targetFruId = if ($DeviceId -ge 0) { $DeviceId } else { 0 }
@@ -416,6 +508,9 @@ try {
                 }
             }
             $restoreAfter = $null
+            # Restore-IpmiFruImage 走 ipmitool，不经 HTTP 层，Invoke-CurlRaw 的「写后清缓存」不会触发；
+            # 这里补清一次（与 lib 内 Set-FruInfo 的 IPMI 分支同款），避免回读命中还原前的旧文档。
+            Clear-HttpGetMemo
             try { $restoreAfter = Get-FruInfo -DeviceId $DeviceId } catch { $restoreAfter = $null }
             $restoreResultFields = @()
             $restoreDeviceName = ''
@@ -429,7 +524,8 @@ try {
             Write-FruResult (New-FruResultBody -Success $restoreOk -Action 'Restore' -Verify $restoreVerify -Fields $restoreResultFields -Writable @(Get-FruWritableKeys) -DeviceId $DeviceId -DeviceName $restoreDeviceName)
             if (-not $restoreOk) {
                 Write-Host ("错误：FRU 镜像恢复失败：{0}" -f $restoreErr) -ForegroundColor Red
-                exit 1
+                $script:PsiActionResult = 1
+                return
             }
             return
         }
@@ -702,10 +798,12 @@ try {
         } else {
             Write-Host ("FRU 回读校验失败：{0}" -f ($mismatch -join '；')) -ForegroundColor Red
             Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'failed' -Fields (Get-FruFieldsForResult -Fru $after) -Writable @(Get-FruWritableKeys) -Written $writtenList -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs -DeviceId $selDeviceId -DeviceName $selDeviceName)
-            exit 1
+            $script:PsiActionResult = 1
+            return
         }
     } finally {
-        Disconnect-HdmWeb
+        # 写操作后保留网页会话供下次连接复用（缓存未生效时函数内部仍会正常注销）
+        Disconnect-HdmWeb -KeepSession
     }
 } catch {
     Write-Host ("错误：" + $_.Exception.Message) -ForegroundColor Red
@@ -719,5 +817,18 @@ try {
         $catchWritten = @($diffs | ForEach-Object { [pscustomobject]@{ key = $_.Key; label = $_.Label; old = $_.Old; new = $_.New } })
     }
     Write-FruResult (New-FruResultBody -Success $false -Action $resultAction -Verify 'noop' -Fields $catchFields -Writable $catchWritable -Written $catchWritten -SkippedAssetTag $script:skippedAssetTag -BackupFile $backupFileAbs)
-    exit 1
+    $script:PsiActionResult = 1
+    return
+}
+}
+
+# ---- 执行守卫 ----
+# host 模式（Session-Host.ps1 已置 $script:PsiHostLoad）：只定义函数，不执行主流程、不 exit，
+# 否则会把常驻进程带走；CLI 单独 -File 运行时走原来的路径，退出码/标准输出/结果文件逐字不变。
+if (-not $script:PsiHostLoad) {
+    # CLI 没有管道：取消钩子恒为 $false（host 模式下由 Session-Host.ps1 提供同名函数，此处不覆盖）
+    function Test-PsiCancelRequested { return $false }
+    function Send-PsiProgress { param([string]$Type, [string]$Stage, $Data) }
+    Invoke-FruAction @PSBoundParameters
+    exit $script:PsiActionResult
 }

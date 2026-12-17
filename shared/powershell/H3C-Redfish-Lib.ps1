@@ -1,28 +1,42 @@
 ﻿# scripts/H3C-Redfish-Lib.ps1
-# HDM Redfish 公共库：连接与 HTTP 请求层（PowerShell 5.1 + curl.exe）
+# HDM Redfish 公共库：连接与 HTTP 请求层（PowerShell 5.1；进程内 http 默认 / curl.exe 兜底双实现）
 # 加载方式：被脚本 dot-source（. "$PSScriptRoot\H3C-Redfish-Lib.ps1"）
 #
 # 提供函数：
 #   Connect-HDM [-Base <string>] -User <string> -Pass <string>（-Base 为空时自动发现 BMC）
+#   Invoke-CurlRaw -Method -Path [-Json] [-BasicCred] [-Headers] [-NoMemo]（HTTP 分发层，对外的唯一请求入口）
+#   Get-HdmHttpTransport（读 H3C_HTTP_TRANSPORT 选出传输实现：http（默认）/ curl（兜底））
+#   （内部）Invoke-CurlRawLegacy（curl.exe 实现）/ Invoke-HttpRaw（进程内 .NET HttpClient 实现）/ Initialize-RfHttpClient
 #   Invoke-Rf -Method <string> -Path <string> [-Json <string>]
-#   Get-Rf -Path <string> / Patch-Rf -Path -Json / Post-Rf -Path [-Json]
+#   Get-Rf -Path <string> [-NoMemo] / Patch-Rf -Path -Json / Post-Rf -Path [-Json]
+#   Clear-HttpGetMemo（清空进程内 GET 去重缓存；轮询等待设备侧状态变化后重读时用）
 #   Get-BiosRegistry / Get-AllowedValues -Name / Test-ValueAllowed -Name -Value / Get-ReferenceAllowed -Name
 #   Read-YesNo [-Prompt]
 #   Get-Manifest -Path / New-BiosPlan -Manifest -Current -Settings -Allowed
 #   Get-AccountList / Disable-PasswordComplexity / Ensure-Account -Username -Password [-RoleId]
 #   Invoke-CurlWebRaw -Method -Path [-Json] [-Form] [-Anonymous] [-NoCsrf]（HDM Web 会话 HTTP）
-#   Connect-HdmWeb -Base -User -Pass / Disconnect-HdmWeb
+#   Connect-HdmWeb -Base -User -Pass [-NoSessionCache] / Disconnect-HdmWeb [-KeepSession]
 #   Get-BmcVendor（只读探测设备品牌）
 #   Connect-FruSession -Base -User -Pass / Invoke-FruApi -Method -Path [-Json]
 #   Get-FruFieldValue / Get-FruInfo [-DeviceId] / Select-FruDevice / New-FruPayload / Set-FruInfo
 #   （BMC 发现）Get-HdmDiscoverySubnets / Get-HdmScanTargets / Find-HdmCandidates / Resolve-HdmEndpoint
 #   （会话缓存）Get-HdmSessionCachePath / Get-HdmSessionCache / Set-HdmSessionCacheEntry / Get-HdmSessionCacheKey
+#   （网页会话缓存）Set-HdmWebSessionCache / Remove-HdmWebSessionCache / Invoke-HdmWebSessionReuse
 #   （可选）IPMI FRU 通道随 H3C-IpmiFru.ps1 一起加载；该文件缺失时 $script:HdmIpmiAvailable=$false（仅 Redfish 可用）
 #   （可选）SN 身份注册表随 H3C-Fru-Identity.ps1 一起加载；该文件缺失时静默跳过（相关函数不可用）
 #   （内部）Initialize-H3CBlowfish / Get-JsonPropertyValue / Get-TextPreview
 #
-# 约束：HTTP 一律 curl.exe，参数固定 -sk --http1.1 --noproxy *，
-#       超时 connect 10 / max 30；响应 >=400 时 throw（含响应体）。
+# 传输层：两种实现，由环境变量 H3C_HTTP_TRANSPORT 选择（大小写不敏感）：
+#   http（默认，T3.4 起）= 进程内 .NET HttpClient（自签证书放行 / 不跟随重定向 / 不用 cookie / 不走代理 / 超时 30s，
+#                 与 curl 分支逐项对齐，见 Invoke-HttpRaw；客户端进程内单例复用连接）；
+#   curl（兜底，保留一个发布周期）= curl.exe 子进程，参数固定 -sk --http1.1 --noproxy *，超时 connect 10 / max 30。
+#   未设置/空 → http；显式 H3C_HTTP_TRANSPORT=curl 即可一行回退到 curl.exe（出问题时的紧急开关）；
+#   无法识别的取值一律按 curl 处理（安全兜底，与改造前行为一致）；
+#   每次请求都重新读环境变量，同一进程内切换即时生效（取值变化时写一条 step=transport 的 timing 埋点）。
+# 两种实现语义一致：响应 >=400 时 throw（含响应体）；GET memo 由分发层 Invoke-CurlRaw 统一处理。
+# HDM 网页私有 API（/api/gettoken、/api/secure_session、/api/fru、/api/setfru、/api/session）同样分发：
+#   curl = %TEMP% 下的 Netscape cookie jar 文件；http = 进程内 CookieContainer（%TEMP% 不再落文件），
+#   两者落盘的缓存文本同格式，可互相复用（见 Invoke-CurlWebRaw / Invoke-HttpWebRaw）。
 
 $script:Base = $null
 $script:BaseUser = $null
@@ -33,17 +47,105 @@ $script:BiosRegistryCache = $null
 $script:BiosRegistryAttempted = $null
 # 统一资源解析结果（Task 5）：Connect-HDM 认证成功后由 Resolve-RfResources 写入。
 $script:RfRes = $null
+# 进程内 GET 去重：一次操作里同一资源常被反复 GET（会话探活、统一资源解析、Get-BmcVendor……），
+# 每次都是一次 curl.exe 进程创建，是主要耗时来源。键 = Base|Method|Path|认证指纹，只缓存 200。
+# 只缓存 200 是因为 404/401/-1/-2 属于错误或瞬断，缓存下来会让重试失效。
+$script:HttpGetMemo = @{}
+# 会话就绪标记：Connect-HDM 认证成功时写入（Base + User + 认证指纹）。
+# 供后续步骤判断「这台设备上的这个账号，Redfish 凭据已经校验过了」，避免同进程内重复做凭据相关的探测。
+# 生命周期与 $script:HttpGetMemo 一致：Connect-HDM 开头统一重置，换设备/换账号必然重新校验。
+$script:HdmSessionReady = $null
+# 网页会话（cookie jar + CSRF）缓存的开关与路径：由 Connect-HDM 按本次连接的
+# -NoSessionCache / -SessionCachePath / H3C_NO_SESSION_CACHE 结论写入，供随后的 Connect-HdmWeb 复用，
+# 保证 Redfish Token 与网页会话读写同一个缓存文件、遵循同一个开关。
+$script:HdmWebCachePath = $null
+# 初值 = 禁用（安全默认）：只有 Connect-HDM 显式算出「本次连接可用缓存」时才置 $false。
+# 这样「没经过 Connect-HDM 就被直接调用 Connect-HdmWeb」的路径自动落到不缓存。
+$script:HdmWebCacheDisabled = $true
+# HTTP 传输层实现选择：http = 进程内 .NET HttpClient（默认，T3.4 起）；curl = curl.exe 子进程（兜底，保留一个发布周期）。
+# 由环境变量 H3C_HTTP_TRANSPORT 控制，取值大小写不敏感：未设置/空 → http；curl/curl.exe → curl；
+# http/httpclient → http；无法识别的值一律按 curl 处理（安全兜底，与改造前一致）。
+$script:HttpTransport = 'http'
+# 上一次写 transport 埋点时的取值：保证同一进程内「同一取值只写一次」，取值变化（curl ↔ http）时各写一条。
+$script:HttpTransportLogged = ''
+# 进程内 HttpClient 单例（懒加载，见 Initialize-RfHttpClient）。只复用同一个 client，连接才能复用；
+# 初始化失败（System.Net.Http 不可用等）会写 transport:http-init-failed 后 throw，不静默回落 curl。
+$script:RfHttpClient = $null
 
-# 内部：执行一次 curl，返回 { Status; Body; Headers }，不 throw。
+# 分步耗时埋点（只新增日志，不改任何业务行为/退出码/输出结构）。
+# 开关：H3C_TIMING=0 完全关闭；其余值（含未设置）默认开启。
+# 日志路径：H3C_TIMING_LOG（显式）> %LOCALAPPDATA%\h3c-bios-config\timing.log > %TEMP%\h3c-bios-config-timing.log。
+# 行格式（单行，字段以 | 分隔，段数固定）：
+#   有 Extra：yyyy-MM-dd HH:mm:ss.fff|<step>|<耗时>ms|<k>=<v> [<k2>=<v2> ...]  —— 共 4 段
+#   无 Extra：yyyy-MM-dd HH:mm:ss.fff|<step>|<耗时>ms                      —— 共 3 段，行尾不留 |
+#   说明：<step> 与 Extra 值内的 | / CR / LF / TAB 一律替换为空格，保证一条日志始终只占一行；
+#         Extra 按 key 排序，多组键值以空格连接。
+# 只追加不覆盖，UTF-8 无 BOM；写日志失败（权限/占用等）一律吞掉，绝不影响业务。
+function Write-RfTiming {
+    param(
+        [Parameter(Mandatory = $true)][string]$Step,
+        [Parameter(Mandatory = $true)][int]$ElapsedMs,
+        [hashtable]$Extra = @{}
+    )
+    try {
+        if ($env:H3C_TIMING -eq '0') { return }
+        $path = $env:H3C_TIMING_LOG
+        if ([string]::IsNullOrWhiteSpace($path)) {
+            if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+                $path = [IO.Path]::Combine($env:LOCALAPPDATA, 'h3c-bios-config', 'timing.log')
+            } else {
+                $path = [IO.Path]::Combine($env:TEMP, 'h3c-bios-config-timing.log')
+            }
+        } else {
+            $path = [IO.Path]::GetFullPath($path)
+        }
+        $dir = [IO.Path]::GetDirectoryName($path)
+        if (-not [string]::IsNullOrWhiteSpace($dir) -and -not (Test-Path -LiteralPath $dir)) {
+            $null = New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop
+        }
+        $pairs = @()
+        if ($null -ne $Extra) {
+            foreach ($k in @($Extra.Keys | Sort-Object)) {
+                $v = [string]$Extra[$k]
+                $v = $v -replace '[|\r\n\t]', ' '
+                $pairs += ('{0}={1}' -f $k, $v)
+            }
+        }
+        # step 可能来自设备返回的 @odata.id，必须清洗换行/竖线/制表符，否则单行日志会被拆行
+        $stepSafe = ([string]$Step) -replace '[|\r\n\t]', ' '
+        $stamp = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss.fff')
+        if ($pairs.Count -gt 0) {
+            $line = '{0}|{1}|{2}ms|{3}' -f $stamp, $stepSafe, $ElapsedMs, ($pairs -join ' ')
+        } else {
+            $line = '{0}|{1}|{2}ms' -f $stamp, $stepSafe, $ElapsedMs
+        }
+        [IO.File]::AppendAllText($path, ($line + "`r`n"), (New-Object System.Text.UTF8Encoding($false)))
+    } catch { }
+    # GUI 侧钩子（H3C-FRU.ps1 的 Write-FruTimer）：本文件被 Snapshot 等脚本加载时该函数不存在，
+    # 必须靠 Get-Command 守卫，不能直接调用。
+    try {
+        if (Get-Command -Name 'Write-FruTimer' -ErrorAction SilentlyContinue) {
+            if ($null -eq $Extra) { $Extra = @{} }
+            Write-FruTimer -Step $Step -ElapsedMs $ElapsedMs -Extra $Extra
+        }
+    } catch { }
+}
+
+# 内部：curl.exe 实现 —— 执行一次 curl，返回 { Status; Body; Headers }，不 throw。
 # Status = -1 表示连接失败（Body 为 curl 错误信息）。
-function Invoke-CurlRaw {
+# 只负责「真正发一次请求」：GET memo 的查表/命中返回与写回都已上移到分发层 Invoke-CurlRaw，
+# 因此本函数不含任何缓存逻辑（写后清缓存也由分发层统一做），两种 transport 共用同一套去重语义。
+# -NoMemo 在内部已无用途，保留参数只为与分发层签名一致、兼容可能的直接调用。
+function Invoke-CurlRawLegacy {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
         [Parameter(Mandatory = $true)][string]$Path,
         [string]$Json = '',
         [string]$BasicCred = '',
-        [string[]]$Headers = @()
+        [string[]]$Headers = @(),
+        [switch]$NoMemo
     )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     $url = $script:Base + $Path
     $tmpBody = [IO.Path]::GetTempFileName()
     $tmpHdr = [IO.Path]::GetTempFileName()
@@ -80,17 +182,336 @@ function Invoke-CurlRaw {
         $statusText = (& curl.exe @curlArgs) 2>$null
         if ($LASTEXITCODE -ne 0) {
             $errMsg = if (Test-Path $tmpErr) { [IO.File]::ReadAllText($tmpErr) } else { "curl 退出码 $LASTEXITCODE" }
+            Write-RfTiming -Step ("http:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = -1; exit = $LASTEXITCODE }
             return [pscustomobject]@{ Status = -1; Body = $errMsg.Trim(); Headers = '' }
         }
-        $status = [int](([string]($statusText -join '')).Trim())
+        # 状态码解析失败（curl 输出异常/被信号打断）也要留一条埋点，否则该次请求在 PROBE 日志里完全不可见：
+        # 记 status=-2（原始输出前 40 字符放 raw，清洗由 Write-RfTiming 负责）后按原语义重新抛出，
+        # 调用方看到的失败行为与改造前一致。
+        try {
+            $status = [int](([string]($statusText -join '')).Trim())
+        } catch {
+            Write-RfTiming -Step ("http:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = -2; exit = 0; raw = (Get-TextPreview -Text ($statusText -join '') -Length 40) }
+            throw
+        }
         $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
         $headers = if (Test-Path $tmpHdr) { [IO.File]::ReadAllText($tmpHdr, [Text.Encoding]::UTF8) } else { '' }
+        Write-RfTiming -Step ("http:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = $status; exit = 0 }
         return [pscustomobject]@{ Status = $status; Body = $body; Headers = $headers }
     } finally {
         Remove-Item -Force $tmpBody, $tmpHdr, $tmpErr -ErrorAction SilentlyContinue
         if ($tmpIn) { Remove-Item -Force $tmpIn -ErrorAction SilentlyContinue }
         if ($tmpReqHdr) { Remove-Item -Force $tmpReqHdr -ErrorAction SilentlyContinue }
     }
+}
+
+# （内部）进程内 HttpClient 单例的懒初始化，返回可复用的 HttpClient。
+# 为什么 handler 配置与证书放行回调写在 C# 而不是 PS：
+#   HttpClientHandler.ServerCertificateCustomValidationCallback 的委托在 TLS 回调线程上执行，
+#   PS 5.1 的 scriptblock 委托在那里拿不到 Runspace（报 "no Runspace available"），因此把
+#   handler 全部配置 + 「证书一律放行」委托整体放进 C#，PS 侧只调用工厂方法。
+# Add-Type 只在首次调用时执行（类型已存在就跳过），避免每次 dot-source 都付编译成本。
+# 初始化失败不静默回落 curl：写一行 transport:http-init-failed 埋点后 throw 明确错误。
+# 已知差异（连接复用的副作用）：进程内实现复用 TCP 连接，设备侧 httpd 空闲超时后可能单方面关闭连接，
+# 导致复用时首个请求失败；curl 每次新建连接不会踩。当前不做自动重试（避免非幂等请求被重复下发），
+# 阶段四常驻会话时需再评估。
+function Initialize-RfHttpClient {
+    if ($null -ne $script:RfHttpClient) { return $script:RfHttpClient }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        if (-not ('ServerTools.Http.RfHttpClientFactory' -as [type])) {
+            $csSource = @'
+using System;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography.X509Certificates;
+
+namespace ServerTools.Http
+{
+    // 进程内 HTTP 客户端工厂：handler 只配置一次，连接由 HttpClient 复用。
+    // 语义逐项对齐 curl.exe 分支（-sk --http1.1 --noproxy *）。
+    public static class RfHttpClientFactory
+    {
+        public static HttpClient Create()
+        {
+            var handler = new HttpClientHandler();
+            handler.AllowAutoRedirect = false;                              // curl 未加 -L：3xx 原样返回
+            handler.UseCookies = false;                                     // curl 无 -b/-c：不存 cookie
+            handler.UseProxy = false;                                       // --noproxy *
+            handler.Proxy = null;                                           // 不继承系统代理
+            handler.AutomaticDecompression = DecompressionMethods.None;      // curl 未加 --compressed
+            handler.ServerCertificateCustomValidationCallback = AcceptAllCertificates;  // -k
+            var client = new HttpClient(handler);
+            client.Timeout = TimeSpan.FromSeconds(30);                       // --max-time 30
+            return client;
+        }
+
+        private static bool AcceptAllCertificates(HttpRequestMessage request, X509Certificate2 certificate,
+            X509Chain chain, System.Net.Security.SslPolicyErrors errors)
+        {
+            return true;
+        }
+    }
+}
+'@
+            Add-Type -TypeDefinition $csSource -ReferencedAssemblies @('System.Net.Http') -ErrorAction Stop
+        }
+        $script:RfHttpClient = [ServerTools.Http.RfHttpClientFactory]::Create()
+    } catch {
+        Write-RfTiming -Step 'transport:http-init-failed' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ err = $_.Exception.GetType().Name }
+        throw ("进程内 HTTP 传输初始化失败（System.Net.Http / HttpClient 不可用）：{0}: {1}" -f $_.Exception.GetType().Name, $_.Exception.Message)
+    }
+    return $script:RfHttpClient
+}
+
+# （内部）进程内传输实现：.NET HttpClient 版本的 Invoke-CurlRaw，返回 { Status; Body; Headers }，不 throw。
+# 与 curl 分支逐项对齐：自签证书放行（-k）、不走系统代理（--noproxy *）、不跟随重定向（无 -L）、
+# 不存 cookie（无 -b/-c）、不自动解压（无 --compressed）、整体超时 30s（--max-time 30）、
+# HTTP/1.1、Content-Type 不带 charset、请求头原样发送（保留 W/"..." 引号）、认证头优先级完全一致。
+# 已知差异（.NET Framework 限制，无法逐字复刻）：
+#   1) 只有整体超时 30s，没有 --connect-timeout 10：连接挂死时最长 30s 才失败（curl 为 10s）；
+#   2) 不发 User-Agent（curl 固定发 curl/<版本>）、多发 Connection: Keep-Alive；
+#   3) .NET Framework 无 HttpVersionPolicy / HTTP2，Version=1.1 即实际协议版本。
+# 失败语义与 curl 一致：任何异常（连接/DNS/超时/TLS/读响应）统一返回 Status=-1、Body 为可读错误文本、Headers=''。
+# 埋点 step 名与 curl 分支完全相同（http:<Method> <Path>），失败时 extra 带 err=<异常类型>（超时另带 timeout=1）。
+function Invoke-HttpRaw {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = '',
+        [string]$BasicCred = '',
+        [string[]]$Headers = @(),
+        [switch]$NoMemo
+    )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 初始化失败在这里 throw（不写 http: 行，避免把没发出去的请求计成一次往返）
+    $client = Initialize-RfHttpClient
+    $url = $script:Base + $Path
+    $req = $null
+    $resp = $null
+    try {
+        $req = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $url
+        # --http1.1：显式设定版本（.NET Framework 只支持 1.1，无 HTTP/2，故无需 VersionPolicy）
+        $req.Version = [Version]'1.1'
+        # curl 不发 Expect: 100-continue；.NET Framework 的 ServicePoint 默认会给带 body 的请求补上，
+        # 只能在请求头层面显式关掉（HttpClientHandler 没有对应开关）。
+        $req.Headers.ExpectContinue = $false
+        if ($Json) {
+            # UTF-8 无 BOM 直写；Content-Type 不带 charset，与 curl 分支一致
+            $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Json)
+            $content = New-Object System.Net.Http.ByteArrayContent -ArgumentList @(, $bytes)
+            [void]$content.Headers.TryAddWithoutValidation('Content-Type', 'application/json')
+            $req.Content = $content
+        }
+        foreach ($h in @($Headers)) {
+            if ([string]::IsNullOrWhiteSpace($h)) { continue }
+            $idx = $h.IndexOf(':')
+            if ($idx -le 0) { continue }
+            $name = $h.Substring(0, $idx).Trim()
+            $value = $h.Substring($idx + 1).Trim()
+            # TryAddWithoutValidation：不做解析/转义，原样发送（If-Match: W/"..." 的引号不能丢）
+            if (-not $req.Headers.TryAddWithoutValidation($name, $value)) {
+                # 请求头放不下（Content-Type 等实体头）时退到内容头
+                if ($null -ne $req.Content) { [void]$req.Content.Headers.TryAddWithoutValidation($name, $value) }
+            }
+        }
+        # 认证头优先级与 Invoke-CurlRawLegacy 严格一致：Token > 显式 BasicCred > 会话 Basic
+        if ($script:Token) {
+            [void]$req.Headers.TryAddWithoutValidation('X-Auth-Token', [string]$script:Token)
+        } elseif ($BasicCred) {
+            [void]$req.Headers.TryAddWithoutValidation('Authorization', ('Basic ' + $BasicCred))
+        } elseif ($script:AuthMode -eq 'Basic' -and $script:BaseUser) {
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("$($script:BaseUser):$($script:BasePass)"))
+            [void]$req.Headers.TryAddWithoutValidation('Authorization', ('Basic ' + $b64))
+        }
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $status = [int]$resp.StatusCode
+        $bodyBytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        # 与 curl 分支一致：恒按 UTF-8 解码，不看设备声明的 charset
+        $body = [Text.Encoding]::UTF8.GetString($bodyBytes)
+        # 响应头文本块：调用方按 curl -D 的口径消费（拆行 + ^ETag: / ^Location: / ^X-Auth-Token: 正则），
+        # 所以首行必须是状态行，且头值保持原始形态（W/"123" 不能去引号）；多值各占一行，不合并成逗号。
+        # 类型说明：curl 分支（Invoke-CurlRawLegacy，已冻结）返回的 Headers 是「长度为 1 的 string[]」
+        # —— 那里 $headers 与参数 $Headers 同名，给 [string[]] 变量赋 string 会被自动包成单元素数组；
+        # 本实现返回 string。两者内容同为同一段文本块，调用方统一按 [string] 归一化即可（库内 Get-RfEtag
+        # 早已是 [string]$resp.Headers 的写法）。
+        $hdr = New-Object System.Text.StringBuilder
+        [void]$hdr.Append((('HTTP/{0}.{1} {2} {3}' -f [int]$resp.Version.Major, [int]$resp.Version.Minor, [int]$status, $resp.ReasonPhrase)).TrimEnd())
+        foreach ($h in $resp.Headers.GetEnumerator()) {
+            foreach ($v in @($h.Value)) { [void]$hdr.Append("`r`n" + $h.Key + ': ' + $v) }
+        }
+        foreach ($h in $resp.Content.Headers.GetEnumerator()) {
+            foreach ($v in @($h.Value)) { [void]$hdr.Append("`r`n" + $h.Key + ': ' + $v) }
+        }
+        Write-RfTiming -Step ("http:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = $status }
+        return [pscustomobject]@{ Status = $status; Body = $body; Headers = $hdr.ToString() }
+    } catch {
+        $ex = $_.Exception
+        # 逐层展开 InnerException（HttpRequestException → WebException → SocketException，超时 → TimeoutException）
+        $chain = @()
+        $cur = $ex
+        while ($null -ne $cur) { $chain += $cur; $cur = $cur.InnerException }
+        $isTimeout = $false
+        foreach ($e in $chain) {
+            if ($e -is [System.TimeoutException] -or $e -is [System.OperationCanceledException] -or
+                $e -is [System.Threading.Tasks.TaskCanceledException]) { $isTimeout = $true }
+        }
+        $detail = [string]$ex.Message
+        if ($chain.Count -gt 1 -and $chain[$chain.Count - 1].Message) {
+            $detail = $detail + ' / ' + $chain[$chain.Count - 1].Message
+        }
+        $body = if ($isTimeout) {
+            'timeout: 请求超时（HttpClient.Timeout=30s，curl 为 --connect-timeout 10 / --max-time 30）：{0}: {1}' -f $ex.GetType().Name, $detail
+        } else {
+            'transport-error: {0}: {1}' -f $ex.GetType().Name, $detail
+        }
+        $extra = @{ status = -1; err = $ex.GetType().Name }
+        if ($isTimeout) { $extra['timeout'] = 1 }
+        Write-RfTiming -Step ("http:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra $extra
+        return [pscustomobject]@{ Status = -1; Body = $body; Headers = '' }
+    } finally {
+        # 响应/请求对象必须显式 Dispose：连接复用靠 HttpClient 自己，不靠这两个对象
+        if ($null -ne $resp) { $resp.Dispose() }
+        if ($null -ne $req) { $req.Dispose() }
+    }
+}
+
+# （内部）当前生效的 HTTP 传输实现，返回 'curl' 或 'http'。
+# 每次都重新读环境变量 H3C_HTTP_TRANSPORT（大小写不敏感），这样同一进程内切换开关立即生效
+# （测试可在同一进程里先后跑两种 transport）。
+# 取值语义（T3.4 起默认 http）：未设置/空 → http；http/httpclient → http；curl/curl.exe → curl；
+# 无法识别的取值一律回落 curl（安全兜底，与改造前一致），保证「一行环境变量回退」永远可用。
+# 副作用只有两个：写 $script:HttpTransport，以及在取值变化时写一条 step=transport 的 timing 埋点
+# （同一进程内同一取值只写一次，curl ↔ http 各写一条；H3C_TIMING=0 时 Write-RfTiming 内部直接返回，
+#  写日志失败也不会影响这里返回的取值）。
+function Get-HdmHttpTransport {
+    $v = ([string]$env:H3C_HTTP_TRANSPORT).Trim().ToLowerInvariant()
+    $impl = switch ($v) {
+        ''          { 'http' }
+        'http'      { 'http' }
+        'httpclient'{ 'http' }
+        'curl'      { 'curl' }
+        'curl.exe'  { 'curl' }
+        default     { 'curl' }
+    }
+    $script:HttpTransport = $impl
+    if ($script:HttpTransportLogged -ne $impl) {
+        $script:HttpTransportLogged = $impl
+        Write-RfTiming -Step 'transport' -ElapsedMs 0 -Extra @{ impl = $impl }
+    }
+    return $impl
+}
+
+# HTTP 请求统一入口（对外的唯一入口，函数名/参数/返回值结构与改造前完全一致）。
+# 负责与具体实现无关的部分：GET memo 查表与写回、非 GET 写成功后整体失效；
+# 真正的请求交给 Get-HdmHttpTransport 刷新出的 $script:HttpTransport 对应的实现（curl / http）。
+# http: 埋点由各实现自己写，分发层不重复写，避免同一次往返被计两次。
+function Invoke-CurlRaw {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = '',
+        [string]$BasicCred = '',
+        [string[]]$Headers = @(),
+        [switch]$NoMemo
+    )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 认证指纹：同一进程内换账号/换认证方式后必须重新发请求，否则会读到上一身份的结果。
+    # 注意两个指纹函数的输入域并不相同，不能当成「同一实现」：
+    #   - 显式 -BasicCred 传入的是调用方给的 Base64(user:pass) 字符串，Get-HdmBasicCredFingerprint 哈希的是这段 Base64 文本；
+    #   - Get-HdmAuthFingerprint 的 Basic 分支哈希的是明文 user:pass（b:<sha256(user:pass)>）。
+    # memo 键的凭据优先级是「先 BasicCred 后 Token」（见下一行），而实际拼请求头的优先级是「先 Token 后 BasicCred」；
+    # 因为 -BasicCred 与 $script:Token 不会同时传入，两条路径目前不会同时命中，也就不会串号。
+    # 不许把 Base64(user:pass)（可逆）当键长期留在内存字典里。
+    $memoKey = $null
+    if (-not $NoMemo -and $Method -ieq 'GET') {
+        $authFp = if ($BasicCred) { Get-HdmBasicCredFingerprint -Credential ([string]$BasicCred) } else { Get-HdmAuthFingerprint }
+        $memoKey = $script:Base + '|' + $Method + '|' + $Path + '|' + $authFp
+        if ($script:HttpGetMemo.ContainsKey($memoKey)) {
+            $hit = $script:HttpGetMemo[$memoKey]
+            # 命中时没有真实请求，就不能再写 http: 行（否则 PROBE 里会把省掉的请求算成一次实际往返）；
+            # 返回新对象而不是缓存对象本身，避免调用方改动串进缓存。
+            Write-RfTiming -Step ("memo:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = $hit.Status }
+            return [pscustomobject]@{ Status = $hit.Status; Body = $hit.Body; Headers = $hit.Headers }
+        }
+    }
+    # 传输实现：每次请求都重新读环境变量刷新 $script:HttpTransport，再按该变量分发
+    # （$script:HttpTransport 就是「当前生效实现」，不再只写不读）。
+    $null = Get-HdmHttpTransport
+    $raw = if ($script:HttpTransport -eq 'http') {
+        Invoke-HttpRaw -Method $Method -Path $Path -Json $Json -BasicCred $BasicCred -Headers $Headers -NoMemo:$NoMemo
+    } else {
+        Invoke-CurlRawLegacy -Method $Method -Path $Path -Json $Json -BasicCred $BasicCred -Headers $Headers -NoMemo:$NoMemo
+    }
+    if ($Method -ine 'GET') {
+        # 写后回读安全网：任何成功的非 GET（PATCH/POST/DELETE）都可能改动设备侧文档，
+        # 直接整体清空，不去猜「哪几条受影响」；失败不清，此时读到的仍是旧值也符合事实。
+        # 连接失败（Status=-1，没有真实状态码）不清，与改造前「-1 提前 return」的语义一致。
+        if ($raw.Status -ge 100 -and $raw.Status -lt 400) { Clear-HttpGetMemo }
+    } elseif ($null -ne $memoKey -and $raw.Status -eq 200) {
+        $script:HttpGetMemo[$memoKey] = [pscustomobject]@{ Status = $raw.Status; Body = $raw.Body; Headers = $raw.Headers }
+    }
+    return $raw
+}
+
+# 清空进程内 GET 缓存。供「等设备侧异步变化后重读」的循环逐轮调用：
+# 重启生效、任务状态推进这类变化在进程内没有任何写操作，不会触发写后自动清空。
+function Clear-HttpGetMemo {
+    $script:HttpGetMemo = @{}
+}
+
+# （内部）Basic 凭据指纹：b:<sha256(user:pass) 十六进制小写>。
+# Get-HdmAuthFingerprint（会话就绪判断）与 Invoke-CurlRaw（GET memo 键）共用本函数，
+# 两处对「同一凭据」的判定因此不可能漂移；用哈希而非 Base64(user:pass)，避免在内存里长期持有
+# 口令的可逆编码（指纹只做进程内一致性比较，不落盘、不进日志）。
+function Get-HdmBasicCredFingerprint {
+    param([Parameter(Mandatory = $true)][string]$Credential)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $hash = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($Credential))
+    } finally {
+        $sha.Dispose()
+    }
+    return ('b:' + [BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
+}
+
+# （内部）当前认证指纹：用于会话就绪判断（Token 优先 t:<token>，其次 Basic b:<sha256(user:pass)>）。
+# 与 Invoke-CurlRaw 的 GET memo 键并非同一套指纹：memo 键里的 -BasicCred 分支哈希的是调用方给的
+# Base64(user:pass) 文本（输入域不同），本函数的 Basic 分支哈希明文 user:pass；两者不可互换。
+# Basic 模式取 SHA256(user:pass) 的十六进制小写，而不是 Base64(user:pass)：指纹只做同一进程内的
+# 一致性比较（不落盘、不进日志），也就不该在内存里长期持有口令的可逆编码。
+function Get-HdmAuthFingerprint {
+    if ($script:Token) { return ('t:' + [string]$script:Token) }
+    if ($script:AuthMode -eq 'Basic' -and $script:BaseUser) {
+        return (Get-HdmBasicCredFingerprint -Credential ("{0}:{1}" -f $script:BaseUser, $script:BasePass))
+    }
+    return ''
+}
+
+# （内部）标记「当前 Base+User 的 Redfish 凭据已通过 Connect-HDM 校验」。
+function Set-HdmSessionReady {
+    $script:HdmSessionReady = @{
+        Base   = [string]$script:Base
+        User   = [string]$script:BaseUser
+        AuthFp = (Get-HdmAuthFingerprint)
+    }
+}
+
+# 判断「指定 Base+User 的 Redfish 凭据是否已在本进程内通过 Connect-HDM 校验」。
+# Base 归一化后大小写不敏感比较，User 大小写不敏感；认证指纹必须与当前凭据一致（Token 被清/换密码后自动失效）。
+function Test-HdmSessionReadyFor {
+    param(
+        [string]$Base,
+        [string]$User
+    )
+    if ($null -eq $script:HdmSessionReady) { return $false }
+    $normBase = if ([string]::IsNullOrWhiteSpace($Base)) { [string]$script:Base } else { ConvertTo-HdmBaseUrl $Base }
+    if ([string]::IsNullOrEmpty($normBase)) { return $false }
+    if ($normBase -ine [string]$script:HdmSessionReady.Base) { return $false }
+    if ([string]$User -ine [string]$script:HdmSessionReady.User) { return $false }
+    $fp = Get-HdmAuthFingerprint
+    if ([string]::IsNullOrEmpty($fp)) { return $false }
+    return ($fp -ceq [string]$script:HdmSessionReady.AuthFp)
 }
 
 # ===== 会话缓存存储层 =====
@@ -271,18 +692,53 @@ function ConvertFrom-HdmProtectedToken {
     }
 }
 
-# 判断缓存条目是否仍未过期；expiresUtc 缺失或无法解析按“已过期”处理。
-function Test-HdmSessionEntryNotExpired {
-    param($Entry)
-    if ($null -eq $Entry) { return $false }
-    $raw = [string]$Entry.expiresUtc
-    if ([string]::IsNullOrWhiteSpace($raw)) { return $false }
+# 字节 → DPAPI 密文（'DPAPI:<base64>'）；空输入返回空串。
+# 与 ConvertTo-HdmProtectedToken 同格式，只是载荷是原始字节（网页 Cookie jar 文件内容）。
+function ConvertTo-HdmProtectedBytes {
+    param([byte[]]$Bytes)
+    if ($null -eq $Bytes -or $Bytes.Length -eq 0) { return '' }
+    if (-not ('System.Security.Cryptography.ProtectedData' -as [type])) {
+        Add-Type -AssemblyName System.Security
+    }
+    $protected = [Security.Cryptography.ProtectedData]::Protect($Bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    return 'DPAPI:' + [Convert]::ToBase64String($protected)
+}
+
+# DPAPI 密文 → 原始字节；解密失败返回 $null（不抛异常）。
+# 前缀 'DPAPI:' 缺失时按裸 Base64 解析（容忍手工/历史数据，最终仍要过 DPAPI 解密）。
+function ConvertFrom-HdmProtectedBytes {
+    param([string]$Protected)
+    if ([string]::IsNullOrEmpty($Protected)) { return $null }
     try {
-        $expires = [DateTimeOffset]::Parse($raw, [Globalization.CultureInfo]::InvariantCulture)
+        if (-not ('System.Security.Cryptography.ProtectedData' -as [type])) {
+            Add-Type -AssemblyName System.Security
+        }
+        $b64 = $Protected
+        if ($b64.StartsWith('DPAPI:')) { $b64 = $b64.Substring(6) }
+        $bytes = [Convert]::FromBase64String($b64)
+        return [Security.Cryptography.ProtectedData]::Unprotect($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+    } catch {
+        return $null
+    }
+}
+
+# 判断 ISO8601 UTC 时间字符串是否仍未到期；缺失或无法解析按“已过期”处理。
+function Test-HdmUtcNotExpired {
+    param([string]$UtcText)
+    if ([string]::IsNullOrWhiteSpace($UtcText)) { return $false }
+    try {
+        $expires = [DateTimeOffset]::Parse($UtcText, [Globalization.CultureInfo]::InvariantCulture)
         return ($expires.ToUniversalTime() -gt [DateTimeOffset]::UtcNow)
     } catch {
         return $false
     }
+}
+
+# 判断缓存条目是否仍未过期；expiresUtc 缺失或无法解析按“已过期”处理。
+function Test-HdmSessionEntryNotExpired {
+    param($Entry)
+    if ($null -eq $Entry) { return $false }
+    return (Test-HdmUtcNotExpired ([string]$Entry.expiresUtc))
 }
 
 # 会话资源路径归一化：绝对 URL 取 PathAndQuery（供与 $Base 拼接），相对路径原样返回。
@@ -320,11 +776,408 @@ function Remove-HdmReplacedSession {
     } catch { }
 }
 
+# ===== 网页会话缓存（cookie jar + CSRF）=====
+# 与 Redfish Token 同条目、同 key（<host[:port]>|<user>），条目里新增可选字段：
+#   web = { cookieJarDpapi; csrfDpapi; expiresUtc }
+# 三个字段都是 DPAPI（CurrentUser）密文/时间串，磁盘与日志都不出现明文 Cookie / CSRF。
+# 旧条目没有 web 字段时照常读取（version 仍为 1）；写失败一律吞掉，绝不影响登录成功。
+
+# （内部）给 PSCustomObject / 字典设置属性；PSCustomObject 的同名字段用 -Force 覆盖。
+function Set-HdmJsonProperty {
+    param(
+        [Parameter(Mandatory = $true)]$Object,
+        [Parameter(Mandatory = $true)][string]$Name,
+        $Value
+    )
+    if ($Object -is [System.Collections.IDictionary]) { $Object[$Name] = $Value; return }
+    $Object | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+
+# （内部）删除 PSCustomObject / 字典上的属性；属性不存在时返回 $false。
+function Remove-HdmJsonProperty {
+    param(
+        [Parameter(Mandatory = $true)]$Object,
+        [Parameter(Mandatory = $true)][string]$Name
+    )
+    if ($Object -is [System.Collections.IDictionary]) {
+        if ($Object.ContainsKey($Name)) { $Object.Remove($Name); return $true }
+        return $false
+    }
+    $prop = $Object.PSObject.Properties[$Name]
+    if ($null -ne $prop) { $Object.PSObject.Properties.Remove($Name); return $true }
+    return $false
+}
+
+# （内部）H3C_NO_SESSION_CACHE 是否显式关闭缓存：1 / true（大小写不敏感）。
+# token 段（Connect-HDM）与 web 段（Connect-HdmWeb）共用这一条环境变量判据。
+function Test-HdmSessionCacheEnvDisabled {
+    $flag = [string]$env:H3C_NO_SESSION_CACHE
+    if ($flag -eq '1') { return $true }
+    if ($flag -ieq 'true') { return $true }
+    return $false
+}
+
+# 会话缓存是否关闭（token 段 + web 段唯一谓词，避免两段开关不对称）：
+# 显式 -NoSessionCache > Connect-HDM 本次连接结论（$script:HdmWebCacheDisabled，初值 $true=禁用）
+# > H3C_NO_SESSION_CACHE（1/true，不区分大小写）。
+function Test-HdmSessionCacheDisabled {
+    param([bool]$NoSessionCache = $false)
+    if ($NoSessionCache) { return $true }
+    if ($script:HdmWebCacheDisabled) { return $true }
+    return (Test-HdmSessionCacheEnvDisabled)
+}
+
+# 网页会话缓存是否关闭：保留旧函数名，内部统一委托给 Test-HdmSessionCacheDisabled。
+function Test-HdmWebSessionCacheDisabled {
+    param([switch]$NoSessionCache)
+    return (Test-HdmSessionCacheDisabled -NoSessionCache ([bool]$NoSessionCache))
+}
+
+# ===== 会话失效判定（token 段与 web 段共用同一套判据）=====
+# 失效信号 → 原因字串（只进 timing 埋点，不含响应体内容）：
+#   status-401 / status-403：凭据被拒、服务端会话过期；H3C 私有 API 也用 403 表达 CSRF 校验失败；
+#   redirect：Invoke-CurlRaw / Invoke-CurlWebRaw 调 curl.exe 时都没有加 -L，重定向不会被跟随，
+#             所以「被重定向到登录页」的唯一可观测形态就是 3xx 状态码（curl -D 里另有 Location 头）；
+#   login-html：200 + HTML/XML 登录页（部分固件不返回 401，而是直接吐登录页；也有固件返回
+#             XML 错误页 <?xml ... 或注释开头的 HTML <!-- ...）；
+#             只认「body 去前导空白后以 < 开头且紧跟 !doctype/html/head/body/?xml/!--」的形态，
+#             业务 JSON 里出现的 "<body>" 字符串不算（曾经误判）。
+#   ok-negative：200 + 根对象 ok 为负值（{"ok":-1}/{"ok":-2}/{"ok":"-1"}），这类固件用 ok 负值表示会话/参数失效；
+#             只判 JSON 根对象的 ok，嵌套对象（如 data[].ok）里的负值不算（曾经误判）。
+#   csrf：响应体含 CSRF 校验错误关键字（如 "csrf token invalid"）；
+#   empty-body：200 + 空/纯空白 body（实际未登录的死会话，调用方应据此重新登录而不是采纳）；
+#   connect-failed：curl 返回 -1/-2（连不上/SSL 失败），是否致命由调用方按原语义决定；
+#   status-<code>：其它非 200 状态（404/500…），不属于会话失效信号（token 段保留条目并按原语义回退探测）。
+function Get-HdmAuthInvalidReason {
+    param(
+        [Parameter(Mandatory = $true)][int]$Status,
+        [AllowNull()][string]$Body = ''
+    )
+    if ($Status -eq -1 -or $Status -eq -2) { return 'connect-failed' }
+    if ($Status -eq 401) { return 'status-401' }
+    if ($Status -eq 403) { return 'status-403' }
+    if ($Status -ge 300 -and $Status -lt 400) { return 'redirect' }
+    # 200 分支优先：空/空白 body 说明这不是有效数据，一律判死会话（必须先于下面的 status-<code> 回退）
+    if ($Status -eq 200 -and [string]::IsNullOrWhiteSpace([string]$Body)) { return 'empty-body' }
+    $text = [string]$Body
+    if (-not [string]::IsNullOrEmpty($text)) {
+        # 锚定到 body 开头：仅「HTML/XML 文档」形态才算登录页，避免业务 JSON 内嵌 "<body>" 字符串误判
+        # \?xml / !-- ：会话失效时返回 200 + XML 错误页（<?xml ...）或注释开头的 HTML（<!-- ...）的固件
+        if ($text.TrimStart() -match '(?i)^<\s*(!doctype|html|head|body|\?xml|!--)') { return 'login-html' }
+        # ok 负值只认根对象：先用廉价子串预检，命中才解析 JSON（探活路径高频调用，不能无脑 ConvertFrom-Json）
+        if ($text -match '"ok"\s*:') {
+            $obj = $null
+            if ($text.TrimStart().StartsWith('{')) {
+                try { $obj = $text | ConvertFrom-Json -ErrorAction Stop } catch { $obj = $null }
+            }
+            if ($null -ne $obj) {
+                $okProp = $obj.PSObject.Properties['ok']
+                if ($null -ne $okProp) {
+                    $okNum = 0
+                    # 兼容数值与字符串形态（"-1"）
+                    if ([int]::TryParse([string]$okProp.Value, [ref]$okNum) -and $okNum -lt 0) { return 'ok-negative' }
+                }
+            }
+        }
+        if ($text -match '(?i)csrf[^\r\n]{0,40}(invalid|fail|mismatch|missing|expired|denied|error)') { return 'csrf' }
+    }
+    if ($Status -ne 200) { return ('status-' + [string]$Status) }
+    return ''
+}
+
+# 该响应是否等于「会话/凭据已失效」：只有上面列出的信号算失效。
+# 其它非 200 状态（404/500、连接失败 -1/-2）不算失效信号，交给调用方按原有语义处理。
+function Test-HdmAuthResponseInvalid {
+    param(
+        [Parameter(Mandatory = $true)][int]$Status,
+        [AllowNull()][string]$Body = ''
+    )
+    if ($Status -eq 401 -or $Status -eq 403) { return $true }
+    if ($Status -ge 300 -and $Status -lt 400) { return $true }
+    if ($Status -ne 200) { return $false }
+    return (-not [string]::IsNullOrEmpty((Get-HdmAuthInvalidReason -Status $Status -Body $Body)))
+}
+
+# 条目与本次请求目标（base + user）是否一致：key 里已含 host[:port] + user，这里是第二道硬保障。
+# JSON 被手工改过 / 条目内容被复制到别的 key 时，base 或 user 对不上就一律视为脏数据，绝不拿来复用。
+# 与 Get-HdmSessionCacheKey 同源归一：两侧都先 ConvertTo-HdmBaseUrl 再算 key，避免默认端口/scheme 写法差异
+# （https://x、https://x:443、http://x 的 key 相同）导致「key 命中但 target 失配」，被误判脏数据而整条删除。
+function Test-HdmSessionEntryMatchesTarget {
+    param(
+        [AllowNull()]$Entry,
+        [string]$Base = '',
+        [string]$User = ''
+    )
+    if ($null -eq $Entry) { return $false }
+    $entryBase = [string](Get-JsonPropertyValue -Object $Entry -Name 'base')
+    $entryUser = [string](Get-JsonPropertyValue -Object $Entry -Name 'user')
+    if ([string]::IsNullOrWhiteSpace($entryBase) -or [string]::IsNullOrWhiteSpace($entryUser)) { return $false }
+    try {
+        $entryKey = Get-HdmSessionCacheKey -Base (ConvertTo-HdmBaseUrl $entryBase) -User $entryUser
+        $thisKey = Get-HdmSessionCacheKey -Base (ConvertTo-HdmBaseUrl $Base) -User ([string]$User)
+    } catch {
+        return $false
+    }
+    # -ceq：user 的大小写敏感性与 key 生成保持一致，避免「Admin」冒用「admin」的条目
+    return ($entryKey -ceq $thisKey)
+}
+
+# 读出该 key 现有条目的 web 段（没有则 $null）。token 段重写条目时必须带上，
+# 否则同一次操作里刚写入的网页会话会被整体覆盖抹掉，下次连接又得做一次完整登录。
+function Get-HdmSessionEntryWeb {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string]$CachePath = ''
+    )
+    try {
+        $cache = Get-HdmSessionCache -Path $CachePath
+        if (-not $cache.Entries.ContainsKey($Key)) { return $null }
+        return (Get-JsonPropertyValue -Object $cache.Entries[$Key] -Name 'web')
+    } catch {
+        return $null
+    }
+}
+
+# （内部）会话缓存失效埋点：只写 timing 日志（H3C_TIMING=0 时静默），不带任何 cookie/CSRF/凭据内容。
+function Write-HdmSessionCacheInvalidTiming {
+    param([string]$Segment, [string]$Reason)
+    Write-RfTiming -Step 'session:cache-invalid' -ElapsedMs 0 -Extra @{ segment = $Segment; reason = $Reason }
+}
+
+# 网页会话缓存文件路径：优先沿用 Connect-HDM 本次解析出的路径（含 -SessionCachePath），
+# 否则按 Get-HdmSessionCachePath 的默认规则（H3C_SESSION_CACHE > LOCALAPPDATA > TEMP）。
+function Get-HdmWebSessionCachePath {
+    if (-not [string]::IsNullOrWhiteSpace($script:HdmWebCachePath)) { return $script:HdmWebCachePath }
+    return Get-HdmSessionCachePath
+}
+
+# 把当前网页会话（cookie jar 文件 + CSRF）加密写回该 key 的条目 web 段。
+# 条目不存在时新建（网页登录不依赖 Redfish Token 条目）；任何失败返回 $false，绝不抛异常。
+# cookie 来源二选一：-CookieText（Netscape jar 文本，http 传输）优先，否则读 -CookieJarPath 指向的文件（curl 传输）。
+# 两者写出的内容都是同一格式，缓存结构不变（不需要改版本号）。
+function Set-HdmWebSessionCache {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        # 非必填：与 -CookieText 二选一，都为空 / 文件不存在时返回 $false
+        [string]$CookieJarPath = '',
+        # 非必填：http 传输直接把 CookieContainer 序列化出的 Netscape jar 文本传进来
+        [string]$CookieText = '',
+        # 非必填：空 CSRF 直接判为不写（避免写出无法复用的半截会话），而不是报参数错误
+        [string]$CsrfToken = '',
+        [string]$CachePath = '',
+        [string]$Base = '',
+        [string]$User = '',
+        [int]$LifetimeMinutes = 20
+    )
+    try {
+        if ([string]::IsNullOrEmpty($CsrfToken)) { return $false }
+        $jarBytes = $null
+        if (-not [string]::IsNullOrEmpty($CookieText)) {
+            $jarBytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($CookieText)
+        } else {
+            if ([string]::IsNullOrWhiteSpace($CookieJarPath) -or -not (Test-Path -LiteralPath $CookieJarPath)) { return $false }
+            $jarBytes = [IO.File]::ReadAllBytes($CookieJarPath)
+        }
+        if ($null -eq $jarBytes -or $jarBytes.Length -eq 0) { return $false }
+        $jarProtected = ConvertTo-HdmProtectedBytes $jarBytes
+        $csrfProtected = ConvertTo-HdmProtectedToken $CsrfToken
+        if ([string]::IsNullOrEmpty($jarProtected) -or [string]::IsNullOrEmpty($csrfProtected)) { return $false }
+
+        $nowUtc = (Get-Date).ToUniversalTime()
+        $web = @{
+            cookieJarDpapi = $jarProtected
+            csrfDpapi      = $csrfProtected
+            expiresUtc     = $nowUtc.AddMinutes($LifetimeMinutes).ToString('o')
+        }
+        $file = Get-HdmSessionCachePath -Path $CachePath
+        $cache = Get-HdmSessionCache -Path $file
+        $entry = $null
+        if ($cache.Entries.ContainsKey($Key)) { $entry = $cache.Entries[$Key] }
+        if ($null -eq $entry) {
+            $entry = @{
+                base       = $Base
+                user       = $User
+                vendor     = 'Unknown'
+                token      = ''
+                sessionId  = ''
+                expiresUtc = $null
+                updatedUtc = $nowUtc.ToString('o')
+                lastOkUtc  = $nowUtc.ToString('o')
+            }
+        }
+        Set-HdmJsonProperty -Object $entry -Name 'web' -Value $web
+        Set-HdmSessionCacheEntry $Key $entry -Path $file
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# 删除该 key 条目的 web 段（保留 token / sessionId 等字段）；条目或 web 段不存在时静默返回。
+function Remove-HdmWebSessionCache {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string]$CachePath = ''
+    )
+    try {
+        $file = Get-HdmSessionCachePath -Path $CachePath
+        $cache = Get-HdmSessionCache -Path $file
+        if (-not $cache.Entries.ContainsKey($Key)) { return }
+        $entry = $cache.Entries[$Key]
+        if ($null -eq $entry) { return }
+        if (-not (Remove-HdmJsonProperty -Object $entry -Name 'web')) { return }
+        # 自愈：删掉 web 段后条目既没有 token 也没有 web，就是纯空壳（网页登录会新建这种无 token 条目）。
+        # 空壳会白占 20 条 LRU 的名额，也让后续读取误以为还有可复用会话 —— 整条移除。
+        if ([string]::IsNullOrWhiteSpace([string](Get-JsonPropertyValue -Object $entry -Name 'token'))) {
+            Remove-HdmSessionCacheEntry -Key $Key -Path $file
+            return
+        }
+        Set-HdmSessionCacheEntry $Key $entry -Path $file
+    } catch { }
+}
+
+# 尝试复用缓存的网页会话：解密 cookie jar + CSRF → 按当前 transport 恢复 cookie 存储 → 探活 GET /api/fru。
+# 返回 $true：已采用该会话（curl：$script:WebCookieJar 指向保留为活动 jar 的临时文件；
+#   http：cookie 已灌进 $script:WebCookieContainer；两种情况 $script:CsrfToken 都已设置）；
+# 返回 $false：未采用（本地 cookie 存储与 CSRF 已清空、条目 web 段已删除），调用方继续走完整网页登录。
+# 失效判定统一走 Test-HdmAuthResponseInvalid（401/403、3xx 重定向、200+HTML 登录页、
+# 200+{"ok":-1}/{"ok":-2}、CSRF 错误关键字），判据说明见该函数上方的注释。
+# 另有两道本地判据：条目 base/user 与本次请求不一致（脏数据）→ 整条删除；
+# TTL 取 web.expiresUtc 与 entry.expiresUtc 中更早者，任一已到期都不再尝试复用。
+# 绝不抛异常，也绝不把 cookie / CSRF 内容写进日志或错误消息。
+function Invoke-HdmWebSessionReuse {
+    param(
+        [Parameter(Mandatory = $true)][string]$Key,
+        [string]$CachePath = '',
+        # 本次请求的目标（供脏数据隔离）；省略则取脚本态 $script:Base / $script:BaseUser
+        [string]$Base = '',
+        [string]$User = ''
+    )
+    $adopted = $false
+    $tempJar = $null
+    # curl 分支会用 $tempJar 覆盖 $script:WebCookieJar，覆盖后原来那个活动 jar 文件就失去引用、
+    # 再也没人删 → %TEMP% 里会留下含明文会话 cookie 的残留文件。先记下来，出口（采纳/未采纳）统一清理。
+    $priorJar = [string]$script:WebCookieJar
+    # 恢复方式取决于当前 transport：curl = 写临时磁盘 jar，http = 灌进进程内 CookieContainer
+    $null = Get-HdmHttpTransport
+    try {
+        $expectBase = if ([string]::IsNullOrWhiteSpace($Base)) { [string]$script:Base } else { [string]$Base }
+        $expectUser = if ([string]::IsNullOrWhiteSpace($User)) { [string]$script:BaseUser } else { [string]$User }
+
+        $entry = $null
+        $web = $null
+        try {
+            $cache = Get-HdmSessionCache -Path $CachePath
+            if ($cache.Entries.ContainsKey($Key)) {
+                $entry = $cache.Entries[$Key]
+                $web = Get-JsonPropertyValue -Object $entry -Name 'web'
+            }
+        } catch {
+            $entry = $null
+            $web = $null
+        }
+
+        # 多账号/多设备隔离的硬保障：key 里已含 host[:port] + user，条目字段再核一遍；
+        # 对不上（JSON 被手工改过 / 条目内容被复制到别的 key）→ 整条删除，绝不串用别的账号或设备的会话。
+        # 期望目标为空（脚本态未初始化，例如纯存储层单测）时跳过该检查。
+        if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace($expectBase) -and -not [string]::IsNullOrWhiteSpace($expectUser)) {
+            if (-not (Test-HdmSessionEntryMatchesTarget -Entry $entry -Base $expectBase -User $expectUser)) {
+                Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'mismatch'
+                try { Remove-HdmSessionCacheEntry -Key $Key -Path $CachePath } catch { }
+                return $false
+            }
+        }
+        if ($null -eq $web) { return $false }
+
+        $jarDpapi = [string](Get-JsonPropertyValue -Object $web -Name 'cookieJarDpapi')
+        $csrfDpapi = [string](Get-JsonPropertyValue -Object $web -Name 'csrfDpapi')
+        $expiresRaw = [string](Get-JsonPropertyValue -Object $web -Name 'expiresUtc')
+        if ([string]::IsNullOrEmpty($jarDpapi) -or [string]::IsNullOrEmpty($csrfDpapi)) { return $false }
+        # TTL：web.expiresUtc（20 分钟）与 entry.expiresUtc（token 段有效期）取更早者为准，
+        # 避免 token 段还有效、web 段已过期时仍拿 web 段去探活。
+        # entry.expiresUtc 为空（Set-HdmWebSessionCache 新建的纯网页会话条目就是这种）时只看 web.expiresUtc。
+        if (-not (Test-HdmUtcNotExpired $expiresRaw)) {
+            Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'expired'
+            return $false
+        }
+        $entryExpiresRaw = if ($null -ne $entry) { [string](Get-JsonPropertyValue -Object $entry -Name 'expiresUtc') } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($entryExpiresRaw) -and -not (Test-HdmUtcNotExpired $entryExpiresRaw)) {
+            Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'expired'
+            return $false
+        }
+
+        $jarBytes = ConvertFrom-HdmProtectedBytes $jarDpapi
+        $csrf = ConvertFrom-HdmProtectedToken $csrfDpapi
+        if ($null -eq $jarBytes -or $jarBytes.Length -eq 0 -or [string]::IsNullOrEmpty($csrf)) {
+            Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'decrypt'
+            return $false
+        }
+
+        if ($script:HttpTransport -eq 'http') {
+            # http 传输：cookie 只存在于进程内容器里，%TEMP% 不落任何文件；无法恢复按解密失败处理（finally 会删 web 段）
+            if (-not (Set-HdmWebCookieText -Text ([Text.Encoding]::UTF8.GetString($jarBytes)))) {
+                Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'decrypt'
+                return $false
+            }
+        } else {
+            $tempJar = Join-Path ([IO.Path]::GetTempPath()) ("h3c-web-cookies-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
+            [IO.File]::WriteAllBytes($tempJar, $jarBytes)
+            $script:WebCookieJar = $tempJar
+        }
+        $script:CsrfToken = $csrf
+
+        # 探活：GET /api/fru。只有 200 且响应体不是登录页 / 不是 ok:-1-2 / 不含 CSRF 错误关键字才算有效。
+        $probe = $null
+        try { $probe = Invoke-CurlWebRaw -Method 'GET' -Path '/api/fru' } catch { $probe = $null }
+        if ($null -eq $probe) {
+            Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason 'probe'
+            return $false
+        }
+        $probeStatus = [int]$probe.Status
+        $probeBody = [string]$probe.Body
+        if ($probeStatus -eq 200 -and -not (Test-HdmAuthResponseInvalid -Status $probeStatus -Body $probeBody)) {
+            $adopted = $true
+            return $true
+        }
+        Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason (Get-HdmAuthInvalidReason -Status $probeStatus -Body $probeBody)
+        return $false
+    } catch {
+        return $false
+    } finally {
+        if (-not $adopted) {
+            if (-not [string]::IsNullOrEmpty($tempJar)) {
+                Remove-Item -Force -LiteralPath $tempJar -ErrorAction SilentlyContinue
+                if ($script:WebCookieJar -eq $tempJar) { $script:WebCookieJar = $null }
+            }
+            # 恢复前指向的旧 jar 已不再被采纳 → 一并删除（换设备/复用失败时不能把上一份明文会话留在 %TEMP%）
+            if (-not [string]::IsNullOrEmpty($priorJar) -and $priorJar -ne $tempJar) {
+                try { if (Test-Path -LiteralPath $priorJar) { Remove-Item -Force -LiteralPath $priorJar -ErrorAction SilentlyContinue } } catch { }
+                if ($script:WebCookieJar -eq $priorJar) { $script:WebCookieJar = $null }
+            }
+            # http 传输：未采纳时容器里的探活 cookie 也必须丢掉，否则下次会被误判成「已有网页会话」
+            $script:WebCookieContainer = $null
+            $script:CsrfToken = $null
+            # 失效/过期/损坏：删除 web 段（保留 token 段），下次登录成功后用新值覆盖
+            Remove-HdmWebSessionCache -Key $Key -CachePath $CachePath
+        } else {
+            # 采纳成功也要收口旧 jar：curl 分支的活动 jar 已切成 $tempJar（$script:WebCookieJar 指向它）；
+            # http 分支不落文件，cookie 已灌进容器（容器恢复成功才会走到这里），$script:WebCookieJar 仍指恢复前那个旧 jar。
+            # 两种情况下旧 jar 都失去用途，不删就把上一份明文会话 cookie 留在 %TEMP%（孤儿 jar）。
+            # 删除条件：非空、不是当前正在使用的 $tempJar、文件存在；且只有在脚本态仍指向它（即 http 采纳）时
+            # 才把指向清空，避免留下「变量指向已删文件」的假会话 —— 绝不删掉正在用的那一个。
+            if (-not [string]::IsNullOrEmpty($priorJar) -and $priorJar -ne $tempJar) {
+                try { if (Test-Path -LiteralPath $priorJar) { Remove-Item -Force -LiteralPath $priorJar -ErrorAction SilentlyContinue } } catch { }
+                if ($script:WebCookieJar -eq $priorJar) { $script:WebCookieJar = $null }
+            }
+        }
+    }
+}
+
 # ===== BMC 自动发现（Task 3）=====
 # 候选来源与顺序：会话历史（cache）→ 历史地址邻近（neighbor）→ 常用默认地址（common）→ 本机网段（subnet），
 # 按 Ip:Port 去重保留首次出现；端口只探测 443/80（可用 -Ports 覆盖）。
 # 端口探测用 .NET Socket.BeginConnect + WaitHandle 实现并发（单连接 300ms 超时，每批 32 个），
-# 总预算 TimeoutSec（默认 15 秒）到点即返回当前已找到的结果；Redfish 校验一律走 curl.exe。
+# 总预算 TimeoutSec（默认 15 秒）到点即返回当前已找到的结果；Redfish 校验一律走统一传输层（默认 http）。
 
 # 常用默认地址：汇总各品牌 profile 的 defaultBmcIps（去重、保持 profile 文件顺序）。
 # 未提供扫描区间时优先探测这些地址；无 profile 时回退 H3C 常见 192.168.1.2。
@@ -1092,7 +1945,7 @@ function Find-HdmScan {
 function Save-HdmDiscoveryHit {
     param($Candidate, [string]$User, [string]$SessionCachePath)
     try {
-        if ($env:H3C_NO_SESSION_CACHE -eq '1') { return }
+        if (Test-HdmSessionCacheEnvDisabled) { return }
         $base = [string]$Candidate.Base
         if ([string]::IsNullOrWhiteSpace($base)) { return }
         $userName = [string]$User
@@ -1102,18 +1955,23 @@ function Save-HdmDiscoveryHit {
         $token = ''
         $sessionId = ''
         $expiresUtc = $null
+        $web = $null
         if ($cache.Entries.ContainsKey($key)) {
             $existing = $cache.Entries[$key]
             $token = [string]$existing.token
             $sessionId = [string]$existing.sessionId
             if ($null -ne $existing.expiresUtc) { $expiresUtc = [string]$existing.expiresUtc }
+            # 保留旧条目的 web 段：发现流程只关心 token/sessionId，不能顺手把网页会话抹掉
+            $web = Get-JsonPropertyValue -Object $existing -Name 'web'
         }
         $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
-        Set-HdmSessionCacheEntry $key @{
+        $newEntry = @{
             base = $base; user = $userName; vendor = [string]$Candidate.Vendor
             token = $token; sessionId = $sessionId; expiresUtc = $expiresUtc
             updatedUtc = $nowUtc; lastOkUtc = $nowUtc
-        } -Path $file
+        }
+        if ($null -ne $web) { $newEntry['web'] = $web }
+        Set-HdmSessionCacheEntry $key $newEntry -Path $file
     } catch { }
 }
 
@@ -1233,192 +2091,257 @@ function Connect-HDM {
         [scriptblock]$ProbeScript,
         [switch]$Quiet
     )
-    # 未显式传 -Base：自动发现 BMC（显式传入时不做任何扫描/探测）
-    if ([string]::IsNullOrWhiteSpace($Base)) {
-        $endpoint = Resolve-HdmEndpoint -User $User -Pass $Pass -NonInteractive:$NonInteractive `
-            -Subnets $Subnets -SessionCachePath $SessionCachePath -ProbeScript $ProbeScript
-        $Base = $endpoint.Base
-        if (-not $Quiet) { Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor) }
-    }
-    # 裸地址补 https://（$script:Base 与缓存 key 都用归一后的值）
-    $script:Base = ConvertTo-HdmBaseUrl $Base
-    $script:BaseUser = $User
-    $script:BasePass = $Pass
-    $script:Token = $null
-    $script:AuthMode = $null
-    $script:BiosRegistryCache = $null
-    $script:BiosRegistryAttempted = $null
-    $script:RfRes = $null
-    # 同进程切换设备时清理上一台设备的品牌/FRU 会话残留
-    $script:BmcVendor = $null
-    $script:BmcVendorDetail = $null
-    $script:FruInfoPath = $null
-    $script:FruAuthMode = $null
-    Reset-IpmiFruSession
-
-    # 会话缓存开关：-NoSessionCache 或 H3C_NO_SESSION_CACHE=1 完全关闭缓存
-    $useCache = (-not $NoSessionCache) -and ($env:H3C_NO_SESSION_CACHE -ne '1')
-    $cachePath = $null
-    $cacheKey = $null
-    if ($useCache) {
-        try {
-            $cachePath = Get-HdmSessionCachePath -Path $SessionCachePath
-            $cacheKey = Get-HdmSessionCacheKey -Base $script:Base -User $User
-        } catch {
-            $useCache = $false
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 每次调用必须恰好一条 login:redfish（PROBE 目的）：三条成功分支各自置 ok=1；
+    # 其余 throw / 异常退出由 finally 兜底写 ok=0，避免出现「无埋点」的失败路径。
+    $loginLogged = $false
+    try {
+        # 未显式传 -Base：自动发现 BMC（显式传入时不做任何扫描/探测）
+        if ([string]::IsNullOrWhiteSpace($Base)) {
+            $endpoint = Resolve-HdmEndpoint -User $User -Pass $Pass -NonInteractive:$NonInteractive `
+                -Subnets $Subnets -SessionCachePath $SessionCachePath -ProbeScript $ProbeScript
+            $Base = $endpoint.Base
+            if (-not $Quiet) { Write-Host ("已自动发现 BMC：{0}（{1}）" -f $endpoint.Ip, $endpoint.Vendor) }
         }
-    }
+        # 裸地址补 https://（$script:Base 与缓存 key 都用归一后的值）
+        $script:Base = ConvertTo-HdmBaseUrl $Base
+        $script:BaseUser = $User
+        $script:BasePass = $Pass
+        $script:Token = $null
+        $script:AuthMode = $null
+        $script:BiosRegistryCache = $null
+        $script:BiosRegistryAttempted = $null
+        $script:RfRes = $null
+        # 同进程切换设备时必须丢缓存：键里虽含 Base，但同一 Base 重新登录（换账号/设备重启后重连）
+        # 仍会命中上一轮的旧文档，这类"重新连接"的语义就是要读到当前状态。
+        Clear-HttpGetMemo
+        # 会话就绪标记属于「上一轮连接」：换设备或换账号都必须重新校验凭据
+        $script:HdmSessionReady = $null
+        # 同进程切换设备时清理上一台设备的品牌/FRU 会话残留
+        $script:BmcVendor = $null
+        $script:BmcVendorDetail = $null
+        $script:FruInfoPath = $null
+        # 品牌探测结论按 Base+User 缓存，换设备/换账号后必须重新探测
+        $script:BmcVendorResolved = $null
+        $script:FruAuthMode = $null
+        # 换设备/换账号不得沿用上一台设备的网页 cookie（与 Connect-HdmWeb 开头的清理对称）
+        Clear-HdmWebCookies
+        Reset-IpmiFruSession
 
-    # 缓存复用（优先于 Basic 探测）：先按 key 取 Token 验证会话，命中则免登录。
-    #   200 → 复用会话并更新 lastOkUtc；401/403 → 删除条目；其他状态 → 保留条目并回退探测。
-    #   任何缓存异常（损坏/权限/DPAPI 失败）一律视为未命中，不阻断后续流程。
-    if ($useCache) {
-        try {
-            $entry = $null
-            $cacheObj = Get-HdmSessionCache -Path $cachePath
-            if ($cacheObj.Entries.ContainsKey($cacheKey)) { $entry = $cacheObj.Entries[$cacheKey] }
-            $cachedToken = if ($null -ne $entry) { [string]$entry.token } else { '' }
-            if (-not [string]::IsNullOrEmpty($cachedToken) -and (Test-HdmSessionEntryNotExpired $entry)) {
-                $plainToken = ConvertFrom-HdmProtectedToken $cachedToken
-                if (-not [string]::IsNullOrEmpty($plainToken)) {
-                    $script:Token = $plainToken
-                    $script:AuthMode = 'Session'
-                    # 会话有效性校验用品牌无关集合端点；集合被禁（404）时回退传统成员端点。
-                    $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems'
-                    if ($check.Status -eq 404) {
-                        $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
-                    }
-                    if ($check.Status -eq 200) {
-                        try {
-                            $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
-                            $entry.lastOkUtc = $nowUtc
-                            $entry.updatedUtc = $nowUtc
-                            Set-HdmSessionCacheEntry $cacheKey $entry -Path $cachePath
-                        } catch { }
-                        Complete-HdmConnection
-                        return
-                    }
-                    if ($check.Status -eq 401 -or $check.Status -eq 403) {
-                        try { Remove-HdmSessionCacheEntry $cacheKey -Path $cachePath } catch { }
-                    }
-                    $script:Token = $null
-                    $script:AuthMode = $null
+        # 会话缓存开关：token 段与 web 段统一走 Test-HdmSessionCacheDisabled 同一个谓词
+        # （-NoSessionCache / H3C_NO_SESSION_CACHE=1|true，大小写不敏感），避免出现「一段关、一段开」。
+        # 计算前先把脚本态复位为「未禁用」，让本次结论只由入参与环境变量决定（不被上一次连接污染）；
+        # 本次结论在下面解析出路径/键之后再显式写回 $script:HdmWebCacheDisabled。
+        $script:HdmWebCacheDisabled = $false
+        $useCache = -not (Test-HdmSessionCacheDisabled -NoSessionCache ([bool]$NoSessionCache))
+        $cachePath = $null
+        $cacheKey = $null
+        if ($useCache) {
+            try {
+                $cachePath = Get-HdmSessionCachePath -Path $SessionCachePath
+                $cacheKey = Get-HdmSessionCacheKey -Base $script:Base -User $User
+            } catch {
+                $useCache = $false
+            }
+        }
+        # 网页会话（cookie jar + CSRF）缓存跟随本次连接的开关与路径：Connect-HdmWeb 随后由
+        # Connect-FruSession 调用，这里把结论落到脚本态，保证两类缓存用同一个开关、同一个缓存文件。
+        $script:HdmWebCacheDisabled = -not $useCache
+        $script:HdmWebCachePath = if ($useCache) { $cachePath } else { $null }
+
+        # 缓存复用（优先于 Basic 探测）：先按 key 取 Token 验证会话，命中则免登录。
+        # 失效判据统一走 Test-HdmAuthResponseInvalid：401/403、3xx（curl 未加 -L，重定向不跟随）、
+        # 200 + HTML 登录页、200 + {"ok":-1}/{"ok":-2}、CSRF 错误关键字 → 删除条目并按下面的完整登录流程重登；
+        # 其他非 200 状态（404/500/连接失败）不属于会话失效信号 → 保留条目并回退探测。
+        # 重试节流：失效后只会落到下面一次完整登录（Basic 验证或 Session 登录），失败即 throw，
+        # 不会回到复用分支重试，因此不存在「复用 → 登录 → 再复用」的循环。
+        # 任何缓存异常（损坏/权限/DPAPI 失败）一律视为未命中，不阻断后续流程。
+        # token 段失效时会整条删除条目，重登后要把原有的 web 段带回来（P2-5），
+        # 所以进入复用分支前先取一份副本；两个写条目的分支（Basic / Session）都用它回填。
+        $carryWeb = $null
+        if ($useCache) {
+            try {
+                $entry = $null
+                $cacheObj = Get-HdmSessionCache -Path $cachePath
+                if ($cacheObj.Entries.ContainsKey($cacheKey)) { $entry = $cacheObj.Entries[$cacheKey] }
+                # 多账号/多设备隔离的硬保障：条目 base/user 与本次请求不一致（JSON 被手工改过）→ 整条删除
+                if ($null -ne $entry -and -not (Test-HdmSessionEntryMatchesTarget -Entry $entry -Base $script:Base -User $User)) {
+                    Write-HdmSessionCacheInvalidTiming -Segment 'token' -Reason 'mismatch'
+                    try { Remove-HdmSessionCacheEntry $cacheKey -Path $cachePath } catch { }
+                    $entry = $null
                 }
-            }
-        } catch {
-            $script:Token = $null
-            $script:AuthMode = $null
-        }
-    }
-
-    $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
-    $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
-    if ($probe.Status -eq -1) {
-        throw "HDM 连接失败：$($probe.Body)"
-    }
-    # 根资源 200 只说明服务可达——部分 HDM（含现场这台）根服务不做鉴权，错误密码也返回 200；
-    # 必须再用 Basic 读一个受保护资源验证凭据：
-    #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
-    #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
-    if ($probe.Status -eq 200) {
-        # 品牌无关探测：GET /redfish/v1/Systems（标准集合，所有品牌 200/401/403）；
-        # 集合被禁（404）的设备回退 /redfish/v1/Systems/1，保持对旧固件的兼容。
-        $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems' -BasicCred $cred
-        if ($verify.Status -eq 404) {
-            $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
-        }
-        if ($verify.Status -eq 200) {
-            $script:AuthMode = 'Basic'
-            if ($useCache) {
-                # Basic 设备写空 Token 条目：下次连接不再尝试 Token 复用
-                try {
-                    Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId ''
-                    $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
-                    $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
-                    Set-HdmSessionCacheEntry $cacheKey @{
-                        base = $script:Base; user = $User; vendor = $vendor
-                        token = ''; sessionId = ''; expiresUtc = $null
-                        updatedUtc = $nowUtc; lastOkUtc = $nowUtc
-                    } -Path $cachePath
-                } catch { }
-            }
-            Complete-HdmConnection
-            return
-        }
-    } elseif ($probe.Status -ne 401) {
-        throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
-    }
-
-    # probe 401（根要求鉴权）或 Basic 验证失败（根开放但资源拒绝 Basic）→ Session 登录
-    $loginJson = @{ UserName = $User; Password = $Pass } | ConvertTo-Json -Compress
-    $login = Invoke-CurlRaw -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $loginJson -BasicCred $cred
-    if ($login.Status -eq 201) {
-        $token = $null
-        foreach ($line in ($login.Headers -split "\r?\n")) {
-            if ($line -match '(?i)^X-Auth-Token:\s*(.+)$') { $token = $Matches[1].Trim(); break }
-        }
-        if ($token) {
-            $script:Token = $token
-            $script:AuthMode = 'Session'
-            if ($useCache) {
-                try {
-                    # 会话资源路径取登录响应 Location 头；绝对 URL 归一化为 PathAndQuery
-                    $newSessionId = ''
-                    foreach ($line in ($login.Headers -split "\r?\n")) {
-                        if ($line -match '(?i)^Location:\s*(.+)$') { $newSessionId = $Matches[1].Trim(); break }
-                    }
-                    $newSessionId = ConvertTo-HdmSessionPath $newSessionId
-                    # SessionTimeout（缺失/读取失败用 1800 秒）；expiresUtc = now + timeout - 60
-                    $timeoutSeconds = 1800
-                    try {
-                        $ss = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/SessionService'
-                        if ($ss.Status -eq 200 -and -not [string]::IsNullOrWhiteSpace($ss.Body)) {
-                            $ssObj = $ss.Body | ConvertFrom-Json
-                            $parsed = 0
-                            if ($null -ne $ssObj.SessionTimeout -and [int]::TryParse([string]$ssObj.SessionTimeout, [ref]$parsed) -and $parsed -gt 60) {
-                                $timeoutSeconds = $parsed
-                            }
+                $carryWeb = Get-JsonPropertyValue -Object $entry -Name 'web'
+                $cachedToken = if ($null -ne $entry) { [string]$entry.token } else { '' }
+                if (-not [string]::IsNullOrEmpty($cachedToken) -and (Test-HdmSessionEntryNotExpired $entry)) {
+                    $plainToken = ConvertFrom-HdmProtectedToken $cachedToken
+                    if (-not [string]::IsNullOrEmpty($plainToken)) {
+                        $script:Token = $plainToken
+                        $script:AuthMode = 'Session'
+                        # 会话有效性校验用品牌无关集合端点；集合被禁（404）时回退传统成员端点。
+                        $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems'
+                        if ($check.Status -eq 404) {
+                            $check = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
                         }
-                    } catch { }
-                    $nowUtc = (Get-Date).ToUniversalTime()
-                    $expiresUtc = $nowUtc.AddSeconds($timeoutSeconds - 60).ToString('o')
-
-                    # 替换旧条目时先 DELETE 旧会话（失败忽略）
-                    Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId $newSessionId
-
-                    $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
-                    Set-HdmSessionCacheEntry $cacheKey @{
-                        base = $script:Base; user = $User; vendor = $vendor
-                        token = (ConvertTo-HdmProtectedToken $token); sessionId = $newSessionId
-                        expiresUtc = $expiresUtc
-                        updatedUtc = $nowUtc.ToString('o'); lastOkUtc = $nowUtc.ToString('o')
-                    } -Path $cachePath
-                } catch { }
+                        $checkStatus = [int]$check.Status
+                        $checkBody = [string]$check.Body
+                        if ($checkStatus -eq 200 -and -not (Test-HdmAuthResponseInvalid -Status $checkStatus -Body $checkBody)) {
+                            try {
+                                $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+                                $entry.lastOkUtc = $nowUtc
+                                $entry.updatedUtc = $nowUtc
+                                # 只更新 lastOkUtc/updatedUtc，不重建条目 → 已存在的 web 段自然保留
+                                Set-HdmSessionCacheEntry $cacheKey $entry -Path $cachePath
+                            } catch { }
+                            Complete-HdmConnection
+                            Set-HdmSessionReady
+                            $loginLogged = $true
+                            Write-RfTiming -Step 'login:redfish' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = 'cache'; ok = 1 }
+                            return
+                        }
+                        if (Test-HdmAuthResponseInvalid -Status $checkStatus -Body $checkBody) {
+                            Write-HdmSessionCacheInvalidTiming -Segment 'token' -Reason (Get-HdmAuthInvalidReason -Status $checkStatus -Body $checkBody)
+                            try { Remove-HdmSessionCacheEntry $cacheKey -Path $cachePath } catch { }
+                        }
+                        $script:Token = $null
+                        $script:AuthMode = $null
+                    }
+                }
+            } catch {
+                $script:Token = $null
+                $script:AuthMode = $null
             }
-            Complete-HdmConnection
-            return
         }
-        throw "HDM 登录失败：Session 响应缺少 X-Auth-Token（HTTP 201）"
+
+        $cred = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("${User}:${Pass}"))
+        $probe = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/' -BasicCred $cred
+        if ($probe.Status -eq -1) {
+            throw "HDM 连接失败：$($probe.Body)"
+        }
+        # 根资源 200 只说明服务可达——部分 HDM（含现场这台）根服务不做鉴权，错误密码也返回 200；
+        # 必须再用 Basic 读一个受保护资源验证凭据：
+        #   200 → Basic 认证成立；401 → 凭据被拒（密码错误/账号锁定/需 Session），转 Session 登录；
+        #   其余状态 → 视为 Basic 不可用，同样转 Session 登录（登录失败时给出明确错误）。
+        if ($probe.Status -eq 200) {
+            # 品牌无关探测：GET /redfish/v1/Systems（标准集合，所有品牌 200/401/403）；
+            # 集合被禁（404）的设备回退 /redfish/v1/Systems/1，保持对旧固件的兼容。
+            $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems' -BasicCred $cred
+            if ($verify.Status -eq 404) {
+                $verify = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -BasicCred $cred
+            }
+            if ($verify.Status -eq 200) {
+                $script:AuthMode = 'Basic'
+                if ($useCache) {
+                    # Basic 设备写空 Token 条目：下次连接不再尝试 Token 复用
+                    try {
+                        Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId ''
+                        $nowUtc = (Get-Date).ToUniversalTime().ToString('o')
+                        $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
+                        $newEntry = @{
+                            base = $script:Base; user = $User; vendor = $vendor
+                            token = ''; sessionId = ''; expiresUtc = $null
+                            updatedUtc = $nowUtc; lastOkUtc = $nowUtc
+                        }
+                        # 保留原有 web 段：同一次操作里网页会话可能刚写入，整体覆盖会让它白白失效
+                        $oldWeb = if ($null -ne $carryWeb) { $carryWeb } else { Get-HdmSessionEntryWeb -Key $cacheKey -CachePath $cachePath }
+                        if ($null -ne $oldWeb) { $newEntry['web'] = $oldWeb }
+                        Set-HdmSessionCacheEntry $cacheKey $newEntry -Path $cachePath
+                    } catch { }
+                }
+                Complete-HdmConnection
+                Set-HdmSessionReady
+                $loginLogged = $true
+                Write-RfTiming -Step 'login:redfish' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = 'basic'; ok = 1 }
+                return
+            }
+        } elseif ($probe.Status -ne 401) {
+            throw "HDM 连接失败：GET /redfish/v1/ 返回 HTTP $($probe.Status)"
+        }
+
+        # probe 401（根要求鉴权）或 Basic 验证失败（根开放但资源拒绝 Basic）→ Session 登录
+        $loginJson = @{ UserName = $User; Password = $Pass } | ConvertTo-Json -Compress
+        $login = Invoke-CurlRaw -Method 'POST' -Path '/redfish/v1/SessionService/Sessions' -Json $loginJson -BasicCred $cred
+        if ($login.Status -eq 201) {
+            $token = $null
+            foreach ($line in ($login.Headers -split "\r?\n")) {
+                if ($line -match '(?i)^X-Auth-Token:\s*(.+)$') { $token = $Matches[1].Trim(); break }
+            }
+            if ($token) {
+                $script:Token = $token
+                $script:AuthMode = 'Session'
+                if ($useCache) {
+                    try {
+                        # 会话资源路径取登录响应 Location 头；绝对 URL 归一化为 PathAndQuery
+                        $newSessionId = ''
+                        foreach ($line in ($login.Headers -split "\r?\n")) {
+                            if ($line -match '(?i)^Location:\s*(.+)$') { $newSessionId = $Matches[1].Trim(); break }
+                        }
+                        $newSessionId = ConvertTo-HdmSessionPath $newSessionId
+                        # SessionTimeout（缺失/读取失败用 1800 秒）；expiresUtc = now + timeout - 60
+                        $timeoutSeconds = 1800
+                        try {
+                            $ss = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/SessionService'
+                            if ($ss.Status -eq 200 -and -not [string]::IsNullOrWhiteSpace($ss.Body)) {
+                                $ssObj = $ss.Body | ConvertFrom-Json
+                                $parsed = 0
+                                if ($null -ne $ssObj.SessionTimeout -and [int]::TryParse([string]$ssObj.SessionTimeout, [ref]$parsed) -and $parsed -gt 60) {
+                                    $timeoutSeconds = $parsed
+                                }
+                            }
+                        } catch { }
+                        $nowUtc = (Get-Date).ToUniversalTime()
+                        $expiresUtc = $nowUtc.AddSeconds($timeoutSeconds - 60).ToString('o')
+
+                        # 替换旧条目时先 DELETE 旧会话（失败忽略）
+                        Remove-HdmReplacedSession -CachePath $cachePath -Key $cacheKey -NewSessionId $newSessionId
+
+                        $vendor = if ($script:BmcVendor) { [string]$script:BmcVendor } else { 'Unknown' }
+                        $newEntry = @{
+                            base = $script:Base; user = $User; vendor = $vendor
+                            token = (ConvertTo-HdmProtectedToken $token); sessionId = $newSessionId
+                            expiresUtc = $expiresUtc
+                            updatedUtc = $nowUtc.ToString('o'); lastOkUtc = $nowUtc.ToString('o')
+                        }
+                        # 保留原有 web 段：token 重登时如果整体覆盖，同一次操作里刚写入的网页会话会被清掉，
+                        # 下次连接又要多做一次完整网页登录（P2-5）。
+                        $oldWeb = if ($null -ne $carryWeb) { $carryWeb } else { Get-HdmSessionEntryWeb -Key $cacheKey -CachePath $cachePath }
+                        if ($null -ne $oldWeb) { $newEntry['web'] = $oldWeb }
+                        Set-HdmSessionCacheEntry $cacheKey $newEntry -Path $cachePath
+                    } catch { }
+                }
+                Complete-HdmConnection
+                Set-HdmSessionReady
+                $loginLogged = $true
+                Write-RfTiming -Step 'login:redfish' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = 'session'; ok = 1 }
+                return
+            }
+            throw "HDM 登录失败：Session 响应缺少 X-Auth-Token（HTTP 201）"
+        }
+        if ($login.Status -eq 401 -or $login.Status -eq 403) {
+            throw "认证失败：账号或密码错误，或账号被锁定/禁用（HTTP $($login.Status)）。请在 HDM Web 确认账号密码；多次输错可能触发锁定，需在 HDM Web 解锁后重试。"
+        }
+        if ($login.Status -eq -1) {
+            throw "HDM 登录失败：无法连接 $($script:Base)（$($login.Body)）"
+        }
+        throw "HDM 登录失败：Basic 探测/验证未通过，Session 登录 HTTP $($login.Status)。响应：$($login.Body)"
+    } finally {
+        if (-not $loginLogged) {
+            Write-RfTiming -Step 'login:redfish' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 0 }
+        }
     }
-    if ($login.Status -eq 401 -or $login.Status -eq 403) {
-        throw "认证失败：账号或密码错误，或账号被锁定/禁用（HTTP $($login.Status)）。请在 HDM Web 确认账号密码；多次输错可能触发锁定，需在 HDM Web 解锁后重试。"
-    }
-    if ($login.Status -eq -1) {
-        throw "HDM 登录失败：无法连接 $($script:Base)（$($login.Body)）"
-    }
-    throw "HDM 登录失败：Basic 探测/验证未通过，Session 登录 HTTP $($login.Status)。响应：$($login.Body)"
 }
 
 # 通用请求：返回解析后对象或 $null；>=400 时 throw（含响应体）。
 # -Headers：可选附加请求头（如 If-Match），经 Invoke-CurlRaw 的临时头文件下发（PS5.1 -H 会吞内嵌双引号）。
+# -NoMemo：跳过进程内 GET 缓存，强制发真实请求（等待设备侧异步变化后重读时用）。
 function Invoke-Rf {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
         [Parameter(Mandatory = $true)][string]$Path,
         [string]$Json = '',
-        [string[]]$Headers = @()
+        [string[]]$Headers = @(),
+        [switch]$NoMemo
     )
-    $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json -Headers $Headers
+    $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json -Headers $Headers -NoMemo:$NoMemo
     if ($resp.Status -eq -1) {
         throw "无法连接 $($script:Base)$Path：$($resp.Body)"
     }
@@ -1433,8 +2356,11 @@ function Invoke-Rf {
 }
 
 function Get-Rf {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    Invoke-Rf -Method 'GET' -Path $Path
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [switch]$NoMemo
+    )
+    Invoke-Rf -Method 'GET' -Path $Path -NoMemo:$NoMemo
 }
 
 function Patch-Rf {
@@ -1457,9 +2383,10 @@ function Post-Rf {
 # 读取资源当前 ETag（弱校验值原样返回，含 W/ 与双引号，如 W/"1797052706"）。
 # 用于需 If-Match 的条件写：真机缺 If-Match 返回 412，且每次成功 PATCH 后 ETag 变化，写前须重读。
 # 连接失败/无 ETag 头 → 返回 ''（不 throw），由调用方决定是否跳过 If-Match。
+# 固定 -NoMemo：本函数的意义就是「写前重读」，拿到缓存里的旧 ETag 会直接把 PATCH 打成 412。
 function Get-RfEtag {
     param([Parameter(Mandatory = $true)][string]$Path)
-    $resp = Invoke-CurlRaw -Method 'GET' -Path $Path
+    $resp = Invoke-CurlRaw -Method 'GET' -Path $Path -NoMemo
     if ($resp.Status -eq -1 -or [string]::IsNullOrWhiteSpace([string]$resp.Headers)) { return '' }
     $m = [regex]::Match([string]$resp.Headers, '(?im)^ETag:\s*(.+?)\s*$')
     if ($m.Success) { return $m.Groups[1].Value.Trim() }
@@ -2329,11 +3256,19 @@ function Ensure-Account {
 # 之后请求带 Cookie + X-CSRFTOKEN；若网页登录不可用，则回退用已建立的 Redfish 凭据访问 /api/fru。
 
 $script:WebCookieJar = $null
+# 网页会话 cookie（http 传输专用）：进程内 CookieContainer，等价于 curl 的 -b/-c 磁盘 jar。
+# 与 $script:WebCookieJar 互斥：当前 transport 决定用哪一个（curl=文件，http=容器）。
+$script:WebCookieContainer = $null
 $script:CsrfToken = $null
 $script:FruAuthMode = $null   # 'Web' | 'Redfish'（/api/fru）| 'RedfishBmc'（Redfish FruInfo）
 $script:BmcVendor = $null           # 'H3C' | 'Xorcore' | 'Unknown'（按能力指纹识别）
 $script:BmcVendorDetail = ''        # 品牌识别证据（可读字符串）
 $script:FruInfoPath = $null         # Xorcore 的 FruInfo 资源路径（如 /redfish/v1/Systems/1/FruInfo）
+# 品牌探测结论缓存：Key = '<Base>|<User>'，Result = Get-BmcVendor 的返回对象。
+# 一次 FRU 流程里 Connect-HDM 之后还会再调 Get-BmcVendor（Connect-FruSession 内部），
+# 而 H3C 设备的 FruInfo 是 404、404 不进 HTTP memo，重复探测就是真实往返；同 Base+User 只探测一次。
+# 换设备/换账号由 Connect-HDM 的重置段清空；需要强制重探时用 Get-BmcVendor -FullDetect。
+$script:BmcVendorResolved = $null
 $script:WebLoginError = $null
 
 # 懒加载 Blowfish 实现（标准 Blowfish ECB，key=megarac，明文 0x00 补齐到指定长度）。
@@ -2427,8 +3362,165 @@ function Get-TextPreview {
     return $t.Substring(0, $Length)
 }
 
-# Web 会话版 curl：共享 Cookie jar，可带 CSRF 头；-Form 用 --data-urlencode，-Json 用临时文件。
-# 返回 { Status; Body; Headers }，不 throw；Status=-1 表示 curl 失败。
+# ==== 网页会话 cookie 的传输无关封装 ====
+# curl 传输用 %TEMP% 下的 Netscape cookie jar 文件（$script:WebCookieJar，curl -b/-c 读写）；
+# http 传输用进程内 CookieContainer（$script:WebCookieContainer）。两者互斥，由当前 transport 决定用哪个。
+# 缓存落盘统一成 Netscape jar 文本，所以 sessions.json 结构不变，两种 transport 的缓存条目可互相复用。
+
+# 懒创建进程内 cookie 容器（http 传输专用）。
+function Get-HdmWebCookieContainer {
+    if ($null -eq $script:WebCookieContainer) {
+        $script:WebCookieContainer = New-Object System.Net.CookieContainer
+    }
+    return $script:WebCookieContainer
+}
+
+# 丢弃当前网页会话的本地 cookie 存储（两种 transport 都清）；不动 CSRF / FruAuthMode。
+function Clear-HdmWebCookies {
+    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
+        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+    }
+    $script:WebCookieJar = $null
+    $script:WebCookieContainer = $null
+}
+
+# 「当前是否已有网页会话」：语义等于改造前的「$script:WebCookieJar 非空」，与 transport 无关。
+# 所有原先拿 $script:WebCookieJar 当「是否已有网页会话」用的判断都改用它；绝不抛异常。
+function Test-HdmWebSessionActive {
+    try {
+        $null = Get-HdmHttpTransport
+        if ($script:HttpTransport -eq 'http') {
+            if ($null -eq $script:WebCookieContainer) { return $false }
+            if ([string]::IsNullOrWhiteSpace([string]$script:Base)) { return $false }
+            return (@($script:WebCookieContainer.GetCookies([uri]$script:Base)).Count -gt 0)
+        }
+        return [bool]$script:WebCookieJar
+    } catch {
+        return $false
+    }
+}
+
+# 把进程内 CookieContainer 里 $script:Base 的 cookie 序列化成 Netscape cookie jar 文本
+# （与 curl -c 写出的文件同格式，保证 http / curl 两种 transport 的缓存条目双向兼容，不必改缓存版本号）。
+# 每行 7 段 tab 分隔：domain、tailmatch(TRUE/FALSE)、path、secure、过期(unix 秒，会话 cookie 写 0)、name、value。
+# 文本只承载 name=value 语义：还原侧（Set-HdmWebCookieText）只取 name=value，
+# Domain/Path/Secure 以 $script:Base 根重建（设备侧私有 API 普遍 Path=/，因此可接受）。
+# 容器为空 / 取不到 cookie 时返回 ''。
+function ConvertTo-HdmCookieText {
+    try {
+        if ($null -eq $script:WebCookieContainer) { return '' }
+        if ([string]::IsNullOrWhiteSpace([string]$script:Base)) { return '' }
+        $cookies = @($script:WebCookieContainer.GetCookies([uri]$script:Base))
+        if ($cookies.Count -eq 0) { return '' }
+        $sb = New-Object System.Text.StringBuilder
+        [void]$sb.Append("# Netscape HTTP Cookie File`r`n")
+        foreach ($c in $cookies) {
+            $domain = if ([string]::IsNullOrEmpty([string]$c.Domain)) { ([uri]$script:Base).Host } else { [string]$c.Domain }
+            $tailMatch = if ($domain.StartsWith('.')) { 'TRUE' } else { 'FALSE' }
+            $path = if ([string]::IsNullOrEmpty([string]$c.Path)) { '/' } else { [string]$c.Path }
+            $secure = if ($c.Secure) { 'TRUE' } else { 'FALSE' }
+            $expires = '0'
+            if ($c.Expires -ne [DateTime]::MinValue) {
+                $expires = [string]([DateTimeOffset]::new($c.Expires.ToUniversalTime())).ToUnixTimeSeconds()
+            }
+            [void]$sb.Append(("{0}`t{1}`t{2}`t{3}`t{4}`t{5}`t{6}`r`n" -f $domain, $tailMatch, $path, $secure, $expires, [string]$c.Name, [string]$c.Value))
+        }
+        return $sb.ToString()
+    } catch {
+        return ''
+    }
+}
+
+# 解析 Netscape cookie jar 文本 → @('name=value', ...)；跳过 # 注释行（#HttpOnly_ 前缀剥掉后照常解析），
+# 字段不足 7 段的破行跳过；整体异常安全（异常一律返回空集）。
+function ConvertFrom-HdmCookieText {
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+    $pairs = New-Object System.Collections.ArrayList
+    try {
+        foreach ($line in ([string]$Text -split "`r?`n")) {
+            $l = [string]$line
+            if ([string]::IsNullOrWhiteSpace($l)) { continue }
+            if ($l.StartsWith('#HttpOnly_')) {
+                $l = $l.Substring('#HttpOnly_'.Length)
+            } elseif ($l.StartsWith('#')) {
+                continue
+            }
+            $parts = $l -split "`t"
+            if ($parts.Count -lt 7) { continue }
+            $name = [string]$parts[5]
+            if ([string]::IsNullOrEmpty($name)) { continue }
+            [void]$pairs.Add($name + '=' + [string]$parts[6])
+        }
+    } catch {
+        return @()
+    }
+    if ($pairs.Count -eq 0) { return @() }
+    return $pairs.ToArray()
+}
+
+# 把 Netscape cookie jar 文本灌进进程内 CookieContainer（http 传输的会话恢复用）。
+# 还原只保 name=value：Domain/Path/Secure 一律以 $script:Base 根重建（设备侧私有 API 普遍 Path=/，因此可接受）。
+# 必须逐对 SetCookies：.NET 的 SetCookies(Uri, string) 只把第一对 name=value 当 cookie，
+# 其余会被当成未知属性丢弃，多条 cookie 拼成一个字符串会导致会话只剩半边。
+# 同名 cookie 只保留最后一条（.NET 语义），不保证还原同名多 Path 的写法。
+# 没有有效 cookie 或任何异常都返回 $false。
+function Set-HdmWebCookieText {
+    param([AllowNull()][string]$Text)
+    try {
+        if ([string]::IsNullOrWhiteSpace([string]$script:Base)) { return $false }
+        $pairs = @(ConvertFrom-HdmCookieText -Text $Text)
+        if ($pairs.Count -eq 0) { return $false }
+        $container = Get-HdmWebCookieContainer
+        $ok = 0
+        foreach ($p in $pairs) {
+            try { $container.SetCookies([uri]$script:Base, [string]$p); $ok++ } catch { }
+        }
+        return ($ok -gt 0)
+    } catch {
+        return $false
+    }
+}
+
+# 收包（Set-Cookie）统一入口：补全 Path 后逐条灌进进程内 CookieContainer（http 传输）。
+# 与 curl 一致的 Path 补全规则（RFC 6265：Set-Cookie 未带 Path 属性时按「请求路径的目录部分」）：
+# 这里统一补成根 /；因为 .NET 的 SetCookies(Uri, string) 在缺 Path 时会把 cookie 记成完整请求路径
+# （如 /api/secure_session），随后对 /api/fru 的请求就取不到该 cookie → 私有 API 全部 401、
+# 会话被判失效、缓存也写不出来。单条失败吞掉；整体异常安全，不影响本次响应语义。
+function Add-HdmWebSetCookie {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [AllowNull()][string[]]$Values = @()
+    )
+    try {
+        $list = @()
+        foreach ($v in @($Values)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$v)) { $list += [string]$v }
+        }
+        if ($list.Count -eq 0) { return }
+        $container = Get-HdmWebCookieContainer
+        foreach ($one in $list) {
+            try {
+                # 只对「第一段之后的属性段」判 Path：第一段是 name=value，
+                # 名字本身就叫 path 的 cookie（如 path=/etc）不能被误判成「已带 Path 属性」，
+                # 否则整条会被 .NET 当成非法 cookie 丢弃。
+                # 注意：本判定比 .NET 解析器宽松（允许 path = x 这类奇怪写法）；更宽松只会让 .NET
+                # 自行拒收该条 Set-Cookie（单条失败被吞），不会丢掉已有 cookie。
+                $parts = @([string]$one -split ';')
+                $hasPath = $false
+                for ($i = 1; $i -lt $parts.Count; $i++) {
+                    if ($parts[$i] -match '^\s*path\s*=') { $hasPath = $true; break }
+                }
+                if (-not $hasPath) { $one = ([string]$one).TrimEnd() + '; Path=/' }
+                $container.SetCookies([uri]$Url, $one)
+            } catch { }
+        }
+    } catch { }
+}
+
+# Web 会话请求统一入口（对外的唯一入口，函数名/参数/返回值结构与改造前完全一致）。
+# 按 Get-HdmHttpTransport 刷新出的 $script:HttpTransport 分发：curl = 磁盘 cookie jar，
+# http = 进程内 CookieContainer。网页 API 不做 GET memo（会话建立/失效必须真实往返）。
 function Invoke-CurlWebRaw {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
@@ -2438,6 +3530,27 @@ function Invoke-CurlWebRaw {
         [switch]$Anonymous,
         [switch]$NoCsrf
     )
+    $null = Get-HdmHttpTransport
+    if ($script:HttpTransport -eq 'http') {
+        return Invoke-HttpWebRaw -Method $Method -Path $Path -Json $Json -Form $Form -Anonymous:$Anonymous -NoCsrf:$NoCsrf
+    }
+    return Invoke-CurlWebRawLegacy -Method $Method -Path $Path -Json $Json -Form $Form -Anonymous:$Anonymous -NoCsrf:$NoCsrf
+}
+
+# Web 会话版 curl（curl 传输实现，行为与改造前逐字一致）：共享 Cookie jar，可带 CSRF 头；
+# -Form 先在进程内预转义（name/value 两侧 EscapeDataString）再写临时文件，用 --data-binary @file 提交
+# （等价 --data-urlencode，但凭据不出现在 curl 进程命令行）；-Json 同样走临时文件 + --data-binary。
+# 返回 { Status; Body; Headers }，不 throw；Status=-1 表示 curl 失败。
+function Invoke-CurlWebRawLegacy {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = '',
+        [string[]]$Form = @(),
+        [switch]$Anonymous,
+        [switch]$NoCsrf
+    )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     $url = $script:Base + $Path
     $tmpBody = [IO.Path]::GetTempFileName()
     $tmpHdr = [IO.Path]::GetTempFileName()
@@ -2479,15 +3592,119 @@ function Invoke-CurlWebRaw {
         $statusText = (& curl.exe @curlArgs) 2>$null
         if ($LASTEXITCODE -ne 0) {
             $errMsg = if (Test-Path $tmpErr) { [IO.File]::ReadAllText($tmpErr) } else { "curl 退出码 $LASTEXITCODE" }
+            Write-RfTiming -Step ("web:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = -1; exit = $LASTEXITCODE }
             return [pscustomobject]@{ Status = -1; Body = $errMsg.Trim(); Headers = '' }
         }
-        $status = [int](([string]($statusText -join '')).Trim())
+        # 状态码解析失败（curl 输出异常/被信号打断）也要留一条埋点，否则该次请求在 PROBE 日志里完全不可见：
+        # 记 status=-2（原始输出前 40 字符放 raw，清洗由 Write-RfTiming 负责）后按原语义重新抛出，
+        # 调用方看到的失败行为与改造前一致。
+        try {
+            $status = [int](([string]($statusText -join '')).Trim())
+        } catch {
+            Write-RfTiming -Step ("web:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = -2; exit = 0; raw = (Get-TextPreview -Text ($statusText -join '') -Length 40) }
+            throw
+        }
         $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
         $headers = if (Test-Path $tmpHdr) { [IO.File]::ReadAllText($tmpHdr, [Text.Encoding]::UTF8) } else { '' }
+        Write-RfTiming -Step ("web:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = $status; exit = 0 }
         return [pscustomobject]@{ Status = $status; Body = $body; Headers = $headers }
     } finally {
         Remove-Item -Force $tmpBody, $tmpHdr, $tmpErr -ErrorAction SilentlyContinue
         if ($tmpIn) { Remove-Item -Force $tmpIn -ErrorAction SilentlyContinue }
+    }
+}
+
+# （内部）进程内传输实现：.NET HttpClient 版本的 Invoke-CurlWebRaw，返回 { Status; Body; Headers }，不 throw。
+# 与 curl 分支（Invoke-CurlWebRawLegacy）逐项对齐：自签证书放行、不走系统代理、不跟随重定向、HTTP/1.1、
+# -Form 走 application/x-www-form-urlencoded（name/value 两侧预转义后以 & 连接，与 curl 分支的
+# 预转义 + --data-binary 提交同语义）、-Json 走 application/json（UTF8 无 BOM，不带 charset）、
+# CSRF 头条件完全一致（未匿名 + 未 NoCsrf + 有 token 才发 X-CSRFTOKEN）。
+# cookie 差异（本任务的目的）：curl 用 %TEMP% 磁盘 jar，这里用进程内 CookieContainer（$script:WebCookieContainer），
+# %TEMP% 下不再产生 h3c-web-cookies-*.txt；-Anonymous 只影响 CSRF 头，不影响 cookie 收发（与 curl 的 jar 语义一致）。
+# 复用 Initialize-RfHttpClient 的同一 $script:RfHttpClient（UseCookies=false，不会自动管 cookie，可安全共享连接池）。
+# 失败语义：任何异常一律不 throw，返回 Status=-1、Body 为可读错误文本、Headers=''；埋点 step 同为 web:<Method> <Path>。
+function Invoke-HttpWebRaw {
+    param(
+        [Parameter(Mandatory = $true)][string]$Method,
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$Json = '',
+        [string[]]$Form = @(),
+        [switch]$Anonymous,
+        [switch]$NoCsrf
+    )
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 初始化失败在这里 throw（不写 web: 行，避免把没发出去的请求计成一次往返）
+    $client = Initialize-RfHttpClient
+    $url = $script:Base + $Path
+    $req = $null
+    $resp = $null
+    try {
+        $req = New-Object System.Net.Http.HttpRequestMessage ([System.Net.Http.HttpMethod]::new($Method)), $url
+        $req.Version = [Version]'1.1'
+        $req.Headers.ExpectContinue = $false
+        if ($Form -and @($Form).Count -gt 0) {
+            # 与 curl 分支一致：name/value 两侧各自预转义后用 & 连接
+            # （curl 侧再把结果写临时文件用 --data-binary 提交，等价 --data-urlencode）
+            $pairs = @()
+            foreach ($f in @($Form)) {
+                $text = [string]$f
+                $eq = $text.IndexOf('=')
+                if ($eq -lt 0) {
+                    $pairs += [uri]::EscapeDataString($text)
+                } else {
+                    $pairs += ([uri]::EscapeDataString($text.Substring(0, $eq)) + '=' + [uri]::EscapeDataString($text.Substring($eq + 1)))
+                }
+            }
+            $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes(($pairs -join '&'))
+            $content = New-Object System.Net.Http.ByteArrayContent -ArgumentList @(, $bytes)
+            [void]$content.Headers.TryAddWithoutValidation('Content-Type', 'application/x-www-form-urlencoded')
+            $req.Content = $content
+        } elseif ($Json) {
+            $bytes = (New-Object System.Text.UTF8Encoding($false)).GetBytes($Json)
+            $content = New-Object System.Net.Http.ByteArrayContent -ArgumentList @(, $bytes)
+            [void]$content.Headers.TryAddWithoutValidation('Content-Type', 'application/json')
+            $req.Content = $content
+        }
+        # cookie：容器为空就不发 Cookie 头（等价 curl 不带 -b）
+        if ($null -ne $script:WebCookieContainer) {
+            $cookieHeader = ''
+            try { $cookieHeader = [string]$script:WebCookieContainer.GetCookieHeader([uri]$url) } catch { $cookieHeader = '' }
+            if ($cookieHeader) { [void]$req.Headers.TryAddWithoutValidation('Cookie', $cookieHeader) }
+        }
+        if (-not $Anonymous -and -not $NoCsrf -and $script:CsrfToken) {
+            [void]$req.Headers.TryAddWithoutValidation('X-CSRFTOKEN', [string]$script:CsrfToken)
+        }
+        $resp = $client.SendAsync($req).GetAwaiter().GetResult()
+        $status = [int]$resp.StatusCode
+        $bodyBytes = $resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+        # 与 curl 分支一致：恒按 UTF-8 解码，不看设备声明的 charset
+        $body = [Text.Encoding]::UTF8.GetString($bodyBytes)
+        # 收 cookie：交给 Add-HdmWebSetCookie 逐条灌进容器（缺 Path 属性的按根 / 补全，与 curl 一致；
+        # 单条失败吞掉，不影响本次响应语义）
+        $setCookies = $null
+        if ($resp.Headers.TryGetValues('Set-Cookie', [ref]$setCookies)) {
+            Add-HdmWebSetCookie -Url $url -Values @($setCookies)
+        }
+        # 响应头文本块：与 Invoke-HttpRaw 同一拼装口径（首行状态行，多值各占一行，头值保持原始形态）
+        $hdr = New-Object System.Text.StringBuilder
+        [void]$hdr.Append((('HTTP/{0}.{1} {2} {3}' -f [int]$resp.Version.Major, [int]$resp.Version.Minor, [int]$status, $resp.ReasonPhrase)).TrimEnd())
+        foreach ($h in $resp.Headers.GetEnumerator()) {
+            foreach ($v in @($h.Value)) { [void]$hdr.Append("`r`n" + $h.Key + ': ' + $v) }
+        }
+        foreach ($h in $resp.Content.Headers.GetEnumerator()) {
+            foreach ($v in @($h.Value)) { [void]$hdr.Append("`r`n" + $h.Key + ': ' + $v) }
+        }
+        Write-RfTiming -Step ("web:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = $status }
+        return [pscustomobject]@{ Status = $status; Body = $body; Headers = $hdr.ToString() }
+    } catch {
+        $ex = $_.Exception
+        $body = 'transport-error: {0}: {1}' -f $ex.GetType().Name, [string]$ex.Message
+        Write-RfTiming -Step ("web:{0} {1}" -f $Method, $Path) -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ status = -1; err = $ex.GetType().Name }
+        return [pscustomobject]@{ Status = -1; Body = $body; Headers = '' }
+    } finally {
+        # 响应/请求对象必须显式 Dispose：连接复用靠 HttpClient 自己，不靠这两个对象
+        if ($null -ne $resp) { $resp.Dispose() }
+        if ($null -ne $req) { $req.Dispose() }
     }
 }
 
@@ -2496,89 +3713,194 @@ function Connect-HdmWeb {
     param(
         [string]$Base,
         [string]$User,
-        [string]$Pass
+        [string]$Pass,
+        # 与 Connect-HDM 一致：显式关闭会话缓存（本次不读也不写网页 cookie jar + CSRF）
+        [switch]$NoSessionCache
     )
-    # 裸地址同样补 https://（否则 Connect-HDM 归一后的 $script:Base 会被这里覆盖回裸地址）
-    if ($Base) { $script:Base = ConvertTo-HdmBaseUrl $Base }
-    if ($User) { $script:BaseUser = $User } else { $User = $script:BaseUser }
-    if ($Pass) { $script:BasePass = $Pass } else { $Pass = $script:BasePass }
-    if (-not $script:Base) { throw 'HDM 网页登录失败：未设置 HDM 地址（Base）' }
-    if (-not $User) { throw 'HDM 网页登录失败：未设置用户名（User）' }
-    if (-not $Pass) { throw 'HDM 网页登录失败：未设置密码（Pass）' }
-
-    $script:CsrfToken = $null
-    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
-        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
-    }
-    $script:WebCookieJar = Join-Path ([IO.Path]::GetTempPath()) ("h3c-web-cookies-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
-
-    # 1) 取 authcode
-    $tok = Invoke-CurlWebRaw -Method 'GET' -Path '/api/gettoken' -Anonymous -NoCsrf
-    if ($tok.Status -eq -1) {
-        throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $tok.Body)）"
-    }
-    $authcode = $null
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 每次调用必须恰好一条 login:web：成功/最终失败各自置位后写日志；
+    # 前置校验（未设 Base/User/Pass、gettoken 不可达、authcode 失败、长度超限）走 finally 兜底（ok=0, phase=preflight）。
+    $webLoginLogged = $false
     try {
-        $tj = $tok.Body | ConvertFrom-Json
-        $authcode = Get-JsonPropertyValue -Object $tj -Name 'authcode'
-    } catch { $authcode = $null }
-    if (-not $authcode) {
-        throw "HDM 网页登录失败：获取 authcode 失败（HTTP $($tok.Status)）：$(Get-TextPreview $tok.Body 200)"
-    }
-    $authcode = [string]$authcode
+        # 裸地址同样补 https://（否则 Connect-HDM 归一后的 $script:Base 会被这里覆盖回裸地址）
+        if ($Base) { $script:Base = ConvertTo-HdmBaseUrl $Base }
+        if ($User) { $script:BaseUser = $User } else { $User = $script:BaseUser }
+        if ($Pass) { $script:BasePass = $Pass } else { $Pass = $script:BasePass }
+        if (-not $script:Base) { throw 'HDM 网页登录失败：未设置 HDM 地址（Base）' }
+        if (-not $User) { throw 'HDM 网页登录失败：未设置用户名（User）' }
+        if (-not $Pass) { throw 'HDM 网页登录失败：未设置密码（Pass）' }
 
-    # 2) 长度校验（Blowfish 明文按 16/24/24 补零，超长不静默截断）
-    if ($User.Length -gt 16) { throw "HDM 网页登录失败：用户名长度 $($User.Length) 超过 16 字符限制" }
-    if ($Pass.Length -gt 24) { throw "HDM 网页登录失败：密码长度 $($Pass.Length) 超过 24 字符限制" }
-    if ($authcode.Length -gt 24) { throw "HDM 网页登录失败：authcode 长度 $($authcode.Length) 超过 24 字符限制" }
+        # 网页会话缓存（cookie jar + CSRF）：开关与路径与 Connect-HDM 保持一致；
+        # 任何解析异常都按“不缓存”处理，绝不影响登录本身。
+        $webCacheOn = -not (Test-HdmWebSessionCacheDisabled -NoSessionCache:$NoSessionCache)
+        $webCacheKey = $null
+        $webCachePath = ''
+        if ($webCacheOn) {
+            try {
+                $webCachePath = Get-HdmWebSessionCachePath
+                $webCacheKey = Get-HdmSessionCacheKey -Base $script:Base -User $User
+            } catch {
+                $webCacheOn = $false
+            }
+        }
 
-    # 3) Blowfish 加密并登录
-    Initialize-H3CBlowfish
-    $encUser = [H3CBlowfish]::Encrypt($User, 16)
-    $encPass = [H3CBlowfish]::Encrypt($Pass, 24)
-    $encCode = [H3CBlowfish]::Encrypt($authcode, 24)
-    $form = @("username=$encUser", "password=$encPass", "authcode=$encCode")
-    $resp = Invoke-CurlWebRaw -Method 'POST' -Path '/api/secure_session' -Form $form -Anonymous -NoCsrf
+        # 复用前先丢弃上一次的网页会话 cookie，避免 %TEMP% 残留或沿用旧会话
+        # （curl 传输存在磁盘 jar 文件，http 传输存在进程内 CookieContainer；复用命中时改用解密出的新值）
+        $script:CsrfToken = $null
+        Clear-HdmWebCookies
 
-    # 4) 结果：ok=0（int）且 CSRFToken 非空为成功
-    $okVal = $null; $csrf = $null
-    if ($resp.Status -ne -1 -and $resp.Body) {
+        # 复用缓存会话：探活 GET /api/fru 有效（200 且非登录页/非 ok:-1-2/无 CSRF 错误）即跳过
+        # gettoken + secure_session。失效判据见 Invoke-HdmWebSessionReuse / Test-HdmAuthResponseInvalid。
+        # 重试节流（固化）：复用失败时 Invoke-HdmWebSessionReuse 已清理临时 jar 并删除 web 段，
+        # 这里只回退到下面的完整登录一次；完整登录失败直接 throw，不会再次尝试复用。
+        if ($webCacheOn -and (Invoke-HdmWebSessionReuse -Key $webCacheKey -CachePath $webCachePath -Base $script:Base -User $User)) {
+            $script:FruAuthMode = 'Web'
+            $webLoginLogged = $true
+            Write-RfTiming -Step 'login:web' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 1; reuse = 1 }
+            return
+        }
+
+        # 登录前按当前 transport 选 cookie 存储：curl 用 %TEMP% 下的磁盘 jar（curl -b/-c 读写），
+        # http 用进程内 CookieContainer（%TEMP% 不落任何文件）。
+        $null = Get-HdmHttpTransport
+        Clear-HdmWebCookies
+        if ($script:HttpTransport -eq 'curl') {
+            $script:WebCookieJar = Join-Path ([IO.Path]::GetTempPath()) ("h3c-web-cookies-{0}.txt" -f ([guid]::NewGuid().ToString('N')))
+        } else {
+            $null = Get-HdmWebCookieContainer
+        }
+
+        # 1) 取 authcode
+        $tok = Invoke-CurlWebRaw -Method 'GET' -Path '/api/gettoken' -Anonymous -NoCsrf
+        # /api/gettoken 返回 3xx（curl 未加 -L，重定向不跟随）或 HTML 登录页，说明设备拒绝免登录取
+        # authcode（服务端会话/CSRF 已失效）→ 立刻清掉 web 段，不再留这条死缓存。
+        if ($null -ne $tok -and (Test-HdmAuthResponseInvalid -Status ([int]$tok.Status) -Body ([string]$tok.Body))) {
+            if ($webCacheOn) {
+                Write-HdmSessionCacheInvalidTiming -Segment 'web' -Reason (Get-HdmAuthInvalidReason -Status ([int]$tok.Status) -Body ([string]$tok.Body))
+                try { Remove-HdmWebSessionCache -Key $webCacheKey -CachePath $webCachePath } catch { }
+            }
+        }
+        if ($tok.Status -eq -1) {
+            throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $tok.Body)）"
+        }
+        $authcode = $null
         try {
-            $rj = $resp.Body | ConvertFrom-Json
-            $okVal = Get-JsonPropertyValue -Object $rj -Name 'ok'
-            $csrf = Get-JsonPropertyValue -Object $rj -Name 'CSRFToken'
-        } catch { }
-    }
-    $okInt = $null
-    if ($null -ne $okVal) { try { $okInt = [int]$okVal } catch { $okInt = $null } }
-    if ($null -ne $okInt -and $okInt -eq 0 -and $csrf) {
-        $script:CsrfToken = [string]$csrf
-        $script:FruAuthMode = 'Web'
-        return
-    }
+            $tj = $tok.Body | ConvertFrom-Json
+            $authcode = Get-JsonPropertyValue -Object $tj -Name 'authcode'
+        } catch { $authcode = $null }
+        if (-not $authcode) {
+            throw "HDM 网页登录失败：获取 authcode 失败（HTTP $($tok.Status)）：$(Get-TextPreview $tok.Body 200)"
+        }
+        $authcode = [string]$authcode
 
-    # 失败：清理 Cookie jar 并抛错（响应体前 200 字符，保留 MAX_NUM_SESSIONS_ALREADY_IN_USE 等原始信息）
-    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
-        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+        # 2) 长度校验（Blowfish 明文按 16/24/24 补零，超长不静默截断）
+        if ($User.Length -gt 16) { throw "HDM 网页登录失败：用户名长度 $($User.Length) 超过 16 字符限制" }
+        if ($Pass.Length -gt 24) { throw "HDM 网页登录失败：密码长度 $($Pass.Length) 超过 24 字符限制" }
+        if ($authcode.Length -gt 24) { throw "HDM 网页登录失败：authcode 长度 $($authcode.Length) 超过 24 字符限制" }
+
+        # 3) Blowfish 加密并登录
+        Initialize-H3CBlowfish
+        $encUser = [H3CBlowfish]::Encrypt($User, 16)
+        $encPass = [H3CBlowfish]::Encrypt($Pass, 24)
+        $encCode = [H3CBlowfish]::Encrypt($authcode, 24)
+        $form = @("username=$encUser", "password=$encPass", "authcode=$encCode")
+        $resp = Invoke-CurlWebRaw -Method 'POST' -Path '/api/secure_session' -Form $form -Anonymous -NoCsrf
+
+        # 4) 结果：ok=0（int）且 CSRFToken 非空为成功
+        $okVal = $null; $csrf = $null
+        if ($resp.Status -ne -1 -and $resp.Body) {
+            try {
+                $rj = $resp.Body | ConvertFrom-Json
+                $okVal = Get-JsonPropertyValue -Object $rj -Name 'ok'
+                $csrf = Get-JsonPropertyValue -Object $rj -Name 'CSRFToken'
+            } catch { }
+        }
+        $okInt = $null
+        if ($null -ne $okVal) { try { $okInt = [int]$okVal } catch { $okInt = $null } }
+        if ($null -ne $okInt -and $okInt -eq 0 -and $csrf) {
+            $script:CsrfToken = [string]$csrf
+            $script:FruAuthMode = 'Web'
+            # 登录成功后加密落盘（Netscape cookie jar 文本 + CSRF），供下次连接复用；
+            # 写失败（目录不可写 / DPAPI 异常 / 缓存关闭）一律吞掉，绝不影响登录成功。
+            # curl 传输直接读磁盘 jar，http 传输把 CookieContainer 序列化成同格式文本（两种条目双向兼容）。
+            if ($webCacheOn) {
+                if ($script:HttpTransport -eq 'http') {
+                    $null = Set-HdmWebSessionCache -Key $webCacheKey -CachePath $webCachePath `
+                        -CookieText (ConvertTo-HdmCookieText) -CsrfToken $script:CsrfToken -Base $script:Base -User $User
+                } else {
+                    $null = Set-HdmWebSessionCache -Key $webCacheKey -CachePath $webCachePath `
+                        -CookieJarPath $script:WebCookieJar -CsrfToken $script:CsrfToken -Base $script:Base -User $User
+                }
+            }
+            $webLoginLogged = $true
+            Write-RfTiming -Step 'login:web' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 1 }
+            return
+        }
+
+        # 失败：清理网页会话 cookie（两种 transport）与缓存 web 段并抛错（响应体前 200 字符，保留 MAX_NUM_SESSIONS_ALREADY_IN_USE 等原始信息）
+        Clear-HdmWebCookies
+        if ($webCacheOn) { Remove-HdmWebSessionCache -Key $webCacheKey -CachePath $webCachePath }
+        $webLoginLogged = $true
+        Write-RfTiming -Step 'login:web' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 0; status = $resp.Status }
+        if ($resp.Status -eq -1) {
+            throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $resp.Body)）"
+        }
+        $okShow = if ($null -eq $okVal) { '<无>' } else { [string]$okVal }
+        throw "HDM 网页登录失败：HTTP $($resp.Status)，ok=$okShow。响应：$(Get-TextPreview $resp.Body 200)"
+    } finally {
+        # 前置 throw / 意外中断兜底；成功与最终失败已各自置位，不会重复写
+        if (-not $webLoginLogged) {
+            Write-RfTiming -Step 'login:web' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 0; phase = 'preflight' }
+        }
     }
-    $script:WebCookieJar = $null
-    if ($resp.Status -eq -1) {
-        throw "HDM 网页登录失败：无法连接 $($script:Base)（$(Get-TextPreview $resp.Body)）"
-    }
-    $okShow = if ($null -eq $okVal) { '<无>' } else { [string]$okVal }
-    throw "HDM 网页登录失败：HTTP $($resp.Status)，ok=$okShow。响应：$(Get-TextPreview $resp.Body 200)"
 }
 
 # 注销 Web 会话并清理本地状态。
+# -KeepSession：操作结束后不注销服务端会话，把它留给下一次连接复用刚缓存的网页会话（cookie jar + CSRF）。
+# 只有同时满足以下三条才跳过 DELETE /api/session（缺一即按原行为正常注销）：
+#   a) 本开关被指定；
+#   b) web 段缓存当前生效（(Test-HdmWebSessionCacheDisabled) 为 $false）；
+#   c) 当前目标（$script:Base + $script:BaseUser）对应的缓存条目里确实存在 web 段
+#      （Get-HdmSessionCacheKey + Get-HdmSessionEntryWeb，读 Get-HdmWebSessionCachePath 指向的文件）。
+# 条件 c 是安全兜底：缓存写失败（目录不可写 / DPAPI 异常）时不能把设备端会话留成无人回收的孤儿会话。
+# 权衡：保留下来的会话在服务端仍占一个名额（设备会话数有上限，超限会返回 MAX_NUM_SESSIONS_ALREADY_IN_USE），
+# 但因为「缓存条目有效才保留」，且 TTL 到期或探活失败时下次连接会重新完整登录，
+# 旧会话由设备侧超时回收，不会无限累积。
+# 无论是否跳过注销，本地状态（本地 cookie 存储——curl 传输是 %TEMP% 明文 jar、http 传输是进程内 CookieContainer，
+# 以及 CSRF、认证模式）一律清空。
+# 真正注销（DELETE /api/session）时服务端会话已作废，缓存条目里的 web 段随之删除，
+# 免得下次连接先做一次注定失败的探活；只在确实注销了本次网页会话时才删，不影响别的东西。
+# 判定过程绝不抛异常（异常一律退回「正常注销」），也不把 cookie / CSRF 内容写进日志或错误消息。
 function Disconnect-HdmWeb {
-    if ($script:FruAuthMode -eq 'Web' -and $script:WebCookieJar) {
+    param([switch]$KeepSession)
+    $skipLogout = $false
+    if ($KeepSession) {
+        try {
+            if (-not (Test-HdmWebSessionCacheDisabled)) {
+                $key = Get-HdmSessionCacheKey -Base $script:Base -User $script:BaseUser
+                $web = Get-HdmSessionEntryWeb -Key $key -CachePath (Get-HdmWebSessionCachePath)
+                $skipLogout = ($null -ne $web)
+            }
+        } catch {
+            $skipLogout = $false
+        }
+    }
+    $webLoggedOut = $false
+    if (-not $skipLogout -and $script:FruAuthMode -eq 'Web' -and (Test-HdmWebSessionActive)) {
         try { $null = Invoke-CurlWebRaw -Method 'DELETE' -Path '/api/session' } catch { }
+        $webLoggedOut = $true
     }
-    if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
-        Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
+    if ($webLoggedOut) {
+        # 服务端会话已注销 → 缓存里的 web 段已失效，顺手删掉（失败一律吞掉，不影响本地清理）
+        try {
+            if (-not (Test-HdmWebSessionCacheDisabled)) {
+                $key = Get-HdmSessionCacheKey -Base $script:Base -User $script:BaseUser
+                Remove-HdmWebSessionCache -Key $key -CachePath (Get-HdmWebSessionCachePath)
+            }
+        } catch { }
     }
+    Clear-HdmWebCookies
     $script:CsrfToken = $null
-    $script:WebCookieJar = $null
     $script:FruAuthMode = $null
 }
 
@@ -2610,7 +3932,19 @@ function Test-FruNodeHasString {
 # 注意：本函数不再探测 /api/fru（H3C 私有路由由 Connect-FruSession 的 Legacy 分支在网页登录后判定），
 #       避免在网页登录前产生失败认证；也不再探测 OpenBMC 注册表。
 # 调用时机为 Connect-HDM 之后，此时可用 Token / Basic 凭据。
+# 结论按 Base+User 缓存（$script:BmcVendorResolved）：同进程内重复调用不再发任何请求；
+# -FullDetect 强制重新探测并覆盖缓存。
 function Get-BmcVendor {
+    param([switch]$FullDetect)
+    $cacheKey = ("{0}|{1}" -f $script:Base, $script:BaseUser)
+    if (-not $FullDetect -and $null -ne $script:BmcVendorResolved -and $script:BmcVendorResolved.Key -eq $cacheKey) {
+        # 命中缓存：直接回放上次结论（含 Unknown/H3C），不发任何请求
+        $cached = $script:BmcVendorResolved.Result
+        $script:BmcVendor = $cached.Vendor
+        $script:BmcVendorDetail = $cached.Detail
+        $script:FruInfoPath = $cached.FruInfoPath
+        return [pscustomobject]@{ Vendor = $cached.Vendor; Detail = $cached.Detail; FruInfoPath = $cached.FruInfoPath }
+    }
     # 统一资源解析已识别出标准 Redfish 品牌（HPE/Dell/Huawei/Lenovo/Inspur）时直接返回品牌，
     # 交由 Connect-FruSession 走标准/OEM FRU 模式；H3C（Legacy Web）与 XorcoreBMC（FruInfo）
     # 仍走下方原有探测，行为保持不变。
@@ -2624,12 +3958,15 @@ function Get-BmcVendor {
         $script:BmcVendor = $resolvedBrand
         $script:BmcVendorDetail = $detail
         $script:FruInfoPath = $null
-        return [pscustomobject]@{ Vendor = $resolvedBrand; Detail = $detail; FruInfoPath = $null }
+        $result = [pscustomobject]@{ Vendor = $resolvedBrand; Detail = $detail; FruInfoPath = $null }
+        $script:BmcVendorResolved = @{ Key = $cacheKey; Result = $result }
+        return $result
     }
 
     $vendor = 'Unknown'
     $detail = ''
     $fruInfoPath = $null
+    $detectFailed = $false
     try {
         # 1) Systems/1 仅用于取候选 FruInfo 指针，不决定成败
         $candidate = $null
@@ -2680,36 +4017,48 @@ function Get-BmcVendor {
         $vendor = 'Unknown'
         $fruInfoPath = $null
         $detail = "品牌探测异常：$($_.Exception.Message)"
+        $detectFailed = $true
     }
     $script:BmcVendor = $vendor
     $script:BmcVendorDetail = $detail
     $script:FruInfoPath = $fruInfoPath
-    return [pscustomobject]@{ Vendor = $vendor; Detail = $detail; FruInfoPath = $fruInfoPath }
+    $result = [pscustomobject]@{ Vendor = $vendor; Detail = $detail; FruInfoPath = $fruInfoPath }
+    # 只缓存「探测正常完成」的结论；异常分支不缓存，下次调用仍会真实重试
+    if (-not $detectFailed) { $script:BmcVendorResolved = @{ Key = $cacheKey; Result = $result } }
+    return $result
 }
 
 # 旧版 FRU 会话建立逻辑（v1.2.0 原样）：网页登录 → Redfish 凭据 GET /api/fru → 可选 FruInfo 回退。
 # -AllowFruInfoFallback $true 时，/api/fru 为 404 会再探测 FruInfo，成功则返回 RedfishBmc。
 # Connect-FruSession 对 H3C / Unknown 统一传入 $true（v1.2.0 旧行为）。
+# -FullDetect：排障用，强制重走完整探测（忽略进程内已确定的 /api/fru 能力结论）。
 function Connect-FruSessionLegacy {
     param(
         [string]$Base,
         [string]$User,
         [string]$Pass,
-        [bool]$AllowFruInfoFallback = $true
+        [bool]$AllowFruInfoFallback = $true,
+        [switch]$FullDetect,
+        # 透传给 Connect-HdmWeb：显式关闭网页会话缓存（cookie jar + CSRF 不读不写）
+        [switch]$NoSessionCache
     )
     try {
-        Connect-HdmWeb -Base $Base -User $User -Pass $Pass
+        Connect-HdmWeb -Base $Base -User $User -Pass $Pass -NoSessionCache:$NoSessionCache
         return 'Web'
     } catch {
         $script:WebLoginError = $_.Exception.Message
-        # 登录失败可能已创建 Cookie jar（gettoken 后失败），这里统一清理，避免残留
-        if ($script:WebCookieJar -and (Test-Path -LiteralPath $script:WebCookieJar)) {
-            Remove-Item -Force $script:WebCookieJar -ErrorAction SilentlyContinue
-        }
-        $script:WebCookieJar = $null
+        # 登录失败可能已创建本地 cookie 存储（gettoken 后失败；curl 为 %TEMP% jar、http 为进程内容器），这里统一清理，避免残留
+        Clear-HdmWebCookies
         $script:CsrfToken = $null
     }
     if ($script:Base -and $script:BaseUser) {
+        # 进程内已用当前凭据确认过 /api/fru 可用（FruAuthMode='Redfish'），且 Redfish 会话凭据仍有效
+        # （Test-HdmSessionReadyFor：同 Base+User 且认证指纹未变）：直接复用结论，不再重复打一次
+        # GET /api/fru 能力校验。Connect-HDM 换设备/换账号/换密码都会清空这两项状态，结论不会串。
+        # FruAuthMode 为 'Web' / 空 / 未知时一律保留原探测，保证默认行为不变。
+        if (-not $FullDetect -and $script:FruAuthMode -eq 'Redfish' -and (Test-HdmSessionReadyFor -Base $Base -User $User)) {
+            return 'Redfish'
+        }
         $resp = Invoke-CurlRaw -Method 'GET' -Path '/api/fru'
         if ($resp.Status -eq 200) {
             $script:FruAuthMode = 'Redfish'
@@ -2759,37 +4108,58 @@ function Connect-FruSession {
     param(
         [string]$Base,
         [string]$User,
-        [string]$Pass
+        [string]$Pass,
+        # 强制重新探测（默认复用进程内已有结论）：品牌探测与 Legacy 的 /api/fru 能力校验都重走一遍
+        [switch]$FullDetect,
+        # 透传给 Connect-HdmWeb：显式关闭网页会话缓存（cookie jar + CSRF 不读不写）
+        [switch]$NoSessionCache
     )
-    $detect = Get-BmcVendor
-    if (Test-FruStandardBrand -Brand $detect.Vendor) {
-        $mode = Get-FruStandardAuthMode -Brand $detect.Vendor
-        $script:FruAuthMode = $mode
-        $script:BmcVendor = $detect.Vendor
-        $script:BmcVendorDetail = $detect.Detail
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    # 每次调用必须恰好一条 login:fru-session：三条成功 return 各自置位；
+    # 内部调用（品牌探测 / Legacy 登录）抛错时由 finally 兜底写 ok=0。
+    $fruLoginLogged = $false
+    try {
+        $detect = Get-BmcVendor -FullDetect:$FullDetect
+        if (Test-FruStandardBrand -Brand $detect.Vendor) {
+            $mode = Get-FruStandardAuthMode -Brand $detect.Vendor
+            $script:FruAuthMode = $mode
+            $script:BmcVendor = $detect.Vendor
+            $script:BmcVendorDetail = $detect.Detail
+            $fruLoginLogged = $true
+            Write-RfTiming -Step 'login:fru-session' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = $mode }
+            return $mode
+        }
+        if ($detect.Vendor -eq 'Xorcore') {
+            $script:FruAuthMode = 'RedfishBmc'
+            $fruLoginLogged = $true
+            Write-RfTiming -Step 'login:fru-session' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = 'RedfishBmc' }
+            return 'RedfishBmc'
+        }
+        # -FullDetect 透传给 Legacy：排障时可强制重走完整探测（含 /api/fru 能力校验）
+        $mode = Connect-FruSessionLegacy -Base $Base -User $User -Pass $Pass -AllowFruInfoFallback $true -FullDetect:$FullDetect -NoSessionCache:$NoSessionCache
+        switch ($mode) {
+            'Web' {
+                $script:BmcVendor = 'H3C'
+                $script:BmcVendorDetail = 'H3C HDM：网页会话登录成功'
+            }
+            'Redfish' {
+                $script:BmcVendor = 'H3C'
+                $script:BmcVendorDetail = 'H3C HDM：网页登录不可用，使用 Redfish 凭据访问 /api/fru'
+            }
+            'RedfishBmc' {
+                $script:BmcVendor = 'Xorcore'
+                $script:FruInfoPath = '/redfish/v1/Systems/1/FruInfo'
+                $script:BmcVendorDetail = 'Redfish：/api/fru 不可用（404），回退 FruInfo 资源'
+            }
+        }
+        $fruLoginLogged = $true
+        Write-RfTiming -Step 'login:fru-session' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ mode = $mode }
         return $mode
-    }
-    if ($detect.Vendor -eq 'Xorcore') {
-        $script:FruAuthMode = 'RedfishBmc'
-        return 'RedfishBmc'
-    }
-    $mode = Connect-FruSessionLegacy -Base $Base -User $User -Pass $Pass -AllowFruInfoFallback $true
-    switch ($mode) {
-        'Web' {
-            $script:BmcVendor = 'H3C'
-            $script:BmcVendorDetail = 'H3C HDM：网页会话登录成功'
-        }
-        'Redfish' {
-            $script:BmcVendor = 'H3C'
-            $script:BmcVendorDetail = 'H3C HDM：网页登录不可用，使用 Redfish 凭据访问 /api/fru'
-        }
-        'RedfishBmc' {
-            $script:BmcVendor = 'Xorcore'
-            $script:FruInfoPath = '/redfish/v1/Systems/1/FruInfo'
-            $script:BmcVendorDetail = 'Redfish：/api/fru 不可用（404），回退 FruInfo 资源'
+    } finally {
+        if (-not $fruLoginLogged) {
+            Write-RfTiming -Step 'login:fru-session' -ElapsedMs $sw.ElapsedMilliseconds -Extra @{ ok = 0 }
         }
     }
-    return $mode
 }
 
 # FRU 请求统一入口：非 Web 模式（Redfish/RedfishBmc）走 Invoke-CurlRaw（带 token/Basic），否则走 Web 会话（带 CSRF）。
@@ -3232,7 +4602,9 @@ function Set-FruInfoStandard {
 
     $patch = $null
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $getResp = Invoke-CurlRaw -Method 'GET' -Path $sysPath
+        # -NoMemo：这里是「写前重读 ETag」，拿到进程内缓存的旧 ETag 会让 PATCH 稳定 412，
+        # 且 412 重试的第二轮还会命中同一条缓存，等于重试彻底失效。
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path $sysPath -NoMemo
         if ($getResp.Status -eq -1) {
             throw "读取资源版本失败：$(Get-TextPreview $getResp.Body 300)"
         }
@@ -3288,7 +4660,8 @@ function Set-FruInfoRedfish {
     # 写前重新取 ETag；若首次 PATCH 返回 412（ETag 已被其他请求刷新），自动重取 ETag 重试一次。
     $patch = $null
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $getResp = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1'
+        # -NoMemo：同 Set-FruInfoStandard，缓存里的旧 ETag 会让 PATCH 必然 412。
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path '/redfish/v1/Systems/1' -NoMemo
         if ($getResp.Status -eq -1) {
             throw "读取资源版本失败：$(Get-TextPreview $getResp.Body 300)"
         }
@@ -3324,7 +4697,13 @@ function Set-FruInfo {
         [string]$DeviceName = ''
     )
     # IPMI 写入必须带目标 FRU 设备号，否则会写到设备 0
-    if ($script:FruWriteMode -eq 'Ipmi') { return Set-FruInfoIpmi -Fru $Fru -Changes $Changes -FruId $FruId -DeviceName $DeviceName }
+    if ($script:FruWriteMode -eq 'Ipmi') {
+        $ipmiPayload = Set-FruInfoIpmi -Fru $Fru -Changes $Changes -FruId $FruId -DeviceName $DeviceName
+        # ipmitool 写入不经过 HTTP 层，Invoke-CurlRaw 的「写后清缓存」安全网不会触发；
+        # 这里补清一次，避免同进程后续读 FRU 命中写前的旧值。
+        Clear-HttpGetMemo
+        return $ipmiPayload
+    }
     if ($script:FruAuthMode -eq 'RedfishBmc') { return Set-FruInfoRedfish -Fru $Fru -Changes $Changes }
     if ($script:FruAuthMode -eq 'RedfishStandard' -or $script:FruAuthMode -eq 'RedfishOem') { return Set-FruInfoStandard -Fru $Fru -Changes $Changes }
     $payload = New-FruPayload -Fru $Fru

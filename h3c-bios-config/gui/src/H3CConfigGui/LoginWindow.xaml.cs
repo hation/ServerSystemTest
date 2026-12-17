@@ -8,6 +8,8 @@ using System.Windows;
 using System.Windows.Media;
 using H3CConfigGui.Core;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Core.Ps;
+using ServerTools.Gui.Core.Session;
 using ServerTools.Gui.Wpf;
 
 namespace H3CConfigGui;
@@ -34,6 +36,10 @@ public partial class LoginWindow : HandyControl.Controls.Window
     public LoginWindow()
     {
         InitializeComponent();
+        // 会话层诊断（冷启动失败 / 降级 / 重启重放）落到本页日志；登录页激活即接管，配置页打开后会再抢回去。
+        // 必须挂 Dispatcher 版（AppendLogFromWorker）：诊断可能来自 launcher stderr 泵等后台线程，
+        // 直接 AppendLog 会与 UI 线程的 Clear/ToString 争用同一个 StringBuilder
+        Activated += (_, _) => PsExecutorHost.DiagnosticSink = AppendLogFromWorker;
 
         // 共享面板只做 UI：脚本执行、存储、日志、错误语义全部留在本页（业务与原 handler 一致）。
         Conn.ConnectRequested += Connect;
@@ -169,15 +175,17 @@ public partial class LoginWindow : HandyControl.Controls.Window
         }
 
         var outDir = NewTempDir("preview");
-        var args = ConfigArgsBuilder.Preview(host, user, pass, configPath: null, outDir);
-        WriteCmdLog(ScriptPaths.ConfigScript, args);
+        var psArgs = ConfigArgsBuilder.Preview(host, user, pass, configPath: null, outDir);
+        WriteCmdLog(ScriptPaths.ConfigScript, psArgs.ToCommandLine());
 
         SetBusy(true);
         SetStatus("正在连接并预演当前配置…", false);
         _sessionLog.Clear();
         try
         {
-            await RunScriptAsync(ScriptPaths.ConfigScript, args);
+            // 连接校验即 BIOS 预览（只读）：timeoutMs=0 交给执行器默认超时（120s），冷启动失败自动降级
+            await RunScriptAsync(PsActionRequest.ForSession(PsVerbs.BiosPreview, psArgs.ToJsonArgs(), timeoutMs: 0)
+                .WithProcessTarget(ScriptPaths.ConfigScript, psArgs));
             var result = ConfigResultParser.Parse(Path.Combine(outDir, "result.json"));
             if (!result.Success)
             {
@@ -235,7 +243,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         }
 
         var outDir = NewTempDir("sessionclear");
-        var args = ConfigArgsBuilder.SessionCacheClear(outDir);
+        var args = ConfigArgsBuilder.SessionCacheClear(outDir).ToCommandLine();
         WriteCmdLog(ScriptPaths.SessionCacheScript, args);
 
         SetBusy(true);
@@ -243,6 +251,7 @@ public partial class LoginWindow : HandyControl.Controls.Window
         _sessionLog.Clear();
         try
         {
+            // H3C-SessionCache.ps1 不在 PsVerbs 白名单（常驻会话没有对应动词），只能每次起一个 powershell.exe
             await RunScriptAsync(ScriptPaths.SessionCacheScript, args);
             var result = ConfigResultParser.Parse(Path.Combine(outDir, "result.json"));
             if (result.Success)
@@ -397,8 +406,75 @@ public partial class LoginWindow : HandyControl.Controls.Window
         LogViewerDialog.Show(this, () => _sessionLog.ToString(), ScriptPaths.CmdLogPath);
     }
 
-    /// <summary>启动 ps1 并等待退出码；输出逐行打码后回显到日志框（后台线程经 Dispatcher 调度）。
-    /// 不依赖退出码判定成功，结论以 result.json 为准。</summary>
+    /// <summary>启动 ps1 并等待结束（走 App 级共享执行器：常驻会话优先，冷启动失败自动降级为一次性进程）。
+    /// <paramref name="request"/> 必须带进程目标（<see cref="PsActionRequest.WithProcessTarget"/>），否则无法降级。
+    /// 返回的 <see cref="PsActionOutcome"/> 只说明「动作怎么跑的」，<b>业务成败仍由调用方读 result.json 判定</b>。</summary>
+    private async Task<PsActionOutcome> RunScriptAsync(PsActionRequest request)
+    {
+        AppendLog(Environment.NewLine + "> " + request.ScriptPath + " " + request.CommandLine);
+        var execution = PsExecutorHost.Current.Start(request, AppendLogFromWorker, AppendProgressFromWorker);
+        try
+        {
+            var outcome = await execution.Completion.ConfigureAwait(false);
+            // 诊断必须在 UI 线程补进日志（会话回调线程直接碰 StringBuilder 会与页面读写竞争）
+            try { await RunOnUiAsync(() => AppendExecutionDiagnostics(outcome, request)).ConfigureAwait(false); }
+            catch (OperationCanceledException) { /* 关窗竞态：诊断行丢弃 */ }
+            return outcome;
+        }
+        finally
+        {
+            // 结果文件在 Completion 完成时已落盘，这里先释放句柄，异常路径也不留半开连接
+            try { execution.Dispose(); } catch { /* 已释放 */ }
+        }
+    }
+
+    /// <summary>执行器诊断补进日志（窗口线程内执行）：只解释「动作怎么跑的」，业务结论仍看 result.json。</summary>
+    private void AppendExecutionDiagnostics(PsActionOutcome outcome, PsActionRequest request)
+    {
+        if (outcome.FellBackToProcess)
+        {
+            AppendLog("[session] 常驻会话冷启动失败，本次已降级为一次性进程。");
+        }
+        if (outcome.AutoRestarted)
+        {
+            AppendLog("[session] 会话已重启并重放只读动作。");
+        }
+        if (!outcome.Ok)
+        {
+            AppendLog($"[错误] {outcome.Code} {outcome.Error}");
+        }
+        if (outcome.TimedOut)
+        {
+            // 会话超时是硬上限（最长 30 分钟）：到点只中止 GUI 侧等待，硬件侧可能仍在写
+            var seconds = (request.TimeoutMs > 0 ? request.TimeoutMs : SessionProtocol.DefaultTimeoutMs) / 1000;
+            AppendLog($"[超时] 动作已到 {seconds} 秒超时上限，硬件侧可能仍在执行，请勿立即重复提交写动作；结论以结果文件为准。");
+        }
+        if (outcome.Canceled)
+        {
+            AppendLog("动作已被停止，结论以结果文件为准。");
+        }
+    }
+
+    /// <summary>执行器回调（后台线程）→ 日志：Dispatcher 调度后写入，避免与页面线程争用 <see cref="StringBuilder"/>。</summary>
+    private void AppendLogFromWorker(string line) => _ = RunOnUiAsync(() => AppendLog(line));
+
+    /// <summary>会话进度事件 → 日志：本页没有进度条/阶段控件，故只追加 <c>[进度] 阶段 数据</c> 文本。</summary>
+    private void AppendProgressFromWorker(SessionProgressEvent progress)
+        => _ = RunOnUiAsync(() => AppendLog($"[进度] {progress.Stage} {progress.Data?.ToString() ?? ""}".TrimEnd()));
+
+    /// <summary>把回调挪到 UI 线程执行；窗口/Dispatcher 已关闭时静默丢弃（返回已完成的 Task）。
+    /// 等待方可见 <see cref="TaskCanceledException"/>（Dispatcher 关闭竞态），由调用方吞掉。</summary>
+    private Task RunOnUiAsync(Action action)
+    {
+        if (Dispatcher.HasShutdownStarted) { return Task.CompletedTask; }
+        try { return Dispatcher.InvokeAsync(action).Task; }
+        catch (InvalidOperationException) { return Task.CompletedTask; }
+        catch (TaskCanceledException) { return Task.CompletedTask; }
+    }
+
+    /// <summary>启动一次性 ps1 并等待退出码（历史路径）：供 <c>H3C-SessionCache.ps1</c> 这类
+    /// <b>不在</b> <see cref="PsVerbs"/> 白名单的脚本使用——常驻会话没有对应动词，只能每次起一个 powershell.exe。
+    /// 输出逐行打码后回显到日志框（后台线程经 Dispatcher 调度）。不依赖退出码判定成功，结论以 result.json 为准。</summary>
     private Task<int> RunScriptAsync(string scriptPath, string args)
     {
         var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);

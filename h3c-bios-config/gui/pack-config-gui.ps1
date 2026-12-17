@@ -79,7 +79,9 @@ Copy-Item $exe -Destination (Join-Path $inner 'H3C-Config-Gui.exe') -Force
 # 包内 VERSION 写本次实际版本（$Version），而不是原样复制 gui/VERSION：
 # 这样 -Version <x.y.z> 手动覆盖时包内版本与 zip 名一致，下方相等断言不会被误触发。
 Set-Content -LiteralPath (Join-Path $inner 'VERSION') -Value $Version -NoNewline -Encoding ASCII
-$scriptFiles = @('H3C-Config.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-Bios-Snapshot.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1')
+# Session-Host.ps1 会按动词族 dot-source 入口脚本（fru.* / bios.* / snapshot.*），所以包内必须带齐
+# 四个入口脚本与其依赖：缺一个不会让打包失败，只会让解压后的宿主在跑到那个族时回 EBADREQ（GUI 退化）。
+$scriptFiles = @('H3C-Config.ps1', 'H3C-Redfish-Lib.ps1', 'H3C-Bios-Snapshot.ps1', 'H3C-Discover.ps1', 'H3C-SessionCache.ps1', 'H3C-Brand-Lib.ps1', 'H3C-FRU.ps1', 'H3C-IpmiFru.ps1', 'H3C-Fru-Identity.ps1', 'Session-Host.ps1')
 foreach ($name in $scriptFiles) {
     $src = Join-Path $scriptsSrc $name
     if (-not (Test-Path $src)) { throw "缺少脚本：$src" }
@@ -98,7 +100,7 @@ $manifestName = 'bios-targets.json'
 $manifestSrc = Join-Path $scriptsSrc $manifestName
 if (-not (Test-Path $manifestSrc)) { throw "缺少脚本清单：$manifestSrc" }
 Copy-Item $manifestSrc -Destination (Join-Path $inner ("scripts\" + $manifestName)) -Force
-Write-Host '==> 组包完成（exe + VERSION + scripts/ 6 个 ps1 + brands/ + bios-profiles/ + discovery/ + bios-targets.json）'
+Write-Host ("==> 组包完成（exe + VERSION + scripts/ {0} 个 ps1 + brands/ + bios-profiles/ + discovery/ + bios-targets.json）" -f $scriptFiles.Count)
 
 # 4.1 组包后断言：必需文件必须在 staging 内就位（防止清单漏拷）
 $brandsStaged = Join-Path $inner 'scripts\brands'
@@ -115,6 +117,35 @@ if ($profileJsonCount -lt 1) { throw "组包结果 bios-profiles\ 下没有 *.js
 $stagedVersion = (Get-Content (Join-Path $inner 'VERSION') -Raw).Trim()
 if ($stagedVersion -ne $Version) { throw ("组包结果 VERSION 不一致：包内 {0}，期望 {1}" -f $stagedVersion, $Version) }
 Write-Host ("==> 断言通过：scripts\brands\（{0} 个 brand.json）与 scripts\bios-profiles\（{1} 个 json）已就位，VERSION={2}" -f $brandJsonCount, $profileJsonCount, $stagedVersion)
+
+# 4.2 脚本依赖闭包断言：Session-Host.ps1 按动词族 dot-source 入口脚本，少一个文件不会让打包失败，
+# 只会让解压后的宿主在跑到那个动词族时回 EBADREQ。所以这里把 dot-source 关系走一遍（含 Join-Path
+# 形式的可选依赖），仓库里缺文件、或文件没进 $scriptFiles，都在打包阶段直接中止。
+# 历史上 $scriptFiles 就漏过 H3C-FRU.ps1 / H3C-IpmiFru.ps1 / H3C-Fru-Identity.ps1，而旧断言只看 exe/VERSION/子目录。
+function Get-DotSourceTargets([string]$Path) {
+    $text = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
+    $names = New-Object System.Collections.ArrayList
+    foreach ($m in [regex]::Matches($text, '\$PSScriptRoot[\\/]([A-Za-z0-9_.\-]+\.ps1)')) { [void]$names.Add($m.Groups[1].Value) }
+    foreach ($m in [regex]::Matches($text, 'Join-Path\s+\$PSScriptRoot\s+[''"]([A-Za-z0-9_.\-]+\.ps1)[''"]')) { [void]$names.Add($m.Groups[1].Value) }
+    return @($names | Sort-Object -Unique)
+}
+$closureSeen = @{}
+$closureQueue = New-Object System.Collections.ArrayList
+foreach ($rootName in (@('Session-Host.ps1') + @($scriptFiles))) { [void]$closureQueue.Add([string]$rootName) }
+while ($closureQueue.Count -gt 0) {
+    $depName = [string]$closureQueue[0]
+    $closureQueue.RemoveAt(0)
+    if ($closureSeen.ContainsKey($depName)) { continue }
+    $closureSeen[$depName] = $true
+    $depPath = Join-Path $scriptsSrc $depName
+    if (-not (Test-Path $depPath)) { throw "脚本依赖闭包不完整：缺少 $depPath" }
+    if ($scriptFiles -notcontains $depName) { throw "脚本依赖闭包不完整：$depName 被 dot-source 但不在 `$scriptFiles 清单里" }
+    foreach ($dep in @(Get-DotSourceTargets $depPath)) {
+        if (-not (Test-Path (Join-Path $scriptsSrc $dep))) { throw "脚本依赖闭包不完整：$depName dot-source 的 $dep 在仓库里不存在" }
+        [void]$closureQueue.Add($dep)
+    }
+}
+Write-Host ("==> 断言通过：脚本依赖闭包完整（{0}）" -f (($closureSeen.Keys | Sort-Object) -join ', '))
 
 # 5. 两个 zip：先删旧再建，内容一致
 $dist = Join-Path $repoRoot 'dist'
@@ -145,15 +176,11 @@ Write-Host '==> 校验通过：两个 zip 包内文件列表一致（Compare-Obj
 $required = @(
     'h3c-config-gui\H3C-Config-Gui.exe',
     'h3c-config-gui\VERSION',
-    'h3c-config-gui\scripts\H3C-Config.ps1',
-    'h3c-config-gui\scripts\H3C-Redfish-Lib.ps1',
-    'h3c-config-gui\scripts\H3C-Bios-Snapshot.ps1',
-    'h3c-config-gui\scripts\H3C-Discover.ps1',
-    'h3c-config-gui\scripts\H3C-SessionCache.ps1',
-    'h3c-config-gui\scripts\H3C-Brand-Lib.ps1',
     'h3c-config-gui\scripts\bios-targets.json',
     'h3c-config-gui\scripts\discovery\Invoke-HdmDiscovery.ps1'
 )
+# scripts/ 的必备清单直接由 $scriptFiles 派生，避免「清单加了、必备清单忘了加」的漂移
+foreach ($name in $scriptFiles) { $required += ('h3c-config-gui\scripts\' + $name) }
 foreach ($r in $required) {
     if ($useEntries -notcontains $r) { throw "zip 内缺少必备文件：$r" }
 }
@@ -163,7 +190,7 @@ if (-not @($useEntries | Where-Object { $_ -match '^h3c-config-gui\\scripts\\bra
 if (-not @($useEntries | Where-Object { $_ -match '^h3c-config-gui\\scripts\\bios-profiles\\.*\.json$' })) {
     throw 'zip 内缺少 bios-profiles\*.json'
 }
-Write-Host '==> 校验通过：exe、VERSION、scripts/ 6 个 ps1、brands/、bios-profiles/、discovery/ 齐全'
+Write-Host ("==> 校验通过：exe、VERSION、scripts/ {0} 个 ps1、brands/、bios-profiles/、discovery/ 齐全" -f $scriptFiles.Count)
 
 # 6.1 包内 VERSION 与本次版本一致（解压后便于核对）
 $zip = [System.IO.Compression.ZipFile]::OpenRead($useZip)

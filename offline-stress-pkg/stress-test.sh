@@ -28,7 +28,8 @@
 #   EDAC_ROOT        DIMM 根数第二探测来源（默认 /sys/devices/system/edac/mc）
 # 退出码：0=正常（含无运行任务）；1=用法错误/前置条件不满足
 # 说明：全程不 set -e；压测与监控均 nohup 后台运行、全部落盘，可脱离 ssh 会话。
-#       CPU worker 按逻辑线程（物理核 × 每核线程数，SMT 探测；未知默认开）× 25/32 推导。
+#       CPU worker 按逻辑线程（物理核 × 每核线程数）× 25/32 推导；SMT 探测走 lscpu 中英文标签 /
+#       sysfs / 物理核与逻辑线程比值，未知时 ARM64 按 1、x86 按 2。
 
 STRESS_TEST_ROOT="${STRESS_TEST_ROOT:-/root/stress-test}"
 MONITOR_INTERVAL="${MONITOR_INTERVAL:-30}"
@@ -67,7 +68,8 @@ usage() {
   bash stress-test.sh snapshot <结果目录>   # 立即抓取一次运行时证据快照
 
 推导规则（不传对应参数时自动生效）:
-  CPU worker 数 = max(1, round(逻辑线程数 × 25/32))，逻辑线程 = 物理核 × 每核线程数（SMT 探测，未知默认开）；
+  CPU worker 数 = max(1, round(逻辑线程数 × 25/32))，逻辑线程 = 物理核 × 每核线程数
+                  （SMT 按 lscpu 标签/sysfs/核线程比值探测，探测不到时 ARM64 按 1、x86 按 2）；
                   SMT 关闭（每核1线程）时逻辑线程减半，worker 相应减半（5380→25、7360→38、7380→50）；
                   物理核识别失败回退 nproc × 78%（环境变量 CPU_MAX_PCT）
   内存单 worker = 单条容量 − max(6G, 单条容量/8)，VM worker = DIMM 根数

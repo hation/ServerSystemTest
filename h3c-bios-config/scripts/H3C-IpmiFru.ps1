@@ -300,8 +300,19 @@ function Copy-IpmiFruImageRange {
 }
 
 # 遍历 FRU 区字段链（0xC0|len + 数据，0xC1 结束），返回 @{ Fields; EndPosition; Ended }。
-# -MaxEnd 为字段数据不得越过的上界：解析区模型时用区尾，完整性自检时用区校验和前一字节。
-# 字段类型不是 8-bit ASCII 或字段数据越界时 throw；不强制要求存在 0xC1（由调用方决定）。
+# 0xC1 既是结束标记又是长度 1 的长度字节：若其后已无字节，或后一字节是填充（0x00/0xFF），
+# 视为结束标记；否则视为长度 1 的字段（真机 chassis/board/product 区末尾即有此类厂商数据）。
+# -MaxEnd 为字段数据不得越过的上界：解析区模型与完整性自检都取区校验和前一字节。
+# 字段类型不是 8-bit ASCII 或字段数据越界时 throw；不强制要求存在 0xC1（Ended 由
+# Assert-IpmiFruImageIntegrity 在写入路径强制：Ended=$false 时由它报「未找到结束标记」）。
+#
+# 已知边界（上述消解规则的固有代价，行为不做特殊处理）：
+#   - 末尾 1 字节字段的数据若恰为 0x00/0xFF，会被当结束标记，该字段即被吞掉（重建后从设备消失）；
+#     「结束标记 + 填充」与「1 字节字段 + 填充型数据」在字节层不可区分。
+#   - 此类字段出现在中段时整体拒绝（fail-closed）：0xC1 被当结束标记，其后到区校验和之间残留的
+#     非填充字节由 Assert-IpmiFruImageIntegrity 报「非填充数据」，不会静默丢字段后继续写入。
+#   - 用 0x20 空格填充结束标记之后空余空间的设备不受支持（0x20 非填充，会被当字段类型而抛
+#     「字段类型 0x20 不受支持」）；真机实测为 0x00/0xFF 填充，暂不放松。
 function Get-IpmiFruAreaFieldChain {
     param(
         [Parameter(Mandatory = $true)][byte[]]$Bytes,
@@ -315,7 +326,16 @@ function Get-IpmiFruAreaFieldChain {
     $ended = $false
     while ($pos -lt $MaxEnd) {
         $b = [int]$Bytes[$pos]
-        if ($b -eq 0xC1) { $ended = $true; $pos++; break }
+        if ($b -eq 0xC1) {
+            # 0xC1 歧义消解：后面没有字节可取，或下一字节是填充（0x00/0xFF）时才当结束标记
+            if (($pos + 1) -ge $MaxEnd) { $ended = $true; $pos++; break }
+            $next = [int]$Bytes[$pos + 1]
+            if ($next -eq 0x00 -or $next -eq 0xFF) { $ended = $true; $pos++; break }
+            # 长度 1 的字段：0xC1 后紧跟 1 字节数据（上面的边界检查已保证该数据字节在 -MaxEnd 内）
+            [void]$fields.Add((Copy-IpmiFruImageRange -Bytes $Bytes -Offset ($pos + 1) -Count 1))
+            $pos += 2
+            continue
+        }
         if (($b -band 0xC0) -ne 0xC0) {
             throw ("FRU {0} 区字段类型 0x{1:X2} 不受支持（仅支持 8-bit ASCII），不支持该 FRU 格式" -f $Name, $b)
         }
@@ -330,7 +350,9 @@ function Get-IpmiFruAreaFieldChain {
     return [pscustomobject]@{ Fields = $fields; EndPosition = $pos; Ended = $ended }
 }
 
-# 解析单个 FRU 区：校验版本/区长度/区校验和，自 -FieldStart 起读取 0xC0|len 字段直到 0xC1 或区尾。
+# 解析单个 FRU 区：校验版本/区长度/区校验和，自 -FieldStart 起读取 0xC0|len 字段直到 0xC1 或区校验和前一字节。
+# 解析路径不强制要求 0xC1 结束标记：读到区校验和前一字节即返回（Ended=$false 也照常返回模型），
+# 该约束由 Assert-IpmiFruImageIntegrity 在写入路径强制；读取（Show）场景保持宽容。
 # -Limit 为区不得越过的上界（multi 区起始或镜像长度）。board 区额外返回制日期 3 字节（MfgDate）。
 function Get-IpmiFruAreaModel {
     param(
@@ -362,7 +384,9 @@ function Get-IpmiFruAreaModel {
     if (($sum % 0x100) -ne 0) {
         throw ("FRU {0} 区校验和错误（偏移 {1}，长度 {2}）" -f $Name, $Offset, $areaLen)
     }
-    $chain = Get-IpmiFruAreaFieldChain -Bytes $Bytes -Offset $Offset -MaxEnd $areaEnd -FieldStart $FieldStart -Name $Name
+    # 字段数据不得覆盖区校验和（末字节）：否则「结束标记紧邻区校验和」时会把校验和当成 1 字节字段的值
+    # 此处不校验 $chain.Ended（解析路径宽容），缺结束标记的镜像由 Assert-IpmiFruImageIntegrity 在写入路径拒绝
+    $chain = Get-IpmiFruAreaFieldChain -Bytes $Bytes -Offset $Offset -MaxEnd ($areaEnd - 1) -FieldStart $FieldStart -Name $Name
     $fields = $chain.Fields
     if ($Name -eq 'board') {
         return [pscustomobject]@{
@@ -466,16 +490,19 @@ function Get-IpmiFruImageValues {
 
 # 编码一个 FRU 区：调用方给定区头（含版本/语言/board 日期），字段按 0xC0|len + ASCII 追加，
 # 0xC1 结束，0x00 补齐到 8 字节对齐，末字节为区校验和；区头第 2 字节（区长度 ÷8）由本函数回填。
+# -AllowOneByteField 仅供「重建既有区」的内部路径使用：解析出的 1 字节字段（长度字节 0xC1，
+# 真机厂商数据）必须原样写回；用户新写入的 1 字节值仍由 New-IpmiFruPatchedImage 拒绝。
 function New-IpmiFruImageArea {
     param(
         [Parameter(Mandatory = $true)][byte[]]$HeaderBytes,
-        [Parameter(Mandatory = $true)][System.Collections.Generic.List[byte[]]]$Fields
+        [Parameter(Mandatory = $true)][System.Collections.Generic.List[byte[]]]$Fields,
+        [switch]$AllowOneByteField
     )
     $list = New-Object System.Collections.Generic.List[byte]
     foreach ($b in $HeaderBytes) { $list.Add([byte]$b) }
     foreach ($f in $Fields) {
-        # 长度字节为 0xC0|len：len=1 会编码成 0xC1（区字段结束标记），任何调用路径都必须禁止
-        if ($f.Length -eq 1) {
+        # 长度字节为 0xC0|len：len=1 会编码成 0xC1（区字段结束标记），普通调用路径必须禁止
+        if ($f.Length -eq 1 -and -not $AllowOneByteField) {
             throw ("FRU 字段值 '{0}' 仅 1 字节，长度字节会编码为 0xC1（区字段结束标记），不能写入" -f [Text.Encoding]::ASCII.GetString($f))
         }
         $list.Add([byte](0xC0 -bor $f.Length))
@@ -510,7 +537,7 @@ function New-IpmiFruPatchedImage {
         $val = [string]$FieldValues[$k]
         $null = Test-IpmiFruValue -Key $key -Value $val
         # 字段长度字节为 0xC0|len：len=1 时得 0xC1，与 IPMI FRU 的区字段结束标记同值，
-        # 会让后续字段被解析器当作「已结束」而静默吞掉（区校验和仍自洽），必须拒绝。
+        # 其他读取方（ipmitool/BMC 固件）会把它当「已结束」而静默吞掉后续字段（区校验和仍自洽），必须拒绝。
         if ([Text.Encoding]::ASCII.GetByteCount($val) -eq 1) {
             throw ("FRU 字段 {0} 的值 '{1}' 仅 1 字节，与区结束标记 0xC1 冲突（0xC1 是 IPMI FRU 的字段结束标记，不能作为字段长度字节）" -f $key, $val)
         }
@@ -572,14 +599,14 @@ function New-IpmiFruPatchedImage {
     $boardDelta = 0
     if ($boardChanged) {
         $boardHeader = Copy-IpmiFruImageRange -Bytes $Bytes -Offset $boardOff -Count 6
-        $newBoardArea = New-IpmiFruImageArea -HeaderBytes $boardHeader -Fields $boardFields
+        $newBoardArea = New-IpmiFruImageArea -HeaderBytes $boardHeader -Fields $boardFields -AllowOneByteField
         $boardDelta = $newBoardArea.Length - $model.Board.Length
     }
     $newProductArea = $null
     $productDelta = 0
     if ($productChanged) {
         $productHeader = Copy-IpmiFruImageRange -Bytes $Bytes -Offset $productOff -Count 3
-        $newProductArea = New-IpmiFruImageArea -HeaderBytes $productHeader -Fields $productFields
+        $newProductArea = New-IpmiFruImageArea -HeaderBytes $productHeader -Fields $productFields -AllowOneByteField
         $productDelta = $newProductArea.Length - $model.Product.Length
     }
 
@@ -685,7 +712,8 @@ function Assert-IpmiFruImageIntegrity {
     }
     # 字段级自检：区字段链必须能在区校验和之前读到 0xC1 结束标记，且 0xC1 之后到校验和之前只能是填充
     # （0x00 或 0xFF：未修改的区原样复制，设备侧可能用 0xFF 填充；截断残留的是 ASCII/长度字节，仍会被抓）。
-    # 用于捕获「1 字节字段编码成 0xC1」这类区校验和仍自洽、但后续字段被静默截断的镜像。
+    # 0xC1 的结束标记/长度 1 歧义由 Get-IpmiFruAreaFieldChain 按其后字节消解（后接填充才算结束），
+    # 故「1 字节字段」本身不再被误判为截断，而同一位置遗留的后续字段字节仍会在此被抓。
     $fieldStarts = @{ Chassis = 3; Board = 6; Product = 3 }
     foreach ($name in @('Chassis', 'Board', 'Product')) {
         $off = [int]$offsets[$name]

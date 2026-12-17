@@ -7,7 +7,8 @@
 #       [-SnapshotPath <json>] [-OutDir <dir>] [-Json]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
 #       -Action Restore -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
-#       [-Reboot] [-RebootTimeoutSec 900] [-IncludeNetwork] [-IncludeAccounts] [-AllowIrreversible] `
+#       [-Reboot] [-RebootTimeoutSec 900] [-WriteRetrySleepSec 2] [-RebootPollIntervalSec 10] `
+#       [-IncludeNetwork] [-IncludeAccounts] [-AllowIrreversible] `
 #       [-Force] [-Yes] [-OutDir <dir>] [-Json]
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts/H3C-Bios-Snapshot.ps1 `
 #       -Action Verify -SnapshotPath <json> [-Base <url>] -User admin [-Pass <pwd>] `
@@ -43,6 +44,10 @@ param(
     [switch]$AllowIrreversible,
     [switch]$Reboot,
     [int]$RebootTimeoutSec = 900,
+    # 写后回读重试的等待间隔（秒），默认 2；未显式传参时可用环境变量 H3C_BIOS_WRITE_RETRY_SLEEP 覆盖
+    [int]$WriteRetrySleepSec = 2,
+    # 重启后轮询 BIOS 是否生效的间隔（秒），默认 10；未显式传参时可用环境变量 H3C_REBOOT_POLL_INTERVAL_S 覆盖
+    [int]$RebootPollIntervalSec = 10,
     [switch]$Force,
     [switch]$Yes
 )
@@ -51,18 +56,30 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # lib 顶层 $script:Base 与脚本 param $Base 同名同作用域，dot-source 前先保存后恢复
 $paramBase = $Base
-. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+# 常驻 host（Session-Host.ps1）进程内 lib 只允许加载一次：再 dot-source 会清空 $script:Token /
+# $script:HdmSessionReady 等会话态，等于每个动作都重新登录，所以 host 模式下跳过。
+if (-not $script:PsiHostLoad) {
+    . "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+}
 $Base = $paramBase
 
-# ---- 结果与状态（所有退出路径都通过 Write-BiosResult 落盘/输出）----
-$script:actionCode = 1
-$script:errorText = $null
-$script:snapshotPathOut = $null
-$script:serverOut = $null
-$script:ChangeList = New-Object System.Collections.ArrayList
-$script:PatchList = New-Object System.Collections.ArrayList
-$script:SkipList = New-Object System.Collections.ArrayList
-$script:WarnList = New-Object System.Collections.ArrayList
+# Redfish 会话复用：常驻 host 内同一 Base+User 且认证指纹未变时不再打一次 login:redfish；
+# CLI 单独运行（无 host）时 $script:HdmSessionReady 恒为 $null，等价于直接 Connect-HDM，行为不变。
+# 三个入口脚本（FRU / Config / Bios-Snapshot）各有一份同名 Ensure-HdmSession，宿主要 dot-source 多份时
+# 「后定义的覆盖先定义的」。这个标记必须在三处都维护同一语义，否则覆盖顺序一变，调用方的
+# 「复用会话时不许回填 Base」护栏就静默失效（写到上一次连接的主机上）。
+function Ensure-HdmSession {
+    param(
+        [string]$Base = '',
+        [string]$User = '',
+        [AllowEmptyString()][string]$Pass = '',
+        [switch]$NonInteractive,
+        [switch]$Quiet
+    )
+    $script:HdmSessionReused = $false
+    if (Test-HdmSessionReadyFor -Base $Base -User $User) { $script:HdmSessionReused = $true; return }
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$NonInteractive -Quiet:$Quiet
+}
 
 # ---- 通用工具 ----
 
@@ -90,6 +107,27 @@ function Get-RfEthPath {
 function Write-Info {
     param([string]$Text)
     if (-not $script:Json) { Write-Host $Text }
+}
+
+# 等待秒数解析：显式传参 > 环境变量 > 默认值；非正整数回退默认值并提示（环境变量误设不应中断快照/恢复）
+function Resolve-WaitSeconds {
+    param([string]$Name, [string]$EnvName, [int]$Value, [bool]$ValueSet, [int]$Default)
+    $label = $EnvName
+    $text = $null
+    if ($ValueSet) {
+        $label = $Name
+        $text = [string]$Value
+    } else {
+        $envValue = [Environment]::GetEnvironmentVariable($EnvName)
+        if (-not [string]::IsNullOrWhiteSpace($envValue)) { $text = $envValue.Trim() }
+    }
+    if ([string]::IsNullOrWhiteSpace($text)) { return $Default }
+    $parsed = 0
+    if (-not [int]::TryParse($text, [ref]$parsed) -or $parsed -lt 1) {
+        Write-Info ("{0}={1} 非法（需为正整数秒），已回退默认值 {2}" -f $label, $text, $Default)
+        return $Default
+    }
+    return $parsed
 }
 
 # 字段是否存在（Attributes 可能是 $null / 缺字段，不能用属性访问直接判断）
@@ -306,7 +344,9 @@ function Assert-SerialMatch {
 
 # ---- 结果输出 ----
 
-function Write-Summary {
+# 常驻 host 里三个入口脚本共处一个作用域，H3C-Config.ps1 也有同名 Write-Summary（内容不同），
+# 后加载的会覆盖先加载的；改名保证快照/恢复的摘要输出不被替换（CLI 行为不变）。
+function Write-SnapshotSummary {
     param($Result)
     $statusText = '成功'
     if ($Result.code -eq 2) { $statusText = '发现差异（未修改设备）' }
@@ -375,24 +415,81 @@ function Write-BiosResult {
             }
             [IO.File]::WriteAllText((Join-Path $dir 'result.json'), $payload, (New-Object System.Text.UTF8Encoding($true)))
         }
-        if (-not $script:Json) { Write-Summary -Result $result }
+        if (-not $script:Json) { Write-SnapshotSummary -Result $result }
     } catch {
         Write-Host ("警告：结果输出/落盘失败（{0}），已保留原退出码 {1}" -f $_.Exception.Message, $Code)
     }
 }
 
-# 护栏/致命错误：立即输出结果并退出（不进入 catch，保留已收集的差异信息）
+# 护栏/致命错误：立即输出结果并中止主流程（不进入普通错误分支，保留已收集的差异信息）。
+# 主流程抽成函数后 exit 会杀掉常驻 host，这里改为抛受控信号，由主流程最外层 catch 转成返回码；
+# 四个调用点（参数/品牌/SN 护栏）都不在任何内层 catch 里，因此信号不会被当成普通错误吞掉。
 function Stop-WithResult {
     param([int]$Code, [string]$Message)
     $script:errorText = $Message
     Write-BiosResult -Code $Code
-    exit $Code
+    $sig = New-Object System.Exception 'PsiStopWithResult'
+    $sig.Data['PsiStop'] = $true
+    $sig.Data['PsiStopCode'] = $Code
+    throw $sig
 }
 
-# ---- 主流程 ----
+# ---- 主流程（抽成函数：常驻 host 直接调用，不再 dot-source 整个脚本重复求值）----
+function Invoke-BiosSnapshotAction {
+    [CmdletBinding()]
+    param(
+        [ValidateSet('Snapshot', 'Restore', 'Verify')][string]$Action = 'Snapshot',
+        [string]$Base,
+        [string]$User,
+        [string]$Pass,
+        [string]$PasswordFile,
+        [string]$SnapshotPath,
+        [string]$OutDir,
+        [switch]$Json,
+        [switch]$IncludeNetwork,
+        [switch]$IncludeAccounts,
+        [switch]$AllowIrreversible,
+        [switch]$Reboot,
+        [int]$RebootTimeoutSec = 900,
+        # 写后回读重试的等待间隔（秒），默认 2；未显式传参时可用环境变量 H3C_BIOS_WRITE_RETRY_SLEEP 覆盖
+        [int]$WriteRetrySleepSec = 2,
+        # 重启后轮询 BIOS 是否生效的间隔（秒），默认 10；未显式传参时可用环境变量 H3C_REBOOT_POLL_INTERVAL_S 覆盖
+        [int]$RebootPollIntervalSec = 10,
+        [switch]$Force,
+        [switch]$Yes
+    )
+    $script:PsiActionResult = 0
+    # 结果与状态：每次调用都要重置（host 模式下 $script: 指向宿主作用域，不重置会串上一轮的数据）
+    $script:actionCode = 1
+    $script:errorText = $null
+    $script:snapshotPathOut = $null
+    $script:serverOut = $null
+    $script:ChangeList = New-Object System.Collections.ArrayList
+    $script:PatchList = New-Object System.Collections.ArrayList
+    $script:SkipList = New-Object System.Collections.ArrayList
+    $script:WarnList = New-Object System.Collections.ArrayList
+    # Write-BiosResult / Write-Info / Assert-* 读的是脚本作用域变量，这里按本次参数回填，
+    # 否则 host 模式下读到的是上一轮（或空）的值，输出与护栏判断都会错。
+    $script:Action = $Action
+    $script:Json = [bool]$Json
+    $script:OutDir = $OutDir
+    $script:Force = [bool]$Force
+    # dot-source 前先快照「是否显式传入 WriteRetrySleepSec / RebootPollIntervalSec」。
+    # 属防御性写法：后续 lib 若对参数状态/变量做改动，等待秒数的判定仍以这里的快照为准
+    # （实测 dot-source 本身并不会重置 $PSBoundParameters）。
+    $writeRetrySleepSet = $PSBoundParameters.ContainsKey('WriteRetrySleepSec')
+    $rebootPollIntervalSet = $PSBoundParameters.ContainsKey('RebootPollIntervalSec')
+    # 取消安全边界 ①：动作入口（尚未连接、未写主机）
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
 
 try {
     if ($RebootTimeoutSec -le 0) { throw '参数 -RebootTimeoutSec 必须大于 0' }
+
+    # 等待间隔：显式传参 > 环境变量 > 默认值（2 / 10 秒）；非法值回退默认值，不中断流程
+    $WriteRetrySleepSec = Resolve-WaitSeconds -Name 'WriteRetrySleepSec' -EnvName 'H3C_BIOS_WRITE_RETRY_SLEEP' `
+        -Value $WriteRetrySleepSec -ValueSet $writeRetrySleepSet -Default 2
+    $RebootPollIntervalSec = Resolve-WaitSeconds -Name 'RebootPollIntervalSec' -EnvName 'H3C_REBOOT_POLL_INTERVAL_S' `
+        -Value $RebootPollIntervalSec -ValueSet $rebootPollIntervalSet -Default 10
 
     # 1) 参数补全（-Json 模式不交互，避免挂起）
     if (-not $User) {
@@ -414,7 +511,7 @@ try {
 
     # 3) 连接 HDM（补一层中文上下文，lib 的 curl 错误体可能为空）
     try {
-        Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false -Quiet:$Json
+        Ensure-HdmSession -Base $Base -User $User -Pass $Pass -NonInteractive:$false -Quiet:$Json
     } catch {
         $target = $Base
         if ([string]::IsNullOrWhiteSpace($target)) { $target = '自动发现地址' }
@@ -423,10 +520,15 @@ try {
         throw ("连接 HDM 失败（{0}）：{1}。请检查地址是否可达、用户名与密码是否正确。" -f $target, $detail)
     }
     Write-Info ("已连接 {0}（认证方式：{1}）" -f $script:Base, $script:AuthMode)
+    # host 模式下把既有阶段边界上报给 GUI（CLI 单独运行时是 no-op stub）
+    Send-PsiProgress -Type 'stage' -Stage 'connect'
+    # 取消安全边界 ②：连接完成、尚未开始读取或写入 BIOS
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
 
     $sysInfo = Get-SysInfo
     $script:serverOut = New-ServerOut -SysInfo $sysInfo
     Write-Info ("服务器：SN {0} / {1} / BIOS {2}" -f $sysInfo.SerialNumber, $sysInfo.Model, $sysInfo.BiosVersion)
+    Send-PsiProgress -Type 'stage' -Stage 'query'
 
     if ($Action -eq 'Snapshot') {
         # ---- Snapshot：只读，落盘基线 ----
@@ -494,6 +596,7 @@ try {
             accounts       = @($accounts)
             passwordPolicy = $passwordPolicy
         }
+        Send-PsiProgress -Type 'stage' -Stage 'backup'
         [IO.File]::WriteAllText($fullPath, ($doc | ConvertTo-Json -Depth 12), (New-Object System.Text.UTF8Encoding($false)))
         $script:snapshotPathOut = $fullPath
 
@@ -582,20 +685,30 @@ try {
 
         if ($patch.Count -gt 0) {
             $body = @{ Attributes = $patch } | ConvertTo-Json -Depth 8 -Compress
+            Send-PsiProgress -Type 'stage' -Stage 'write'
             Write-Info ("发现 {0} 项差异，回写 Bios/Settings ..." -f $patch.Count)
             $null = Patch-Rf -Path $script:RfRes.BiosSettings -Json $body
             foreach ($f in @($patch.Keys)) { $null = $script:PatchList.Add([string]$f) }
 
             # 回读核对：读取 Settings 待生效值（一次重试），不一致只记 warnings，不影响退出码
             $readbackAttrs = $null
+            $swReadback = [Diagnostics.Stopwatch]::StartNew()
+            $readbackAttempts = 0
             for ($i = 0; $i -lt 2; $i++) {
-                if ($i -gt 0) { Start-Sleep -Seconds 2 }
+                $readbackAttempts++
+                if ($i -gt 0) { Start-Sleep -Seconds $WriteRetrySleepSec }
                 try {
-                    $rb = Get-Rf $script:RfRes.BiosSettings
+                    # 写后回读是核对设备侧当前状态：一律 -NoMemo，不去读 PATCH 之前留下的缓存；
+                    # 重试轮还要等 $WriteRetrySleepSec 让设备侧状态先变化，更不能复用缓存。
+                    $rb = Get-Rf $script:RfRes.BiosSettings -NoMemo
                     if ($null -ne $rb) { $readbackAttrs = $rb.Attributes }
                 } catch { $readbackAttrs = $null }
                 if ($null -ne $readbackAttrs) { break }
             }
+            $swReadback.Stop()
+            $readbackOk = 0
+            if ($null -ne $readbackAttrs) { $readbackOk = 1 }
+            Write-RfTiming -Step 'verify:readback' -ElapsedMs $swReadback.ElapsedMilliseconds -Extra @{ attempt = $readbackAttempts; ok = $readbackOk }
             foreach ($f in @($patch.Keys)) {
                 $got = Get-AttrSafe -Attributes $readbackAttrs -Name $f
                 if (-not (Test-AttrPresent -Attributes $readbackAttrs -Name $f) -or -not (Test-ValueEqual $got $patch[$f])) {
@@ -614,11 +727,18 @@ try {
                 $wait.Start()
                 $allOk = $false
                 $remaining = @($patch.Keys)
+                $pollCount = 0
                 while ($wait.Elapsed.TotalSeconds -lt $RebootTimeoutSec) {
-                    Start-Sleep -Seconds 10
+                    $pollCount++
+                    # 计时含本轮固定 sleep（间隔由 -RebootPollIntervalSec 决定），故 step 语义是「一轮轮询总耗时」；
+                    # 埋点额外给出 sleepMs，便于从耗时中扣除固定等待、只看 GET 本身的开销。
+                    $swPoll = [Diagnostics.Stopwatch]::StartNew()
+                    Start-Sleep -Seconds $RebootPollIntervalSec
                     $biosAttrsNow = $null
                     try {
-                        $biosNow = Get-Rf $script:RfRes.Bios
+                        # -NoMemo：重启后 BIOS 生效是设备侧异步变化，进程内没有任何写操作能触发写后清缓存，
+                        # 走缓存会让每一轮都读到重启前的旧值，轮询永远等不到生效而超时。
+                        $biosNow = Get-Rf $script:RfRes.Bios -NoMemo
                         if ($null -ne $biosNow) { $biosAttrsNow = $biosNow.Attributes }
                     } catch { $biosAttrsNow = $null }
                     $remaining = @()
@@ -628,8 +748,15 @@ try {
                             $remaining += $f
                         }
                     }
+                    $swPoll.Stop()
+                    $pollOk = 0
+                    if ($remaining.Count -eq 0) { $pollOk = 1 }
+                    Write-RfTiming -Step ("reboot:poll#{0}" -f $pollCount) -ElapsedMs $swPoll.ElapsedMilliseconds -Extra @{ remaining = @($remaining).Count; ok = $pollOk; sleepMs = ($RebootPollIntervalSec * 1000) }
                     if ($remaining.Count -eq 0) { $allOk = $true; break }
                 }
+                $rebootTotalOk = 0
+                if ($allOk) { $rebootTotalOk = 1 }
+                Write-RfTiming -Step 'verify:reboot-total' -ElapsedMs $wait.ElapsedMilliseconds -Extra @{ ok = $rebootTotalOk; polls = $pollCount }
                 if (-not $allOk) {
                     throw ("重启后等待超时（{0} 秒），以下字段仍未生效：{1}" -f $RebootTimeoutSec, ($remaining -join ', '))
                 }
@@ -788,9 +915,28 @@ try {
         }
     }
 } catch {
+    if ($_.Exception.Data['PsiStop']) {
+        # Stop-WithResult 已经写好 result.json，这里只把退出码回传给调用方
+        $script:PsiActionResult = [int]$_.Exception.Data['PsiStopCode']
+        return
+    }
     $script:errorText = $_.Exception.Message
     $script:actionCode = 1
 }
 
+Send-PsiProgress -Type 'stage' -Stage 'done'
 Write-BiosResult -Code $script:actionCode
-exit $script:actionCode
+$script:PsiActionResult = $script:actionCode
+return
+}
+
+# ---- 执行守卫 ----
+# host 模式（Session-Host.ps1 已置 $script:PsiHostLoad）：只定义函数，不执行主流程、不 exit，
+# 否则会把常驻进程带走；CLI 单独 -File 运行时走原来的路径，退出码/标准输出/结果文件逐字不变。
+if (-not $script:PsiHostLoad) {
+    # CLI 没有管道：取消钩子恒为 $false、进度事件丢弃（host 模式下由 Session-Host.ps1 提供同名函数，此处不覆盖）
+    function Test-PsiCancelRequested { return $false }
+    function Send-PsiProgress { param([string]$Type, [string]$Stage, $Data) }
+    Invoke-BiosSnapshotAction @PSBoundParameters
+    exit $script:PsiActionResult
+}

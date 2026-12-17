@@ -25,7 +25,7 @@ public sealed class FruDiscoverScanService : IDiscoverScanService
     {
         var outDir = Path.Combine(ScriptPaths.OutRoot, "D" + DateTime.Now.ToString("yyyyMMdd_HHmmss"));
         Directory.CreateDirectory(outDir);
-        var args = FruArgsBuilder.Discover(request.User, request.Password, request.Ranges, request.TimeoutSec, outDir);
+        var args = FruArgsBuilder.Discover(request.User, request.Password, request.Ranges, request.TimeoutSec, outDir).ToCommandLine();
         WriteCmdLog(args);
 
         await RunScriptAsync(ScriptPaths.DiscoverScript, args, ct);

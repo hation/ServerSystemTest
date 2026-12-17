@@ -1,7 +1,9 @@
 ﻿# scripts/brands/dell.brand.ps1
 # Dell iDRAC 品牌钩子：BIOS 写入返回 202 + Location 时轮询 Job，直到 Completed/Failed 或超时。
 # 约定：本文件只返回 hashtable（键 → scriptblock），不定义任何全局函数；核心库用 & 调用并缓存。
-# 入参 $Ctx 固定字段：Brand / Resources / Capabilities / Base / User / Pass / Get / Patch / Post / PatchRaw / Sleep。
+# 入参 $Ctx 固定字段：Brand / Resources / Capabilities / Base / User / Pass / Get / GetNoMemo / Patch / Post / PatchRaw / Sleep。
+# GetNoMemo：绕过进程内 GET 去重缓存，必须用于「等设备侧异步状态推进」的轮询（Job 状态只在本进程外变化，
+# 走缓存会永远读到第一轮的 Running 直到轮询超时）。
 # 返回值统一为 [pscustomobject]@{ Success; Written=@(); Skipped=@(); Warnings=@(); Error }。
 @{
     # iDRAC 账号角色：优先沿用现有 RoleId；新建账号默认 Administrator。
@@ -52,7 +54,7 @@
                 $state = ''
                 while ((Get-Date) -lt $deadline) {
                     $job = $null
-                    try { $job = & $Ctx.Get $jobPath } catch { $job = $null }
+                    try { $job = & $Ctx.GetNoMemo $jobPath } catch { $job = $null }
                     if ($null -ne $job) {
                         $state = [string]$job.JobState
                         if ($state -ieq 'Completed') { $done = $true; break }

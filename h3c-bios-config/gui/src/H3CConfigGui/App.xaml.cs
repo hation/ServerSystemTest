@@ -36,6 +36,14 @@ public partial class App : Application
         login.Show();
     }
 
+    /// <summary>退出收口：关窗时各窗口已 Stop 在跑动作，这里再回收常驻会话 worker，
+    /// 防止进程退出后遗留孤儿 <c>powershell.exe</c>；释放失败不阻断退出。</summary>
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { PsExecutorHost.Dispose(); } catch { /* 释放失败不阻断退出 */ }
+        base.OnExit(e);
+    }
+
     /// <summary>全局未捕获异常处理：写入日志文件 + Growl 提示，阻止默认崩溃框。</summary>
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {

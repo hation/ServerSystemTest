@@ -91,6 +91,7 @@ function New-RfBiosHookContext {
         User         = $script:BaseUser
         Pass         = $script:BasePass
         Get          = { param($p) Get-Rf -Path $p }
+        GetNoMemo    = { param($p) Get-Rf -Path $p -NoMemo }
         Patch        = { param($p, $j) Patch-Rf -Path $p -Json $j }
         Post         = { param($p, $j) Post-Rf -Path $p -Json $j }
         PatchRaw     = { param($p, $j) Invoke-CurlRaw -Method 'PATCH' -Path $p -Json $j }
@@ -169,7 +170,8 @@ function Get-StepContext {
 # ---- 菜单项实现 ----
 
 function Invoke-ConnTest {
-    $root = Get-Rf '/redfish/v1/'
+    # 长驻菜单下连通性结论不应复用旧缓存：一律真实发一次 GET
+    $root = Get-Rf '/redfish/v1/' -NoMemo
     $ver = if ($null -ne $root -and $null -ne $root.RedfishVersion) { $root.RedfishVersion } else { '（未知）' }
     Write-Host ("连接正常，Redfish 版本：{0}（认证方式：{1}）" -f $ver, $script:AuthMode)
 }

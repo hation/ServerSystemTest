@@ -80,8 +80,10 @@ try {
     Assert-Equal $script:BmcVendor 'H3C' -Msg 'Connect-FruSession 后 H3C 品牌应记为 H3C'
 
     # 错误密码必须被服务端真实拒绝（Mock 独立用 Blowfish 校验），随后用正确密码恢复会话
+    # 注：会话缓存命中时 Connect-HdmWeb 会直接复用 <host|user> 的 cookie jar（不再向服务端校验口令），
+    #     与 Redfish Token 缓存语义一致；此处显式 -NoSessionCache 才能验证服务端口令校验本身。
     $threw = $false
-    try { Connect-HdmWeb -Base $MockBase -User admin -Pass 'wrongpass' } catch { $threw = $true }
+    try { Connect-HdmWeb -Base $MockBase -User admin -Pass 'wrongpass' -NoSessionCache } catch { $threw = $true }
     Assert-Equal $threw $true -Msg '错误密码应抛异常'
     $mode = Connect-FruSession -Base $MockBase -User admin -Pass admin
     Assert-Equal $mode 'Web' -Msg '错误密码后可用正确密码重新登录'
@@ -169,14 +171,19 @@ try {
     Assert-Equal (Get-FruFieldValue -Fru $afterRaw -Path @('product', 'serial_number')) 'SUB-SN-1' -Msg 'setfru 失败请求后 serial 未变'
     Assert-Equal (Get-FruFieldValue -Fru $afterRaw -Path @('product', 'asset_tag')) 'ASSET-NEW' -Msg 'setfru 失败请求后 asset_tag 未变'
 
-    # 服务端会话失效真实生效：直接 DELETE /api/session 注销，但保留本地 Cookie jar
-    $jarPath = $script:WebCookieJar
-    Assert-Equal ([bool](Test-Path -LiteralPath $jarPath)) $true -Msg '登录后 Cookie jar 应存在'
-    $jarBackup = Get-Content -LiteralPath $jarPath -Raw
+    # 服务端会话失效真实生效：直接 DELETE /api/session 注销，但本地保留旧 Cookie，模拟「客户端仍持有旧会话」。
+    # 保留方式随 transport 而异：curl 的 cookie 在磁盘 jar 里，DELETE 后要写回备份；
+    # http 的 cookie 在进程内 CookieContainer 里，DELETE 请求本身不改客户端侧，天然保留（%TEMP% 无 jar）。
+    $jarPath = [string]$script:WebCookieJar
+    if ($script:HttpTransport -eq 'curl') {
+        Assert-Equal ([bool](Test-Path -LiteralPath $jarPath)) $true -Msg '登录后 Cookie jar 应存在'
+        $jarBackup = Get-Content -LiteralPath $jarPath -Raw
+    }
     $del = Invoke-CurlWebRaw -Method 'DELETE' -Path '/api/session'
     Assert-Equal $del.Status 204 -Msg 'DELETE /api/session 应返回 204'
-    # 恢复旧 Cookie，模拟"客户端仍持有旧会话"的场景（服务端应已删除会话）
-    [IO.File]::WriteAllText($jarPath, $jarBackup)
+    if ($script:HttpTransport -eq 'curl') {
+        [IO.File]::WriteAllText($jarPath, $jarBackup)
+    }
     $rStale = Invoke-CurlWebRaw -Method 'GET' -Path '/api/fru'
     Assert-Equal $rStale.Status 401 -Msg '服务端注销后旧 Cookie 访问 /api/fru 应返回 401'
 
@@ -213,6 +220,36 @@ try {
     Disconnect-HdmWeb
 } finally {
     Stop-Mock
+}
+
+# ==== 3b. 入口脚本 Show（Web 模式 + 启用网页会话缓存）：退出时不得注销服务端会话，且清掉本次 cookie jar ====
+# P1 修复的端到端覆盖：H3C-FRU.ps1 的 finally 是 Disconnect-HdmWeb -KeepSession，
+# 缓存里有 web 段时必须跳过 DELETE /api/session，但 %TEMP% 里的明文 jar 仍需删除。
+# 本用例显式清空 H3C_NO_SESSION_CACHE（否则缓存关闭，-KeepSession 会正常注销），并给独立缓存文件。
+$cacheShow = Join-Path $env:TEMP ('h3c-fru-show-cache-' + [guid]::NewGuid().ToString('N') + '.json')
+$envSessionCacheBefore = $env:H3C_SESSION_CACHE
+$envNoSessionCacheBefore = $env:H3C_NO_SESSION_CACHE
+$env:H3C_SESSION_CACHE = $cacheShow
+Remove-Item Env:\H3C_NO_SESSION_CACHE -ErrorAction SilentlyContinue
+$jarPattern = Join-Path ([IO.Path]::GetTempPath()) 'h3c-web-cookies-*.txt'
+$jarsBefore = @(Get-ChildItem -Path $jarPattern -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+Start-Mock -AuthMode Basic
+try {
+    $delBefore = ([regex]::Matches((Get-MockLog), '(?m)^DELETE /api/session ')).Count
+    $showCached = Invoke-FruScript @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Action', 'Show', '-Json')
+    Assert-Equal $showCached.ExitCode 0 -Msg "3b：Show -Json（启用网页会话缓存）子进程退出码（输出：$($showCached.Output)）"
+    $delAfter = ([regex]::Matches((Get-MockLog), '(?m)^DELETE /api/session ')).Count
+    Assert-Equal $delAfter $delBefore -Msg "3b：启用网页会话缓存时 Show 退出不得注销服务端会话（新增 DELETE /api/session：$($delAfter - $delBefore) 条）"
+
+    $jarsAfter = @(Get-ChildItem -Path $jarPattern -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName)
+    $leftJars = @($jarsAfter | Where-Object { $jarsBefore -notcontains $_ })
+    Assert-Equal $leftJars.Count 0 -Msg ("3b：本次运行的 %TEMP% cookie jar 应已删除（残留：{0}）" -f ($leftJars -join '; '))
+    Assert-Equal (Test-Path -LiteralPath $cacheShow) $true -Msg '3b：网页会话缓存 web 段应已落盘（-KeepSession 跳过注销的前提）'
+} finally {
+    Stop-Mock
+    Remove-Item -Force $cacheShow -ErrorAction SilentlyContinue
+    if ($null -ne $envSessionCacheBefore) { $env:H3C_SESSION_CACHE = $envSessionCacheBefore } else { Remove-Item Env:\H3C_SESSION_CACHE -ErrorAction SilentlyContinue }
+    if ($null -ne $envNoSessionCacheBefore) { $env:H3C_NO_SESSION_CACHE = $envNoSessionCacheBefore } else { Remove-Item Env:\H3C_NO_SESSION_CACHE -ErrorAction SilentlyContinue }
 }
 
 # ==== 4. Bmc（中科可控 XorcoreBMC）品牌识别 + Show + 只读字段 ====

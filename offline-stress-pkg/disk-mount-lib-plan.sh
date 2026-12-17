@@ -55,7 +55,8 @@ add_plan() {  # 盘 挂载点 动作 跳过原因 源设备 提示 是否计失�
 
 # 生成计划：默认模式按设计 5.5 决策树；--rebuild 按 5.6 步骤规划
 build_plan() {
-    local c dev mp badmp fpart fpsz src note rc num nparts mib u
+    local c dev mp badmp fpart fpsz src note rc num nparts u pname psz pick maxsz fstype
+    local vg lv lvsz missing
     PLAN_DISK=() PLAN_MNT=() PLAN_ACT=() PLAN_REASON=() PLAN_SRC=() PLAN_NOTE=() PLAN_FAIL=()
     USED_NUMS=()
     while IFS= read -r u; do
@@ -109,9 +110,20 @@ build_plan() {
         note=""
         if [ "$nparts" -gt 0 ]; then
             fpsz=$(disk_fpartsz "$c")
-            src="/dev/$fpart"
-            if [ "$nparts" -gt 1 ]; then
-                note="本盘有 $nparts 个分区，默认仅测第一个（$fpart，${fpsz:-未知}）；需要整盘覆盖请用 --rebuild"
+            # 默认模式不重建分区表：按分区序号升序取第一个容量达标（≥ STRESS_MIN_PART_MIB）
+            # 的分区，避免把 1G 这类小首分区挂上去后压测立刻 ENOSPC
+            pick=$(disk_pick_part "$c" "$STRESS_MIN_PART_MIB")
+            if [ -z "$pick" ]; then
+                maxsz=$(disk_max_part_size "$c")
+                add_plan "$c" "" "skip" "所有分区容量均小于 $(mib_label "$STRESS_MIN_PART_MIB")（最大 ${maxsz:-未知}），请用 --rebuild 整盘重建或手工调整分区" "" "" 1
+                continue
+            fi
+            read -r pname psz <<< "$pick"
+            src="/dev/$pname"
+            if [ "$pname" != "$fpart" ]; then
+                note="首分区 $fpart 容量 ${fpsz:-未知} 不足 $(mib_label "$STRESS_MIN_PART_MIB")，改用 $pname（${psz:-未知}）"
+            elif [ "$nparts" -gt 1 ]; then
+                note="本盘有 $nparts 个分区，仅测第一个达标分区（$pname，${psz:-未知}）；需要整盘覆盖请用 --rebuild"
             fi
         else
             fpsz=""
@@ -124,11 +136,48 @@ build_plan() {
             add_plan "$c" "" "skip" "blkid 探测失败（5 次均失败，未格式化）" "" "" 1
             continue
         fi
-        if [ -n "$fpsz" ]; then
-            mib=$(size_to_mib "$fpsz" || true)
-            if [ -n "$mib" ] && [ "$mib" -lt 10240 ]; then
-                note="${note:+$note；}首分区容量可能不足以写入 10G，可能 ENOSPC"
+        fstype=""
+        [ "$rc" -eq 0 ] && fstype=$(disk_fs_type "$src")
+        # 不可直接挂载的文件系统（swap / LUKS 加密卷 / RAID 成员）在计划阶段就跳过并提示，
+        # 不要等到执行阶段 mount 失败（避免“先动手再报错”）
+        case "$fstype" in
+            swap|crypto_LUKS|linux_raid_member)
+                if [ "$src" = "$dev" ]; then
+                    add_plan "$c" "" "skip" "整盘 $src 为 $fstype，不可直接挂载；请用 --rebuild" "" "" 1
+                else
+                    add_plan "$c" "" "skip" "分区 ${src#/dev/} 为 $fstype，不可直接挂载；请用 --rebuild" "" "" 1
+                fi
+                continue
+                ;;
+        esac
+        # LVM 物理卷（LVM2_member）不是可直接挂载的文件系统：计划阶段完成全部只读解析
+        # （PV→VG→LV），执行阶段只按该结论激活 VG 并挂载该 LV，不再临时挑 LV。
+        # 安全硬门槛：VG 内任一 PV 落在系统盘上 → 拒绝（该 VG 的 LV 可能就在系统盘上）。
+        if [ "$fstype" = "LVM2_member" ]; then
+            missing=$(lvm_missing_cmds)
+            if [ -n "$missing" ]; then
+                add_plan "$c" "" "skip" "LVM 物理卷 $src：未找到 $missing 命令，无法解析/挂载其逻辑卷（请安装 lvm2，或改用 --rebuild 清盘重建）" "" "" 1
+                continue
             fi
+            vg=$(pvs_vg_of "$src")
+            if [ -z "$vg" ]; then
+                add_plan "$c" "" "skip" "LVM 物理卷 $src 未找到所属 VG（pvs 查询失败或无 PV 记录），不自动挂载；请用 --rebuild" "" "" 1
+                continue
+            fi
+            if ! lvm_vg_pvs_safe "$vg"; then
+                add_plan "$c" "" "skip" "PV $src 所在 VG=$vg 含系统盘 PV，禁止挂载" "" "" 1
+                continue
+            fi
+            lv=$(lvm_pick_lv "$vg" "$src" "$STRESS_MIN_PART_MIB")
+            if [ -z "$lv" ]; then
+                add_plan "$c" "" "skip" "VG=$vg 无容量 ≥ $(mib_label "$STRESS_MIN_PART_MIB") 的可用逻辑卷（已在使用或不在本盘 PV 上）；请用 --rebuild" "" "" 1
+                continue
+            fi
+            lvsz=$(lvm_lv_size_label "$vg" "$lv")
+            alloc_mount_number; num=$ALLOC_NUM
+            mp=$(printf '/mnt/HDD%02d' "$num")
+            add_plan "$c" "$mp" "lvm_mount" "" "$lv" "${note:+$note；}PV $src → VG $vg → LV $lv${lvsz:+（$lvsz）}" 0
+            continue
         fi
         alloc_mount_number; num=$ALLOC_NUM
         mp=$(printf '/mnt/HDD%02d' "$num")
@@ -164,6 +213,9 @@ print_plan() {
                     desc="分区无文件系统：mkfs.ext4 -m 0 ${PLAN_SRC[$i]} 后挂载 → ${PLAN_MNT[$i]}"
                 fi
                 ;;
+            lvm_mount)
+                desc="LVM 逻辑卷：vgchange -ay $(lvm_vg_of_lv_path "${PLAN_SRC[$i]}") → 挂载 ${PLAN_SRC[$i]} → ${PLAN_MNT[$i]}"
+                ;;
             rebuild)
                 desc="重建：清空分区表 → 建 1 分区 → mkfs.ext4 -m 0 $(expect_part_name "${PLAN_DISK[$i]}") → ${PLAN_MNT[$i]}"
                 ;;
@@ -191,6 +243,19 @@ plan_fail_count() {
     echo "$n"
 }
 
+# 跳过原因 → 汇总文案（print_skip_summary 与执行期逐盘输出共用，避免两处口径不一致）
+skip_reason_text() {  # 盘 原因
+    local c="$1" r="$2"
+    case "$r" in
+        blkid*) echo "因 blkid 失败跳过：$c（5 次探测均失败，未格式化）" ;;
+        存在非*) echo "因非测试挂载点跳过：$c（$r）" ;;
+        所有分区*) echo "因分区容量不足跳过：$c（$r）" ;;
+        *不可直接挂载*) echo "因文件系统不可直接挂载跳过：$c（$r）" ;;
+        *LVM*|*VG=*) echo "因 LVM 校验/逻辑卷不可用跳过：$c（$r）" ;;
+        *) echo "因磁盘不可用跳过：$c（$r）" ;;
+    esac
+}
+
 # 跳过/失败汇总：只列 PLAN_FAIL=1 的跳过项（执行期失败在挂载流程内另行汇总）
 print_skip_summary() {
     local i
@@ -198,11 +263,7 @@ print_skip_summary() {
     for i in "${!PLAN_DISK[@]}"; do
         [ "${PLAN_ACT[$i]}" = "skip" ] || continue
         [ "${PLAN_FAIL[$i]}" = "1" ] || continue
-        case "${PLAN_REASON[$i]}" in
-            blkid*) echo "  因 blkid 失败跳过：${PLAN_DISK[$i]}（5 次探测均失败，未格式化）" ;;
-            存在非*) echo "  因非测试挂载点跳过：${PLAN_DISK[$i]}（${PLAN_REASON[$i]}）" ;;
-            *) echo "  重建失败跳过：${PLAN_DISK[$i]}（${PLAN_REASON[$i]}）" ;;
-        esac
+        echo "  $(skip_reason_text "${PLAN_DISK[$i]}" "${PLAN_REASON[$i]}")"
     done
 }
 

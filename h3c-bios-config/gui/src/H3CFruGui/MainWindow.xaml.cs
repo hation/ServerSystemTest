@@ -12,6 +12,8 @@ using System.Windows.Threading;
 using H3CFruGui.Core;
 using HandyControl.Controls;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Core.Ps;
+using ServerTools.Gui.Core.Session;
 using ServerTools.Gui.Wpf;
 
 namespace H3CFruGui;
@@ -26,24 +28,34 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     private readonly FruResult? _initial;
 
     // ---- 顶部设备下拉：运行期可变的设备号（FruSession 保持不可变，只作初始化来源）----
-    private bool _deviceListRefreshing;        // List 子进程在跑（重入保护：连点「刷新设备」不并发）
+    private bool _deviceListRefreshing;        // List 动作在跑（重入保护：连点「刷新设备」不并发）
     private bool _deviceListUpdating;          // 程序化重绑 ItemsSource/SelectedItem 期间忽略 SelectionChanged
     private FruDeviceInfo? _programmaticSelection;   // 最近一次程序化选中的项（ReferenceEquals 短路延迟事件）
-    private Process? _listProc;                // List 子进程句柄（kill / Dispose 用，不进 IsRunning）
-    private DispatcherTimer? _listWatchdog;    // List 看门狗（90s 未退出即终止，防下拉永久禁用）
-    private int _listRunId;                    // List 轮次号（丢弃上一轮迟到的退出回调）
-    private bool _listTimedOut;                // 本轮已按超时处理（忽略其退出回调的结果）
+    private IPsExecution? _listExecution;      // List 动作句柄（Stop / Dispose 用，不进 IsRunning）
+    private DispatcherTimer? _listWatchdog;    // List 看门狗（90s 未回结果即终止，防下拉永久禁用）
+    private int _listRunId;                    // List 轮次号（丢弃上一轮迟到的完成回调）
+    private bool _listTimedOut;                // 本轮已按超时处理（忽略其完成回调的结果）
 
     /// <summary>设备下拉的常驻 ToolTip（失败时在尾部追加原因，成功刷新后复原）。</summary>
     private const string DeviceBoxTip = "FRU 设备（-Action List 枚举）；切换后自动重新只读读取该设备字段";
 
     // ---- 共享运行态（Task 9-11 页面复用；状态挂在 MainWindow，切页不丢、停止按钮始终有效）----
-    private Process? _proc;            // 当前子进程
+    private IPsExecution? _execution;  // 当前常驻会话动作句柄（Stop / 完成后 Dispose）
+    private Process? _legacyProc;      // 当前一次性进程句柄（不在会话动词白名单的脚本：身份链 / 会话缓存）
     private string _batch = "";        // 当前批次（= 结果目录名）
     private DispatcherTimer? _progressTimer;
+    private int _timingShown;          // 已输出到日志的 timer 行数（progress.jsonl 分步耗时，同一行只打印一次）
 
     /// <summary>是否有任务在运行（页面据此锁输入 / 启用停止）。</summary>
-    internal bool IsRunning => _proc != null;
+    internal bool IsRunning => _execution != null || _legacyProc != null;
+
+    /// <summary>设备列表是否正在枚举（List 动作在跑）。List 不进 <see cref="IsRunning"/>，
+    /// 但「切换连接」必须一并拒绝：常驻会话单飞，登录页的 Show 会排在 List 之后（最长 90s，界面无排队提示）。</summary>
+    internal bool IsDeviceListRefreshing => _deviceListRefreshing || _listExecution != null;
+
+    /// <summary>「设备列表刷新中」的统一提示文案：切换连接（<see cref="App"/>）、切换主题与起新动作（本窗口）共用，
+    /// 全仓只保留这一套措辞。</summary>
+    internal const string DeviceListRefreshingHint = "设备列表刷新中，请稍候再操作。";
 
     /// <summary>当前批次号（结果目录名，定位进度 / 结果文件用）。</summary>
     internal string Batch => _batch;
@@ -142,6 +154,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _initial = initial;
         CurrentDeviceId = session.DeviceId >= 0 ? session.DeviceId : 0;
         InitializeComponent();
+        // 执行器诊断（会话降级 / 重启重放）落到本窗口日志面板；主题重建或「切换连接」后新窗口激活时会重新挂上
+        Activated += (_, _) => PsExecutorHost.DiagnosticSink = AppendLog;
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
@@ -180,13 +194,17 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 顶部设备下拉（-Action List 枚举 / 切换后只读 Show 刷新两页） ----------------
 
+    /// <summary>枚举 FRU 设备的超时（毫秒）：会话 request 与看门狗共用同一数值（两侧不一致会一边先杀、一边后超时）。</summary>
+    private const int ListTimeoutMs = 90_000;
+
     /// <summary>「刷新设备」：重新枚举 FRU 设备填下拉（空列表/失败保留兜底项，不抛异常）。</summary>
     private void RefreshDevice_Click(object sender, RoutedEventArgs e) => RefreshDeviceList();
 
     /// <summary>
-    /// 枚举 FRU 设备（<c>-Action List</c>，异步：起进程后立即返回，结果在退出回调里回到 UI 线程处理）。
-    /// 重入保护：List 进行中或已有 Show/Set 任务在跑时直接返回，绝不并发起第二个子进程；
-    /// 挂死保护：保存进程句柄 + 90s 看门狗，超时 kill 进程树并复位下拉（否则下拉/「刷新设备」会永久禁用）。
+    /// 枚举 FRU 设备（<c>-Action List</c>，异步：发起动作后立即返回，结果在完成回调里回到 UI 线程处理）。
+    /// 走 App 级常驻会话（<see cref="PsExecutorHost"/>），冷启动失败自动降级为一次性进程。
+    /// 重入保护：List 进行中或已有 Show/Set 任务在跑时直接返回，绝不并发发起第二个动作；
+    /// 挂死保护：保存动作句柄 + 90s 看门狗，超时 Stop 并复位下拉（否则下拉/「刷新设备」会永久禁用）。
     /// 仅刷新下拉与设备元信息，不改 <see cref="CurrentDeviceId"/>（首次由构造决定），避免「写错设备」。
     /// </summary>
     private void RefreshDeviceList()
@@ -201,40 +219,42 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
             return;
         }
 
-        _deviceListRefreshing = true;
-        _listTimedOut = false;
-        var runId = ++_listRunId;
-        RefreshDeviceBtn.IsEnabled = false;
-        DeviceBox.IsEnabled = false;
-        DeviceBox.ToolTip = DeviceBoxTip;   // 复原常驻提示，失败时再追加原因
-
-        // 毫秒级批次号：脚本不清理旧 result.json，秒级目录会在「同秒二次刷新」时复用上一轮结果
-        var batch = "L" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
-        var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var startUtc = DateTime.UtcNow;   // 判定 result.json 是否本轮写入的时间基准
-        var args = FruArgsBuilder.ListDevices(_session.Host, _session.User, _session.Pass, outDir, CurrentIpmi());
-        AppendLog(Environment.NewLine + "> " + ScriptPaths.FruScript + " " + args);
-        WriteCmdLog(ScriptPaths.FruScript + " " + args);
+        // 置位 / 组参数 / 打日志全部放进 try：任何一步抛异常都必须走下面的复位路径，
+        // 否则 _deviceListRefreshing 永久为 true —— 按钮禁用、无看门狗、切连接与切主题也被永久拒绝。
         try
         {
-            _listProc = ProcessRunner.StartPs1(ScriptPaths.FruScript, args,
-                onOutput: AppendLog,
-                onExit: code =>
-                {
-                    // 窗口关闭/回调自身异常都必须在后台线程吞掉并记日志，否则进程直接崩
-                    // 必须非阻塞：Exited 线程同步等 UI 会与 UI 线程上的进程释放互等，导致卡死
-                    try { _ = Dispatcher.BeginInvoke(new Action(() => OnDeviceListLoaded(outDir, code, startUtc, runId))); }
-                    catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
-                    catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
-                    catch (Exception ex) { try { AppendLog("设备列表回调异常：" + ex.Message); } catch { /* 关窗竞态下连日志都可能失败 */ } }
-                });
+            _deviceListRefreshing = true;
+            _listTimedOut = false;
+            var runId = ++_listRunId;
+            RefreshDeviceBtn.IsEnabled = false;
+            DeviceBox.IsEnabled = false;
+            DeviceBox.ToolTip = DeviceBoxTip;   // 复原常驻提示，失败时再追加原因
+
+            // 毫秒级批次号：脚本不清理旧 result.json，秒级目录会在「同秒二次刷新」时复用上一轮结果
+            var batch = "L" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff");
+            var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
+            var startUtc = DateTime.UtcNow;   // 判定 result.json 是否本轮写入的时间基准
+            var psArgs = FruArgsBuilder.ListDevices(_session.Host, _session.User, _session.Pass, outDir, CurrentIpmi());
+            // 会话侧参数用 ToJsonArgs（参数对象），进程侧参数用同一份 PsArgs 展开成命令行：
+            // 冷启动失败降级为一次性进程时，两边参数完全一致
+            var request = PsActionRequest.ForSession(PsVerbs.FruList, psArgs.ToJsonArgs(), ListTimeoutMs)
+                .WithProcessTarget(ScriptPaths.FruScript, psArgs);
+            AppendLog(Environment.NewLine + "> " + ScriptPaths.FruScript + " " + request.CommandLine);
+            WriteCmdLog(ScriptPaths.FruScript + " " + request.CommandLine);
+
+            var execution = PsExecutorHost.Current.Start(request, AppendLog, onProgress: null);
+            _listExecution = execution;
+            _ = ObserveDeviceListAsync(execution, outDir, startUtc, runId);
             StartListWatchdog();
         }
         catch (Exception ex)
         {
             _deviceListRefreshing = false;
+            // 启动失败也要短路迟到回调：请求已在下面释放，但它仍可能回调 OnDeviceListLoaded；
+            // 置位后与「真超时」走同一短路分支，避免再打一条失败日志并二次 ApplyDeviceList
+            _listTimedOut = true;
             StopListWatchdog();
-            ReleaseListProc();
+            ReleaseListExecution();
             AppendLog("启动设备列表刷新失败：" + ex.Message);
             Growl.Error("启动设备列表刷新失败，详见运行日志。");
             UpdateDeviceBoxTip("设备列表刷新失败：" + ex.Message);
@@ -243,19 +263,31 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
     }
 
-    /// <summary>List 看门狗：90s 未退出即 kill 进程树并复位下拉（脚本内部无超时，网络黑洞可能无限等）。</summary>
+    /// <summary>等 List 动作结果后回 UI 线程处理。必须非阻塞：完成回调线程不得同步等 UI（会与释放互等死锁）。</summary>
+    private async System.Threading.Tasks.Task ObserveDeviceListAsync(IPsExecution execution, string outDir,
+        DateTime startUtc, int runId)
+    {
+        var outcome = await execution.Completion.ConfigureAwait(false);
+        try { _ = Dispatcher.BeginInvoke(new Action(() => OnDeviceListLoaded(outDir, outcome, startUtc, runId))); }
+        catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+        catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+        catch (Exception ex) { try { AppendLog("设备列表回调异常：" + ex.Message); } catch { /* 关窗竞态下连日志都可能失败 */ } }
+    }
+
+    /// <summary>List 看门狗：90s 未回结果即停止动作并复位下拉（脚本内部无超时，网络黑洞可能无限等）。</summary>
     private void StartListWatchdog()
     {
         StopListWatchdog();
-        _listWatchdog = new DispatcherTimer { Interval = TimeSpan.FromSeconds(90) };
+        _listWatchdog = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ListTimeoutMs) };
         _listWatchdog.Tick += (_, _) =>
         {
             if (!_deviceListRefreshing) { StopListWatchdog(); return; }
             _listTimedOut = true;
             _deviceListRefreshing = false;
             StopListWatchdog();
-            try { _listProc?.Kill(entireProcessTree: true); } catch { /* 已退出 / 无权限 */ }
-            ReleaseListProc();
+            // Stop 负责发 cancel（会话）或杀进程树（一次性进程），完成后仍会回调，由 _listTimedOut 短路
+            _listExecution?.Stop();
+            ReleaseListExecution();
             AppendLog("设备列表刷新超时（90s），已终止枚举进程；下拉保留当前设备。");
             Growl.Warning("设备列表刷新超时，已终止；下拉保留当前设备。");
             UpdateDeviceBoxTip("设备列表刷新超时（90s），已终止枚举进程");
@@ -271,39 +303,54 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         _listWatchdog = null;
     }
 
-    /// <summary>释放 List 子进程句柄（退出 / 超时 / 启动失败三条路径共用）。</summary>
-    private void ReleaseListProc()
+    /// <summary>释放 List 动作句柄（完成 / 超时 / 启动失败三条路径共用）。</summary>
+    private void ReleaseListExecution()
     {
-        var p = _listProc;
-        _listProc = null;
-        if (p is null) return;
-        // 必须后台延迟释放：UI 线程同步 Dispose 会等异步输出流关闭（CancelOutputRead 投递的输出回调），
-        // 而输出回调里的 AppendLog 又要回 UI 线程，二者互等即死锁（登录后 List 完成时卡死的根因）。
-        _ = System.Threading.Tasks.Task.Run(async () =>
-        {
-            await System.Threading.Tasks.Task.Delay(300).ConfigureAwait(false);
-            try { p.Dispose(); } catch { /* 已释放 */ }
-        });
+        var execution = _listExecution;
+        _listExecution = null;
+        if (execution is null) return;
+        // 执行器的 Dispose 只做「请求中止 + 释放取消源」，不阻塞等输出收尾，
+        // 因此可以直接在 UI 线程释放（旧实现要后台延迟 300ms 规避 Process.Dispose 的死锁）
+        try { execution.Dispose(); } catch { /* 已释放 */ }
     }
 
     /// <summary>
-    /// List 子进程退出（UI 线程）：按退出码 + result.json 的 <c>success</c>/<c>action</c> 区分
+    /// List 动作结束（UI 线程）：按执行结果 + result.json 的 <c>success</c>/<c>action</c> 区分
     /// 「枚举失败」「枚举成功但 0 台设备」「正常」，分别给可诊断信息；下拉始终保留兜底项。
     /// </summary>
-    private void OnDeviceListLoaded(string outDir, int exitCode, DateTime startUtc, int runId)
+    private void OnDeviceListLoaded(string outDir, PsActionOutcome outcome, DateTime startUtc, int runId)
     {
         if (runId != _listRunId) { return; }   // 上一轮的迟到回调：不得清掉本轮的刷新状态
-        if (_listTimedOut)
+
+        // 超时（看门狗判定，或会话请求自身 90s 超时）：沿用「刷新超时」文案，忽略该轮结果
+        if (_listTimedOut || outcome.TimedOut)
         {
-            _listTimedOut = false;   // 超时路径已 kill + 复位 + 兜底，这里只记一笔退出码
-            AppendLog($"设备列表枚举进程已因超时终止（退出码 {exitCode}），忽略其结果。");
+            _listTimedOut = false;
+            StopListWatchdog();
+            ReleaseListExecution();
+            if (_deviceListRefreshing)   // 会话先超时的情况看门狗还没跑过：这里补一次复位 + 兜底
+            {
+                _deviceListRefreshing = false;
+                AppendLog("设备列表刷新超时（90s），已终止枚举进程；下拉保留当前设备。");
+                Growl.Warning("设备列表刷新超时，已终止；下拉保留当前设备。");
+                UpdateDeviceBoxTip("设备列表刷新超时（90s），已终止枚举进程");
+                ApplyDeviceList(Array.Empty<FruDeviceInfo>(), $"设备 {CurrentDeviceId}", out _);
+                RestoreDeviceControls();
+            }
+            AppendLog($"设备列表枚举已因超时终止（{outcome.Code}），忽略其结果。");
             return;
         }
 
         StopListWatchdog();
-        ReleaseListProc();
+        ReleaseListExecution();
         _deviceListRefreshing = false;
         RestoreDeviceControls();
+        AppendExecutionDiagnostics(outcome, ListTimeoutMs);   // List 的超时即 ListTimeoutMs（与请求 / 看门狗同值）
+
+        // 会话模式没有退出码（恒 -1）：失败原因用结果码表达，避免日志出现误导性的「退出码 -1」
+        var exitInfo = outcome.Kind == PsExecutionKind.Process
+            ? $"退出码 {outcome.ExitCode}"
+            : $"结果码 {outcome.Code}";
 
         var resultPath = Path.Combine(outDir, "result.json");
         var exists = File.Exists(resultPath);
@@ -320,9 +367,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                 : !result.Success
                     ? "result.json 标记成功=false"
                     : $"result.json 的 action 为「{result.Action}」而非 List";
-            AppendLog($"设备列表刷新失败（退出码 {exitCode}，{why}）：下拉保留兜底项「设备 {CurrentDeviceId}」，写入仍指向该设备号。");
+            AppendLog($"设备列表刷新失败（{exitInfo}，{why}）：下拉保留兜底项「设备 {CurrentDeviceId}」，写入仍指向该设备号。");
             Growl.Warning("设备列表刷新失败，详见运行日志；下拉保留当前设备。");
-            UpdateDeviceBoxTip($"设备列表刷新失败：{why}（退出码 {exitCode}）");
+            UpdateDeviceBoxTip($"设备列表刷新失败：{why}（{exitInfo}）");
             ApplyDeviceList(Array.Empty<FruDeviceInfo>(), $"设备 {CurrentDeviceId}", out _);
             return;
         }
@@ -455,25 +502,45 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     // ---------------- 共享运行态：启动 / 停止 / 日志 / 进度 ----------------
 
-    /// <summary>启动子进程任务（共享入口，Task 9-11 页面调用）：锁输入、日志预览 + cmdlog 落盘（均打码）、
-    /// 进度计时、退出回调。批次号取 outDir 的目录名（out\&lt;batch&gt;）。onCompleted 在退出回调末尾（UI 线程）执行。
-    /// milestones 缺省用查看场景（连接→查询→完成）。</summary>
-    internal void RunTask(string scriptPath, string args, string outDir, Action<string>? onCompleted = null,
+    /// <summary>启动常驻会话动作（<see cref="PsVerbs"/> 白名单内的 FRU 动作）：锁输入、日志预览 + cmdlog 落盘（均打码）、
+    /// 进度计时，结果回 UI 线程收尾。批次号取 outDir 的目录名（out\&lt;batch&gt;）。
+    /// <paramref name="request"/> 必须带进程目标（<see cref="PsActionRequest.WithProcessTarget"/>），
+    /// 否则冷启动失败时无法降级为一次性进程。onCompleted 在收尾末尾（UI 线程）执行，业务成败由它读 result.json 判定。</summary>
+    internal void RunTask(PsActionRequest request, string outDir, Action<string>? onCompleted = null,
         (string Label, int StageIdx)[]? milestones = null)
     {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
-        if (!File.Exists(scriptPath)) { Growl.Error($"未找到脚本 {scriptPath}（部署时与 exe 旁挂）。"); return; }
-
-        _batch = Path.GetFileName(outDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
-        AppendLog(Environment.NewLine + "> " + scriptPath + " " + args);
-        WriteCmdLog(scriptPath + " " + args);
-        SetRunning(true);
-        StageText.Text = "运行中";
-        BatchText.Text = _batch;
+        if (!TryBeginTaskRun(request.ScriptPath, request.CommandLine, outDir)) { return; }
 
         try
         {
-            _proc = ProcessRunner.StartPs1(scriptPath, args,
+            var execution = PsExecutorHost.Current.Start(request, AppendLog, onProgress: null);   // 输出行经 AppendLog 打码上 UI
+            _execution = execution;
+            _ = ObserveExecutionAsync(execution, outDir, request.TimeoutMs, onCompleted);
+        }
+        catch (Exception ex)
+        {
+            // 提交动作失败必须立刻解锁，否则 SetRunning(true) 锁住的输入与「切换连接」会一直卡死
+            SetRunning(false);
+            StageText.Text = "失败";
+            ProgressBar.Value = 0;
+            ProgressText.Text = "0%";
+            Growl.Error("启动任务失败：" + ex.Message);
+            return;
+        }
+        StartProgressTimer(outDir, milestones ?? ViewMilestones);
+    }
+
+    /// <summary>启动一次性进程任务（<b>不在</b> <see cref="PsVerbs"/> 白名单的脚本：身份链 / 会话缓存等）：
+    /// 常驻会话没有对应动词，只能每次起一个 powershell.exe，故保留历史路径。
+    /// 锁输入、日志预览 + cmdlog 落盘（均打码）、进度计时、退出回调。onCompleted 在退出回调末尾（UI 线程）执行。</summary>
+    internal void RunTask(string scriptPath, string args, string outDir, Action<string>? onCompleted = null,
+        (string Label, int StageIdx)[]? milestones = null)
+    {
+        if (!TryBeginTaskRun(scriptPath, args, outDir)) { return; }
+
+        try
+        {
+            _legacyProc = ProcessRunner.StartPs1(scriptPath, args,
                 onOutput: AppendLog,   // 后台线程回调：内部打码 + Dispatcher 调度
                 onExit: code =>
                 {
@@ -484,11 +551,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
                         _ = Dispatcher.BeginInvoke(new Action(() =>
                         {
                             AppendLog($"退出码 {code}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
-                            SetRunning(false);
-                            StageText.Text = "完成";
-                            ProgressBar.Value = 1;
-                            ProgressText.Text = "100%";
-                            onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
+                            FinishTaskRun(outDir, onCompleted);
                         }));
                     }
                     catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
@@ -508,11 +571,113 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         StartProgressTimer(outDir, milestones ?? ViewMilestones);
     }
 
-    /// <summary>停止当前任务（杀进程树）；页面与停止按钮共用。</summary>
+    /// <summary>任务公共前置：运行中互斥、脚本存在性、批次 + 命令日志、锁输入。返回 false 表示已提示、调用方应直接返回。</summary>
+    private bool TryBeginTaskRun(string scriptPath, string commandLineArgs, string outDir)
+    {
+        if (IsRunning) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return false; }
+        if (!File.Exists(scriptPath)) { Growl.Error($"未找到脚本 {scriptPath}（部署时与 exe 旁挂）。"); return false; }
+
+        _batch = Path.GetFileName(outDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+        AppendLog(Environment.NewLine + "> " + scriptPath + " " + commandLineArgs);
+        WriteCmdLog(scriptPath + " " + commandLineArgs);
+        SetRunning(true);
+        StageText.Text = "运行中";
+        BatchText.Text = _batch;
+        return true;
+    }
+
+    /// <summary>等动作结果后回 UI 线程收尾。必须非阻塞：Completion 的回调线程不得同步等 UI。</summary>
+    private async System.Threading.Tasks.Task ObserveExecutionAsync(IPsExecution execution, string outDir,
+        int timeoutMs, Action<string>? onCompleted)
+    {
+        var outcome = await execution.Completion.ConfigureAwait(false);
+        try
+        {
+            _ = Dispatcher.BeginInvoke(new Action(() => OnExecutionFinished(execution, outcome, outDir, timeoutMs, onCompleted)));
+        }
+        catch (InvalidOperationException) { /* 窗口/Dispatcher 已关闭 */ }
+        catch (System.Threading.Tasks.TaskCanceledException) { /* Dispatcher 正在关闭 */ }
+    }
+
+    /// <summary>常驻会话动作收尾（UI 线程）：先补会话诊断日志，再停表复位运行态，最后释放句柄。
+    /// <b>业务成败不看 outcome.Ok</b>：Ok 只代表协议层/进程层成功，结论一律由页面回调读 result.json 判定。</summary>
+    private void OnExecutionFinished(IPsExecution execution, PsActionOutcome outcome, string outDir,
+        int timeoutMs, Action<string>? onCompleted)
+    {
+        AppendExecutionDiagnostics(outcome, timeoutMs);
+        if (outcome.Kind == PsExecutionKind.Process)
+        {
+            AppendLog($"退出码 {outcome.ExitCode}（0=正常走完 ≠ 全部通过，结论以结果文件为准）");
+        }
+        else
+        {
+            // 超时/停止的尾句由 FinishTaskRun 的唯一结果行给出：这里再补一遍会在一次超时里打出两行相同尾句
+            var tail = outcome.TimedOut || outcome.Canceled ? "。" : "；结论以结果文件为准。";
+            AppendLog($"动作结束（{outcome.Code}，耗时 {(long)outcome.Duration.TotalMilliseconds}ms）{tail}");
+        }
+
+        FinishTaskRun(outDir, onCompleted, outcome);
+        try { execution.Dispose(); } catch { /* 已释放 */ }
+    }
+
+    /// <summary>任务收尾公共段（UI 线程）：补一次增量耗时输出 → 停表复位运行态 → 展示结束态 → 页面回调。
+    /// <paramref name="outcome"/> 为空表示一次性进程路径（退出码已由调用方打印）。</summary>
+    private void FinishTaskRun(string outDir, Action<string>? onCompleted, PsActionOutcome? outcome = null)
+    {
+        // 停表前补一次增量输出：覆盖「最后一次 tick → 动作结束」之间写入的 timer 行
+        AppendNewTimings(outDir);
+        SetRunning(false);   // 停里程碑计时器 + 复位运行态标记（含 _execution / _legacyProc）
+        if (outcome is { TimedOut: true })
+        {
+            StageText.Text = "已超时";
+            AppendLog($"任务已超时终止（{outcome.Code}），结论以结果文件为准。");
+        }
+        else if (outcome is { Canceled: true })
+        {
+            StageText.Text = "已停止";
+            AppendLog("任务已被停止，结论以结果文件为准。");
+        }
+        else
+        {
+            StageText.Text = "完成";
+        }
+        ProgressBar.Value = 1;
+        ProgressText.Text = "100%";
+        onCompleted?.Invoke(outDir);   // 页面级结果处理（填字段表 / verify 展示）
+    }
+
+    /// <summary>执行器给出的会话层诊断补进日志（降级 / 重启重放 / 协议层失败 / 超时 / 已停止）：
+    /// 这几行只解释「动作怎么跑的」，业务结论仍由页面回调读 result.json。</summary>
+    private void AppendExecutionDiagnostics(PsActionOutcome outcome, int timeoutMs)
+    {
+        if (outcome.FellBackToProcess)
+        {
+            AppendLog("[session] 常驻会话冷启动失败，本次已降级为一次性进程。");
+        }
+        if (outcome.AutoRestarted)
+        {
+            AppendLog("[session] 会话已重启并重放只读动作。");
+        }
+        if (!outcome.Ok)
+        {
+            AppendLog($"[错误] {outcome.Code} {outcome.Error}");
+        }
+        if (outcome.TimedOut || outcome.Canceled)
+        {
+            // 停止/超时只在这里打一行「已请求 worker 停止、等它收尾」；最终状态由 FinishTaskRun 的唯一结果行给出。
+            // （旧现象：这里再写一遍「…结论以结果文件为准」，与结果行几乎一字不差，一次停止/超时会连打两行。）
+            AppendLog(outcome.TimedOut
+                ? $"[超时] 动作已到 {(timeoutMs > 0 ? timeoutMs : SessionProtocol.DefaultTimeoutMs) / 1000} 秒超时上限，" +
+                  "已请求 worker 停止并等待收尾；硬件侧可能仍在执行，请勿立即重复提交写动作。"
+                : "已请求停止，等待 worker 收尾…");
+        }
+    }
+
+    /// <summary>停止当前任务（会话动作发 cancel，一次性进程杀进程树）；页面与停止按钮共用。</summary>
     internal void StopTask()
     {
-        if (_proc == null) return;
-        try { _proc.Kill(entireProcessTree: true); } catch { /* 已退出则忽略 */ }
+        _execution?.Stop();   // Stop 负责中止动作并回收进程树
+        try { _legacyProc?.Kill(entireProcessTree: true); } catch { /* 已退出则忽略 */ }
     }
 
     /// <summary>追加日志行：先经 LogRedactor 打码（命令预览 / 日志流统一，防密码泄漏），再 Dispatcher 调度上 UI。</summary>
@@ -553,9 +718,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// 校验失败返回 null 并 Growl 提示。</summary>
     private (string Host, string User, string Pass, IpmiOptions Ipmi)? TryCollectConnection()
     {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return null; }
-        // 设备枚举期间拒绝起第二个子进程（List 不占 _proc，需单独互斥：避免 HDM 会话数/ipmitool 互斥）
-        if (_deviceListRefreshing) { Growl.Warning("设备列表枚举中，请稍候再操作。"); return null; }
+        if (IsRunning) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return null; }
+        // 设备枚举期间拒绝起第二个动作（List 不占 _execution，需单独互斥：避免 HDM 会话数/ipmitool 互斥）
+        if (IsDeviceListRefreshing) { Growl.Warning(DeviceListRefreshingHint); return null; }
         if (!File.Exists(ScriptPaths.FruScript)) { Growl.Error($"未找到脚本 {ScriptPaths.FruScript}（部署时与 exe 旁挂）。"); return null; }
         return (_session.Host, _session.User, _session.Pass, _session.Ipmi);
     }
@@ -683,11 +848,14 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = FruArgsBuilder.Show(host, user, pass, deviceId, outDir, ipmi);
+        var psArgs = FruArgsBuilder.Show(host, user, pass, deviceId, outDir, ipmi);
+        // 只读预览：timeoutMs=0 用会话默认超时；补进程目标以便会话冷启动失败时降级
+        var request = PsActionRequest.ForSession(PsVerbs.FruShow, psArgs.ToJsonArgs(), timeoutMs: 0)
+            .WithProcessTarget(ScriptPaths.FruScript, psArgs);
 
         ResetEditState("连接中");
         _pendingContext = new(FruArgsBuilder.NormalizeHost(host), user, deviceId, ipmi);
-        RunTask(ScriptPaths.FruScript, args, outDir, ParseLoadResult, EditMilestones);
+        RunTask(request, outDir, ParseLoadResult, EditMilestones);
         return true;
     }
 
@@ -782,15 +950,18 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var batch = "E" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
         var setItems = _diffs.Select(d => $"{d.Key}={d.NewValue}").ToList();
-        var args = FruArgsBuilder.Set(host, user, pass, deviceId, setItems, jsonFile: null,
+        var psArgs = FruArgsBuilder.Set(host, user, pass, deviceId, setItems, jsonFile: null,
             force: true, yes: true, outDir, backupFile, ipmi,
             backupDir: ipmi.Enabled ? ScriptPaths.BackupRoot : null);
+        // 写动作：给足 5 分钟（多次写入 + 回读校验），且不得用只读动词（只读动词会在会话重启后自动重放）
+        var request = PsActionRequest.ForSession(PsVerbs.FruSet, psArgs.ToJsonArgs(), 300_000)
+            .WithProcessTarget(ScriptPaths.FruScript, psArgs);
 
         EditStatus = "Idle";
         EditStatusBadge.Text = "提交中";
         EditResultMeta.Text = "";
         SkippedTagHint.Visibility = Visibility.Collapsed;
-        RunTask(ScriptPaths.FruScript, args, outDir, ParseSetResult, EditMilestones);
+        RunTask(request, outDir, ParseSetResult, EditMilestones);
     }
 
     /// <summary>提交流程结束：展示 verify（passed/failed/noop）+ written 明细；backupFile 非空时启用恢复入口。</summary>
@@ -907,7 +1078,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     /// <summary>
     /// 逐个处理待关联旧 SN（串行）：队列空则收尾返回；否则取出一项弹「是/否」（默认「是」），
-    /// 选「否」继续下一项；选「是」起 Link 子进程后立即返回，等它结束（<c>SetRunning(false)</c> 已清空 _proc）
+    /// 选「否」继续下一项；选「是」起 Link 子进程后立即返回，等它结束（<c>SetRunning(false)</c> 已清空运行态句柄）
     /// 再由完成回调继续下一项 —— 因此永远不会触发 <see cref="RunTask"/> 的「已有任务运行中」互斥。
     /// </summary>
     private void PromptNextLink()
@@ -921,13 +1092,14 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
             // 每次新建结果目录（毫秒级时间戳：连续两次关联不会撞同一目录、互相覆盖 result.json）；脚本自建目录并写 result.json
             var outDir = Path.Combine(ScriptPaths.OutRoot, "K" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
+            // 该脚本不在常驻会话动词白名单，只能一次性进程
             RunTask(ScriptPaths.IdentityScript,
-                FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, _pendingLinkIdentityId, oldSn, outDir),
+                FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, _pendingLinkIdentityId, oldSn, outDir).ToCommandLine(),
                 outDir,
                 completed =>
                 {
                     ParseLinkAfterSet(completed, oldSn);
-                    PromptNextLink();   // 本次 Link 已结束（_proc 已置空）：继续询问下一个旧 SN
+                    PromptNextLink();   // 本次 Link 已结束（运行态已复位）：继续询问下一个旧 SN
                 },
                 LinkMilestones);
             return;
@@ -1103,7 +1275,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// </summary>
     private void LinkOldBackup()
     {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        if (IsRunning) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
         if (!File.Exists(ScriptPaths.IdentityScript))
         {
             Growl.Error($"未找到脚本 {ScriptPaths.IdentityScript}（部署时与 exe 旁挂）。");
@@ -1141,7 +1313,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         var batch = "K" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, identityId, picked.Serial, outDir);
+        var args = FruArgsBuilder.LinkOldSerial(ScriptPaths.BackupRoot, identityId, picked.Serial, outDir).ToCommandLine();
+        // 该脚本不在常驻会话动词白名单，只能一次性进程
         RunTask(ScriptPaths.IdentityScript, args, outDir,
             completed => ParseLinkResult(completed, picked.Serial, identityId), LinkMilestones);
     }
@@ -1217,7 +1390,7 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
     /// </summary>
     private void MigrateOldBackups()
     {
-        if (_proc != null) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
+        if (IsRunning) { Growl.Warning("已有任务运行中，请先等待结束或停止。"); return; }
         if (!File.Exists(ScriptPaths.IdentityScript))
         {
             Growl.Error($"未找到脚本 {ScriptPaths.IdentityScript}（部署时与 exe 旁挂）。");
@@ -1234,7 +1407,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         var dirs = MigrationDirs();
         // 每次新建结果目录（毫秒级时间戳：预演结果不会被上一次执行的 result.json 覆盖）
         var outDir = Path.Combine(ScriptPaths.OutRoot, "M" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
-        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: false, outDir), outDir,
+        // 该脚本不在常驻会话动词白名单，只能一次性进程
+        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: false, outDir).ToCommandLine(), outDir,
             completed => ConfirmMigrate(dirs, completed), MigrateMilestones);
     }
 
@@ -1285,7 +1459,8 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         }
 
         var applyOut = Path.Combine(ScriptPaths.OutRoot, "M" + DateTime.Now.ToString("yyyyMMdd_HHmmss_fff"));
-        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: true, applyOut), applyOut,
+        // 该脚本不在常驻会话动词白名单，只能一次性进程
+        RunTask(ScriptPaths.IdentityScript, FruArgsBuilder.MigrateIdentity(dirs, apply: true, applyOut).ToCommandLine(), applyOut,
             ParseMigrateApplied, MigrateMilestones);
     }
 
@@ -1395,18 +1570,23 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
         var batch = "R" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
         var outDir = Path.Combine(ScriptPaths.OutRoot, batch);
-        var args = entry.Type == BackupType.Field
+        var psArgs = entry.Type == BackupType.Field
             ? FruArgsBuilder.Set(host, user, pass, deviceId, setItems: null, jsonFile: entry.Path,
                 force: true, yes: true, outDir, backupFile: null, ipmi,
                 backupDir: ipmi.Enabled ? ScriptPaths.BackupRoot : null)
             : FruArgsBuilder.RestoreImage(host, user, pass, deviceId, entry.Path, yes: true, outDir, ipmi);
+        // 恢复是写动作：给足 10 分钟（整块 EEPROM 写入 + 回读校验）；
+        // ps1 里 RestoreImage 分支先于 Show/Set 判定，动词取 fru.Set 不会改变恢复流程，
+        // 但绝不能用只读动词——只读动作会在会话重启后被自动重放，等于重复写硬件
+        var request = PsActionRequest.ForSession(PsVerbs.FruSet, psArgs.ToJsonArgs(), 600_000)
+            .WithProcessTarget(ScriptPaths.FruScript, psArgs);
 
         RestoreStatus = "Idle";
         RestoreStatusBadge.Text = "恢复中";
         RestoreResultMeta.Text = "";
         RestoreGrid.ItemsSource = null;
         EmptyRestoreHint.Visibility = Visibility.Visible;
-        RunTask(ScriptPaths.FruScript, args, outDir, ParseRestoreResult,
+        RunTask(request, outDir, ParseRestoreResult,
             entry.Type == BackupType.Field ? EditMilestones : RestoreMilestones);
     }
 
@@ -1561,11 +1741,13 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void StartProgressTimer(string outDir, (string Label, int StageIdx)[] milestones)
     {
+        _timingShown = 0;   // 新批次：分步耗时日志从头开始增量输出
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _progressTimer.Tick += (_, _) =>
         {
             if (!Directory.Exists(outDir)) return;
             var v = ProgressScanner.Scan(outDir);
+            AppendNewTimings(outDir);
             ProgressBar.Value = v;
             // 百分比展示（0..100），结果文件出现即 100%
             ProgressText.Text = $"{(int)(v * 100)}%";
@@ -1608,8 +1790,18 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
         {
             _progressTimer?.Stop();
             _progressTimer = null;
-            _proc = null;
+            _execution = null;    // 句柄由收尾逻辑负责 Dispose，这里只复位运行态标记
+            _legacyProc = null;
         }
+    }
+
+    /// <summary>把 progress.jsonl 里新增的 timer 行追加到日志面板（<c>[耗时] step 117ms</c>）。
+    /// 只做展示：不读比例、不改进度条；已输出条数记在字段里，同一次运行不重复打印。</summary>
+    private void AppendNewTimings(string outDir)
+    {
+        var (lines, shown) = TimingLogFormatter.TakeNew(ProgressScanner.ReadTimings(outDir), _timingShown);
+        _timingShown = shown;
+        foreach (var line in lines) { AppendLog(line); }
     }
 
     // ---------------- 导出报告 / 主题 / 屏幕适配 ----------------
@@ -1629,7 +1821,9 @@ public partial class MainWindow : HandyControl.Controls.Window, INotifyPropertyC
 
     private void ThemeBtn_Click(object sender, RoutedEventArgs e)
     {
-        if (_proc != null) { Growl.Warning("任务运行中不能切换主题，请先停止。"); return; }
+        if (IsRunning) { Growl.Warning("任务运行中不能切换主题，请先停止。"); return; }
+        // 换肤要重建主窗口，与「切换连接」同样的排队风险：设备列表刷新中一并拒绝（提示文案复用同一常量）
+        if (IsDeviceListRefreshing) { Growl.Warning(DeviceListRefreshingHint); return; }
         var app = App.CurrentApp;
         if (app == null) return;
         app.ApplyTheme(!app.IsDarkTheme);   // 换肤会重建主窗口（新窗口按新主题渲染，即时生效）

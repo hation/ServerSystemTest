@@ -8,7 +8,8 @@ namespace H3CFruGui.Core;
 public record IpmiOptions(string? Tool, string? User, string? Pass, int Port = 623, bool Enabled = true, bool Preferred = false);
 
 /// <summary>
-/// H3C-FRU.ps1 参数装配：把 GUI 页面参数拼成 ps1 -Command 内联字符串（复用 <see cref="ArgsBuilder.JoinArgs"/> 单引号转义）。
+/// H3C-FRU.ps1 参数装配：返回 <see cref="PsArgs"/>，<c>ToCommandLine()</c> 给出与历史逐字一致的 ps1 -Command 内联字符串
+/// （复用 <see cref="ArgsBuilder.JoinArgs"/> 单引号转义），<c>ToJsonArgs()</c> 给出常驻会话协议用的 JSON 对象。
 /// 约定：
 ///   - 拼参顺序固定 <c>-Base -User -Pass -Action -DeviceId [-Set|-JsonFile|-RestoreImage] [-Force] -Yes -OutDir [-BackupFile] [IpmiArgs]</c>；
 ///   - <c>-Yes</c> 恒传（GUI 子进程绝不落到交互提示）；<c>-Json</c>（Show）保证 stdout 纯 JSON；
@@ -20,102 +21,81 @@ public static class FruArgsBuilder
     private static readonly Regex IpmiPassRegex = new(@"(-IpmiPass\s+)(?:'[^']*(?:''[^']*)*'|\S+)", RegexOptions.Compiled);
 
     /// <summary>Show：<c>-Base -User -Pass -Action Show -DeviceId -Json -Yes -OutDir [IpmiArgs]</c>。</summary>
-    public static string Show(string baseUrl, string user, string pass, int deviceId, string outDir, IpmiOptions? ipmi = null)
+    public static PsArgs Show(string baseUrl, string user, string pass, int deviceId, string outDir, IpmiOptions? ipmi = null)
     {
         var a = Common(baseUrl, user, pass);
-        a.Add("-Action"); a.Add("Show");
-        a.Add("-DeviceId"); a.Add(deviceId.ToString());
-        a.Add("-Json");
-        a.Add("-Yes");
-        a.Add("-OutDir"); a.Add(outDir);
-        a.AddRange(IpmiArgs(ipmi));
-        return ArgsBuilder.JoinArgs(a);
+        a.Add("Action", "Show");
+        a.Add("DeviceId", deviceId.ToString());
+        a.AddSwitch("Json");
+        a.AddSwitch("Yes");
+        a.Add("OutDir", outDir);
+        AddIpmi(a, ipmi);
+        return a;
     }
 
     /// <summary>List：<c>-Base -User -Pass -Action List -Json -Yes -OutDir [IpmiArgs]</c>。
     /// 与 <see cref="Show"/> 同构但不输出 <c>-DeviceId</c>（List 未选设备，脚本侧 deviceId 固定 -1）。</summary>
-    public static string ListDevices(string? baseUrl, string user, string pass, string outDir, IpmiOptions? ipmi = null)
+    public static PsArgs ListDevices(string? baseUrl, string user, string pass, string outDir, IpmiOptions? ipmi = null)
     {
         var a = Common(baseUrl, user, pass);
-        a.Add("-Action"); a.Add("List");
-        a.Add("-Json");
-        a.Add("-Yes");
-        a.Add("-OutDir"); a.Add(outDir);
-        a.AddRange(IpmiArgs(ipmi));
-        return ArgsBuilder.JoinArgs(a);
+        a.Add("Action", "List");
+        a.AddSwitch("Json");
+        a.AddSwitch("Yes");
+        a.Add("OutDir", outDir);
+        AddIpmi(a, ipmi);
+        return a;
     }
 
     /// <summary>Set：<c>-Base -User -Pass -Action Set -DeviceId [-Set 'k=v','k2=v2' | -JsonFile &lt;path&gt;] [-Force] -Yes -OutDir [-BackupFile] [-BackupDir] [IpmiArgs]</c>。
     /// <c>-Set</c> 只出现一次，多条目合并为 PS 数组字面量（脚本 <c>[string[]]$Set</c>）。
     /// <paramref name="backupDir"/> 非空时传 <c>-BackupDir</c>（IPMI 写前 EEPROM 整块镜像备份目录；仅 IPMI 模式使用）。</summary>
-    public static string Set(string baseUrl, string user, string pass, int deviceId, IReadOnlyList<string>? setItems,
+    public static PsArgs Set(string baseUrl, string user, string pass, int deviceId, IReadOnlyList<string>? setItems,
         string? jsonFile, bool force, bool yes, string outDir, string? backupFile, IpmiOptions? ipmi = null,
         string? backupDir = null)
     {
         var a = Common(baseUrl, user, pass);
-        a.Add("-Action"); a.Add("Set");
-        a.Add("-DeviceId"); a.Add(deviceId.ToString());
-
-        var tail = new List<string>();
-        if (!string.IsNullOrEmpty(jsonFile)) { tail.Add("-JsonFile"); tail.Add(jsonFile); }
-        if (force) tail.Add("-Force");
-        if (yes) tail.Add("-Yes");
-        tail.Add("-OutDir"); tail.Add(outDir);
-        if (!string.IsNullOrEmpty(backupFile)) { tail.Add("-BackupFile"); tail.Add(backupFile); }
-        if (!string.IsNullOrEmpty(backupDir)) { tail.Add("-BackupDir"); tail.Add(backupDir); }
-        tail.AddRange(IpmiArgs(ipmi));
-
-        var parts = new List<string> { ArgsBuilder.JoinArgs(a) };
-        var setSegment = SetSegment(setItems);
-        if (setSegment != null) { parts.Add(setSegment); }
-        if (tail.Count > 0) { parts.Add(ArgsBuilder.JoinArgs(tail)); }
-        return string.Join(" ", parts);
-    }
-
-    /// <summary>
-    /// <c>-Set</c> 段：多个 key=val 合并为**单个** <c>-Set</c> + PowerShell 数组字面量
-    /// （<c>-Set 'a=1','b=2'</c>），因脚本 <c>[string[]]$Set</c> 重复传参会绑定失败。
-    /// 空条目跳过；无条目返回 null（不输出 -Set）。
-    /// </summary>
-    private static string? SetSegment(IReadOnlyList<string>? setItems)
-    {
-        if (setItems == null) { return null; }
-        var quoted = new List<string>();
-        foreach (var item in setItems)
-        {
-            if (!string.IsNullOrEmpty(item)) { quoted.Add(ArgsBuilder.Quote(item)); }
-        }
-        return quoted.Count == 0 ? null : "-Set " + string.Join(",", quoted);
+        a.Add("Action", "Set");
+        a.Add("DeviceId", deviceId.ToString());
+        // -Set 只出现一次，多条目合并为 PS 数组字面量（脚本 [string[]]$Set）
+        a.AddMany("Set", setItems);
+        a.Add("JsonFile", jsonFile);
+        if (force) { a.AddSwitch("Force"); }
+        if (yes) { a.AddSwitch("Yes"); }
+        a.Add("OutDir", outDir);
+        a.Add("BackupFile", backupFile);
+        a.Add("BackupDir", backupDir);
+        AddIpmi(a, ipmi);
+        return a;
     }
 
     /// <summary>
     /// 镜像恢复：<c>-Base -User -Pass -Action Show -DeviceId -RestoreImage &lt;path&gt; -Yes -OutDir [IpmiArgs]</c>。
     /// 脚本以 <c>$RestoreImage</c> 分支触发恢复（位于 Show/Set 分支之前），<c>-Action</c> 取值不影响恢复流程。
     /// </summary>
-    public static string RestoreImage(string baseUrl, string user, string pass, int deviceId, string imagePath,
+    public static PsArgs RestoreImage(string baseUrl, string user, string pass, int deviceId, string imagePath,
         bool yes, string outDir, IpmiOptions? ipmi = null)
     {
         var a = Common(baseUrl, user, pass);
-        a.Add("-Action"); a.Add("Show");
-        a.Add("-DeviceId"); a.Add(deviceId.ToString());
-        a.Add("-RestoreImage"); a.Add(imagePath);
-        if (yes) a.Add("-Yes");
-        a.Add("-OutDir"); a.Add(outDir);
-        a.AddRange(IpmiArgs(ipmi));
-        return ArgsBuilder.JoinArgs(a);
+        a.Add("Action", "Show");
+        a.Add("DeviceId", deviceId.ToString());
+        a.Add("RestoreImage", imagePath);
+        if (yes) { a.AddSwitch("Yes"); }
+        a.Add("OutDir", outDir);
+        AddIpmi(a, ipmi);
+        return a;
     }
 
     /// <summary>BMC 自动嗅探：<c>[-User u] [-Pass p] -TimeoutSec n [-ScanRanges r1,r2] -Json -OutDir dir</c>。</summary>
-    public static string Discover(string user, string? pass, IReadOnlyList<string>? scanRanges, int timeoutSec, string outDir)
+    public static PsArgs Discover(string user, string? pass, IReadOnlyList<string>? scanRanges, int timeoutSec, string outDir)
     {
-        var a = new List<string>();
-        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
-        if (!string.IsNullOrEmpty(pass)) { a.Add("-Pass"); a.Add(pass); }
-        a.Add("-TimeoutSec"); a.Add(timeoutSec.ToString());
-        if (scanRanges is { Count: > 0 }) { a.Add("-ScanRanges"); a.Add(string.Join(",", scanRanges)); }
-        a.Add("-Json");
-        a.Add("-OutDir"); a.Add(outDir);
-        return ArgsBuilder.JoinArgs(a);
+        var a = new PsArgs();
+        a.Add("User", user);
+        a.Add("Pass", pass);
+        a.Add("TimeoutSec", timeoutSec.ToString());
+        if (scanRanges is { Count: > 0 }) { a.Add("ScanRanges", string.Join(",", scanRanges)); }
+        a.AddSwitch("Json");
+        a.Add("OutDir", outDir);
+        return a;
     }
 
     /// <summary>
@@ -123,17 +103,17 @@ public static class FruArgsBuilder
     /// （H3C-Fru-Identity.ps1）。<c>-Yes</c> 恒传避免 Read-Host 挂起；<c>-Force</c> **绝不自动追加**
     /// （证据不符时把脚本 reason 展示给用户）。
     /// </summary>
-    public static string LinkOldSerial(string backupRoot, string identityId, string oldSerial, string outDir)
+    public static PsArgs LinkOldSerial(string backupRoot, string identityId, string oldSerial, string outDir)
     {
-        var a = new List<string>();
-        a.Add("-Action"); a.Add("Link");
-        a.Add("-BackupDir"); a.Add(backupRoot);
-        a.Add("-IdentityId"); a.Add(identityId);
-        a.Add("-OldSerial"); a.Add(oldSerial);
-        a.Add("-Yes");
-        a.Add("-Json");
-        a.Add("-OutDir"); a.Add(outDir);
-        return ArgsBuilder.JoinArgs(a);
+        var a = new PsArgs();
+        a.Add("Action", "Link");
+        a.Add("BackupDir", backupRoot);
+        a.Add("IdentityId", identityId);
+        a.Add("OldSerial", oldSerial);
+        a.AddSwitch("Yes");
+        a.AddSwitch("Json");
+        a.Add("OutDir", outDir);
+        return a;
     }
 
     /// <summary>
@@ -143,54 +123,51 @@ public static class FruArgsBuilder
     /// 空白目录跳过；目录全为空 → <see cref="ArgumentException"/>（GUI 已保证非空，抛错暴露编程错误）。
     /// 注意：目录路径不得含逗号 —— 脚本按逗号归一化 CLI 传参（<c>Split(',')</c>），含逗号会被拆成多段。
     /// </summary>
-    public static string MigrateIdentity(IReadOnlyList<string> dirs, bool apply, string outDir)
+    public static PsArgs MigrateIdentity(IReadOnlyList<string> dirs, bool apply, string outDir)
     {
-        var quoted = new List<string>();
+        var kept = new List<string>();
         if (dirs != null)
         {
             foreach (var dir in dirs)
             {
-                if (!string.IsNullOrWhiteSpace(dir)) { quoted.Add(ArgsBuilder.Quote(dir)); }
+                if (!string.IsNullOrWhiteSpace(dir)) { kept.Add(dir); }
             }
         }
-        if (quoted.Count == 0) { throw new ArgumentException("迁移至少需要一个备份目录"); }
+        if (kept.Count == 0) { throw new ArgumentException("迁移至少需要一个备份目录"); }
 
-        var parts = new List<string> { ArgsBuilder.JoinArgs(new List<string> { "-Action", "Migrate" }) };
-        parts.Add("-BackupDir " + string.Join(",", quoted));
-
-        var tail = new List<string>();
-        if (apply) { tail.Add("-Apply"); }
-        tail.Add("-Json");
-        tail.Add("-OutDir"); tail.Add(outDir);
-        parts.Add(ArgsBuilder.JoinArgs(tail));
-        return string.Join(" ", parts);
+        var a = new PsArgs();
+        a.Add("Action", "Migrate");
+        a.AddMany("BackupDir", kept);
+        if (apply) { a.AddSwitch("Apply"); }
+        a.AddSwitch("Json");
+        a.Add("OutDir", outDir);
+        return a;
     }
 
     /// <summary>清除登录状态（全部清空）：<c>-Action Clear -Json -OutDir &lt;dir&gt;</c>。</summary>
-    public static string SessionCacheClear(string outDir)
+    public static PsArgs SessionCacheClear(string outDir)
     {
-        var a = new List<string>();
-        a.Add("-Action"); a.Add("Clear");
-        a.Add("-Json");
-        a.Add("-OutDir"); a.Add(outDir);
-        return ArgsBuilder.JoinArgs(a);
+        var a = new PsArgs();
+        a.Add("Action", "Clear");
+        a.AddSwitch("Json");
+        a.Add("OutDir", outDir);
+        return a;
     }
 
     /// <summary>按主机+用户删除登录状态：<c>-Action Remove -Base &lt;host&gt; -User &lt;u&gt; -Json -OutDir &lt;dir&gt;</c>；
     /// host 无 scheme（不含 <c>://</c>）时补 <c>https://</c>（复用 <see cref="NormalizeHost"/> 去前缀/尾斜杠/小写后拼接）。</summary>
-    public static string SessionCacheRemove(string host, string user, string outDir)
+    public static PsArgs SessionCacheRemove(string host, string user, string outDir)
     {
-        var a = new List<string>();
-        a.Add("-Action"); a.Add("Remove");
+        var a = new PsArgs();
+        a.Add("Action", "Remove");
         if (!string.IsNullOrEmpty(host))
         {
-            a.Add("-Base");
-            a.Add(host.Contains("://", StringComparison.Ordinal) ? host : "https://" + NormalizeHost(host));
+            a.Add("Base", host.Contains("://", StringComparison.Ordinal) ? host : "https://" + NormalizeHost(host));
         }
-        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
-        a.Add("-Json");
-        a.Add("-OutDir"); a.Add(outDir);
-        return ArgsBuilder.JoinArgs(a);
+        a.Add("User", user);
+        a.AddSwitch("Json");
+        a.Add("OutDir", outDir);
+        return a;
     }
 
     /// <summary>打码日志行中的 <c>-Pass</c> / <c>-IpmiPass</c> 及其值（单引号包裹或裸 token）→ <c>***</c>。</summary>
@@ -223,13 +200,25 @@ public static class FruArgsBuilder
         return a;
     }
 
-    /// <summary>-Base/-User/-Pass（空值省略：脚本 -Yes 时缺密码直接报错，绝不 Read-Host 挂起）。</summary>
-    private static List<string> Common(string? baseUrl, string user, string pass)
+    /// <summary>IPMI 参数：规则同 <see cref="IpmiArgs"/>，但以 <see cref="PsArgs"/> 条目追加（开关/带值可区分，供会话协议用）。</summary>
+    private static void AddIpmi(PsArgs a, IpmiOptions? ipmi)
     {
-        var a = new List<string>();
-        if (!string.IsNullOrEmpty(baseUrl)) { a.Add("-Base"); a.Add(baseUrl); }
-        if (!string.IsNullOrEmpty(user)) { a.Add("-User"); a.Add(user); }
-        if (!string.IsNullOrEmpty(pass)) { a.Add("-Pass"); a.Add(pass); }
+        if (ipmi is null) { return; }
+        if (!ipmi.Enabled) { a.AddSwitch("NoIpmi"); return; }
+        a.Add("IpmiTool", ipmi.Tool);
+        a.Add("IpmiUser", ipmi.User);
+        a.Add("IpmiPass", ipmi.Pass);
+        a.Add("IpmiPort", ipmi.Port.ToString());
+        if (ipmi.Preferred) { a.AddSwitch("IpmiPreferred"); }
+    }
+
+    /// <summary>-Base/-User/-Pass（空值省略：脚本 -Yes 时缺密码直接报错，绝不 Read-Host 挂起）。</summary>
+    private static PsArgs Common(string? baseUrl, string user, string pass)
+    {
+        var a = new PsArgs();
+        a.Add("Base", baseUrl);
+        a.Add("User", user);
+        a.Add("Pass", pass);
         return a;
     }
 }

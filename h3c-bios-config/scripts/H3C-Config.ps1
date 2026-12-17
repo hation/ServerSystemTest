@@ -62,28 +62,30 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 # lib 顶层 $script:Base 与脚本 param $Base 同名同作用域，dot-source 前先保存后恢复
 $paramBase = $Base
-. "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+# 常驻 host（Session-Host.ps1）进程内 lib 只允许加载一次：再 dot-source 会清空 $script:Token /
+# $script:HdmSessionReady 等会话态，等于每个动作都重新登录，所以 host 模式下跳过。
+if (-not $script:PsiHostLoad) {
+    . "$PSScriptRoot\H3C-Redfish-Lib.ps1"
+}
 $Base = $paramBase
 
-$script:actionCode = 1
-$script:errorText = $null
-$script:serverOut = $null
-$script:RowList = New-Object System.Collections.ArrayList
-$script:WarnList = New-Object System.Collections.ArrayList
-# Apply 结果字段（Preview 时保持空值）
-$script:BackupPathOut = $null
-$script:PatchList = New-Object System.Collections.ArrayList
-$script:AccountOutList = New-Object System.Collections.ArrayList
-$script:RebootOut = $false
-$script:DhcpSwitchOut = $null
-# 目录模式：分组清单（H3C 为空，保持输出不变）与 -Items/-Groups/-RiskMax 过滤条件
-$script:GroupOut = @()
-$script:ItemFilter = @()
-$script:GroupFilter = @()
-$script:RiskMaxRank = 3
-$script:FilterGiven = $false
-$script:AllowNeedsConfirm = [bool]$AllowNeedsConfirm
-$script:TargetValueMap = @{}
+# Redfish 会话复用：常驻 host 内同一 Base+User 且认证指纹未变时不再打一次 login:redfish；
+# CLI 单独运行（无 host）时 $script:HdmSessionReady 恒为 $null，等价于直接 Connect-HDM，行为不变。
+# 三个入口脚本（FRU / Config / Bios-Snapshot）各有一份同名 Ensure-HdmSession，宿主要 dot-source 多份时
+# 「后定义的覆盖先定义的」。这个标记必须在三处都维护同一语义，否则覆盖顺序一变，调用方的
+# 「复用会话时不许回填 Base」护栏就静默失效（写到上一次连接的主机上）。
+function Ensure-HdmSession {
+    param(
+        [string]$Base = '',
+        [string]$User = '',
+        [AllowEmptyString()][string]$Pass = '',
+        [switch]$NonInteractive,
+        [switch]$Quiet
+    )
+    $script:HdmSessionReused = $false
+    if (Test-HdmSessionReadyFor -Base $Base -User $User) { $script:HdmSessionReused = $true; return }
+    Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$NonInteractive -Quiet:$Quiet
+}
 
 # ---- 通用工具 ----
 
@@ -1058,9 +1060,10 @@ function Invoke-BiosWrites {
     $path = [string]$script:RfRes.BiosSettings
     if ([string]::IsNullOrWhiteSpace($path)) { throw '无法确定 Bios/Settings 路径（统一资源解析失败）' }
     # 预览与写入之间设备状态可能变化：写入前取一次 Bios.Attributes 做字段存在性快照
+    # -NoMemo：这里要的就是"写入前一刻"的字段列表，命中预览阶段的缓存等于没重读。
     $liveAttrs = $null
     try {
-        $liveBios = Get-Rf $script:RfRes.Bios
+        $liveBios = Get-Rf $script:RfRes.Bios -NoMemo
         if ($null -ne $liveBios) { $liveAttrs = $liveBios.Attributes }
     } catch { $liveAttrs = $null }
     foreach ($row in @($script:RowList.ToArray())) {
@@ -1488,7 +1491,60 @@ function Invoke-ListCatalog {
     }
 }
 
-# ---- 主流程 ----
+# ---- 主流程（抽成函数：常驻 host 直接调用，不再 dot-source 整个脚本重复求值）----
+function Invoke-ConfigAction {
+    [CmdletBinding()]
+    param(
+        [ValidateSet('Preview', 'Apply')][string]$Action = 'Preview',
+        [string]$ConfigPath,
+        [string]$Base,
+        [string]$User,
+        [string]$Pass,
+        [string]$PasswordFile,
+        [string]$Brand,
+        [string]$MapPath,
+        [switch]$Reboot,
+        [switch]$Yes,
+        [switch]$Json,
+        [string]$OutDir,
+        [string]$BackupPath,
+        [int]$RebootTimeoutSec = 900,
+        [string]$TargetPath,
+        [string]$CatalogPath,
+        [string]$Items,
+        [string]$Groups,
+        [ValidateSet('low', 'medium', 'high')][string]$RiskMax = 'high',
+        [switch]$AllowNeedsConfirm,
+        [switch]$ListCatalog
+    )
+    $script:PsiActionResult = 0
+    # 结果与状态：每次调用都要重置（host 模式下 $script: 指向宿主作用域，不重置会串上一轮的行/补丁/告警）
+    $script:actionCode = 1
+    $script:errorText = $null
+    $script:serverOut = $null
+    $script:RowList = New-Object System.Collections.ArrayList
+    $script:WarnList = New-Object System.Collections.ArrayList
+    # Apply 结果字段（Preview 时保持空值）
+    $script:BackupPathOut = $null
+    $script:PatchList = New-Object System.Collections.ArrayList
+    $script:AccountOutList = New-Object System.Collections.ArrayList
+    $script:RebootOut = $false
+    $script:DhcpSwitchOut = $null
+    # 目录模式：分组清单（H3C 为空，保持输出不变）与 -Items/-Groups/-RiskMax 过滤条件
+    $script:GroupOut = @()
+    $script:ItemFilter = @()
+    $script:GroupFilter = @()
+    $script:RiskMaxRank = 3
+    $script:FilterGiven = $false
+    $script:AllowNeedsConfirm = [bool]$AllowNeedsConfirm
+    $script:TargetValueMap = @{}
+    # Write-Info / Write-ConfigResult / Invoke-Apply 读的是脚本作用域变量，按本次参数回填，
+    # 否则 host 模式下读到的是上一轮的值，输出与确认门控都会错。
+    $script:Action = $Action
+    $script:Json = [bool]$Json
+    $script:OutDir = $OutDir
+    # 取消安全边界 ①：动作入口（尚未连接、未写主机）
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
 
 try {
     if ($RebootTimeoutSec -le 0) { throw '参数 -RebootTimeoutSec 必须大于 0' }
@@ -1504,7 +1560,7 @@ try {
         $listBrand = 'XorcoreBMC'
         if (-not [string]::IsNullOrWhiteSpace($Brand)) { $listBrand = $Brand }
         Invoke-ListCatalog -BrandName $listBrand
-        exit 0
+        return
     }
 
     $isApply = ($Action -eq 'Apply')
@@ -1543,7 +1599,7 @@ try {
 
     # 2) 连接 HDM（-auto 发现由 lib 处理；-Json 时抑制提示）
     try {
-        Connect-HDM -Base $Base -User $User -Pass $Pass -NonInteractive:$false -Quiet:$Json
+        Ensure-HdmSession -Base $Base -User $User -Pass $Pass -NonInteractive:$false -Quiet:$Json
     } catch {
         $target = $Base
         if ([string]::IsNullOrWhiteSpace($target)) { $target = '自动发现地址' }
@@ -1552,6 +1608,10 @@ try {
         throw ("连接 HDM 失败（{0}）：{1}。请检查地址是否可达、用户名与密码是否正确。" -f $target, $detail)
     }
     Write-Info ("已连接 {0}（认证方式：{1}）" -f $script:Base, $script:AuthMode)
+    # host 模式下把既有阶段边界上报给 GUI（CLI 单独运行时是 no-op stub）
+    Send-PsiProgress -Type 'stage' -Stage 'connect'
+    # 取消安全边界 ②：连接完成、尚未读取或写入任何配置
+    if (Test-PsiCancelRequested) { $script:PsiActionResult = 1; return }
 
     # 2b) 显式 -Brand：与自动识别不同时按指定品牌重新解析资源
     if (-not [string]::IsNullOrWhiteSpace($Brand)) {
@@ -1568,6 +1628,7 @@ try {
 
     $script:serverOut = Get-SysInfo
     Write-Info ("服务器：SN {0} / {1} / BIOS {2}" -f $script:serverOut.serialNumber, $script:serverOut.model, $script:serverOut.biosVersion)
+    Send-PsiProgress -Type 'stage' -Stage 'query'
 
     # 3) 清单（单一事实源）
     if ($catalogMode) {
@@ -1597,10 +1658,13 @@ try {
         if (-not (Read-YesNo -Prompt '确认执行上述修改？(Y/N)')) {
             Write-Info '已取消（未写入任何配置）'
             Write-ConfigResult -Code 0
-            exit 0
+            return
         }
     }
-    if ($isApply) { Invoke-Apply -Config $config }
+    if ($isApply) {
+        Send-PsiProgress -Type 'stage' -Stage 'write'
+        Invoke-Apply -Config $config
+    }
 
     $script:actionCode = 0
 } catch {
@@ -1608,5 +1672,19 @@ try {
     $script:actionCode = 1
 }
 
+Send-PsiProgress -Type 'stage' -Stage 'done'
 Write-ConfigResult -Code $script:actionCode
-exit $script:actionCode
+$script:PsiActionResult = $script:actionCode
+return
+}
+
+# ---- 执行守卫 ----
+# host 模式（Session-Host.ps1 已置 $script:PsiHostLoad）：只定义函数，不执行主流程、不 exit，
+# 否则会把常驻进程带走；CLI 单独 -File 运行时走原来的路径，退出码/标准输出/结果文件逐字不变。
+if (-not $script:PsiHostLoad) {
+    # CLI 没有管道：取消钩子恒为 $false、进度事件丢弃（host 模式下由 Session-Host.ps1 提供同名函数，此处不覆盖）
+    function Test-PsiCancelRequested { return $false }
+    function Send-PsiProgress { param([string]$Type, [string]$Stage, $Data) }
+    Invoke-ConfigAction @PSBoundParameters
+    exit $script:PsiActionResult
+}

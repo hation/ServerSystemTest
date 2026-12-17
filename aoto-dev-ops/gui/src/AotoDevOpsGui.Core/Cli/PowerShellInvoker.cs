@@ -95,7 +95,13 @@ public sealed class PowerShellInvoker
                 runnerPath,
             };
 
-            return await ProcessRunner.RunAsync(_powershellPath, arguments, mergedOptions, ct).ConfigureAwait(false);
+            var result = await ProcessRunner.RunAsync(_powershellPath, arguments, mergedOptions, ct).ConfigureAwait(false);
+
+            // 命令日志补一行总耗时（仅展示：退出码/结果不受影响），文案与 ProcessRunner 一致
+            WriteCommandLogLine(ProcessRunner.FormatDurationLine(
+                result.Duration, result.ExitCode, result.TimedOut, result.Canceled));
+
+            return result;
         }
         finally
         {
@@ -233,7 +239,12 @@ public sealed class PowerShellInvoker
         }
 
         var line = LogRedactor.Redact(builder.ToString());
+        WriteCommandLogLine(line);
+    }
 
+    /// <summary>命令日志追加一行（写入前统一打码）；写失败不影响 CLI 执行，仅调试输出。</summary>
+    private void WriteCommandLogLine(string line)
+    {
         try
         {
             var directory = Path.GetDirectoryName(_cmdLogPath);
@@ -242,7 +253,10 @@ public sealed class PowerShellInvoker
                 Directory.CreateDirectory(directory);
             }
 
-            File.AppendAllText(_cmdLogPath, line + Environment.NewLine, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            File.AppendAllText(
+                _cmdLogPath,
+                LogRedactor.Redact(line) + Environment.NewLine,
+                new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         }
         catch (Exception ex)
         {

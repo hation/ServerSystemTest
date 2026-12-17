@@ -24,6 +24,7 @@ $script:testFiles = @(
     'test-http-layer.ps1',
     'test-session-cache.ps1',
     'test-session-cache-script.ps1',
+    'test-web-session-cache.ps1',
     'test-connect-cache.ps1',
     'test-discover.ps1',
     'test-discover-script.ps1',
@@ -58,7 +59,8 @@ $script:testFiles = @(
     'test-multibrand-network.ps1',
     'test-config-preview.ps1',
     'test-config-apply.ps1',
-    'test-xorcore-config.ps1'
+    'test-xorcore-config.ps1',
+    'test-session-host.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈

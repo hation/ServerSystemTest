@@ -133,12 +133,86 @@ public class ProgressScannerTests
         Assert.Equal(0.0, ProgressScanner.Scan(missing), 10);
     }
 
+    // ---- timer 行：只做耗时展示，绝不参与进度比例 ----
+    [Fact]
+    public void TimerLines_DoNotChangeProgress()
+    {
+        using var dir = new TempDir();
+        AppendStageLine(dir, "connect");
+        AppendTimerLine(dir, "login:redfish", 210);
+        AppendStageLine(dir, "query");
+        AppendTimerLine(dir, "http:GET /redfish/v1/", 117);
+        AppendStageLine(dir, "verify");
+        Assert.Equal(4.0 / 7.0, ProgressScanner.Scan(dir.Path), 10);
+    }
+
+    [Fact]
+    public void TimerLinesOnly_ProgressIsStillZero()
+    {
+        using var dir = new TempDir();
+        AppendTimerLine(dir, "login:redfish", 210);
+        AppendTimerLine(dir, "verify:readback", 80);
+        Assert.Equal(0.0, ProgressScanner.Scan(dir.Path), 10);
+    }
+
+    [Fact]
+    public void ReadTimings_ReturnsEntriesInFileOrder()
+    {
+        using var dir = new TempDir();
+        AppendTimerLine(dir, "login:redfish", 210);
+        AppendStageLine(dir, "query");
+        AppendTimerLine(dir, "http:GET /redfish/v1/", 117);
+        AppendTimerLine(dir, "reboot:poll#1", 3000);
+
+        var entries = ProgressScanner.ReadTimings(dir.Path);
+
+        Assert.Equal(3, entries.Count);
+        Assert.Equal("login:redfish", entries[0].Step);
+        Assert.Equal(210, entries[0].Ms);
+        Assert.Equal("http:GET /redfish/v1/", entries[1].Step);
+        Assert.Equal(117, entries[1].Ms);
+        Assert.Equal("reboot:poll#1", entries[2].Step);
+        Assert.Equal(3000, entries[2].Ms);
+    }
+
+    [Fact]
+    public void ReadTimings_SkipsBadLines()
+    {
+        using var dir = new TempDir();
+        File.AppendAllText(Path(dir), "this is not json\n");
+        File.AppendAllText(Path(dir), "{'broken':\n");
+        File.AppendAllText(Path(dir), "\n");
+        File.AppendAllText(Path(dir), "{\"type\":\"stage\",\"data\":{\"stage\":\"connect\"}}\n");
+        File.AppendAllText(Path(dir), "{\"type\":\"timer\",\"data\":{\"step\":\"no-ms\"}}\n");
+        File.AppendAllText(Path(dir), "{\"type\":\"timer\",\"data\":{\"ms\":12}}\n");
+        File.AppendAllText(Path(dir), "{\"type\":\"timer\",\"data\":{\"step\":\"bad-ms\",\"ms\":\"12\"}}\n");
+        File.AppendAllText(Path(dir), "{\"type\":\"other\",\"data\":{\"step\":\"ignored\",\"ms\":5}}\n");
+        AppendTimerLine(dir, "verify:readback", 42);
+
+        var entries = ProgressScanner.ReadTimings(dir.Path);
+
+        Assert.Single(entries);
+        Assert.Equal("verify:readback", entries[0].Step);
+        Assert.Equal(42, entries[0].Ms);
+    }
+
+    [Fact]
+    public void ReadTimings_MissingProgressFile_IsEmpty()
+    {
+        using var dir = new TempDir();
+        Assert.Empty(ProgressScanner.ReadTimings(dir.Path));
+        Assert.Empty(ProgressScanner.ReadTimings(System.IO.Path.Combine(dir.Path, "missing")));
+    }
+
     // ---- helpers ----
     private static string Path(TempDir dir, string name = "progress.jsonl")
         => System.IO.Path.Combine(dir.Path, name);
 
     private static void AppendStageLine(TempDir dir, string stage)
         => File.AppendAllText(Path(dir), $"{{\"type\":\"stage\",\"data\":{{\"stage\":\"{stage}\"}}}}\n");
+
+    private static void AppendTimerLine(TempDir dir, string step, long ms)
+        => File.AppendAllText(Path(dir), $"{{\"type\":\"timer\",\"data\":{{\"step\":\"{step}\",\"ms\":{ms},\"exit\":0}}}}\n");
 
     private sealed class TempDir : IDisposable
     {

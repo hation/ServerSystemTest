@@ -115,6 +115,24 @@ try {
     Assert-Equal (Test-Path -LiteralPath $cache5) $false -Msg '-NoSessionCache 不应写文件'
 } finally { Stop-Mock }
 
+# 7b) H3C_NO_SESSION_CACHE=true（大小写不敏感）时 token 段与 web 段都不落盘（P2-2：
+#     两个开关必须走同一个谓词，不能出现「token 关、web 开」）
+$cacheOffEnv = Join-Path $env:TEMP ('h3c-connect-cache-env-' + [guid]::NewGuid().ToString('N') + '.json')
+$env:H3C_SESSION_CACHE = $cacheOffEnv
+Start-Mock -AuthMode Basic
+try {
+    $env:H3C_NO_SESSION_CACHE = 'true'
+    Connect-HDM -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:AuthMode 'Basic' -Msg '开关关闭时连接仍应成功'
+    Connect-HdmWeb -Base $MockBase -User admin -Pass admin
+    Assert-Equal $script:FruAuthMode 'Web' -Msg '开关关闭时网页登录仍应成功'
+    Assert-Equal (Test-Path -LiteralPath $cacheOffEnv) $false -Msg 'H3C_NO_SESSION_CACHE=true 时 token 段与 web 段都不应落盘'
+} finally {
+    Remove-Item Env:\H3C_NO_SESSION_CACHE -ErrorAction SilentlyContinue
+    Stop-Mock
+}
+Remove-Item Env:\H3C_SESSION_CACHE -ErrorAction SilentlyContinue
+
 # 8) 端口隔离：别的端口条目不影响本端口
 $cache6 = Join-Path $env:TEMP ('h3c-connect-cache-port-' + [guid]::NewGuid().ToString('N') + '.json')
 Set-HdmSessionCacheEntry '127.0.0.1:19081|admin' @{ base = 'http://127.0.0.1:19081'; user = 'admin'; vendor = ''; token = (ConvertTo-HdmProtectedToken 'badtoken'); sessionId = ''; expiresUtc = (Get-Date).AddHours(1).ToUniversalTime().ToString('o'); updatedUtc = (Get-Date).ToUniversalTime().ToString('o'); lastOkUtc = (Get-Date).ToUniversalTime().ToString('o') } -Path $cache6
@@ -137,6 +155,32 @@ $connErr = $null
 try { Connect-HDM -Base '127.0.0.1:1' -User admin -Pass admin -NoSessionCache } catch { $connErr = $_.Exception.Message }
 Assert-Equal ($null -ne $connErr) $true -Msg "裸地址不可达应抛错（实际：$connErr）"
 Assert-Equal ([string]$script:Base) 'https://127.0.0.1:1' -Msg "Connect-HDM 应把裸地址归一为 https://（实际：$script:Base）"
+
+# 10) 认证指纹：Basic 模式只存 SHA256(user:pass) 的十六进制小写，不得在内存里长期持有口令或 Base64(user:pass)
+#     （该指纹同时被 GET memo 键与会话就绪判断使用，两处必须共用同一个函数）
+$fpState = [pscustomobject]@{ Token = $script:Token; AuthMode = $script:AuthMode; BaseUser = $script:BaseUser; BasePass = $script:BasePass }
+try {
+    $script:Token = $null
+    $script:AuthMode = 'Basic'
+    $script:BaseUser = 'admin'
+    $script:BasePass = 'S3cret-Pass'
+    $fp1 = Get-HdmAuthFingerprint
+    $fp2 = Get-HdmAuthFingerprint
+    Assert-Equal ($fp1 -ceq $fp2) $true -Msg '同一 User/Pass 两次调用的认证指纹必须相同'
+
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes('admin:S3cret-Pass'))
+    $script:BasePass = 'S3cret-Pass2'
+    $fp3 = Get-HdmAuthFingerprint
+    Assert-Equal ($fp3 -ne $fp1) $true -Msg '改密码后认证指纹必须变化'
+
+    $fpText = [string]$fp1 + [string]$fp3
+    Assert-Equal ($fpText.Contains('S3cret-Pass') -or $fpText.Contains($b64)) $false -Msg '认证指纹不得包含口令明文，也不得是 Base64(user:pass)'
+} finally {
+    $script:Token = $fpState.Token
+    $script:AuthMode = $fpState.AuthMode
+    $script:BaseUser = $fpState.BaseUser
+    $script:BasePass = $fpState.BasePass
+}
 
 Remove-Item -Force $cache, $cache2, $cache3, $cache4, $cache5, $cache6 -ErrorAction SilentlyContinue
 Write-Output 'PASS: test-connect-cache.ps1 全部通过'

@@ -266,6 +266,7 @@ try {
         User         = $script:BaseUser
         Pass         = $script:BasePass
         Get          = { param($p) Get-Rf -Path $p }
+        GetNoMemo    = { param($p) Get-Rf -Path $p -NoMemo }
         Patch        = { param($p, $j) Patch-Rf -Path $p -Json $j }
         Post         = { param($p, $j) Post-Rf -Path $p -Json $j }
         PatchRaw     = { param($p, $j) Invoke-CurlRaw -Method 'PATCH' -Path $p -Json $j }

@@ -39,6 +39,14 @@ public partial class App : Application
         ShowLogin(null);
     }
 
+    /// <summary>退出收口：MainWindow 关闭时已 StopTask，这里回收常驻 worker，
+    /// 避免关窗后留下孤儿 <c>powershell.exe</c>（释放失败不影响退出）。</summary>
+    protected override void OnExit(ExitEventArgs e)
+    {
+        try { PsExecutorHost.Dispose(); } catch { /* 释放失败不阻断退出 */ }
+        base.OnExit(e);
+    }
+
     /// <summary>显示登录页（state 非空时回填上次输入/位置，主题重建用）。</summary>
     private void ShowLogin(FruLoginState? state)
     {
@@ -64,7 +72,10 @@ public partial class App : Application
     }
 
     /// <summary>「切换连接」：重新显示登录页（输入保持 Hide 前的值）→ 再关闭主窗口。
-    /// 任务运行中直接拒绝：关窗后脚本仍在跑，换台设备再连可能并发写同一台 FRU。</summary>
+    /// 任务运行中直接拒绝：关窗后脚本仍在跑，换台设备再连可能并发写同一台 FRU。
+    /// 设备列表刷新中同样拒绝：List 不占 IsRunning，但常驻会话单飞，登录页的 Show 会排在 List 之后（最长 90s）。
+    /// 通过校验后<b>先释放常驻会话执行器</b>：ps1 侧会话键是 <c>(base, user)</c>，同一主机同一用户改口令也会命中
+    /// 旧会话而不重登，所以必须换一个冷启动的 worker（见 <see cref="PsExecutorHost.ResetSession"/>）。</summary>
     private void OnSwitchConnectionRequested(object? sender, EventArgs e)
     {
         var main = _main;
@@ -73,6 +84,17 @@ public partial class App : Application
             Growl.Warning("任务运行中不能切换连接，请先停止或等待结束。");
             return;
         }
+        if (main is { IsDeviceListRefreshing: true })
+        {
+            // 文案与「切换主题」共用同一常量（H3CFruGui.MainWindow 需全限定：本类的 MainWindow 属性是 Application.MainWindow）
+            Growl.Warning(global::H3CFruGui.MainWindow.DeviceListRefreshingHint);
+            return;
+        }
+
+        // 必须在写入新连接参数之前释放（此时已确认没有动作在跑、也没在刷列表）：
+        // 下次动作会经 PsExecutorHost.Current 惰性重建 worker，相当于「重新登录」。
+        PsExecutorHost.ResetSession();
+
         _main = null;
         if (_login is { } login)
         {

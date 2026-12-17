@@ -101,6 +101,26 @@ public sealed class PowerShellInvokerTests : IDisposable
     }
 
     [Fact]
+    public async Task CmdLogContainsDurationLine()
+    {
+        var invoker = CreateInvoker();
+
+        var result = await invoker.InvokeAsync(
+            _fakeCliPath,
+            "status",
+            new[] { "-Json" },
+            null,
+            null,
+            CreateOptions(),
+            CancellationToken.None);
+
+        Assert.Equal(0, result.ExitCode);
+
+        var lines = File.ReadAllLines(_cmdLogPath);
+        Assert.Contains(lines, line => line.StartsWith("耗时 ") && line.Contains("ms（exit=0）"));
+    }
+
+    [Fact]
     public void RunnerScriptReferencesEnvironmentVariablesInsteadOfSecrets()
     {
         var script = PowerShellInvoker.BuildRunnerScript(

@@ -162,14 +162,15 @@ function Mount-BatVirtualMedia {
         }
     } else {
         # 无任务链接时轮询槽位，最多 30 次、每次 1s。
+        # -NoMemo：挂载是设备侧异步生效，进程内没有写操作能触发清缓存，走缓存会一直看到 Connected=false。
         for ($i = 0; $i -lt 30; $i++) {
-            $doc = Get-Rf -Path $slotPath
+            $doc = Get-Rf -Path $slotPath -NoMemo
             if ($null -ne $doc -and [bool]$doc.Connected) { break }
             Start-Sleep -Seconds 1
         }
     }
 
-    $confirm = Get-Rf -Path $slotPath
+    $confirm = Get-Rf -Path $slotPath -NoMemo
     if ($null -eq $confirm -or -not [bool]$confirm.Connected) {
         throw ("虚拟介质未连接成功：槽位 {0}，URI={1}" -f $normalized, $safeUri)
     }
@@ -197,7 +198,8 @@ function Dismount-BatVirtualMedia {
     }
 
     if ($resp.Status -eq 400 -or $resp.Status -eq 404 -or $resp.Status -eq 409) {
-        $after = Get-Rf -Path $slotPath
+        # -NoMemo：POST 失败不会触发送缓存清空，若设备其实已断开，读缓存会保留 before 的旧值并误判为失败。
+        $after = Get-Rf -Path $slotPath -NoMemo
         if ($null -ne $after -and -not [bool]$after.Connected) {
             Write-BatLog -Message ("虚拟介质已断开：槽位 {0}" -f $normalized)
             return
@@ -232,7 +234,8 @@ function Wait-BatTask {
     while ($true) {
         $doc = $null
         try {
-            $doc = Get-Rf -Path $TaskPath
+            # -NoMemo：任务状态是设备侧异步推进，缓存会让轮询永远停在第一次读到的 TaskState。
+            $doc = Get-Rf -Path $TaskPath -NoMemo
         } catch {
             # 任务资源可能尚未就绪（短暂 404/连接抖动），继续轮询直到超时。
             $doc = $null

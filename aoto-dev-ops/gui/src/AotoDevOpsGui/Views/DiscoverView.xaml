@@ -45,6 +45,7 @@
                ToolTip="秒，留空=默认"/>
 
       <Button x:Name="FillLocalButton" Content="填入本机网段" Padding="14,4" Margin="0,0,8,6"
+              ToolTip="打开“设置本机IP”弹窗（仅以太网网卡）；选中网卡所在网段会填入扫描范围"
               Click="OnFillLocalClick"/>
       <Button x:Name="DiscoverButton" Content="扫描" Style="{StaticResource ButtonPrimary}"
               Foreground="{StaticResource ButtonTextBrush}" Padding="18,5" Margin="0,0,8,6"

@@ -3,7 +3,7 @@
 #
 # 独立运行（后台进程）：
 #   powershell -NoProfile -ExecutionPolicy Bypass -File Mock-Redfish-Server.ps1
-#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired] [-OemPasswordRule] [-EnforceComplexity]
+#     -Port 19080 -StateFile <json> -LogFile <txt> [-AuthMode Basic|Session401] [-NoRegistry] [-NoComplexity] [-RejectComplexityPatch] [-FailSettingsOnSecondRead] [-BasicOldPw401AfterAdminReset] [-NoSettingsAttributes] [-ProtectedAuthRequired] [-OemPasswordRule] [-EnforceComplexity] [-FruProbeMode 401|LoginHtml|OkNegative] [-WebCookieNoPath]
 #
 # 被测试脚本 dot-source 时（InvocationName = '.'）不启动服务器，仅导出辅助函数：
 #   Set-MockDb / Start-Mock / Stop-Mock
@@ -26,9 +26,12 @@
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
 #   GET  /redfish/v1/Managers/1/NetworkProtocol 200（IPMI/KVMIP）
 #   GET  /redfish/v1/Systems/1/Storages /Storages/1 /Storages/1/Volumes 200（HBA 直通样本）
+#   GET  /redfish/v1/_mock/redirect           仅测试 harness：302 + Location: /redfish/v1/（验证不跟随 3xx）
+#   GET  /redfish/v1/_mock/slow?sec=N         仅测试 harness：Start-Sleep N 秒后 200（N 上限 60，超时用例用）
 #   POST /redfish/v1/_mock/reset              仅测试 harness：重建 StateFile + 重载内存 $db + 清空 LogFile
 #                                             + 复位会话表/authcode/FRU412 标志，返回 204（该请求不写日志）
 # 每个请求向 LogFile 追加一行 "METHOD PATH STATUS"；写操作后 StateFile 持久化。
+# -TlsOnly 模式（见参数说明）不读写 StateFile/LogFile，只向 stdout 打印 "TLS MOCK READY port=<n>"。
 # 注意：Start-Mock 的同签名复用路径只调用上面的 reset 端点，**不执行就绪探测**（那需要重启进程），
 #       因此复用后 LogFile 里不会出现重启路径的首行 "GET /redfish/v1/ 200"；依赖日志首行/总行数
 #       的断言若要改成连续 Start-Mock（不 Stop）需自行扣除该行。
@@ -61,7 +64,24 @@ param(
     # 品牌账号暴露仅含 Enabled 的 PasswordPolicy（验证标准品牌不会误关整个密码策略）。
     [string]$ExtraRootOemKey = '',
     [string]$ExtraManagerOemKey = '',
-    [switch]$PolicyEnabledOnly
+    [switch]$PolicyEnabledOnly,
+    # 会话缓存失效判据测试开关：让 GET /api/fru 返回指定失效形态（'' = 正常返回 FRU JSON）
+    #   401        → 401 + {"error":"unauthorized"}（模拟服务端会话过期）
+    #   LoginHtml  → 200 + HTML 登录页（模拟固件用 200 返回登录页）
+    #   OkNegative → 200 + {"ok":-1,...}（模拟私有 API 用 ok 负值表示会话失效）
+    [ValidateSet('', '401', 'LoginHtml', 'OkNegative')][string]$FruProbeMode = '',
+    # 收包接线回归开关：开启后 /api/secure_session 的 Set-Cookie 不写 Path 属性
+    # （真实固件常见形态；用于验证客户端按「无 Path 视为根 /」补全，而不是记成完整请求路径）
+    [switch]$WebCookieNoPath,
+    # 每个请求处理前的人为延迟（毫秒）：给「动作耗时 > 空闲超时」这类用例构造长动作，默认 0 = 不延迟
+    [int]$DelayMs = 0,
+    # ---- 最小 TLS 服务（仅用于验证「自签证书放行」，等价 curl -k；HttpListener 无法监听 https 自签）----
+    # -TlsOnly：不启动 HttpListener，改用 TcpListener + SslStream 顺序响应 -TlsRequestCount 个请求后退出；
+    # 证书由调用方用 New-SelfSignedCertificate 生成并传入指纹（CurrentUser\My），调用方负责删除。
+    [switch]$TlsOnly,
+    [int]$TlsPort = 0,
+    [string]$TlsCertThumbprint = '',
+    [int]$TlsRequestCount = 2
 )
 
 # ---- 通用内部工具 ----
@@ -591,10 +611,16 @@ function Start-Mock {
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
         [switch]$PolicyEnabledOnly,
+        [string]$FruProbeMode = '',
+        [switch]$WebCookieNoPath,
         [int]$Port = 0,
+        [int]$DelayMs = 0,
         [string]$StateFile = '',
         [string]$LogFile = ''
     )
+    # mock 重启代表新设备/新连接：清空进程内 GET 去重缓存（$script:HttpGetMemo），
+    # 避免跨用例在同一 Base/账号下读到上一台设备的陈旧文档。
+    if (Get-Command -Name Clear-HttpGetMemo -ErrorAction SilentlyContinue) { Clear-HttpGetMemo }
     # 端口解析：未显式指定时跟随 runner 分配的 H3C_TEST_PORT，直接单跑回退 19080
     if ($Port -le 0) {
         if (-not [string]::IsNullOrWhiteSpace($env:H3C_TEST_PORT)) { $Port = [int]$env:H3C_TEST_PORT } else { $Port = 19080 }
@@ -624,7 +650,10 @@ function Start-Mock {
         "FailDellJobFor=$FailDellJobFor",
         "ExtraRootOemKey=$ExtraRootOemKey",
         "ExtraManagerOemKey=$ExtraManagerOemKey",
-        "PolicyEnabledOnly=$([bool]$PolicyEnabledOnly)"
+        "PolicyEnabledOnly=$([bool]$PolicyEnabledOnly)",
+        "FruProbeMode=$FruProbeMode",
+        "WebCookieNoPath=$([bool]$WebCookieNoPath)",
+        "DelayMs=$DelayMs"
     ) -join '|')
     # 显式传入 -StateFile/-LogFile（含显式空串）即禁用复用：按 $PSBoundParameters 判断，而非看值是否为空
     $explicitState = $PSBoundParameters.ContainsKey('StateFile') -or (-not [string]::IsNullOrWhiteSpace($StateFile))
@@ -685,6 +714,10 @@ function Start-Mock {
     if (-not [string]::IsNullOrWhiteSpace($ExtraRootOemKey)) { $argList += @('-ExtraRootOemKey', $ExtraRootOemKey) }
     if (-not [string]::IsNullOrWhiteSpace($ExtraManagerOemKey)) { $argList += @('-ExtraManagerOemKey', $ExtraManagerOemKey) }
     if ($PolicyEnabledOnly) { $argList += '-PolicyEnabledOnly' }
+    if (-not [string]::IsNullOrWhiteSpace($FruProbeMode)) { $argList += @('-FruProbeMode', $FruProbeMode) }
+    if ($WebCookieNoPath) { $argList += '-WebCookieNoPath' }
+    # 每个响应前的人为延迟（毫秒）：只用于「动作耗时 > 空闲超时」这类用例，默认 0 = 无延迟
+    if ($DelayMs -gt 0) { $argList += @('-DelayMs', "$DelayMs") }
     $p = Start-Process -FilePath 'powershell.exe' -ArgumentList $argList -PassThru -WindowStyle Hidden `
         -RedirectStandardOutput $stdOut -RedirectStandardError $stdErr
     $script:MockPid = $p.Id
@@ -712,6 +745,9 @@ function Start-Mock {
 
 # 停止后台 Mock 进程
 function Stop-Mock {
+    # mock 重启代表新设备/新连接：清空进程内 GET 去重缓存（$script:HttpGetMemo），
+    # 避免跨用例在同一 Base/账号下读到上一台设备的陈旧文档。
+    if (Get-Command -Name Clear-HttpGetMemo -ErrorAction SilentlyContinue) { Clear-HttpGetMemo }
     if ($script:MockPid) {
         Stop-Process -Id $script:MockPid -Force -ErrorAction SilentlyContinue
         Wait-Process -Id $script:MockPid -Timeout 5 -ErrorAction SilentlyContinue
@@ -749,13 +785,16 @@ function Resolve-MockRoute {
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
         [bool]$PolicyEnabledOnly,
+        [string]$FruProbeMode = '',
+        [bool]$WebCookieNoPath,
         [string]$IfMatchHeader = '',
         [string]$AuthHeader = '',
         [string]$TokenHeader = '',
         [string]$CookieHeader = '',
         [string]$CsrfHeader = '',
         [string]$MockUser = 'admin',
-        [string]$MockPass = 'admin'
+        [string]$MockPass = 'admin',
+        [string]$Query = ''
     )
     $lower = $Path.ToLowerInvariant()
 
@@ -1232,7 +1271,9 @@ function Resolve-MockRoute {
         $sid = [guid]::NewGuid().ToString('N')
         $csrf = [guid]::NewGuid().ToString('N')
         $script:MockSessions[$sid] = $csrf
-        return [pscustomobject]@{ Status = 200; Body = ('{"ok":0,"CSRFToken":"' + $csrf + '"}'); Headers = @{ 'Set-Cookie' = "QSESSIONID=$sid; Path=/; HttpOnly" }; WriteOp = $false }
+        # -WebCookieNoPath：不发 Path 属性（真实固件常见形态），验证客户端按「无 Path 视为根 /」补全
+        $cookiePathAttr = if ($WebCookieNoPath) { '' } else { '; Path=/' }
+        return [pscustomobject]@{ Status = 200; Body = ('{"ok":0,"CSRFToken":"' + $csrf + '"}'); Headers = @{ 'Set-Cookie' = "QSESSIONID=$sid$cookiePathAttr; HttpOnly" }; WriteOp = $false }
     }
     if ($Method -eq 'DELETE' -and $lower -eq '/api/session') {
         $sid = Get-MockCookieValue -CookieHeader $CookieHeader -Name 'QSESSIONID'
@@ -1253,6 +1294,17 @@ function Resolve-MockRoute {
         }
         if ($lower -eq '/api/fru') {
             if ($Method -ne 'GET') { return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false } }
+            # -FruProbeMode：给会话缓存失效判据测试用的三种「服务端会话已失效」形态
+            if ($FruProbeMode -eq '401') {
+                return [pscustomobject]@{ Status = 401; Body = '{"error":"unauthorized"}'; Headers = @{}; WriteOp = $false }
+            }
+            if ($FruProbeMode -eq 'LoginHtml') {
+                $html = '<!DOCTYPE html><html><head><title>HDM Login</title></head><body><form id="login"></form></body></html>'
+                return [pscustomobject]@{ Status = 200; Body = $html; Headers = @{ 'Content-Type' = 'text/html' }; WriteOp = $false }
+            }
+            if ($FruProbeMode -eq 'OkNegative') {
+                return [pscustomobject]@{ Status = 200; Body = '{"ok":-1,"error":"session expired"}'; Headers = @{}; WriteOp = $false }
+            }
             $items = @($Db.fru | Where-Object { $null -ne $_ })
             return [pscustomobject]@{ Status = 200; Body = (ConvertTo-MockJsonArray -Items $items -Depth 10); Headers = @{}; WriteOp = $false }
         }
@@ -1815,7 +1867,90 @@ function Resolve-MockRoute {
         return [pscustomobject]@{ Status = 200; Body = ($Db.volumes | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
     }
 
+    # ---- 测试 harness 专用端点（验证传输层语义，不属于 Redfish 契约）----
+    # 3xx 不跟随：期望客户端原样返回 302，且不产生对 Location 的二次请求。
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/_mock/redirect') {
+        return [pscustomobject]@{ Status = 302; Body = $null; Headers = @{ 'Location' = '/redfish/v1/' }; WriteOp = $false }
+    }
+    # 慢响应：请求 ?sec=N，N 秒后返回 200（N 上限 60），用于超时用例（默认不跑，H3C_TEST_SLOW=1 才执行）。
+    if ($Method -eq 'GET' -and $lower -eq '/redfish/v1/_mock/slow') {
+        $sec = 1
+        if ($Query -match '(?:^|[?&])sec=(\d+)') { $sec = [int]$Matches[1] }
+        if ($sec -gt 60) { $sec = 60 }
+        if ($sec -lt 0) { $sec = 0 }
+        Start-Sleep -Seconds $sec
+        return [pscustomobject]@{ Status = 200; Body = ('{"Slept":' + $sec + '}'); Headers = @{}; WriteOp = $false }
+    }
+
     return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+}
+
+# ---- 最小 TLS 服务（独立运行时调用，-TlsOnly）----
+
+# 目的：验证客户端「放行自签证书」（等价 curl -k）。HttpListener 不支持 https + 自签证书，
+# 因此用 TcpListener + SslStream 起一个只回固定 JSON 的最小服务：顺序处理 -RequestCount 个请求后退出。
+# 只解析请求行/请求头（用例只发 GET，不带 body），响应头固定 Content-Type/Content-Length/ETag/Connection: close。
+function Start-TlsMockServer {
+    param(
+        [int]$Port,
+        [string]$CertThumbprint,
+        [int]$RequestCount = 2
+    )
+    $cert = Get-Item -LiteralPath ("Cert:\CurrentUser\My\" + $CertThumbprint) -ErrorAction SilentlyContinue
+    if ($null -eq $cert) { throw "找不到证书（Cert:\CurrentUser\My\$CertThumbprint）" }
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, $Port)
+    try {
+        $listener.Start()
+    } catch {
+        Write-Error "TLS 监听启动失败：$($_.Exception.Message)"
+        exit 1
+    }
+    Write-Output "TLS MOCK READY port=$Port"
+    $served = 0
+    try {
+        while ($served -lt $RequestCount) {
+            $client = $listener.AcceptTcpClient()
+            $ssl = $null
+            try {
+                $ssl = New-Object System.Net.Security.SslStream($client.GetStream(), $false)
+                $ssl.AuthenticateAsServer($cert, $false, [System.Security.Authentication.SslProtocols]::Tls12, $false)
+                # 读到空行为止（请求头结束）
+                $ms = New-Object System.IO.MemoryStream
+                $buf = New-Object byte[] 8192
+                while ($true) {
+                    $n = $ssl.Read($buf, 0, $buf.Length)
+                    if ($n -le 0) { break }
+                    $ms.Write($buf, 0, $n)
+                    if ([Text.Encoding]::ASCII.GetString($ms.ToArray()).Contains("`r`n`r`n")) { break }
+                }
+                $reqLines = [Text.Encoding]::ASCII.GetString($ms.ToArray()) -split "`r`n"
+                $reqPath = '/'
+                if ($reqLines.Count -gt 0) {
+                    $parts = $reqLines[0] -split ' '
+                    if ($parts.Count -ge 2) { $reqPath = $parts[1] }
+                }
+                $respBody = '{"Oem":{"TlsMock":"ok"},"@odata.id":"' + $reqPath + '"}'
+                $respBytes = [Text.Encoding]::UTF8.GetBytes($respBody)
+                $resp = "HTTP/1.1 200 OK`r`n" +
+                        "Content-Type: application/json`r`n" +
+                        "Content-Length: $($respBytes.Length)`r`n" +
+                        "ETag: W/`"tls`"`r`n" +
+                        "Connection: close`r`n`r`n" + $respBody
+                $rb = [Text.Encoding]::UTF8.GetBytes($resp)
+                $ssl.Write($rb, 0, $rb.Length)
+                $ssl.Flush()
+                $served++
+            } catch {
+                # 失败不要直接退出：客户端可能提前断开（如超时用例），下一个请求仍要能服务
+                [Console]::Error.WriteLine("TLS MOCK 请求处理失败：$($_.Exception.Message)")
+            } finally {
+                if ($null -ne $ssl) { $ssl.Dispose() }
+                $client.Close()
+            }
+        }
+    } finally {
+        $listener.Stop()
+    }
 }
 
 # ---- 服务器主循环（独立运行时调用）----
@@ -1845,8 +1980,12 @@ function Start-MockServer {
         [string]$ExtraRootOemKey = '',
         [string]$ExtraManagerOemKey = '',
         [bool]$PolicyEnabledOnly,
+        [string]$FruProbeMode = '',
+        [bool]$WebCookieNoPath,
         [string]$User = 'admin',
-        [string]$Pass = 'admin'
+        [string]$Pass = 'admin',
+        # 每个请求先睡这么久再处理（毫秒）：给「动作耗时 > 空闲超时」用例构造长动作，默认 0 = 无延迟
+        [int]$DelayMs = 0
     )
     if (-not (Test-Path $StateFile)) { throw "StateFile 不存在：$StateFile" }
     if (-not ('H3CBlowfish' -as [type])) { Initialize-H3CBlowfish }
@@ -1922,6 +2061,8 @@ function Start-MockServer {
             $body = $null
             $extraHeaders = @{}
             $writeOp = $false
+            # 人为延迟（-DelayMs）：只给「动作耗时 > 空闲超时」用例构造长动作，默认 0 = 不延迟
+            if ($DelayMs -gt 0) { Start-Sleep -Milliseconds $DelayMs }
             try {
                 $authHeader = ''
                 if ($null -ne $req.Headers['Authorization']) { $authHeader = [string]$req.Headers['Authorization'] }
@@ -1936,7 +2077,9 @@ function Start-MockServer {
                 $r = Resolve-MockRoute -Method $method -Path $path -BodyText $bodyText -Db $db `
                     -AuthMode $AuthMode -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch `
                     -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -IfMatchHeader $ifMatchHeader -AuthHeader $authHeader -TokenHeader $tokenHeader `
-                    -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass
+                    -CookieHeader $cookieHeader -CsrfHeader $csrfHeader -MockUser $User -MockPass $Pass -FruProbeMode $FruProbeMode `
+                    -WebCookieNoPath:$WebCookieNoPath `
+                    -Query ([string]$req.Url.Query)
                 $status = $r.Status
                 $body = $r.Body
                 $extraHeaders = $r.Headers
@@ -1974,16 +2117,23 @@ $isDotSourced = ($MyInvocation.InvocationName -eq '.')
 if ($isDotSourced) {
     # dot-source 时 param 变量会带 ValidateSet 属性泄漏进调用方脚本作用域，
     # 删除它们以免污染共享的 $script:AuthMode 等变量
-    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailFirstBiosPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly -Scope Script -ErrorAction SilentlyContinue
+    Remove-Variable -Name Port, StateFile, LogFile, AuthMode, User, Pass, NoRegistry, NoComplexity, RejectComplexityPatch, FailSettingsOnSecondRead, BasicOldPw401AfterAdminReset, NoSettingsAttributes, ProtectedAuthRequired, EnforceAccountPolicy, OemPasswordRule, EnforceComplexity, FruGen, Brand, FailFirstFruPatch412, FailFirstBiosPatch412, RequireIfMatch, FailDellJobFor, ExtraRootOemKey, ExtraManagerOemKey, PolicyEnabledOnly, FruProbeMode, WebCookieNoPath, TlsOnly, TlsPort, TlsCertThumbprint, TlsRequestCount -Scope Script -ErrorAction SilentlyContinue
 } else {
-    if (-not $StateFile) { throw '缺少 -StateFile 参数' }
-    if (-not $LogFile) { throw '缺少 -LogFile 参数' }
-    # 复用公共库的 Blowfish 实现验证客户端加密（dot-source 不会启动任何服务器）。
-    # 注意：库顶层会初始化 $script:AuthMode/$script:Base 等变量，与本脚本同作用域，需先保存再恢复。
-    $savedAuthMode = $AuthMode
-    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
-    Initialize-H3CBlowfish
-    $AuthMode = $savedAuthMode
-    Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
-        -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass
+    if ($TlsOnly) {
+        # 最小 TLS 模式：不读写 StateFile/LogFile，也不需要 HttpListener
+        if ($TlsPort -le 0) { throw '缺少 -TlsPort 参数' }
+        if ([string]::IsNullOrWhiteSpace($TlsCertThumbprint)) { throw '缺少 -TlsCertThumbprint 参数' }
+        Start-TlsMockServer -Port $TlsPort -CertThumbprint $TlsCertThumbprint -RequestCount $TlsRequestCount
+    } else {
+        if (-not $StateFile) { throw '缺少 -StateFile 参数' }
+        if (-not $LogFile) { throw '缺少 -LogFile 参数' }
+        # 复用公共库的 Blowfish 实现验证客户端加密（dot-source 不会启动任何服务器）。
+        # 注意：库顶层会初始化 $script:AuthMode/$script:Base 等变量，与本脚本同作用域，需先保存再恢复。
+        $savedAuthMode = $AuthMode
+        . (Join-Path (Split-Path -Parent $PSScriptRoot) 'scripts\H3C-Redfish-Lib.ps1')
+        Initialize-H3CBlowfish
+        $AuthMode = $savedAuthMode
+        Start-MockServer -Port $Port -StateFile $StateFile -LogFile $LogFile -AuthMode $AuthMode `
+            -NoRegistry:$NoRegistry -NoComplexity:$NoComplexity -RejectComplexityPatch:$RejectComplexityPatch -FailSettingsOnSecondRead:$FailSettingsOnSecondRead -BasicOldPw401AfterAdminReset:$BasicOldPw401AfterAdminReset -NoSettingsAttributes:$NoSettingsAttributes -ProtectedAuthRequired:$ProtectedAuthRequired -EnforceAccountPolicy:$EnforceAccountPolicy -OemPasswordRule:$OemPasswordRule -EnforceComplexity:$EnforceComplexity -FruGen $FruGen -Brand $Brand -FailFirstFruPatch412:$FailFirstFruPatch412 -FailFirstBiosPatch412:$FailFirstBiosPatch412 -RequireIfMatch:$RequireIfMatch -FailDellJobFor $FailDellJobFor -ExtraRootOemKey $ExtraRootOemKey -ExtraManagerOemKey $ExtraManagerOemKey -PolicyEnabledOnly:$PolicyEnabledOnly -User $User -Pass $Pass -FruProbeMode $FruProbeMode -WebCookieNoPath:$WebCookieNoPath -DelayMs $DelayMs
+    }
 }

@@ -281,7 +281,8 @@ function Invoke-BatBootOverrideReset {
 
     $headers = @()
     try {
-        $getResp = Invoke-CurlRaw -Method 'GET' -Path $SystemPath
+        # -NoMemo：写前重读 ETag，缓存里的旧 ETag 会让 PATCH 必然 412。
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path $SystemPath -NoMemo
         if ($getResp.Status -eq -1 -or $getResp.Status -ge 400) {
             Write-BatLog -Level 'WARN' -Message '引导回落：读取 System 资源失败，跳过'
             return $false
@@ -296,7 +297,8 @@ function Invoke-BatBootOverrideReset {
         $resp = Invoke-CurlRaw -Method 'PATCH' -Path $SystemPath -Json $body -Headers $headers
 
         if ($resp.Status -eq 400 -or $resp.Status -eq 412) {
-            $getResp2 = Invoke-CurlRaw -Method 'GET' -Path $SystemPath
+            # -NoMemo：412 说明 ETag 已被刷新，重取必须发真实请求，否则重试仍是同一个旧 ETag。
+            $getResp2 = Invoke-CurlRaw -Method 'GET' -Path $SystemPath -NoMemo
             $etag2 = ''
             foreach ($line in ([string]$getResp2.Headers -split "\r?\n")) {
                 if ($line -match '(?i)^ETag:\s*(.+)$') { $etag2 = $Matches[1].Trim(); break }

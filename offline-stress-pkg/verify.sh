@@ -8,18 +8,22 @@
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 cd "$SCRIPT_DIR"
 
-EXPECTED_RPM_QUERY="stress-1.0.4-24.el8.x86_64"
+EXPECTED_RPM_PREFIX="stress-1.0.4"
 EXPECTED_VERSION="1.0.4"
 SMOKE_CMD="stress --cpu 2 --vm 1 --vm-bytes 256M --timeout 10"
+echo "本机架构：$(uname -m 2>/dev/null)"
 
 # 汇总标记：1=全过；0=存在失败（不使用 set -e，缺失命令也走 FAIL 分支）
 ALL_PASS=1
 
-# 2. 检查 A：rpm -q stress 输出精确匹配（rpm 缺失时 grep 收到空输入 → FAIL，不崩溃）
-if rpm -q stress 2>/dev/null | grep -qx "$EXPECTED_RPM_QUERY"; then
-    echo "PASS 检查A：rpm -q stress 输出为 $EXPECTED_RPM_QUERY"
+# 2. 检查 A：rpm -q stress 输出以 stress-1.0.4 开头（架构不限）；非 rpm 安装则按 stress --version 兜底
+#    （rpm 缺失时 grep 收到空输入 → 走兜底；两者都不满足才 FAIL，不崩溃）
+if rpm -q stress 2>/dev/null | grep -q "^${EXPECTED_RPM_PREFIX}-"; then
+    echo "PASS 检查A：rpm -q stress 输出为 $(rpm -q stress 2>/dev/null)（已安装且版本为 ${EXPECTED_VERSION}）"
+elif stress --version 2>&1 | grep -q "$EXPECTED_VERSION"; then
+    echo "PASS 检查A：stress 为非 rpm 方式安装（$(stress --version 2>&1 | head -1)），版本 ${EXPECTED_VERSION} 满足"
 else
-    echo "FAIL 检查A：rpm -q stress 输出非 $EXPECTED_RPM_QUERY（未安装或版本不符，请先运行 bash install.sh）"
+    echo "FAIL 检查A：rpm -q stress 输出非 ${EXPECTED_RPM_PREFIX}-* 且 stress --version 不含 ${EXPECTED_VERSION}（未安装或版本不符，请先运行 bash install.sh）"
     ALL_PASS=0
 fi
 

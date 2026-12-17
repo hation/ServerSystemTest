@@ -128,12 +128,13 @@ cmd_start() {
         log_op "model-detect 机型 $model（来源: $src）"
     fi
     case "$model" in
-        [0-9][0-9][0-9][0-9]|EPYC-[0-9][0-9]*|Xeon-[0-9][0-9]*) ;;
-        *) echo "未知机型：$model（应为品牌-型号格式：海光四位数字型号如 5380|7380|7360，AMD EPYC-xxxx，Intel Xeon-xxxx，或 auto）"; exit 1 ;;
+        [0-9][0-9][0-9][0-9]|EPYC-[0-9][0-9]*|Xeon-[0-9][0-9]*|[Pp]hytium*|[Kk]unpeng*) ;;
+        *) echo "未知机型：$model（应为品牌-型号格式：海光四位数字型号如 5380|7380|7360，AMD EPYC-xxxx，Intel Xeon-xxxx，飞腾 Phytium-xxxx，鲲鹏 Kunpeng，或 auto）"; exit 1 ;;
     esac
 
     # CPU 参数：按逻辑线程推导（显式 --cpu 直接使用）；hdd 模式不推导、不校验
-    # 逻辑线程 = 物理核 × 每核线程数（SMT 探测，未知默认开）；物理核识别失败时回退 round(nproc × CPU_MAX_PCT%)
+    # 逻辑线程 = 物理核 × 每核线程数（SMT 探测：lscpu 中英文标签 / sysfs / 物理核与逻辑线程比值，
+    # 未知时 ARM64 按 1、x86 按 2）；物理核识别失败时回退 round(nproc × CPU_MAX_PCT%)
     # SMT 状态在此探测一次（参与 CPU worker 分配）；hdd 模式不探测（不推导 CPU）
     local cpus="" phys_cores=0 cpu_note="" smt_txt=""
     if [ "$type" != "hdd" ]; then

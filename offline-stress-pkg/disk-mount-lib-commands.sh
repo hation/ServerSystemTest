@@ -2,31 +2,94 @@
 
 cmd_list() {
     collect_non_sys_disks
+    local syslist="" s
+    for s in "${SYS_DISKS[@]}"; do syslist="$syslist $s"; done
+    [ -n "$syslist" ] || syslist=" $SYS_BASE"
     echo "==== 块设备一览（lsblk） ===="
-    $LSBLK_BIN -o NAME,SIZE,TYPE,MOUNTPOINT 2>/dev/null | awk -v sys="$SYS_BASE" '
+    $LSBLK_BIN -o NAME,SIZE,TYPE,MOUNTPOINT 2>/dev/null | awk -v syslist="$syslist" '
+        BEGIN { n=split(syslist, arr, " "); for (i=1;i<=n;i++) if (arr[i]!="") sys[arr[i]]=1 }
         NR==1 { print; next }
         {
             mark=""
-            if (sys!="" && $1==sys) mark="（系统盘，跳过）"
-            else if (sys!="" && index($1,sys)==1 && length($1)>length(sys)) mark="（系统盘分区，跳过）"
+            if ($1 in sys) mark="（系统盘，跳过）"
+            else for (s in sys) { if (index($1,s)==1 && length($1)>length(s)) { mark="（系统盘分区/成员，跳过）"; break } }
             print $0, mark
         }'
     echo
     echo "==== 状态说明 ===="
-    if [ -n "$SYS_BASE" ]; then
-        echo "系统盘：$SYS_BASE（df / 底层设备，永不测试）"
+    if [ "${#SYS_DISKS[@]}" -ge 2 ]; then
+        echo "系统盘：$(sys_disk_label)（df / 底层设备跨多块盘（LVM 多 PV），这些盘全部永不测试）"
+    elif [ -n "$SYS_BASE" ]; then
+        echo "系统盘：$(sys_disk_label)（df / 底层设备，永不测试）"
     else
         echo "系统盘：未知（无法从 df / 识别）"
     fi
     if [ "${#DISK_NAMES[@]}" -eq 0 ]; then
-        echo "未发现非系统盘（无 /dev/sd*、/dev/nvme*、/dev/vd* 或 /dev/mmcblk* 块设备）"
+        echo "未发现可测试的非系统整盘（lsblk 中 TYPE=disk 且非系统盘为 0）；请确认数据盘已在本机识别（lsblk -o NAME,SIZE,TYPE,FSTYPE），RAID 机型需先在 HDM/RAID 配置里建好虚拟盘或切换直通模式"
     else
         echo "非系统盘：${DISK_NAMES[*]}（共 ${#DISK_NAMES[@]} 块）"
         local i
         for i in "${!DISK_NAMES[@]}"; do
-            echo "  ${DISK_NAMES[$i]}  ${DISK_SIZES[$i]}  $(disk_status "${DISK_NAMES[$i]}")"
+            echo "  ${DISK_NAMES[$i]}  ${DISK_SIZES[$i]}  $(disk_status "${DISK_NAMES[$i]}")$(disk_stress_hint "${DISK_NAMES[$i]}")"
         done
     fi
+}
+
+# ---------- 执行期辅助：挂载后容量复核 / LVM 物理卷挂载 ----------
+
+# 挂载成功后复核可用空间（执行期安全网）：不足 STRESS_MIN_AVAIL_MIB 立即卸载并返回 1。
+# 门槛与“选分区”门槛分开：12G 分区 mkfs 后只剩约 11.6G 可用，用 10G 复核才不会自己卸自己。
+# 先执行 umount，再按卸载结果打印结论；汇总文案写入 CHECK_SPACE_MSG 供调用方使用
+# （不出现“已卸载”却仍处于挂载状态的矛盾表述）。
+# 只读 df，不重新探测文件系统类型（探测仍在计划阶段完成）；df 取不到数按“无法复核”放行。
+CHECK_SPACE_MSG=""
+
+check_mount_space() {  # 盘（$1，仅用于调用方语义对齐）挂载点
+    local c="$1" mnt="$2" avail
+    CHECK_SPACE_MSG=""
+    if ! avail=$(avail_mib "$mnt"); then
+        echo "[$(now)] 警告：无法读取 $mnt 可用空间（df 失败），跳过容量复核"
+        return 0
+    fi
+    [ "$avail" -ge "$STRESS_MIN_AVAIL_MIB" ] && return 0
+    if ! run_log "$UMOUNT_BIN" "$mnt"; then
+        echo "挂载点 $mnt 仍处于挂载状态（卸载失败），可用空间 $(mib_label "$avail") 不足 $(mib_label "$STRESS_MIN_AVAIL_MIB")，请手工 umount"
+        CHECK_SPACE_MSG="挂载点可用空间不足 $(mib_label "$STRESS_MIN_AVAIL_MIB")：$c → $mnt（卸载失败，仍处于挂载状态，请手工 umount）"
+        return 1
+    fi
+    echo "挂载点 $mnt 剩余空间 $(mib_label "$avail") 不足 $(mib_label "$STRESS_MIN_AVAIL_MIB")，已卸载并跳过该盘"
+    CHECK_SPACE_MSG="挂载点剩余空间不足 $(mib_label "$STRESS_MIN_AVAIL_MIB")：$c → $mnt（已卸载，跳过）"
+    return 1
+}
+
+LVM_ERR=""
+
+# 挂载 LVM 逻辑卷（执行期只按计划结论动手）：只激活计划里那个 VG → 挂载计划里的那个 LV。
+# 计划阶段已完成“PV→VG→LV 解析 + VG 不含系统盘 PV 校验 + LV 未在使用”的判定，
+# 执行期不再调用 pvs/lvs（计划与执行共用同一结论）。成功返回 0；失败返回 1，原因写入 LVM_ERR。
+do_lvm_mount() {  # 盘 LV路径 挂载点
+    local c="$1" lv="$2" mnt="$3" vg
+    LVM_ERR=""
+    if ! command -v "$VGCHANGE_BIN" >/dev/null 2>&1; then
+        LVM_ERR="该盘为 LVM 逻辑卷（$lv），未找到 $(basename "$VGCHANGE_BIN") 命令，无法激活 VG；请安装 lvm2，或改用 --rebuild 清盘重建（会清空该盘数据）"
+        return 1
+    fi
+    vg=$(lvm_vg_of_lv_path "$lv")
+    if [ -z "$vg" ]; then
+        LVM_ERR="LVM 逻辑卷路径无法解析出 VG：$lv（跳过该盘）；请重新执行计划或改用 --rebuild"
+        return 1
+    fi
+    # 1) 只激活该 VG（不再全机 vgchange -ay，避免顺带激活含系统盘 PV 的其他 VG）
+    if ! run_log "$VGCHANGE_BIN" -ay "$vg"; then
+        LVM_ERR="LVM 逻辑卷（$lv，VG=$vg）：vgchange -ay $vg 激活失败；请确认已安装 lvm2 且 VG 完整，或改用 --rebuild 清盘重建（会清空该盘数据）"
+        return 1
+    fi
+    # 2) 挂载计划阶段选定的 LV
+    if ! run_log "$MOUNT_BIN" "$lv" "$mnt"; then
+        LVM_ERR="挂载失败：$c（LVM LV: $lv → $mnt，结果非 0，见 mount.log）"
+        return 1
+    fi
+    return 0
 }
 
 # ---------- mount ----------
@@ -47,7 +110,8 @@ cmd_mount() {
     collect_non_sys_disks
 
     if [ "${#DISK_NAMES[@]}" -eq 0 ]; then
-        echo "未发现非系统盘（无 /dev/sd*、/dev/nvme*、/dev/vd* 或 /dev/mmcblk* 块设备），无需挂载"
+        echo "未发现可测试的非系统整盘（lsblk 中 TYPE=disk 且非系统盘为 0），无需挂载"
+        echo "排查：lsblk -o NAME,SIZE,TYPE,FSTYPE 若确实只有系统盘，说明内核未识别到数据盘（RAID 虚拟盘未配置或控制器驱动未加载）"
         exit 1
     fi
 
@@ -87,7 +151,7 @@ cmd_mount() {
     local c
     for c in "${chosen[@]}"; do
         if is_sys_disk_or_part "$c"; then
-            echo "拒绝：$c 是系统盘（$SYS_BASE），永不纳入测试"
+            echo "拒绝：$c 是系统盘（$(sys_disk_label)），永不纳入测试"
             exit 1
         fi
         if ! disk_is_known "$c"; then
@@ -161,11 +225,7 @@ cmd_mount() {
         case "$act" in
             skip)
                 echo "跳过 /dev/$c：${PLAN_REASON[$i]}"
-                case "${PLAN_REASON[$i]}" in
-                    blkid*) fails+=("因 blkid 失败跳过：$c（5 次探测均失败，未格式化）") ;;
-                    存在非*) fails+=("因非测试挂载点跳过：$c（${PLAN_REASON[$i]}）") ;;
-                    *) [ "${PLAN_FAIL[$i]}" = "1" ] && fails+=("重建失败跳过：$c（${PLAN_REASON[$i]}）") ;;
-                esac
+                [ "${PLAN_FAIL[$i]}" = "1" ] && fails+=("$(skip_reason_text "$c" "${PLAN_REASON[$i]}")")
                 ;;
             mount)
                 assign_log "$c" "$mntp" "$src"
@@ -176,6 +236,7 @@ cmd_mount() {
                     else
                         echo "已挂载 $c → $mntp"
                     fi
+                    check_mount_space "$c" "$mntp" || fails+=("$CHECK_SPACE_MSG")
                 else
                     echo "挂载失败：$c → $mntp（结果非 0，见 mount.log）"
                     fails+=("挂载失败：$c → $mntp（结果非 0，见 mount.log）")
@@ -187,6 +248,7 @@ cmd_mount() {
                 if run_log "$MKFS_BIN" -m 0 "$src"; then
                     if run_log "$MOUNT_BIN" "$src" "$mntp"; then
                         echo "已挂载 $c → $mntp"
+                        check_mount_space "$c" "$mntp" || fails+=("$CHECK_SPACE_MSG")
                     else
                         echo "挂载失败：$c → $mntp（结果非 0，见 mount.log）"
                         fails+=("挂载失败：$c → $mntp（结果非 0，见 mount.log）")
@@ -196,11 +258,26 @@ cmd_mount() {
                     fails+=("格式化失败：$c（结果非 0，未挂载）")
                 fi
                 ;;
+            lvm_mount)
+                assign_log "$c" "$mntp" "$src"
+                run_log mkdir -p "$mntp"
+                if do_lvm_mount "$c" "$src" "$mntp"; then
+                    echo "已挂载 $c → $mntp（LVM LV: $src）"
+                    check_mount_space "$c" "$mntp" || fails+=("$CHECK_SPACE_MSG")
+                else
+                    echo "跳过 /dev/$c：$LVM_ERR"
+                    fails+=("$LVM_ERR")
+                fi
+                ;;
             rebuild)
                 assign_log "$c" "$mntp" "$(expect_part_name "$c")"
                 run_log mkdir -p "$mntp"
                 if ! do_rebuild "$c" "$mntp"; then
                     fails+=("重建失败跳过：$c（${REBUILD_ERR}）")
+                elif ! check_mount_space "$c" "$mntp"; then
+                    # 与 mount/mkfs_mount/lvm_mount 一致：重建后同样复核可用空间，
+                    # 不足则 check_mount_space 内部已卸载并写入汇总文案
+                    fails+=("$CHECK_SPACE_MSG")
                 fi
                 ;;
         esac
@@ -266,7 +343,7 @@ cmd_clean() {
             item="${item#/dev/}"
             item=$(disk_parent "$item")   # 分区自动归一为整盘
             if is_sys_disk_or_part "$item"; then
-                echo "拒绝：$item 是系统盘（$SYS_BASE），不清理"
+                echo "拒绝：$item 是系统盘（$(sys_disk_label)），不清理"
                 exit 1
             fi
             if disk_is_usb "$item"; then

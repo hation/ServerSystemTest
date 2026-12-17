@@ -24,7 +24,7 @@ public sealed class ConfigDiscoverScanService : IDiscoverScanService
     public async Task<DiscoverResult?> ScanAsync(DiscoverScanRequest request, CancellationToken ct)
     {
         var outDir = NewTempDir("discover");
-        var args = ConfigArgsBuilder.Discover(request.User, request.Password, request.Ranges, outDir);
+        var args = ConfigArgsBuilder.Discover(request.User, request.Password, request.Ranges, outDir).ToCommandLine();
         WriteCmdLog(args);
 
         await RunScriptAsync(ScriptPaths.DiscoverScript, args, ct);

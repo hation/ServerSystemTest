@@ -226,7 +226,8 @@ function Wait-BatRaidVolume {
     while ($true) {
         $doc = $null
         try {
-            $doc = Get-Rf -Path $path
+            # -NoMemo：建卷后卷状态由设备侧异步推进（Rebuild/初始化），缓存会让轮询永远停在首次读到的状态。
+            $doc = Get-Rf -Path $path -NoMemo
         } catch {
             Write-BatLog -Message ("卷状态读取失败：{0}（{1}）" -f $path, $_.Exception.Message) -Level WARN
         }

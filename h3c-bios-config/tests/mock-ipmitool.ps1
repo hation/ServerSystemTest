@@ -149,6 +149,8 @@ function Get-AreaFieldValues {
     $i = $offset + $fieldsStart
     while ($i -lt $limit) {
         $lenByte = [int]$Bytes[$i]
+        # 此处刻意与产品解析器不同：mock 模拟真 ipmitool/BMC 的严格语义（0xC1 一律当结束标记），
+        # 产品侧为兼容厂商 1 字节字段而按「0xC1 之后是否填充」做宽容解析（见 scripts/H3C-IpmiFru.ps1）。
         if ($lenByte -eq 0xC1) { break }
         if (($lenByte -shr 6) -ne 3) { break }
         $len = $lenByte -band 0x3F

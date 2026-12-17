@@ -7,7 +7,7 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.2.2）
+  VERSION                   # 版本号（1.2.8）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
@@ -78,7 +78,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 - 凭据：`dpapi:` 口令与当前 Windows 用户和机器绑定，不能跨账号、跨机器复制；换机或换账号后需重新录入口令。
 - 打包：`powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1`，输出 `dist/aoto-dev-ops-gui.zip` 与 `dist/aoto-dev-ops-gui-v<version>.zip`。
 
-构建、测试、打包与发布包布局见 [gui/README.md](gui/README.md)；界面操作流程与收尾语义见 [docs/operation-manual.md](docs/operation-manual.md)。
+构建、测试、打包与发布包布局见 [gui/README.md](gui/README.md)；界面每个字段的含义、最小配置清单与常见报错见 [docs/gui-manual.md](docs/gui-manual.md)；界面操作流程与收尾语义见 [docs/operation-manual.md](docs/operation-manual.md)。
 
 ## 子命令与主要参数
 

@@ -9,6 +9,7 @@ using AotoDevOpsGui.Core.Logging;
 using AotoDevOpsGui.Core.Models;
 using AotoDevOpsGui.Core.Parsing;
 using ServerTools.Gui.Core;
+using ServerTools.Gui.Wpf;
 using HostEntry = AotoDevOpsGui.Core.Models.HostEntry;
 using HandyControl.Controls;
 
@@ -296,17 +297,18 @@ public partial class DiscoverView : UserControl
 
     private void OnFillLocalClick(object sender, RoutedEventArgs e)
     {
-        var subnets = LocalSubnetProvider.GetLocalSubnets()
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var result = LocalIpDialog.Show(
+            System.Windows.Window.GetWindow(this),
+            hdmHost: string.Empty,
+            appDataDir: AppLogger.DirectoryPath,
+            ethernetOnly: true);
 
-        if (subnets.Length == 0)
+        if (string.IsNullOrWhiteSpace(result.Ipv4) || !System.Net.IPAddress.TryParse(result.Ipv4, out var ip))
         {
-            Growl.Warning("未找到本机物理网段，请手动输入");
             return;
         }
 
-        RangesBox.Text = string.Join(",", subnets);
+        RangesBox.Text = LocalSubnetProvider.ToSlash24(ip);
     }
 
     private void OnSelectAllClick(object sender, RoutedEventArgs e)

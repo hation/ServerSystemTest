@@ -37,7 +37,8 @@ function Start-BatInstall {
 
     $patch = $null
     for ($attempt = 1; $attempt -le 2; $attempt++) {
-        $getResp = Invoke-CurlRaw -Method 'GET' -Path $systemPath
+        # -NoMemo：写前重读 ETag，走进程内 GET 缓存会拿到旧 ETag（必然 412，且 412 重试也会重复命中）。
+        $getResp = Invoke-CurlRaw -Method 'GET' -Path $systemPath -NoMemo
         if ($getResp.Status -eq -1) {
             throw ("设置引导失败（BootOverride 阶段读取 ETag 时无法连接 BMC，已中止，未发送重启）：{0}" -f $getResp.Body)
         }
@@ -80,8 +81,10 @@ function Start-BatInstall {
 # 读取单台 BMC 的安装证据；字段缺失时以空字符串占位，不抛错。
 # BootProgress 兼容对象（取 LastState）与字符串两种形态；额外采集 BootSourceOverrideTarget
 # 便于现场判断引导目标是否仍为 Cd（不参与完成判定）。
+# -NoMemo：本函数被 Wait-BatInstallComplete 逐轮采样，装机是设备侧异步推进（PowerState/BootProgress
+# 都在变），进程内没有写操作能触发清缓存，走缓存会让整个等待循环永远看到第一次采到的值。
 function Get-BatInstallEvidence {
-    $doc = Get-Rf -Path '/redfish/v1/Systems/1'
+    $doc = Get-Rf -Path '/redfish/v1/Systems/1' -NoMemo
 
     $powerState = ''
     $bootProgress = ''

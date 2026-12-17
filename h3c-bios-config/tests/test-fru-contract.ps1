@@ -116,7 +116,8 @@ try {
     $result = Get-Content -LiteralPath (Join-Path $outDirFail 'result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     Assert-Equal $result.success $false -Msg '失败路径 result.success 应为 false'
     $progress = @(Get-Content -LiteralPath (Join-Path $outDirFail 'progress.jsonl') -Encoding UTF8)
-    $stages = @($progress | ForEach-Object { ($_ | ConvertFrom-Json).data.stage })
+    # 只取 stage 行：progress.jsonl 现在也会追加 {"type":"timer"} 耗时行（T1.1），不参与阶段序列断言
+    $stages = @($progress | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'stage' } | ForEach-Object { $_.data.stage })
     Assert-Equal ($stages -join ',') 'connect' -Msg "失败路径 progress 至少应含 connect（实际：$($stages -join ',')）"
 } finally {
     Remove-Item -Force -LiteralPath $noPassFile -ErrorAction SilentlyContinue
@@ -150,7 +151,8 @@ try {
     Assert-Equal ($txtReport -match '=== FRU 信息') $true -Msg 'fru-<ts>.txt 应含 FRU 报告文本'
 
     $progress = @(Get-Content -LiteralPath (Join-Path $outDirShow 'progress.jsonl') -Encoding UTF8)
-    $stages = @($progress | ForEach-Object { ($_ | ConvertFrom-Json).data.stage })
+    # 同上：timer 行不参与阶段序列断言
+    $stages = @($progress | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'stage' } | ForEach-Object { $_.data.stage })
     Assert-Equal ($stages -join ',') 'connect,query,done' -Msg "Show progress 阶段应为 connect,query,done（实际：$($stages -join ',')）"
 } finally {
     Stop-Mock
@@ -199,7 +201,8 @@ try {
     Assert-Equal ([string]$result.backupFile) ([IO.Path]::GetFullPath($backupFile)) -Msg 'result.backupFile 应为绝对路径'
 
     $progress = @(Get-Content -LiteralPath (Join-Path $outDirSet 'progress.jsonl') -Encoding UTF8)
-    $stages = @($progress | ForEach-Object { ($_ | ConvertFrom-Json).data.stage })
+    # 同上：timer 行不参与阶段序列断言
+    $stages = @($progress | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.type -eq 'stage' } | ForEach-Object { $_.data.stage })
     Assert-Equal ($stages -join ',') 'connect,query,backup,write,verify,done' -Msg "Set progress 阶段顺序（实际：$($stages -join ',')）"
 
     # 恢复往返：备份文件（host 一致）经 -JsonFile 消费，写回原值并 verify=passed、action=Restore

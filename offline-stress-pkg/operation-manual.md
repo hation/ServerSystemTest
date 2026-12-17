@@ -5,12 +5,13 @@ Kylin V10 SP3 服务器 **CPU / 内存 / 硬盘** 压力测试操作手册（适
 配套脚本（本离线包内）：
 - `stress-test.sh` —— 压测主控：`start cpu|mem|hdd|combo` / `status` / `stop` / `review` / `snapshot`
 - `disk-mount.sh` —— 测试盘挂载/清空辅助：`list` / `mount` / `umount` / `clean`
+- `disk-wipe.sh` —— 人工勾选清盘向导（压测前清空指定盘：清单 → 勾序号 → YES 确认 → 释放链 swap/LVM/RAID/umount → 强制释放 `--force`/`FORCE` → wipefs -a(-f) + partprobe）
 
 ---
 
 ## 1. 适用环境与准备
 
-适用环境：无外网的 Kylin V10 SP3（x86_64）服务器，有 root 或可 sudo；压测工具 `stress` 1.0.4（由本离线包安装到 `/usr/bin/stress`）。三类机型：
+适用环境：无外网的 Kylin V10 SP3（**x86_64 或 aarch64/ARM64**）服务器，有 root 或可 sudo；压测工具 `stress` 1.0.4（由本离线包安装到 `/usr/bin/stress`）。`install.sh` 按 `uname -m` 自动选择同架构 RPM（x86_64 / aarch64 两套内置）。三类参考机型：
 
 | 机型 | 服务器 | 特征 |
 |---|---|---|
@@ -28,8 +29,9 @@ bash verify.sh         # 验证：版本检查 + 10 秒冒烟压测 + dmidecode/
 ```
 
 - `verify.sh` 检查 A/B 为版本校验、检查 C 为 10 秒冒烟压测、检查 D 为 dmidecode 可用性（缺失只 WARN）、检查 E 为 nvme-cli 可用性（缺失只 WARN）；若机器正在跑业务不想跑冒烟压测，可 `VERIFY_SKIP_SMOKE=1 bash verify.sh`。
-- 离线包已内置 `rpms/dmidecode-3.2-10.el8.x86_64.rpm`，`install.sh` 会一并安装，装好后 `start mem/combo` 可直接自动探测内存条根数。
-- 离线包已内置 `rpms/nvme-cli-1.14-3.el8.x86_64.rpm`，`install.sh` 会一并安装，供 `check-nvme-health.sh` 读取 NVMe SMART（`nvme smart-log` / `nvme list`）。
+- 离线包已内置 `rpms/dmidecode-3.2-10.el8.<arch>.rpm`，`install.sh` 会一并安装，装好后 `start mem/combo` 可直接自动探测内存条根数。
+- 离线包已内置 `rpms/nvme-cli-1.14-3.el8.<arch>.rpm`，`install.sh` 会一并安装，供 `check-nvme-health.sh` 读取 NVMe SMART（`nvme smart-log` / `nvme list`）。
+- **ARM64（aarch64）机型**（如 H3C UniServer R4970 G7，2× 飞腾 S5000C）：安装走 `rpms/*.aarch64.rpm`；CPU/内存参数同样按本机实测推导（飞腾无 SMT，`lscpu` 报告每核 1 线程 → 逻辑线程=物理核；即使 SMT 信息探测不到，ARM64 也按每核 1 线程处理；物理核探测异常时自动回退 `nproc × 78%`）。
 - **EDAC 不是可安装的软件**：它是内核 sysfs 接口（`/sys/devices/system/edac/mc`），取决于内核是否加载 `edac_core` 等模块，无法打进离线包；dmidecode 不可用时脚本才回退到它。
 - 两个压测脚本无需安装，直接 `bash stress-test.sh …` / `bash disk-mount.sh …` 调用（在包目录内执行，或给脚本绝对路径）。
 - 所有压测数据默认落在 `/root/stress-test/`（可用环境变量 `STRESS_TEST_ROOT` 改）。
@@ -38,7 +40,7 @@ bash verify.sh         # 验证：版本检查 + 10 秒冒烟压测 + dmidecode/
 
 > 本节为**分步执行**时使用：逐条命令手工启动，适合只想压单项或需要自行控制节奏的场景。想一条命令跑完全流程，直接用 [2.1 一键全测](#21-一键全测oneclicksh)。
 
-默认按**本机实测规格**推导参数（CPU `round(逻辑线程 × 25/32)`（SMT 参与分配：逻辑线程 = 物理核 × 每核线程数，SMT 探测开=2/关=1/未知默认开）、`--vm` 等于实际内存条根数、单 worker = `单条容量 − max(6G, 单条容量/8)`，三道上限取最小后自动下调，`mem`/`combo` 固定 `--vm-keep`，详见第 8 节），默认时长 **10 小时**（`--timeout 10h`）：
+默认按**本机实测规格**推导参数（CPU `round(逻辑线程 × 25/32)`（SMT 参与分配：逻辑线程 = 物理核 × 每核线程数，SMT 探测开=2/关=1，探测不到时 ARM64 按 1、x86 按 2）、`--vm` 等于实际内存条根数、单 worker = `单条容量 − max(6G, 单条容量/8)`，三道上限取最小后自动下调，`mem`/`combo` 固定 `--vm-keep`，详见第 8 节），默认时长 **10 小时**（`--timeout 10h`）：
 
 ```bash
 # CPU 压测
@@ -181,9 +183,13 @@ bash disk-mount.sh list
 
 输出会标出**系统盘**（`df /` 的底层盘，标"（系统盘，跳过）"，永不测试）以及每块非系统盘的状态：
 - 已挂载（跳过）
-- 有分区（默认测首个分区；分区有文件系统直接挂载，无文件系统先 `mkfs.ext4 -m 0` 该分区）
+- 有分区（默认测**序号最小的容量达标分区**（≥12G）；分区有文件系统直接挂载，无文件系统先 `mkfs.ext4 -m 0` 该分区；全部分区都不达标则该盘跳过并提示 `--rebuild`）
 - 未分区但已有文件系统（将直接挂载，不重新格式化）
 - 未分区空盘（将 `mkfs.ext4 -m 0` 后挂载）
+
+> 状态行后另有提示（不改变状态说明本身）：分区全部 < 12G 的盘追加"（分区均小于 12G，压测会跳过，需 --rebuild）"；LVM 物理卷盘追加"（LVM 物理卷，压测会尝试激活并挂载其逻辑卷）"。
+
+> 纳入范围是 `lsblk` 里 `TYPE=disk` 的全部整盘（不限 `sd*`/`nvme*`/`vd*`/`mmcblk*` 前缀，multipath/厂商特殊盘符也能识别），仅排除 loop/ram/zram/sr/nbd/dm-/md 这类非物理整盘名。**系统盘支持多块**：根文件系统在 LVM 上且跨多块盘（如 `klas-root` 同时用 `sda3` 与 `sde1`）时，链路上所有盘都判定为系统盘、永不测试（`list` 会显示"系统盘：sda+sde"）。若 `list` 的一览里只出现系统盘、没有任何数据盘，说明**内核没看到数据盘**：RAID 机型需先在 HDM（存储管理）里把数据盘配成虚拟盘或切 JBOD/直通，再确认驱动已加载（`lspci | grep -Ei 'raid|sas|nvme'`、`dmesg | grep -Ei 'sd |scsi|raid'`）。
 
 ### 3.2 挂载测试盘（交互流程）
 
@@ -200,10 +206,16 @@ bash disk-mount.sh mount
 
 **默认模式（不清盘）**：
 
-- 有分区 → **只测首个分区**：分区已有文件系统直接挂载；分区无文件系统自动 `mkfs.ext4 -m 0 <分区>` 后挂载；
+- 有分区 → **测序号最小的容量达标分区**（容量 ≥ 12G，门槛 `STRESS_MIN_PART_MIB`）：分区已有文件系统直接挂载；分区无文件系统自动 `mkfs.ext4 -m 0 <分区>` 后挂载；
 - 无分区 → 整盘已有文件系统直接挂载（不重新格式化）；空盘整盘 `mkfs.ext4 -m 0` 后挂载；
-- 多分区盘计划中显式提示 `本盘有 N 个分区，默认仅测第一个（sdb1，xxxG）；需要整盘覆盖请用 --rebuild`；
-- 默认只取首个**非扩展分区**：msdos 扩展分区（`0x5`/`0xf`/`0x85`）不参与格式化；若只发现扩展分区容器，或存在分区表但解析不到可用分区，该盘跳过且不自动格式化（需要重建请加 `--rebuild`），最终退出码 1；
+- 多分区盘的两种提示：选中的就是首分区时提示 `本盘有 N 个分区，仅测第一个达标分区（sdb1，xxxG）；需要整盘覆盖请用 --rebuild`；选中的不是首分区时提示 `首分区 sda1 容量 1G 不足 12G，改用 sda2（446G）`；**所有分区容量都小于 12G** → 该盘跳过并计失败，提示 `所有分区容量均小于 12G（最大 8000M），请用 --rebuild 整盘重建或手工调整分区`；
+- **扩展分区容器不参与格式化**：msdos 扩展分区（`0x5`/`0xf`/`0x85`）本身不当作可测分区（只作为逻辑分区的容器，对其格式化会覆盖 EBR），选分区时直接排除；若只发现扩展分区容器，或存在分区表但解析不到可用分区，该盘跳过且不自动格式化（需要重建请加 `--rebuild`），最终退出码 1；
+- **swap / LUKS / RAID 成员分区跳过**：被选中的分区（或整盘）文件系统类型为 `swap`、`crypto_LUKS`、`linux_raid_member` 时不可直接挂载，计划阶段即跳过并提示 `分区 sdx1 为 swap，不可直接挂载；请用 --rebuild`，计失败（不会等到执行阶段 mount 才报错）；
+- **LVM 物理卷（`LVM2_member`）**：选中源为 LVM PV 时，计划阶段**只读**解析 `pvs`（PV → VG）与 `lvs`（VG → LV），计划里直接显示真实 LV（`PV /dev/sde1 → VG vg00 → LV /dev/vg00/lv_data（488G）`），执行阶段只 `vgchange -ay <该 VG>` 激活目标 VG 再挂载该 LV。安全门槛与选卷规则：
+  - 该 VG 的任一 PV（或其父盘）落在系统盘上 → 跳过计失败（`PV /dev/sde1 所在 VG=vg00 含系统盘 PV，禁止挂载`）；
+  - 只选 `devices` 含本次 PV、容量 ≥ 12G、未被打开、未挂载，且卷类型为普通线性卷（`lv_attr` 首位 `-`）或稀疏卷 `V` 的 LV；
+  - 缺 `pvs`/`lvs`/`vgchange`、找不到 VG、无达标 LV、激活失败均跳过计失败（缺命令时提示安装 `lvm2`）；
+- **挂载后容量复核**：`mount` / `mkfs_mount` / `lvm_mount` / `rebuild` 挂载成功后都会用 `df` 复核可用空间，< 10G（`STRESS_MIN_AVAIL_MIB`）则立即 `umount` 并打印 `挂载点 /mnt/HDD01 剩余空间 5G 不足 10G，已卸载并跳过该盘`，计失败；卸载失败时提示 `仍处于挂载状态（卸载失败），请手工 umount`；
 - `blkid` 探测失败会重试 5 次（间隔 1 秒），仍失败则**跳过该盘、绝不格式化**，其他盘继续，最终退出码 1（汇总 `因 blkid 失败跳过：sdb（5 次探测均失败，未格式化）`）；
 - 挂载点编号**不复用**：已占用的 `/mnt/HDDnn` 会跳过，按最小可用编号分配（预置 `HDD01` 时新盘用 `HDD02`）；
 - 已挂载的盘跳过；同盘存在非 `/mnt/HDD*` 挂载点（含 LVM/RAID 后代）时显式提示并跳过。
@@ -211,6 +223,7 @@ bash disk-mount.sh mount
 **重建模式（`--rebuild`，会清空该盘分区表）**：
 
 - 步骤：卸载该盘 `/mnt/HDD*` 旧挂载 → `parted -s <盘> mklabel gpt` → `mkpart primary ext4 1MiB 100%` → `partprobe` → `udevadm settle` → 解析分区（NVMe 为 `p1`，不盲拼）→ `mkfs.ext4 -m 0 <分区>` → 挂载分区；
+- 重建挂载后同样做可用空间复核：< 10G（`STRESS_MIN_AVAIL_MIB`）则立即 `umount` 并计失败，提示 `挂载点 /mnt/HDD01 剩余空间 5G 不足 10G，已卸载并跳过该盘`；
 - 任一步失败只跳过该盘、继续其他盘，结束时退出码 1 并列出失败盘与原因；
 - 同盘存在非 `/mnt/HDD*` 挂载点（业务数据，含 LVM/RAID 后代）时整盘跳过、不做任何写操作；系统盘任何模式都不进入该流程；
 - 重建会**清空该盘全部数据与分区表**，执行前务必核对盘符与容量。
@@ -266,6 +279,106 @@ bash disk-mount.sh clean --dry-run              # 只打印执行计划，不执
 - **语义**：逐盘 `umount` 全部子树挂载点（含业务挂载点盘，计划中醒目标注、需自行确认）→ `wipefs -a <整盘>` 清空文件系统/分区表签名 → `partprobe` 刷新，盘回到**空白状态**（无分区、无签名）；只清理、**不重建分区表**（重建用 mount `--rebuild`，见 §3.2）；
 - **安全**：**系统盘与 U 盘永不清理**——默认范围只含非系统盘、非U盘，`--disks` 显式指定系统盘 / U 盘 / 不存在的盘会直接拒绝退出（退出码 1）；系统盘识别不可靠时非 dry-run 中止、零写操作；空白盘自动跳过；执行前必打印计划并要求 `y` 确认（`--yes` 跳过，供 oneclick 自动清理调用）；
 - **不影响 SMART 数据**：`wipefs` 只清块设备上的文件系统/分区签名，**不读写 SMART 属性**——清理后盘的**通电时间、通电次数**等统计保持不变（SMART 属固件统计，与块设备内容无关）。
+- **只想人工勾选清某几块盘**：用 `disk-wipe.sh`（清单 → 勾序号 → `YES` 双确认 → 释放链 `swapoff`/`vgchange -an`/`mdadm --stop`/`umount` → `wipefs -a`+`partprobe`；盘被占用（`umount` 报 busy、`wipefs` 报设备忙）时加 `--force` 或按提示输入 `FORCE` 强制释放），见 [§3.5](#35-人工勾选清盘disk-wipesh压测前清空指定盘)。
+
+### 3.5 人工勾选清盘（disk-wipe.sh，压测前清空指定盘）
+
+现场只想清空"某两块盘"时用这个最小向导：**列清单 → 勾序号 → 输入 YES → 校验 → 跑压测**。零依赖（只用 `lsblk`/`findmnt`/`blkid`/`umount`/`wipefs`/`partprobe`，以及释放链需要的 `swapon`/`swapoff`/`pvs`/`vgchange`/`dmsetup`/`mdadm`/`fuser`/`systemctl`——**这些命令缺失时只提示、不中断流程**），不 source 任何 `disk-mount-lib-*.sh`，也不做挂载。
+
+**步骤**
+
+1. **看清单**（先看不动手）：`bash disk-wipe.sh --dry-run`（不询问、零写操作）或直接 `sudo bash disk-wipe.sh`；
+   表格列出全部物理盘的序号/盘名/容量/总线/分区数/型号/序列号/当前签名/挂载点，系统盘标 `系统盘，禁止`、U 盘标 `U 盘，禁止`，只有 `候选` 盘可勾选；
+2. **勾选序号**：输入空格分隔的序号（如 `2 3`；也接受逗号）；勾到系统盘/U 盘会被拒绝且不计入，非法序号（`abc`/`0`/`99`）只提示忽略、不崩溃；序号前导 `0` 按十进制解释（`010` = 第 10 块、`08` = 第 8 块）；直接回车 = 取消（`已取消，未做任何操作`，退出码 2，零写操作）；
+3. **输入 `YES` 二次确认**：脚本先回显"将被清空的盘（共 N 块）"，只有输入大写的 `YES` 才执行；其它任意输入 = 取消（`已取消，未做任何操作`，退出码 2，零写操作）；
+4. **释放链 + 擦除 + 校验**：每块盘依次 `释放 swap → 释放 LVM → 停 RAID → 卸载挂载点 → （按需）强制释放 → wipefs → partprobe → blkid`：
+   - **swap**：该盘或其分区在 swap 中（`swapon --show=NAME`，缺失时读 `/proc/swaps`）→ `swapoff <设备>`；
+   - **LVM**：分区 `blkid` 为 `LVM2_member` → `pvs --noheadings -o pv_name,vg_name` 查所属 VG → **系统盘校验** → `vgchange -an <VG>`；若 `dmsetup` 有以该 VG 命名的映射残留（VG 名含 `-` 时按 `--` 转义匹配），逐个 `dmsetup remove`（`pvs`/`vgchange`/`dmsetup` 缺失只提示不失败）；
+   - **RAID**：该盘分区是 md/raid 成员（`lsblk` 的 raid 类型或 `/proc/mdstat` 命中）→ **系统盘校验** → `mdadm --stop /dev/mdX`（`mdadm` 缺失只提示）；
+   - **系统盘关联校验（整盘拒绝、退出码 1）**：VG 里只要有 PV 上溯到系统盘（如 `pvs` 显示 `/dev/sda2 vg00` + `/dev/sdb1 vg00`）、或根文件系统落在该 VG 的 `/dev/mapper/<vg>-*` 上 → **不 `vgchange -an`、不 `dmsetup remove`、不 `wipefs`**，判 `未清空：/dev/<盘>（VG <vg> 含系统盘 PV，请先 pvs -S vg_name=<vg> 人工确认）`；md 成员只要有**一个**在系统盘（或根文件系统依赖该 md）→ **不 `mdadm --stop`、不 `wipefs`**，同样整盘拒绝；依赖关系查不到时按不安全处理（fail-closed）；
+   - **释放失败一律不擦盘（退出码 1）**：`vgchange -an` / `mdadm --stop` 返回非 0 → 该盘直接判失败，不擦除、不 `partprobe`；`wipefs` 前还会检查 `lsblk` 是否仍有 `lvm`/`raid*`/`crypt` 映射（holders），有则同样不擦除；
+   - **卸载挂载点**：`findmnt` ∪ `lsblk` 收集，**按路径深度倒序（先子后父，同深度保持原序）**，路径含空格也整串处理；失败的挂载点再试 `umount -l` 懒卸载，仍失败即记录；
+   - **擦除**：默认 `wipefs -a <整盘>`，强制释放过或 `wipefs` 报忙时才用 `wipefs -a -f`（内核仍认为设备在用也强制写）；随后 `partprobe`；最后 `blkid` 校验（退出码 `0`/`2` 且有输出 = `仍有签名：…`（未清空，退出码 1）、`0` 且无输出 = `已清空（无签名）`、`2` 且无输出 = 同样 `已清空（无签名）`（util-linux 用 2 表示"未找到任何签名"）、其它退出码或 `blkid` 报错（stderr 有错误文本）= `校验失败（未验证，请手工执行 blkid /dev/<盘> 确认）`，计为该盘失败）；
+   - **fail-safe**：仍有挂载点未卸载时**不擦除**（跳过该盘 `wipefs`/`partprobe`），判 `未清空（仍有挂载点：…）` 并打印 `fuser -vm /dev/<盘>`、`lsof | grep <盘>` 占用排查命令、其它盘继续（退出码 1）；`wipefs` 失败判 `未清空（设备忙）`，同样打印排查命令、其它盘继续（退出码 1）；
+5. **盘被占用时强制释放**（"盘被占用/设备忙就不擦了"的现场解法）：
+   - **非交互**：加 `--force`，选中的盘不再逐盘询问 FORCE（`sudo bash disk-wipe.sh --force`、`sudo bash disk-wipe.sh --disks sda,sde --yes --force`）；**但强制动作只在该盘确有占用时才做**——干净盘加 `--force` 不会 `systemctl stop udisks2`、不会 `fuser -km`，只用 `wipefs -a`（`wipefs` 报忙后才升到 `-f` 并把强制动作补齐）；
+   - **交互**：不加 `--force` 时，脚本卸载完挂载点后若仍有挂载点未卸载（或 `wipefs` 报设备忙），会打印占用清单（`fuser -vm`）并提示
+     `/dev/sdb 仍被占用（挂载点：/run/media/root/xxx；进程见上）。输入 FORCE 强制处理该盘（会停止 udisks2、结束占用进程、懒卸载），其它输入跳过该盘：`；
+     只有输入大写 `FORCE` 才继续强制，其它输入跳过该盘并计失败（退出码 1）；`--disks … --yes` 属非交互模式不会弹提示，盘被占用时请显式加 `--force`；
+   - **强制释放会做的副作用**：`systemctl stop udisks2`（停桌面自动挂载，避免懒卸载后又被 udisks2 挂回 `/run/media/root/<uuid>`；**属全机副作用**——所有盘的桌面自动挂载都会暂停，包括被保护、不会被清空的 U 盘，需要时手工 `systemctl start udisks2` 恢复）、`fuser -km /dev/<盘>` **结束占用该盘的进程**（之前会先打印 `fuser -vm` 清单）、对仍失败的挂载点 `umount -l` 重试；
+   - 强制后仍被占用 → 打印 `lsblk`（含 holders）/`findmnt`/`fuser -vm` 结果，该盘判 `未清空（仍有挂载点）`，**仍不擦除**（不破坏正在使用的盘）；
+   - **安全边界不变**：系统盘（`findmnt /` 所在盘）与 U 盘（`TRAN=usb`）在任何入口（含 `--force`、`--disks`、分区名/大写/`/dev/` 前缀写法）都硬拒绝；系统盘识别不可靠时非 dry-run 中止；`--dry-run` 零写（只打印释放链，含会 stop udisks2、会 fuser -km）；
+6. **跑压测**：全成功时脚本末尾直接给出可复制命令（`cd /root` + `sudo bash offline-stress-pkg/oneclick.sh full --timeout 10h`）；清空后盘为无分区空盘，压测会整盘 `mkfs.ext4` 后挂载，**无需再手工分区**。
+
+**示例输出（节选）**
+
+```text
+==== 物理盘清单（含受保护盘；只有“候选”盘可清空） ====
+序号 盘名             容量 总线   分区数 型号                   序列号             当前签名         挂载点             备注
+1    /dev/sda        3.84T sas         3 H3C NVMe 3.84T         SN-SYS-0001        gpt,ext4,xfs     / /boot /boot/efi  系统盘，禁止
+2    /dev/sdb       480.0G sata        2 H3C SSD 480G           SN-DATA-0002       gpt,ext4         /mnt/HDD01         候选
+3    /dev/sdc       480.0G sata        1 H3C SSD 480G           SN-DATA-0003       gpt,LVM2_member  /data              候选
+
+系统盘：/dev/sda（findmnt / → /dev/sda3，永不清理）
+
+说明：输入要清空的序号（空格分隔，如 1 3；直接回车 = 取消）
+序号：2 3
+  [选中] 序号 2 → /dev/sdb（480.0G）
+  [选中] 序号 3 → /dev/sdc（480.0G）
+
+==== 将被清空的盘（共 2 块） ====
+  /dev/sdb  480.0G  总线 sata  签名 gpt,ext4  挂载点 /mnt/HDD01
+  /dev/sdc  480.0G  总线 sata  签名 gpt,LVM2_member  挂载点 /data
+
+以上 2 块盘将被清空且不可恢复，输入 YES 确认（其它任意输入取消）：YES
+----------------------------------------------------------------
+== 清空 /dev/sdb（480.0G）
+----------------------------------------------------------------
+  [1/8] 释放 swap
+        该盘未用于 swap
+  [2/8] 释放 LVM（vgchange -an）
+        无 LVM2_member 分区
+  [3/8] 停 RAID（mdadm --stop）
+        该盘不在任何 md/RAID 中
+  [4/8] 卸载挂载点（先子后父，失败再懒卸载）
+        卸载：/mnt/HDD01
+        已卸载 /mnt/HDD01
+  [5/8] 强制释放（停 udisks2 / 结束占用进程 / 懒卸载）
+        无残留挂载点，无需强制释放
+  [6/8] 擦除签名：wipefs -a /dev/sdb
+        wipefs 完成
+  [7/8] 刷新分区表：partprobe /dev/sdb
+  [8/8] 校验：blkid /dev/sdb
+        已清空（无签名）
+  结论：/dev/sdb 已清空
+
+==== 清空汇总 ====
+  已清空 2 块，未清空/未验证 0 块
+  全部清空成功
+
+==== 下一步：直接跑压测 ====
+清空后盘为无分区空盘，压测会整盘 mkfs.ext4 后挂载（无需再手工分区）。
+可直接复制执行：
+  cd /root
+  sudo bash offline-stress-pkg/oneclick.sh full --timeout 10h
+```
+
+**非交互指定盘**（压测前批量清）与安全口径：
+
+```bash
+sudo bash disk-wipe.sh --disks sda,sde --yes   # 指定盘；--yes 跳过 YES 确认但仍打印清单
+sudo bash disk-wipe.sh --force                 # 交互勾选，但选中的盘直接走强制释放（不逐盘询问 FORCE）
+sudo bash disk-wipe.sh --disks sda,sde --yes --force   # 非交互 + 强制释放（现场"盘被占用"首选）
+bash disk-wipe.sh --dry-run --force            # 只打印（含强制路径的）完整释放链，零写操作
+bash disk-wipe.sh --help                       # 用法与退出码
+```
+
+- 释放链顺序固定（每步打印日志）：`swapoff` → 系统盘校验 → `vgchange -an`（+ `dmsetup remove` 残留映射）→ 系统盘校验 → `mdadm --stop` → `umount`（先子后父，失败再 `-l`）→ **强制释放（仅确有占用时：`--force` / 输入 `FORCE`）** → `wipefs -a`（强制释放过或报忙才 `-f`）→ `partprobe` → `blkid`；
+- **系统盘关联校验（整盘拒绝、退出码 1）**：VG 里任一 PV 上溯到系统盘（如 `pvs` 显示 `/dev/sda2 vg00` + `/dev/sdb1 vg00`）、或根文件系统落在该 VG 的 `/dev/mapper/<vg>-*` 上 → 不 `vgchange`、不 `dmsetup remove`、不 `wipefs`；md 成员任一在系统盘（或根文件系统依赖该 md）→ 不 `mdadm --stop`、不 `wipefs`；`vgchange -an`/`mdadm --stop` 返回非 0 或 `wipefs` 前仍有 `lvm`/`raid*`/`crypt` 映射 → 该盘同样不擦除、计失败；
+- **强制释放的副作用**（仅在本盘确有占用时执行）：`systemctl stop udisks2`（停桌面自动挂载；**全机副作用**，所有盘含被保护 U 盘的自动挂载都会暂停，可 `systemctl start udisks2` 恢复）、`fuser -km /dev/<盘>`（结束占用该盘的进程，之前先打印 `fuser -vm` 清单）、`umount -l` 重试；强制后仍被占用则打印 holders/`findmnt`/`fuser -vm` 并判 `未清空（仍有挂载点）`，**仍不擦除**；干净盘加 `--force` 不做上述全机副作用，只用 `wipefs -a`；
+- 系统盘（`findmnt /` 所在盘）与 U 盘（`TRAN=usb`）**在任何路径下都拒绝**（交互勾选不计入、`--disks` 指定直接退出 1，零写操作，**加 `--force` 也不放行**）；支持 `sdd` / `/dev/sdd` / `/dev/SDD` / 分区名 `sda1`（自动归一为整盘）等写法；
+- 退出码：`0` 全部成功、`1` 存在失败/被拒绝的盘或用法错误、`2` 用户取消（直接回车 / 空输入 / 输入非 `YES`，零写操作）；`--dry-run` 绝不调用 `swapoff`/`vgchange`/`mdadm`/`systemctl`/`fuser`/`umount`/`wipefs`/`partprobe`，未输入 `YES` 时零写操作；汇总区分"已清空"、"未清空（仍有挂载点）"、"未清空（设备忙）"、"未验证"；
+- 与 §3.4 `disk-mount.sh clean` 的区别：本脚本是"人工勾选 + 双确认"的最小向导，不依赖 disk-mount 库，也不做 `wipefs -n` 空白盘探测与业务挂载点醒目标注。
 
 ## 4. 查看测试状态与日志
 
@@ -347,7 +460,7 @@ bash stress-test.sh review --dir /root/stress-test/20261113-143000-cpu  # 指定
 
 - **I/O 错误即异常**：内核 I/O 报错优先于 `status=OK`；报错按设备归因，`devices.txt` 记录本任务的分区名与整盘名（如 `sdb1`、`sdb`、`dm-0`），只有本盘设备的报错写入 `error.log`；报错行带 SN 标注（`dmesg io: (dev=nvme2n1 SN=SH231801357) <原始行>`，SN 经 sysfs 零依赖采集）；
 - **未归因条数含义**：无法归因到本盘（或 `devices.txt` 缺失，如同机其他盘报错）的 I/O 报错写入 `error-unattributed.log`，`summary.txt` 显示 `未归因内核 I/O 错误 N 条（error-unattributed.log，不计入本盘结论）`——不改变本盘结论，但说明整机存在其他 I/O 报错，需人工核查；
-- **ENOSPC 与盘故障区分**：`No space left on device` 表示写入量超过可用空间（如首分区小于 `--hdd-bytes`），结论单独标注"非磁盘故障"，不要按坏盘处理；
+- **ENOSPC 与盘故障区分**：`No space left on device` 表示写入量超过可用空间（如该分区可用空间小于 `--hdd-bytes`），结论单独标注"非磁盘故障"，不要按坏盘处理；
 - **系统盘口径**：系统盘任务的 `run-config.txt` 与 `summary.txt` 回显 `压测对象: 系统盘（根文件系统压测）` 与 `覆盖边界: 不覆盖 /boot、/boot/efi、swap、未分配空间；LVM/RAID 下写入可能跨多个物理盘`。
 
 > 说明：结论基于上述证据（错误日志 + 状态文件）自动给出，最终判定仍建议结合业务影响与硬件巡检结果。
@@ -401,7 +514,7 @@ stress 被 kill 或系统重启导致中断时，退出码文件为非 0，`revi
 表示该盘/分区的文件系统探测连续 5 次失败（设备忙、未就绪、权限等），脚本**不会格式化该盘**、直接跳过，其他盘照常挂载，结束时退出码 1。请等设备就绪（`udevadm settle`）后重跑；若多块盘中只有部分失败，可先用已挂载成功的 `/mnt/HDD*` 开始压测。
 
 **结论为"异常（空间不足 ENOSPC，非磁盘故障）"？**
-压测写入量超过该盘可用空间（常见于首分区容量小于 `--hdd-bytes`，默认 10G）。属空间不足、不是坏盘，可换大分区或调小 `--hdd-bytes` 后重测；`disk-mount.sh mount` 计划中会提前提示"首分区容量可能不足以写入 10G，可能 ENOSPC"。
+压测写入量超过该盘可用空间（如 `--hdd-bytes` 默认 10G 大于该分区实际可用空间，或 `STRESS_MIN_PART_MIB` 被下调后选到较小的分区）。属空间不足、不是坏盘，可换大分区或调小 `--hdd-bytes` 后重测；`disk-mount.sh mount` 计划阶段已按"序号最小的容量达标（≥12G）分区"选盘，分区全 < 12G 的盘会直接跳过并提示用 `--rebuild`，挂载后还有 ≥10G 可用空间复核（不足立即卸载并计失败）。
 
 **结论为"异常（内核 I/O 错误，见 error.log）"？**
 `dmesg` 增量检测到该盘设备的 I/O 报错（`EXT4-fs error`、`I/O error`、`Buffer I/O error`、`blk_update_request`、`critical medium error`、`ata`/`nvme` 错误等），即使 `status.txt` 为 `OK` 也判异常。需结合 `error.log` 原始行与硬件巡检判断是否换盘；`summary.txt` 中"未归因内核 I/O 错误 N 条"表示另有报错无法归因到本盘（不计入本盘结论），也建议一并核查。
@@ -424,14 +537,15 @@ stress 被 kill 或系统重启导致中断时，退出码文件为非 0，`revi
 
 | 参数 | 推导规则 | 环境变量（默认值） |
 |---|---|---|
-| CPU worker 数 | `round(逻辑线程 × 25/32)`，下限 1；逻辑线程 = 物理核 × 每核线程数（SMT 探测：开=2、关=1、未知默认开）；SMT 开启 5380/7360/7380 → 50/75/100，SMT 关闭 → 25/38/50 | 物理核识别失败时回退 `round(nproc × 78%)`：`CPU_MAX_PCT=78` |
+| CPU worker 数 | `round(逻辑线程 × 25/32)`，下限 1；逻辑线程 = 物理核 × 每核线程数（SMT 探测：开=2、关=1、未知按架构兜底：ARM64 按 1、x86 默认开=2）；SMT 开启 5380/7360/7380 → 50/75/100，SMT 关闭 → 25/38/50 | 物理核识别失败时回退 `round(nproc × 78%)`：`CPU_MAX_PCT=78` |
 | `--vm` 内存条根数 | 等于实际内存条根数：`dmidecode -t 17` 统计已安装槽位；失败回退 EDAC（`/sys/devices/system/edac/mc`） | `DMI_BIN=dmidecode`、`EDAC_ROOT=…` |
 | 单 worker 字节 | `单条容量 − max(6G, 单条容量/8)`（32G→26G、64G→56G、128G→112G） | — |
 | 兜底单 worker | 混合容量 / EDAC 无容量 / 显式 `--vm` ≠ DIMM 根数：`MemTotal × 82% ÷ 根数` | `MEM_TARGET_PCT=82`（仅兜底路径） |
 | 分配上限 | `min(模块总容量 × 88%, MemTotal × 92%, MemTotal − (盘数 × hdd-bytes × 1.2 + 8G))`，超限逐 GiB 下调单 worker | `MEM_MAX_PCT=88`、`MEM_TOTAL_MAX_PCT=92`、`DISK_CACHE_FACTOR_PCT=120`、`DISK_CACHE_MIN_G=8` |
 | `--vm-keep` | `mem` / `combo` 固定追加（内存常驻、压力持续），`cpu` / `hdd` 不加 | — |
 
-- **SMT 状态参与 CPU worker 分配**：`smt_tpc`/`smt_status`（`lscpu Thread(s) per core` → `/sys/devices/system/cpu/smt/active` → `control` → 未知）探测每核线程数，逻辑线程 = 物理核 × tpc（未知默认按开 tpc=2），CPU worker = `round(逻辑线程 × 25/32)`；结果写入 run-config 的 `smt=` 字段，同时用于资源计划标注与机型交叉校验；SMT 关闭（每核1线程）时逻辑线程减半，worker 相应减半（5380→25、7360→38、7380→50）。
+- **SMT 状态参与 CPU worker 分配**：`smt_tpc`/`smt_status`（`lscpu` 中英文标签 `Thread(s) per core` / `每个核的线程数` → `/sys/devices/system/cpu/smt/active` → `control` → **物理核与逻辑线程比值兜底**（两者整除且商为 1/2 时采信，如 96 核/96 线程=1、48 核/96 线程=2）→ 未知）探测每核线程数，逻辑线程 = 物理核 × tpc（未知按架构兜底：ARM64 按 1、x86 默认按开 tpc=2），CPU worker = `round(逻辑线程 × 25/32)`；结果写入 run-config 的 `smt=` 字段，同时用于资源计划标注与机型交叉校验；SMT 关闭（每核1线程）时逻辑线程减半，worker 相应减半（5380→25、7360→38、7380→50）。
+- **ARM64（aarch64）机型**：飞腾/鲲鹏为每核 1 线程（SMT 不支持，内核无 `/sys/devices/system/cpu/smt/*`），逻辑线程 = 物理核；`smt_tpc` 会用物理核与逻辑线程的比值兜底（96 核/96 线程 → 1），仍探测不到时 ARM64 默认按 1（x86 仍按开=2）；`oneclick.sh` 中高强度 full 模式与自动推导共用同一兜底口径（`smt_tpc_or_default`），避免 full 模式在 96 核 1 线程机上按 192 逻辑线程超配；若平台 `core_id` 不可信导致物理核数明显少于线程数的 1/4，脚本会打印"物理核探测结果异常"并回退按 nproc 推导（自动推导 `round(nproc × 78%)`、full 模式 `round(nproc × 70%)`），避免 CPU 压测 worker 过少导致负载不足。
 - **三道上限取最小**：`cap_module`（模块总容量 × 88%，避免吃穿模块容量）、`cap_mem`（MemTotal × 92%，防 OOM）、`cap_disk`（MemTotal − 盘数 × hdd-bytes × 1.2 − 8G，给页缓存/脏页留空间）。盘越多、内存越小，自动压得越低。`combo` / `mem` 的"盘数"取 `max(实际盘目录数 + --sysdisk, --peer-disks N)`（未传 `--peer-disks` 时仅按实际盘数）。
 - **多盘自动下调示例**（12 块数据盘、`--hdd-bytes 10G`，磁盘预留 12×10G×1.2+8G = 152G）：
 
@@ -444,7 +558,7 @@ stress 被 kill 或系统重启导致中断时，退出码文件为非 0，`revi
 
   > 上表按标称容量估算；实际 MemTotal 略低，脚本按 MemTotal 计算时单 worker 可能再低 1G（例如 512G 场景约 21G、1024G 场景约 53G）。
 
-- **内存条根数探测失败**（dmidecode 结果无效（0 或超过 256）时自动回退 EDAC；dmidecode 与 EDAC 两路来源都无效才算探测失败）：本次 `start mem/combo` 直接中止（退出码 1，不建结果目录、不启动 stress），并直接给出**可复制执行的建议命令**——按本机 MemTotal 算好 16 个 worker 与单 worker 字节（兜底总量 = 82%，不超 92%），例如 `bash stress-test.sh start mem --vm 16 --vm-bytes <脚本推导值>G --timeout 10h`；若知道实际根数，推荐只填根数 `bash stress-test.sh start mem --vm <实际根数>`，单 worker 字节由脚本自动推导。MemTotal 也读不到时，建议命令改为同时给 `--vm` 与 `--vm-bytes`。根数可从开机 BIOS 内存信息、机箱/主板标签获取，或 `sudo lshw -class memory | grep -c 'bank:'`；离线包已内置 `rpms/dmidecode-3.2-10.el8.x86_64.rpm`，`sudo bash install.sh` 后即可恢复自动探测。`start cpu` 不受影响。
+- **内存条根数探测失败**（dmidecode 结果无效（0 或超过 256）时自动回退 EDAC；dmidecode 与 EDAC 两路来源都无效才算探测失败）：本次 `start mem/combo` 直接中止（退出码 1，不建结果目录、不启动 stress），并直接给出**可复制执行的建议命令**——按本机 MemTotal 算好 16 个 worker 与单 worker 字节（兜底总量 = 82%，不超 92%），例如 `bash stress-test.sh start mem --vm 16 --vm-bytes <脚本推导值>G --timeout 10h`；若知道实际根数，推荐只填根数 `bash stress-test.sh start mem --vm <实际根数>`，单 worker 字节由脚本自动推导。MemTotal 也读不到时，建议命令改为同时给 `--vm` 与 `--vm-bytes`。根数可从开机 BIOS 内存信息、机箱/主板标签获取，或 `sudo lshw -class memory | grep -c 'bank:'`；离线包已内置 `rpms/dmidecode-3.2-10.el8.<arch>.rpm`，`sudo bash install.sh` 后即可恢复自动探测。`start cpu` 不受影响。
 - **MemTotal 不可读**（`/proc/meminfo` 无 MemTotal）且走自动推导：同样中止（退出码 1）；若显式给了 `--vm-bytes`，则按显式值继续，并在 `run-config.txt` 标注"未做内存裁剪"。
 - **单 worker 不足 1G**（如 MemTotal 4G / 16 根）：报错退出（退出码 1），提示"单 worker 内存不足 1G（MemTotal XG / N 根），无法压测"。
 - **显式参数优先**：`--cpu` / `--vm` / `--vm-bytes` 给出即原样使用，自动推导只补未给出的参数；显式 `--vm-bytes` 不做分配上限裁剪（仅打印超限警告）。

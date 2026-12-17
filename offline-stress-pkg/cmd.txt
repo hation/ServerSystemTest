@@ -1,6 +1,6 @@
 最新命令：
 cd ~/offline-stress-pkg
-sudo bash install.sh
+sudo bash install.sh   # x86_64 与 ARM64(aarch64) 通用，脚本按 uname -m 自动选包
 bash verify.sh
 
 中高强度整机压测办法（硬盘<=7块的时候使用，默认压测10小时）

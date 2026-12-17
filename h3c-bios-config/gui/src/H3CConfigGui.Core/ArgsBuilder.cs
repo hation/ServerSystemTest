@@ -1,3 +1,5 @@
+using ServerTools.Gui.Core;
+
 namespace H3CConfigGui.Core;
 
 /// <summary>
@@ -7,12 +9,7 @@ namespace H3CConfigGui.Core;
 /// </summary>
 public static class ArgsBuilder
 {
-    private static readonly char[] PsMetaChars =
-    {
-        ' ', '\'', ',', ';', '&', '|', '<', '>', '(', ')', '{', '}', '[', ']', '$', '@', '#', '`', '"', '\r', '\n',
-    };
-
-    /// <summary>装配参数串：<c>["-Batch","D1","-Yes"]</c> → <c>-Batch 'D1' -Yes</c>（含元字符才加引号）。</summary>
-    public static string JoinArgs(IReadOnlyList<string> args)
-        => string.Join(" ", args.Select(a => a.IndexOfAny(PsMetaChars) >= 0 ? "'" + a.Replace("'", "''") + "'" : a));
+    /// <summary>装配参数串：<c>["-Batch","D1","-Yes"]</c> → <c>-Batch 'D1' -Yes</c>（含元字符才加引号）。
+    /// 实现已收敛到共享层 <see cref="PsQuoting.Join"/>（全仓库唯一一份转义），本方法保留为转发薄壳。</summary>
+    public static string JoinArgs(IReadOnlyList<string> args) => PsQuoting.Join(args);
 }

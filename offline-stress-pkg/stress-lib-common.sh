@@ -48,10 +48,12 @@ physical_cores() {
 }
 
 # SMT 每核线程数探测（参与 CPU worker 分配）：输出 2（开）/ 1（关）/ 空串（未知/不支持）。
-# 优先级与 smt_status 一致：lscpu "Thread(s) per core" → /sys/devices/system/cpu/smt/active → /sys/devices/system/cpu/smt/control → 未知
+# 优先级与 smt_status 一致：lscpu 中英文标签（Thread(s) per core / 每个核的线程数）
+#   → /sys/devices/system/cpu/smt/active → /sys/devices/system/cpu/smt/control
+#   → 物理核/逻辑线程比值兜底 → 未知
 smt_tpc() {
-    local tpc=""
-    tpc=$("$LSCPU_BIN" 2>/dev/null | grep -i "Thread(s) per core" | tr -dc '0-9')
+    local tpc="" pc lc
+    tpc=$("$LSCPU_BIN" 2>/dev/null | grep -iE "Thread\(s\) per core|每个核的线程数" | tr -dc '0-9')
     case "$tpc" in
         1|2) echo "$tpc"; return 0 ;;
     esac
@@ -68,11 +70,40 @@ smt_tpc() {
             notsupported) return 0 ;;
         esac
     fi
+    # 比值兜底：ARM 内核无 smt sysfs、lscpu 又无相关标签时，用物理核与逻辑线程的比值判定。
+    # 只在两者都是 >=1 的整数、能整除且商为 1/2 时采信；物理核不可信（如返回 1 导致商 96）一律丢弃
+    pc=$(physical_cores)
+    lc=$(logical_cpus)
+    case "$pc" in ''|*[!0-9]*) pc=0 ;; esac
+    case "$lc" in ''|*[!0-9]*) lc=0 ;; esac
+    if [ "$pc" -ge 1 ] && [ "$lc" -ge 1 ] && [ $(( lc % pc )) -eq 0 ]; then
+        case $(( lc / pc )) in
+            1) echo 1; return 0 ;;
+            2) echo 2; return 0 ;;
+        esac
+    fi
     echo ""
 }
 
+# 每核线程数（带架构兜底）：优先 smt_tpc 探测结果；为空时按架构兜底 ——
+# x86 沿用保守口径按 SMT 开启（tpc=2），ARM64（飞腾/鲲鹏等）实际为每核 1 线程，按 1 处理，
+# 避免 ARM64 上按 2 倍核数超配。cpu_workers_auto 与 oneclick.sh full 模式共用本函数保持一致口径
+smt_tpc_or_default() {
+    local tpc
+    tpc=$(smt_tpc)
+    if [ -z "$tpc" ]; then
+        case "$(uname -m 2>/dev/null)" in
+            aarch64|arm64) tpc=1 ;;
+            *) tpc=2 ;;
+        esac
+    fi
+    echo "$tpc"
+}
+
 # SMT 状态探测（每核线程数来自 smt_tpc；参与 CPU worker 分配）：
-# 优先级 lscpu "Thread(s) per core" → /sys/devices/system/cpu/smt/active → /sys/devices/system/cpu/smt/control → 未知
+# 优先级 lscpu 中英文标签（Thread(s) per core / 每个核的线程数）
+#   → /sys/devices/system/cpu/smt/active → /sys/devices/system/cpu/smt/control
+#   → 物理核/逻辑线程比值兜底 → 未知
 # 输出：开(每核2线程) / 关(每核1线程) / 不支持 / 未知
 smt_status() {
     local tpc
@@ -90,7 +121,8 @@ smt_status() {
 }
 
 # 自动推导 CPU worker 数（唯一公式）：max(1, round(逻辑线程 × 25/32))；
-# 公式口径：所有机型统一；逻辑线程 = 物理核 × 每核线程数（SMT 探测，未知默认按开 tpc=2）；
+# 公式口径：所有机型统一；逻辑线程 = 物理核 × 每核线程数（SMT 探测，探测不到时由 smt_tpc_or_default
+# 按架构兜底：ARM64 按 1、x86 沿用保守口径按开 tpc=2）；
 # SMT 关闭（每核1线程）时逻辑线程减半，worker 相应减半：5380→25、7360→38、7380→50。
 # 物理核识别失败回退 round(nproc × CPU_MAX_PCT%)。成功设置 CPU_WORKERS_AUTO / CPU_PHYS_CORES /
 # CPU_LOGICAL_THREADS / CPU_SMT_TPC 并返回 0；物理核与 nproc 均不可用时返回 1（由调用方报错退出）。
@@ -101,9 +133,20 @@ cpu_workers_auto() {
     CPU_WORKERS_AUTO=""
     CPU_LOGICAL_THREADS=""
     CPU_SMT_TPC=""
+    # 物理核数明显少于逻辑线程的 1/4 → core_id 不可信（部分 ARM 平台 MPIDR 不区分核心，会算出 1 核），
+    # 按识别失败处理，退回 nproc 推导，避免 CPU 压测只有个位数 worker、负载严重不足
     if [ "$c" -ge 1 ]; then
-        tpc=$(smt_tpc)
-        [ -z "$tpc" ] && tpc=2
+        n=$(logical_cpus)
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        if [ "$n" -ge 1 ] && [ $(( c * 4 )) -lt "$n" ]; then
+            echo "警告：物理核探测结果异常（${c} 核 / ${n} 线程），已回退按 nproc 推导 CPU worker"
+            c=0
+            CPU_PHYS_CORES=0
+        fi
+    fi
+    if [ "$c" -ge 1 ]; then
+        # 与 oneclick.sh full 模式共用同一兜底口径（smt_tpc_or_default：ARM64 未知按 1、x86 未知按 2）
+        tpc=$(smt_tpc_or_default)
         logical=$(( c * tpc ))
         w=$(( (logical * 25 + 16) / 32 ))
         CPU_LOGICAL_THREADS="$logical"
@@ -123,12 +166,20 @@ cpu_workers_auto() {
 #   海光 "Hygon C86-3G 5380 ..." → "5380"（纯数字）
 #   AMD "AMD EPYC 7763 ..." → "EPYC-7763"
 #   Intel "Intel(R) Xeon(R) Gold 6338 ..." → "Xeon-6338"
+#   飞腾 "Phytium S5000C-64 ..." / "FT-2000+ ..." → "Phytium-S5000C" / "Phytium"
+#   鲲鹏 "Kunpeng-920 ..." → "Kunpeng"
 # 兼容中英文 lscpu 输出（Model name / 型号名称）、大小写与多空格；无品牌匹配输出空串（调用方回退逻辑线程分界）
 detect_cpu_model() {
     local s=""
     s=$("$LSCPU_BIN" 2>/dev/null | grep -iE "Model name|型号名称" | head -1)
     [ -z "$s" ] && s=$(grep -iE "model name" "$CPUINFO" 2>/dev/null | head -1)
     case "$s" in
+        *[Ss]5000[Cc]*)
+            echo "Phytium-S5000C" ;;
+        *[Pp]hytium*|*[Ff][Tt]-[0-9]*)
+            echo "Phytium" ;;
+        *[Kk]un[pP]eng*)
+            echo "Kunpeng" ;;
         *[Cc]86-3[Gg]*)
             echo "$s" | sed -nE 's/.*[Cc]86-3[Gg][[:space:]]+([0-9]+).*/\1/p' | head -1 ;;
         *[Ee][Pp][Yy][Cc]*)

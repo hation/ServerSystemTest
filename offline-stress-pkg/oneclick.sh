@@ -71,7 +71,7 @@ DMI_BIN="${DMI_BIN:-dmidecode}"
 EDAC_ROOT="${EDAC_ROOT:-/sys/devices/system/edac/mc}"
 
 # stress-lib-common 提供 full 朋友规则推导所需的硬件探测函数
-# （logical_cpus / physical_cores / smt_tpc / dimm_count_auto / dimm_cap_gib_uniform）
+# （logical_cpus / physical_cores / smt_tpc / smt_tpc_or_default / dimm_count_auto / dimm_cap_gib_uniform）
 for _lib in stress-lib-common oneclick-lib-basic oneclick-lib-run; do
     if [ -f "$PKG_DIR/$_lib.sh" ]; then
         source "$PKG_DIR/$_lib.sh"
@@ -84,12 +84,25 @@ done
 
 # 朋友规则推导 full 默认参数（中高强度）：CPU=round(逻辑线程×70%)、VM=DIMM 根数、
 # vm-bytes=脚本单根推导公式 单条容量−max(单条/8,6G)（如 32G 条→26G、64G 条→56G）。
+# 每核线程数与 cpu_workers_auto 共用 smt_tpc_or_default（ARM64 未知按 1、x86 未知按 2），
+# 避免 ARM64 上逻辑线程被按 2 倍核数放大（如 96 核 1 线程机：逻辑线程 96，CPU=67 而非 134）。
+# 与 cpu_workers_auto 一致：物理核数明显少于逻辑线程的 1/4（部分 ARM 平台 core_id 不可信，
+# 只算出 1 核）时视为探测异常，回退按 nproc × 70% 推导，避免 full 退化成只压 1 个 CPU worker。
 # 成功设置 FULL_CPU/FULL_VM/FULL_VMBYTES 并返回 0；探测失败返回 1（不设置变量）
 full_params_friend() {
-    local cores tpc logical cpu vm per reserve per_g
+    local cores tpc logical cpu vm per reserve per_g n
     cores=$(physical_cores)
     if [ "$cores" -ge 1 ]; then
-        tpc=$(smt_tpc); [ -z "$tpc" ] && tpc=2
+        # 物理核不可信保护（判定与 cpu_workers_auto 相同）：置 0 后走下方 nproc 兜底分支
+        n=$(logical_cpus)
+        case "$n" in ''|*[!0-9]*) n=0 ;; esac
+        if [ "$n" -ge 1 ] && [ $(( cores * 4 )) -lt "$n" ]; then
+            echo "警告：物理核探测结果异常（${cores} 核 / ${n} 线程），已回退按 nproc 推导 full CPU worker"
+            cores=0
+        fi
+    fi
+    if [ "$cores" -ge 1 ]; then
+        tpc=$(smt_tpc_or_default)
         logical=$(( cores * tpc ))
         cpu=$(( (logical * 70 + 50) / 100 ))     # round(逻辑线程×70%)
     else

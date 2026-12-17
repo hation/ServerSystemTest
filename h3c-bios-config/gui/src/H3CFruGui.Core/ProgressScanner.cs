@@ -2,6 +2,12 @@
 
 namespace H3CFruGui.Core;
 
+/// <summary>progress.jsonl 里的一条 timer 行（进程分步耗时）：
+/// <c>{"type":"timer","data":{"step":"http:GET /redfish/v1/","ms":117,"status":200,"exit":0}}</c>。</summary>
+/// <param name="Step">步骤标识（如 <c>login:redfish</c> / <c>http:GET /redfish/v1/</c> / <c>reboot:poll#1</c>）。</param>
+/// <param name="Ms">该步骤耗时（毫秒）。</param>
+public sealed record TimingEntry(string Step, long Ms);
+
 /// <summary>
 /// 进度扫描：读 <c>-OutDir</c> 下的 progress.jsonl（JSON Lines：<c>{"type":"stage","data":{"stage":"connect"}}</c>）
 /// 映射到 0..1 单调进度；result.json 出现即 1.0（脚本全退出路径必写）。
@@ -61,6 +67,71 @@ public static class ProgressScanner
             {
                 return stage.GetString();
             }
+        }
+        catch (JsonException) { /* 非 JSON 行静默跳过 */ }
+        return null;
+    }
+
+    /// <summary>
+    /// 读 outDir 下 progress.jsonl 的 timer 行（进程分步耗时），按文件出现顺序返回。
+    /// 与 <see cref="Scan"/> 同为「每次读全文件」的无状态实现（不做增量游标，避免并发/重入问题）；
+    /// timer 行绝不参与进度计算；非 JSON / 非 timer 行 / 字段缺失静默跳过。
+    /// </summary>
+    public static IReadOnlyList<TimingEntry> ReadTimings(string outDir)
+    {
+        var result = new List<TimingEntry>();
+        if (string.IsNullOrEmpty(outDir) || !Directory.Exists(outDir)) { return result; }
+
+        var progressPath = Path.Combine(outDir, "progress.jsonl");
+        if (!File.Exists(progressPath)) { return result; }
+
+        try
+        {
+            // FileShare.ReadWrite：脚本边写 GUI 边读（与 Scan 同一打开约定）
+            using var fs = new FileStream(progressPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            using var sr = new StreamReader(fs);
+            string? line;
+            while ((line = sr.ReadLine()) != null)
+            {
+                var entry = TryReadTiming(line);
+                if (entry is null) { continue; }
+                result.Add(entry);
+            }
+        }
+        catch (IOException)
+        {
+            // 文件被占用/并发竞态：返回已读到的行，不抛
+        }
+        return result;
+    }
+
+    /// <summary>取一行的 timer 数据；非 JSON / type≠timer / 缺 step 或 ms → null（静默跳过）。</summary>
+    private static TimingEntry? TryReadTiming(string line)
+    {
+        if (string.IsNullOrWhiteSpace(line)) { return null; }
+        try
+        {
+            using var doc = JsonDocument.Parse(line.TrimStart('\uFEFF'));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String ||
+                type.GetString() != "timer")
+            {
+                return null;
+            }
+            if (!root.TryGetProperty("data", out var data) ||
+                data.ValueKind != JsonValueKind.Object ||
+                !data.TryGetProperty("step", out var step) ||
+                step.ValueKind != JsonValueKind.String ||
+                !data.TryGetProperty("ms", out var ms) ||
+                ms.ValueKind != JsonValueKind.Number ||
+                !ms.TryGetInt64(out var durationMs))
+            {
+                return null;
+            }
+            var stepName = step.GetString();
+            if (string.IsNullOrWhiteSpace(stepName)) { return null; }
+            return new TimingEntry(stepName!, durationMs);
         }
         catch (JsonException) { /* 非 JSON 行静默跳过 */ }
         return null;

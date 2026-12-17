@@ -9,11 +9,21 @@
 #   c) 改长 board_manufacturer：product 后移、回读新值、product 值不变
 #   d) 只改 product_name：board 区字节逐字节不变
 #   e) 无 product 区的镜像改 board：header[4] 仍为 0
+#   e2) 目标区不存在时拒绝写入：throw 含 '没有 board 区' / '没有 product 区'
 #   f) 含 multi 区：改 board 后原 multi 区字节序列完整存在于新镜像
 #   g) 字段加长超过镜像容量：throw 含 '超过'
-#   h) 非 ASCII / 空值：throw（复用 Test-IpmiFruValue 消息）
+#   h) 非 ASCII / 空值 / 1 字节字段值：throw（复用 Test-IpmiFruValue 消息；区编码器同样拒绝 1 字节字段）
 #   i) board 区只有 2 字段时改 board_part_number：throw 含 '没有第 3 个字段'
 #   j) 手工破坏 board 区校验和：解析 throw 含 '校验和'
+#   k) 0xC1 歧义消解：长度字节 0xC1 的 1 字节字段正常解析、重建时原样写回；
+#      其后残留 ASCII 残字节（区校验和自洽）仍 throw 含 '字段'
+#   k2) 0xC1 结束标记 + 0x00 填充 + 残留字段头（C1 00 00 C2 58 58）：
+#      Assert-IpmiFruImageIntegrity throw 含 '非填充数据'
+#   l) 未修改区以 0xFF 填充：只改另一区应成功且未修改区逐字节不变
+#   m) 非 ASCII 字段类型：throw 含 '不支持该 FRU 格式'
+#   n) 真机（GreatWall RH5260 V6）等价结构：chassis/board/product 末尾「0xC1 0x20」厂商 1 字节字段
+#   n1) 真机等价结构只改 product_name：chassis/board 区字节不变、1 字节字段仍存在、自检通过
+#   n2) 真机等价结构改 board_serial_number：board 区 1 字节字段顺序与数据不变、自检通过
 
 $ErrorActionPreference = 'Stop'
 $script:testRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -237,8 +247,25 @@ Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $corrupt } `
 Assert-Throws -Block { $null = Get-IpmiFruImageValues -Bytes $corrupt } `
     -Msg '取值同样应拒绝损坏镜像' -MessageLike '校验和'
 
-# ==== k) 字段链自检：长度字节为 0xC1 的「1 字节字段」镜像，区校验和自洽也必须被识破 ====
-Write-Output '=== k) 字段链自检（0xC1 吞字段） ==='
+# ==== k) 0xC1 歧义消解：长度字节为 0xC1 的「1 字节字段」不再被当成结束标记 ====
+# 旧语义把 0xC1 一律当结束标记，此形态的镜像会让后续字段被静默吞掉，故原先在此断言 throw；
+# 现按「0xC1 之后的字节是否为填充」消解（真机 chassis/board/product 区末尾即带这类厂商 1 字节字段），
+# 合法编码应被完整解析，故断言改为「自检通过 + 后续字段与顺序不变」；截断残留（0xC1 后既非填充、
+# 又非合法字段头）仍必须被拒绝，由本节末尾的 $buggy 用例守住。
+Write-Output '=== k) 0xC1 歧义消解（1 字节字段不再吞后续字段） ==='
+$oneByteMid = New-FruImageBytes -Board @{ 0 = 'Inspur'; 1 = 'RI'; 2 = 'X'; 3 = 'GZRI-03405-102' } -Product $product -Length 256
+$oneByteMidModel = Get-IpmiFruImageModel -Bytes $oneByteMid
+Assert-Equal $oneByteMidModel.Board.Fields.Count 4 -Msg '0xC1 0x58（1 字节字段）应被解析为字段，其后的字段不应被吞掉'
+Assert-Equal ((Get-AreaFieldStrings -Area $oneByteMidModel.Board) -join '|') 'Inspur|RI|X|GZRI-03405-102' -Msg '含 1 字节字段的 board 字段值'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $oneByteMid) $true -Msg '1 字节字段镜像（0xC1 后紧邻非填充数据）完整性校验应通过'
+$oneByteMidValues = Get-IpmiFruImageValues -Bytes $oneByteMid
+Assert-Equal $oneByteMidValues['board_serial_number'] 'X' -Msg 'board_serial_number 应为该 1 字节字段的值'
+$oneByteMidPatched = New-IpmiFruPatchedImage -Bytes $oneByteMid -FieldValues @{ board_manufacturer = 'Inspur Technologies' }
+$oneByteMidPatchedModel = Get-IpmiFruImageModel -Bytes $oneByteMidPatched
+Assert-Equal ((Get-AreaFieldStrings -Area $oneByteMidPatchedModel.Board) -join '|') 'Inspur Technologies|RI|X|GZRI-03405-102' `
+    -Msg '重建 board 区时 1 字节字段应原样写回（0xC1 + 数据）、顺序不变'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $oneByteMidPatched) $true -Msg '重建后完整性校验应通过'
+# 截断残留检测：0xC1 之后紧跟的是原字段的 ASCII 残字节（既非填充也非字段头），仍必须拒绝
 $buggy = [byte[]]$base.Clone()
 $buggy[24] = 0xC1          # board 第 3 个字段（board_serial_number）的长度字节被写成结束标记
 $buggy[25] = [byte][char]'X'  # 其后仍有原字段残字节，区校验和仍可自洽
@@ -247,7 +274,25 @@ $buggySum = 0
 for ($i = 8; $i -lt ($buggyAreaEnd - 1); $i++) { $buggySum += [int]$buggy[$i] }
 $buggy[$buggyAreaEnd - 1] = [byte]((0x100 - ($buggySum % 0x100)) % 0x100)
 Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $buggy } `
-    -Msg '区校验和自洽但字段链被 0xC1 截断时应拒绝' -MessageLike '字段'
+    -Msg '区校验和自洽但 0xC1 之后残留非字段字节时应拒绝' -MessageLike '字段'
+
+# ==== k2) 结束标记 + 0x00 填充 + 残留字段头：命中「非填充数据」分支 ====
+# 与 k) 末尾的 $buggy 不同：那里 0xC1 之后紧跟 ASCII 残字节，会先在「字段类型不受支持」处失败；
+# 这里先放 2 字节 0x00 填充让 0xC1 稳定被判为结束标记，再由残留字段头 C2 58 58 命中
+# Assert-IpmiFruImageIntegrity 的「结束标记之后存在非填充数据」分支（区校验和保持自洽）。
+Write-Output '=== k2) 结束标记 + 0x00 填充 + 残留字段头 ==='
+$residual = [byte[]]$base.Clone()
+$residual[58] = 0xC2   # board 区：偏移 55 为结束标记，56/57 为 0x00 填充，58 起为残留字段头
+$residual[59] = 0x58
+$residual[60] = 0x58
+$residualAreaEnd = 8 + $boardLen
+$residualSum = 0
+for ($i = 8; $i -lt ($residualAreaEnd - 1); $i++) { $residualSum += [int]$residual[$i] }
+$residual[$residualAreaEnd - 1] = [byte]((0x100 - ($residualSum % 0x100)) % 0x100)
+Assert-Equal ([int]$residual[55]) 0xC1 -Msg '夹具偏移 55 应为 board 区结束标记 0xC1'
+Assert-Equal ([int]$residual[58]) 0xC2 -Msg '夹具偏移 58 应为残留字段头 0xC2'
+Assert-Throws -Block { $null = Assert-IpmiFruImageIntegrity -Bytes $residual } `
+    -Msg '结束标记之后既非填充也非合法字段链时应拒绝' -MessageLike '非填充数据'
 
 # ==== l) 未修改区以 0xFF 填充：只改另一区应成功且未修改区逐字节不变 ====
 Write-Output '=== l) 未修改区 0xFF 填充（只改 product） ==='
@@ -276,6 +321,74 @@ for ($i = 8; $i -lt (8 + $boardLen - 1); $i++) { $badTypeSum += [int]$badType[$i
 $badType[8 + $boardLen - 1] = [byte]((0x100 - ($badTypeSum % 0x100)) % 0x100)
 Assert-Throws -Block { $null = Get-IpmiFruImageModel -Bytes $badType } `
     -Msg '非 ASCII 字段类型应拒绝，且消息含「不支持该 FRU 格式」' -MessageLike '不支持该 FRU 格式'
+
+# ==== n) 真机（GreatWall RH5260 V6）等价结构：区末尾「0xC1 0x20」厂商 1 字节字段 ====
+# 用代码等价复现真机 1152 字节镜像（chassis 3 个、board 2 个、product 4 个「0xC1 0x20」字段；
+# 区按 8 字节对齐、末字节为区校验和），不把二进制真机镜像放进仓库：
+#   chassis 区：2 个 N/A + 3 个 0xC1 0x20，末尾 0xC1 后跟 0x00 填充；
+#   board 区：4 个可写字段 + N/A + 2 个 0xC1 0x20，末尾 0xC1 后跟 0x00 填充；
+#   product 区：6 个可写字段 + N/A + 4 个 0xC1 0x20，末尾 0xC1 紧邻区校验和（两条消解分支都覆盖）。
+function New-FruVendorOneByteImage {
+    param([int]$Length = 1152)
+    $space = [byte[]](0x20)
+    $chassisArea = @{ 0 = 'N/A'; 1 = 'N/A'; 2 = $space; 3 = $space; 4 = $space }
+    $boardArea = @{ 0 = 'GreatWall'; 1 = '52DC16'; 2 = '24004356ASK0293'; 3 = '24004356'
+                    4 = 'N/A'; 5 = $space; 6 = $space }
+    $productArea = @{ 0 = 'GreatWall'; 1 = 'RH5260 V6'; 2 = '5492035'; 3 = 'Dharma'
+                      4 = 'CL5492035261900004'; 5 = '9800214304173300'; 6 = 'N/A'
+                      7 = $space; 8 = $space; 9 = $space; 10 = $space }
+    return New-FruImageBytes -Chassis $chassisArea -Board $boardArea -Product $productArea -Length $Length
+}
+
+Write-Output '=== n) 真机等价结构（0xC1 0x20 厂商字段） ==='
+$vendorImage = New-FruVendorOneByteImage
+Assert-Equal $vendorImage.Length 1152 -Msg '真机等价夹具长度应为 1152 字节'
+$vendorModel = Get-IpmiFruImageModel -Bytes $vendorImage
+Assert-Equal $vendorModel.Offsets.Chassis 8 -Msg 'chassis 区偏移'
+Assert-Equal $vendorModel.Offsets.Board 32 -Msg 'board 区偏移'
+Assert-Equal $vendorModel.Offsets.Product 96 -Msg 'product 区偏移'
+$vendorChassis = Get-IpmiFruAreaModel -Bytes $vendorImage -Offset 8 -Limit 1152 -Name 'chassis' -FieldStart 3
+Assert-Equal $vendorChassis.Fields.Count 5 -Msg 'chassis 区应为 2 个 N/A + 3 个 0xC1 0x20 字段'
+Assert-Equal $vendorModel.Board.Fields.Count 7 -Msg 'board 区应为 4 个可写字段 + N/A + 2 个 0xC1 0x20 字段'
+Assert-Equal $vendorModel.Product.Fields.Count 11 -Msg 'product 区应为 6 个可写字段 + N/A + 4 个 0xC1 0x20 字段'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $vendorImage) $true -Msg '真机等价镜像的自检应通过（厂商 1 字节字段不再被判为非填充数据）'
+$vendorValues = Get-IpmiFruImageValues -Bytes $vendorImage
+Assert-Equal $vendorValues['chassis_part_number'] 'N/A' -Msg 'chassis_part_number'
+Assert-Equal $vendorValues['board_manufacturer'] 'GreatWall' -Msg 'board_manufacturer'
+Assert-Equal $vendorValues['board_serial_number'] '24004356ASK0293' -Msg 'board_serial_number'
+Assert-Equal $vendorValues['product_name'] 'RH5260 V6' -Msg 'product_name'
+Assert-Equal $vendorValues['product_serial_number'] 'CL5492035261900004' -Msg 'product_serial_number'
+Assert-Equal $vendorValues['asset_tag'] '9800214304173300' -Msg 'asset_tag'
+
+# n1) 只改 product_name（长度变化）：自检通过、回读正确、chassis 与 board 区字节完全不变
+$vendorProdPatched = New-IpmiFruPatchedImage -Bytes $vendorImage -FieldValues @{ product_name = 'RH5260 V61' }
+Assert-Equal $vendorProdPatched.Length $vendorImage.Length -Msg '改 product_name 后镜像长度应不变'
+Assert-BytesEqual -Actual (Get-ByteSlice -Bytes $vendorProdPatched -Offset 0 -Count 96) `
+    -Expected (Get-ByteSlice -Bytes $vendorImage -Offset 0 -Count 96) `
+    -Msg '只改 product_name 时 chassis 区与 board 区字节应逐字节不变'
+$vendorProdValues = Get-IpmiFruImageValues -Bytes $vendorProdPatched
+Assert-Equal $vendorProdValues['product_name'] 'RH5260 V61' -Msg '回读 product_name 应为新值'
+Assert-Equal $vendorProdValues['asset_tag'] '9800214304173300' -Msg 'product 区其余字段应不变'
+$vendorProdModel = Get-IpmiFruImageModel -Bytes $vendorProdPatched
+Assert-Equal $vendorProdModel.Product.Fields.Count 11 -Msg '改写后 product 区 0xC1 0x20 字段仍应存在'
+Assert-Equal ([int]$vendorProdModel.Product.Fields[10][0]) 0x20 -Msg 'product 区末尾 1 字节字段数据应仍为 0x20'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $vendorProdPatched) $true -Msg '改 product_name 后自检应通过'
+
+# n2) 改 board_serial_number：board 区末尾 1 字节字段仍存在、数据 0x20、顺序不变
+$vendorBoardPatched = New-IpmiFruPatchedImage -Bytes $vendorImage -FieldValues @{ board_serial_number = '24004356-TEST' }
+Assert-Equal $vendorBoardPatched.Length $vendorImage.Length -Msg '改 board_serial_number 后镜像长度应不变'
+$vendorBoardModel = Get-IpmiFruImageModel -Bytes $vendorBoardPatched
+Assert-Equal $vendorBoardModel.Board.Fields.Count 7 -Msg '改 board_serial_number 后 board 区末尾 1 字节字段仍应存在'
+Assert-Equal ([int]$vendorBoardModel.Board.Fields[4][0]) 0x4E -Msg 'board 区第 5 个字段应仍为 N/A（顺序不变）'
+Assert-Equal ([int]$vendorBoardModel.Board.Fields[5][0]) 0x20 -Msg 'board 区第 6 个字段数据应仍为 0x20'
+Assert-Equal ([int]$vendorBoardModel.Board.Fields[6][0]) 0x20 -Msg 'board 区第 7 个字段数据应仍为 0x20'
+$vendorBoardValues = Get-IpmiFruImageValues -Bytes $vendorBoardPatched
+Assert-Equal $vendorBoardValues['board_serial_number'] '24004356-TEST' -Msg '回读 board_serial_number 应为新值'
+Assert-Equal $vendorBoardValues['product_name'] 'RH5260 V6' -Msg 'board 改写后 product_name 应不变'
+Assert-BytesEqual -Actual (Get-ByteSlice -Bytes $vendorBoardPatched -Offset 8 -Count 24) `
+    -Expected (Get-ByteSlice -Bytes $vendorImage -Offset 8 -Count 24) `
+    -Msg '只改 board_serial_number 时 chassis 区字节应逐字节不变'
+Assert-Equal (Assert-IpmiFruImageIntegrity -Bytes $vendorBoardPatched) $true -Msg '改 board_serial_number 后自检应通过'
 
 Write-Output 'ALL TESTS PASSED: test-fru-image.ps1'
 exit 0

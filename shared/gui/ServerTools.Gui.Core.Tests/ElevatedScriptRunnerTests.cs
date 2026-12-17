@@ -39,4 +39,20 @@ public sealed class ElevatedScriptRunnerTests
 
         Assert.Contains("\"C:\\a b\\out\"", psi.Arguments);
     }
+
+    [Fact]
+    public void Run_WithPreCancelledToken_ReturnsCancelledWithoutThrowing()
+    {
+        // 已取消的 token：不启动任何进程（不走 runas 弹窗），直接返回取消结果，且绝不抛出。
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        var result = ElevatedScriptRunner.Run(
+            @"C:\x\s.ps1", Array.Empty<string>(), @"C:\x\result.json",
+            TimeSpan.FromSeconds(1), @"C:\x\stop.flag", cts.Token);
+
+        Assert.True(result.Cancelled);
+        Assert.False(result.Started);
+        Assert.False(result.TimedOut);
+    }
 }

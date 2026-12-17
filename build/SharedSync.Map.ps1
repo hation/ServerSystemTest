@@ -41,6 +41,8 @@ $SharedSync_SingleFileMap = @(
     @{ Name = 'H3C-Bios-Snapshot.ps1'; Label = 'aoto-dev-ops/vendor';     TargetRel = 'aoto-dev-ops\vendor\H3C-Bios-Snapshot.ps1' }
     @{ Name = 'bios-targets.json';     Label = 'h3c-bios-config/scripts'; TargetRel = 'h3c-bios-config\scripts\bios-targets.json' }
     @{ Name = 'bios-targets.json';     Label = 'aoto-dev-ops/vendor';     TargetRel = 'aoto-dev-ops\vendor\bios-targets.json' }
+    @{ Name = 'batch\Invoke-HdmBatchApply.ps1'; Label = 'h3c-bios-config/scripts/batch';   TargetRel = 'h3c-bios-config\scripts\batch\Invoke-HdmBatchApply.ps1' }
+    @{ Name = 'batch\Invoke-HdmBatchApply.ps1'; Label = 'aoto-dev-ops/components/HdmBatch'; TargetRel = 'aoto-dev-ops\components\HdmBatch\Invoke-HdmBatchApply.ps1' }
 )
 
 # 品牌目录映射：canonical <SharedSync_BrandDirRel>/* 展开到整目录目标 / 单文件目标

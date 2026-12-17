@@ -34,6 +34,9 @@
                                                         aoto-dev-ops/vendor/bios-targets.json
       shared/powershell/bios-profiles/*              -> h3c-bios-config/scripts/bios-profiles/
                                                         aoto-dev-ops/vendor/bios-profiles/
+      shared/powershell/batch/Invoke-HdmBatchApply.ps1
+                                                     -> h3c-bios-config/scripts/batch/Invoke-HdmBatchApply.ps1
+                                                        aoto-dev-ops/components/HdmBatch/Invoke-HdmBatchApply.ps1
 
 .PARAMETER WhatIf
     预览将要执行的拷贝，不实际修改磁盘。

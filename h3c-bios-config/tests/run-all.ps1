@@ -59,11 +59,12 @@ $script:testFiles = @(
     'test-config-preview.ps1',
     'test-config-apply.ps1',
     'test-xorcore-config.ps1',
-    'test-dhcp-discovery.ps1'
+    'test-dhcp-discovery.ps1',
+    'test-batch-apply.ps1'
 )
 
 # 快速通道：纯逻辑测试（无 mock），秒级反馈
-$script:fastTests = @('test-session-cache.ps1', 'test-plan.ps1', 'test-verdict.ps1', 'test-doc-coverage.ps1', 'test-brand-detect.ps1', 'test-bios-profiles.ps1')
+$script:fastTests = @('test-session-cache.ps1', 'test-plan.ps1', 'test-verdict.ps1', 'test-doc-coverage.ps1', 'test-brand-detect.ps1', 'test-bios-profiles.ps1', 'test-batch-apply.ps1')
 
 # 共享文件：任一变更即回退全量，避免漏测
 $script:sharedTests = @('Mock-Redfish-Server.ps1', 'mock-ipmitool.ps1', 'mock-ipmitool.cmd', 'test-helpers.ps1', 'run-all.ps1')

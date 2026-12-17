@@ -22,6 +22,25 @@
 #ifndef ERROR_INVALID_DATA
 #define ERROR_INVALID_DATA 13
 #endif
+/* V33：删除失败原始码映射所需（TCC 头可能未定义） */
+#ifndef ERROR_WRITE_PROTECT
+#define ERROR_WRITE_PROTECT 19
+#endif
+#ifndef ERROR_NOT_SUPPORTED
+#define ERROR_NOT_SUPPORTED 50
+#endif
+#ifndef ERROR_OUTOFMEMORY
+#define ERROR_OUTOFMEMORY 14
+#endif
+#ifndef ERROR_NOT_ENOUGH_MEMORY
+#define ERROR_NOT_ENOUGH_MEMORY 8
+#endif
+#ifndef ERROR_NOACCESS
+#define ERROR_NOACCESS 998
+#endif
+#ifndef ERROR_DISK_FULL
+#define ERROR_DISK_FULL 112
+#endif
 
 /* 降级路径统一提示（Task 4 Step 3 指定文案，纯 ASCII） */
 #define UEFI_DETAIL_DEGRADED \
@@ -30,6 +49,8 @@
 /* ---- 固件变量 API（经 GetProcAddress 动态解析，解析不到置 NULL） ---- */
 static PFN_GetFirmwareEnvironmentVariableA pGetFwVar = NULL;
 static PFN_SetFirmwareEnvironmentVariableA pSetFwVar = NULL;
+/* V33：带 Attributes 的删除/写入变体（老系统可能无此导出 → 置 NULL） */
+static PFN_SetFirmwareEnvironmentVariableExA pSetFwVarEx = NULL;
 static PFN_GetFirmwareType                 pGetFwType = NULL;
 
 /* ---- 令牌特权 API（advapi32；TCC 的 advapi32.def 未导出，故同样动态解析） ---- */
@@ -71,12 +92,15 @@ static void ResolveFirmwareApi(void)
 
     pGetFwVar = NULL;
     pSetFwVar = NULL;
+    pSetFwVarEx = NULL;
     pGetFwType = NULL;
     pOpenProcessToken = NULL;
 
     if (k32) {
         pGetFwVar  = (PFN_GetFirmwareEnvironmentVariableA)(void*)GetProcAddress(k32, "GetFirmwareEnvironmentVariableA");
         pSetFwVar  = (PFN_SetFirmwareEnvironmentVariableA)(void*)GetProcAddress(k32, "SetFirmwareEnvironmentVariableA");
+        /* V33：Ex 变体（带 Attributes），老系统可能没有 → 允许为 NULL */
+        pSetFwVarEx = (PFN_SetFirmwareEnvironmentVariableExA)(void*)GetProcAddress(k32, "SetFirmwareEnvironmentVariableExA");
         pGetFwType = (PFN_GetFirmwareType)(void*)GetProcAddress(k32, "GetFirmwareType");
         pOpenProcessToken = (PFN_OpenProcessToken)(void*)GetProcAddress(k32, "OpenProcessToken");
     }
@@ -335,10 +359,69 @@ static const char* gpt_kind_name(const unsigned char t[16], int* is_ms, int* is_
     return "unknown";
 }
 
+/* 递归只读枚举某卷 EFI 目录下所有 .efi 引导文件（扩展名大小写不敏感）。
+ * 仅供 -uefitest 诊断：打印 EspEfi[<n>]: path=<卷内相对路径> size=<字节数>。
+ * dir 为含结尾 '\\' 的检索目录；relPrefix 为相对卷根前缀（如 "EFI\\"）；
+ * depth 防目录环；count 为跨调用累计计数指针（*count++ 逐条递增）。
+ * 只读：仅 FindFirstFileA/FindNextFileA，绝不写盘/删文件。 */
+static void EspWalkEfi(const char* dir, const char* relPrefix, int depth,
+                       int* count, FILE* f)
+{
+    char pat[MAX_PATH];
+    char sub[512];
+    char relFull[512];
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind;
+    int need;
+
+    if (!dir || !relPrefix || !count || !f) return;
+    if (depth > 16) return;                    /* 目录深度上界，防环/防栈溢出 */
+
+    need = (int)strlen(dir) + 2;               /* dir 已带尾 '\\'，再加 "*" 与 '\0' */
+    if (need > (int)sizeof(pat)) return;
+    sprintf(pat, "%s*", dir);
+
+    hFind = FindFirstFileA(pat, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+            continue;
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            int nn = (int)strlen(fd.cFileName);
+            if ((int)strlen(dir) + nn + 2 > (int)sizeof(sub)) continue;
+            if ((int)strlen(relPrefix) + nn + 2 > (int)sizeof(relFull)) continue;
+            sprintf(sub, "%s%s\\", dir, fd.cFileName);
+            sprintf(relFull, "%s%s\\", relPrefix, fd.cFileName);
+            EspWalkEfi(sub, relFull, depth + 1, count, f);
+        } else {
+            int nl = (int)strlen(fd.cFileName);
+            const char* ext;
+            unsigned long long size64;
+            if (nl < 4) continue;
+            ext = fd.cFileName + nl - 4;        /* 末尾 4 字符独立比对（大小写不敏感） */
+            if (ext[0] != '.') continue;
+            if (ext[1] != 'e' && ext[1] != 'E') continue;
+            if (ext[2] != 'f' && ext[2] != 'F') continue;
+            if (ext[3] != 'i' && ext[3] != 'I') continue;
+            if ((int)strlen(relPrefix) + nl + 1 > (int)sizeof(relFull)) continue;
+            size64 = ((unsigned long long)fd.nFileSizeHigh << 32)
+                     | (unsigned long long)fd.nFileSizeLow;
+            sprintf(relFull, "%s%s", relPrefix, fd.cFileName);
+            fprintf(f, "EspEfi[%d]: path=%s size=%llu\n", (*count)++, relFull, size64);
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+}
+
 static ExGptPart    g_exGptParts[MAX_EX_GPT_PARTITIONS];
 static int          g_exGptCount = 0;
 static unsigned int g_exMbrSigs[MAX_EX_MBR_DISKS];
 static int          g_exMbrCount = 0;
+
+/* 物理盘型号缓存（供 GptPart/FsSig 行追加 model="…"）；索引=盘号。 */
+static char g_diskModel[128][40];
 
 /* 最近一次 EnumerateExistingPartitions 中「打开成功且 layout 查询成功」的物理盘数。
  * 因 RunUefiSelfTest 需在真实枚举完成后输出该统计（VisibleDisks），故用文件级 static；
@@ -476,6 +559,186 @@ static int EnumerateExistingPartitions(void)
     return enumOk;
 }
 
+/* v31 纯格式化：拼一条物理盘身份诊断行到 out（无副作用，便于自检断言）。
+ * model/serial/style 为 NULL 时按空串处理。
+ * 返回值语义：直接透传 snprintf 结果（正常为写入字符数，截断时为所需长度）。 */
+static int FormatDiskInfoLine(char* out, int cap, int drv,
+                              const char* model, const char* serial,
+                              unsigned long long sizeBytes, int removable, int bus,
+                              const char* style, int parts,
+                              unsigned int mbrSig, int linuxParts)
+{
+    if (!model)  model  = "";
+    if (!serial) serial = "";
+    if (!style)  style  = "";
+    return snprintf(out, (size_t)cap,
+        "DiskInfo[%d]: model=\"%s\" serial=\"%s\" size=%lluB(%.1fGiB) "
+        "bus=%d removable=%d style=%s parts=%d mbrsig=0x%08X linuxparts=%d\n",
+        drv, model, serial, sizeBytes,
+        (double)sizeBytes / 1073741824.0,
+        bus, removable, style, parts, mbrSig, linuxParts);
+}
+
+/* v31 从 STORAGE_DEVICE_DESCRIPTOR 原始缓冲按偏移取字符串：
+ * 偏移须非 0、< Size(@4) 且 < 实际回传字节数；按 NUL 收尾并截断到缓冲末尾。
+ * 逐字符做白名单清洗——仅保留可打印 ASCII(0x20..0x7E)；遇 <0x20、0x7F、或 '"'
+ * 一律替换为 '.'（替换而非丢弃，避免相邻 token 粘连；同时防止控制字节混入日志、
+ * 防止 '"' 破坏 model="…" 字段定界）。清洗后再去尾部空白（空格/CR/LF）。
+ * src 越界或为空 → 输出空串。不依赖结构体字段名。 */
+static void DiskStrAt(const unsigned char* buf, int bufLen, unsigned int off,
+                      unsigned int size, char* dst, int dstCap)
+{
+    int i = 0;
+    unsigned int lim;
+    const unsigned char* p;
+
+    if (!dst || dstCap <= 0) return;
+    dst[0] = '\0';
+    if (off == 0 || off >= size || off >= (unsigned int)bufLen) return;
+    p = buf + off;
+    lim = (unsigned int)bufLen - off;   /* 该偏移起可用字节上界 */
+    while (i < dstCap - 1 && (unsigned int)i < lim && p[i] != '\0') {
+        unsigned char c = p[i];
+        dst[i] = (c >= 0x20 && c <= 0x7E && c != '"') ? (char)c : '.';
+        i++;
+    }
+    dst[i] = '\0';
+    while (i > 0 && (dst[i - 1] == ' ' || dst[i - 1] == '\r' || dst[i - 1] == '\n'))
+        dst[--i] = '\0';
+}
+
+/* v31 安全取盘号对应的型号缓存：索引须落在 [0,128)，越界返回空串，
+ * 供 GptPart/FsSig 行复用，避免未来越界访问。 */
+static const char* DiskModelAt(int drv)
+{
+    return (drv >= 0 && drv < 128) ? g_diskModel[drv] : "";
+}
+
+/* v31 -uefitest 诊断：只读遍历 \\.\PhysicalDrive0..127，打印每块可见物理盘身份
+ * （盘号/型号/序列号/容量/总线/可移动/分区样式/分区数/MBR 签名/该盘 Linux 分区数），
+ * 并把 model 缓存进 g_diskModel 供 GptPart/FsSig 行追加。纯 IOCTL 只读，绝不写盘。 */
+static void DumpPhysicalDiskIdentities(FILE* f)
+{
+    BYTE sdBuf[1024];
+    int drv;
+
+    memset(g_diskModel, 0, sizeof(g_diskModel));
+
+    for (drv = 0; drv < 128; drv++) {
+        char dev[32];
+        HANDLE h;
+        DWORD bytes = 0;
+        DWORD err;
+        char vendor[64], product[64], serial[64], model[40];
+        char out[256];
+        unsigned long long sizeBytes = 0;
+        int removable = 0, bus = 0, parts = 0;
+        const char* style = "RAW";
+        unsigned int mbrSig = 0;
+        int linuxParts = 0, i;
+
+        sprintf(dev, "\\\\.\\PhysicalDrive%d", drv);
+        /* 先以 GENERIC_READ 打开，失败再退 0 access（与 EnumerateExistingPartitions 一致） */
+        h = CreateFileA(dev, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        NULL, OPEN_EXISTING, 0, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            h = CreateFileA(dev, 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                            NULL, OPEN_EXISTING, 0, NULL);
+        }
+        if (h == INVALID_HANDLE_VALUE) {
+            err = GetLastError();
+            if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                continue;   /* 盘号不存在 → 跳过 */
+            fprintf(f, "DiskInfo[%d]: open_failed err=%lu\n",
+                    drv, (unsigned long)err);
+            continue;
+        }
+
+        /* 型号/序列号/可移动/总线：按真实 SDK 原始偏移解析（patches.h 结构体
+         * 缺 ProductRevisionOffset，故一律按偏移读取原始缓冲，不用字段名）：
+         * Size@4、RemovableMedia@10、VendorIdOffset@12、ProductIdOffset@16、
+         * SerialNumberOffset@24、BusType@28。 */
+        vendor[0] = '\0'; product[0] = '\0'; serial[0] = '\0';
+        {
+            STORAGE_PROPERTY_QUERY q;
+            memset(&q, 0, sizeof(q));
+            q.PropertyId = StorageDeviceProperty;
+            q.QueryType  = PropertyStandardQuery;
+            memset(sdBuf, 0, sizeof(sdBuf));
+            if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q),
+                                sdBuf, sizeof(sdBuf), &bytes, NULL)
+                && bytes >= 32) {
+                unsigned int size = rd_u32(sdBuf + 4);
+                unsigned int vo   = rd_u32(sdBuf + 12);
+                unsigned int po   = rd_u32(sdBuf + 16);
+                unsigned int so   = rd_u32(sdBuf + 24);
+                removable = sdBuf[10] ? 1 : 0;
+                bus = (int)rd_u32(sdBuf + 28);
+                DiskStrAt(sdBuf, (int)bytes, vo, size, vendor,  sizeof(vendor));
+                DiskStrAt(sdBuf, (int)bytes, po, size, product, sizeof(product));
+                DiskStrAt(sdBuf, (int)bytes, so, size, serial,  sizeof(serial));
+            }
+        }
+        if (vendor[0] && product[0])
+            snprintf(model, sizeof(model), "%s %s", vendor, product);
+        else if (vendor[0])
+            snprintf(model, sizeof(model), "%s", vendor);
+        else if (product[0])
+            snprintf(model, sizeof(model), "%s", product);
+        else
+            model[0] = '\0';
+
+        /* 容量：IOCTL_DISK_GET_DRIVE_GEOMETRY_EX.DiskSize（失败则 size=0） */
+        {
+            DISK_GEOMETRY_EX dge;
+            memset(&dge, 0, sizeof(dge));
+            if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, NULL, 0,
+                                &dge, sizeof(dge), &bytes, NULL)
+                && bytes >= (DWORD)(sizeof(DISK_GEOMETRY) + sizeof(LARGE_INTEGER)))
+                sizeBytes = (unsigned long long)dge.DiskSize.QuadPart;
+        }
+
+        /* 样式/分区数/MBR 签名：IOCTL_DISK_GET_DRIVE_LAYOUT_EX */
+        {
+            static unsigned char layoutBuf[65536];
+            memset(layoutBuf, 0, 48);
+            if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, NULL, 0,
+                                layoutBuf, sizeof(layoutBuf), &bytes, NULL)
+                && bytes >= 48) {
+                DRIVE_LAYOUT_INFORMATION_EX* layout =
+                    (DRIVE_LAYOUT_INFORMATION_EX*)layoutBuf;
+                parts = (int)layout->PartitionCount;
+                if (layout->PartitionStyle == PARTITION_STYLE_GPT) {
+                    style = "GPT";
+                } else if (layout->PartitionStyle == PARTITION_STYLE_MBR) {
+                    style = "MBR";
+                    mbrSig = layout->Mbr.Signature;
+                } else {
+                    style = "RAW";
+                }
+            }
+        }
+        CloseHandle(h);
+
+        /* 该盘内 Linux 分区数（linuxfs/linuxlvm；仅统计真实枚举结果） */
+        for (i = 0; i < g_exGptCount; i++) {
+            int is_ms, is_lin;
+            const char* k;
+            if (g_exGptParts[i].Disk != drv) continue;
+            k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_lin);
+            if (strcmp(k, "linuxfs") == 0 || strcmp(k, "linuxlvm") == 0)
+                linuxParts++;
+        }
+
+        FormatDiskInfoLine(out, (int)sizeof(out), drv,
+                           model, serial, sizeBytes, removable, bus,
+                           style, parts, mbrSig, linuxParts);
+        fputs(out, f);
+        snprintf(g_diskModel[drv], sizeof(g_diskModel[drv]), "%s", model);
+    }
+}
+
 /* 找到 (disk, byteOffset) 对应的已挂载卷的 \\?\Volume{GUID}\ 路径。
  * 返回 1=找到并写入 volPath；0=未找到/API 不可用。只读。 */
 static int FindVolumeForPartition(int disk, unsigned long long byteOffset,
@@ -561,6 +824,123 @@ int FindPartitionVolByGuid(const unsigned char* guid, char* volPath, int volCap)
         }
     }
     return 0;
+}
+
+/* 遍历真实枚举到的 GPT 分区，对 ESP 分区只读递归列出 EFI\**\*.efi（含大小）。
+ * 仅供 -uefitest 诊断输出；不参与任何判定或删除逻辑。
+ * 每个 ESP 卷先打印 EspEfiVol: 行给出卷路径，其后 EspEfi[..] 行为卷内相对路径。 */
+static void DumpEspEfiFiles(FILE* f)
+{
+    int i;
+    int espFound = 0;
+    char b[192];
+
+    if (!f) return;
+
+    for (i = 0; i < g_exGptCount; i++) {
+        int is_ms, is_linux;
+        const char* k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
+        char volPath[MAX_PATH];
+        char start[MAX_PATH + 8];
+        int cnt = 0;
+
+        if (strcmp(k, "esp") != 0) continue;
+        if (!FindPartitionVolByGuid(g_exGptParts[i].Guid, volPath, (int)sizeof(volPath)))
+            continue;                            /* ESP 未挂载卷 → 无法枚举，跳过 */
+        espFound = 1;
+        fprintf(f, "EspEfiVol: %s\n", volPath);
+        sprintf(start, "%sEFI\\", volPath);      /* volPath 已带尾 '\\' → ...\EFI\ */
+        EspWalkEfi(start, "EFI\\", 0, &cnt, f);
+        sprintf(b, "U1 esp efi files: %d (vol=%s)", cnt, volPath);
+        AppendLog(b);
+    }
+
+    if (!espFound) {
+        fprintf(f, "EspEfiVol: none (no ESP partition found)\n");
+        AppendLog("U1 esp efi files: 0 (no ESP)");
+    }
+}
+
+/* 只读递归统计目录子树内的文件总数（目录则深入，深度上限 8，超过不再深入）。
+ * dir 为含结尾 '\\' 的绝对目录路径；目录不存在/打开失败返回已累计值。
+ * 只读：仅 FindFirstFileA/FindNextFileA/FindClose，绝不写盘/删文件。 */
+static int CountTreeFilesRec(const char* dir, int depth)
+{
+    char pat[MAX_PATH];
+    char sub[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind;
+    int total = 0;
+    int need;
+
+    if (!dir) return 0;
+    need = (int)strlen(dir) + 2;               /* dir 已带尾 '\\'，再加 "*" 与 '\0' */
+    if (need > (int)sizeof(pat)) return 0;
+    sprintf(pat, "%s*", dir);
+
+    hFind = FindFirstFileA(pat, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return 0;
+
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0)
+            continue;
+
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            int nn = (int)strlen(fd.cFileName);
+            if (depth >= 8) continue;          /* 深度上限，超过不再深入 */
+            if ((int)strlen(dir) + nn + 2 > (int)sizeof(sub)) continue;
+            sprintf(sub, "%s%s\\", dir, fd.cFileName);
+            total += CountTreeFilesRec(sub, depth + 1);
+        } else {
+            total++;
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+    return total;
+}
+
+/* 只读统计 dir 子树内文件总数（见 CountTreeFilesRec）。 */
+static int CountTreeFiles(const char* dir)
+{
+    return CountTreeFilesRec(dir, 0);
+}
+
+/* 只读：遍历 g_exGptParts 中的 ESP 分区，查找含 EFI\kylin 目录者。
+ * 需先调用 UefiScanEntries 填充 g_exGptParts（否则返回 0）。
+ * vols[i]=\\?\Volume{GUID}\ 卷路径（自带尾反斜杠）；guids[i]=该分区 16B 分区 GUID；
+ * counts[i]=EFI\kylin 子树内文件总数。返回匹配 ESP 数（0..max）。纯只读。 */
+int EspFindKylinVols(char vols[][MAX_PATH], unsigned char guids[][16],
+                     int* counts, int max)
+{
+    int i, j = 0;
+
+    if (!vols || !guids || !counts || max <= 0) return 0;
+    for (i = 0; i < g_exGptCount && j < max; i++) {
+        int is_ms, is_linux;
+        const char* k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
+        char vol[MAX_PATH];
+        char kdir[MAX_PATH + 16];
+        DWORD attr;
+
+        if (strcmp(k, "esp") != 0) continue;
+        if (!FindPartitionVolByGuid(g_exGptParts[i].Guid, vol, (int)sizeof(vol)))
+            continue;                          /* ESP 未挂载卷 → 无法枚举，跳过 */
+        /* vol 已自带尾 '\\' → 拼接 "EFI\kylin\" 不产生双反斜杠；
+         * 计数路径必须以 '\\' 结尾，否则 "%s*" 会匹配到 kylin 目录本身而非其内容。
+         * GetFileAttributesA 与 CountTreeFiles 均接受带尾反斜杠的目录路径。 */
+        if ((int)strlen(vol) + 12 > (int)sizeof(kdir)) continue;
+        sprintf(kdir, "%sEFI\\kylin\\", vol);
+        attr = GetFileAttributesA(kdir);
+        if (attr == INVALID_FILE_ATTRIBUTES) continue;
+        if (!(attr & FILE_ATTRIBUTE_DIRECTORY)) continue;
+
+        memcpy(guids[j], g_exGptParts[i].Guid, 16);
+        strncpy(vols[j], vol, MAX_PATH - 1);
+        vols[j][MAX_PATH - 1] = '\0';
+        counts[j] = CountTreeFiles(kdir);
+        j++;
+    }
+    return j;
 }
 
 /* 校验启动项引用的 .efi 引导文件是否仍存在（只读）。
@@ -731,6 +1111,363 @@ static int ProbeLinuxVolumeFlagEx(char* volOut, int volCap, char* reasonOut, int
 static int ProbeLinuxVolumeFlag(void)
 {
     return ProbeLinuxVolumeFlagEx(NULL, 0, NULL, 0);
+}
+
+/* =====================================================================
+ * v38：通用「孤儿 ESP 引导目录」清理 —— 只读扫描与纯判定
+ * - OrphanDecide：候选判定纯函数（无副作用、不读全局）；
+ * - 名字表 + 内容兜底：识别 \EFI\<name> 的归属族（Windows/Linux/Generic）；
+ * - SubdirRefState：扫描当前启动项是否引用该目录（R2）；
+ * - ProbeLinuxSystemState / ProbeWindowsSystemState：存在性探测（R3，宁漏不删）；
+ * - EspFindEfiSubdirs：遍历 ESP、枚举一级子目录、预计算 refState/sysState、调 OrphanDecide。
+ * 全程只读，绝不写固件/分区/文件。
+ * ===================================================================== */
+
+/* 最近一次 UefiScanEntries 的固件可读/降级态（供 EspFindEfiSubdirs 判定 fwReadable；
+ * 因签名不含 result，用文件级 static 传递）。默认保守：不可读/降级。 */
+static int g_lastFwReadable = 0;
+static int g_lastDegraded   = 1;
+
+/* 大小写不敏感字符串整串相等 */
+static int streq_ci(const char* a, const char* b)
+{
+    while (*a && *b) {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+/* 大小写不敏感子串查找（命中返回首次出现位置，否则 NULL） */
+static const char* stristr_ci(const char* hay, const char* needle)
+{
+    if (!needle || !*needle) return hay;
+    for (; *hay; hay++) {
+        const char* h = hay;
+        const char* n = needle;
+        while (*h && *n) {
+            char ch = *h, cn = *n;
+            if (ch >= 'A' && ch <= 'Z') ch = (char)(ch + 32);
+            if (cn >= 'A' && cn <= 'Z') cn = (char)(cn + 32);
+            if (ch != cn) break;
+            h++; n++;
+        }
+        if (*n == '\0') return hay;
+    }
+    return NULL;
+}
+
+/* OrphanDecide：候选判定纯函数（无副作用、不读全局）。
+ * 认不出身份 / 固件不可读 / 被引用 / 系统存在或无法确认 → 非候选；
+ * Generic 且本机仍有其它有效系统 → 非候选；否则 → 候选（先备份后删除）。 */
+OrphanVerdict OrphanDecide(int family, int refState, int sysState,
+                           int fwReadable, int genericHasOtherValidSys)
+{
+    OrphanVerdict v; v.candidate = 0; v.reason = "cannot_confirm";
+    if (!fwReadable)                 { v.reason = "firmware_unreadable"; return v; }
+    if (family < 0)                  { v.reason = "unknown_identity";    return v; }
+    if (refState == REF_FOUND)       { v.reason = "boot_ref";            return v; }
+    if (refState == REF_UNKNOWN)     { v.reason = "boot_ref_unknown";    return v; }
+    /* refState == REF_NONE */
+    if (family == 0 /*Generic*/) {
+        if (genericHasOtherValidSys) { v.reason = "system_present"; return v; }
+        v.candidate = 1; v.reason = "ok"; return v;
+    }
+    if (sysState == SYS_PRESENT)     { v.reason = "system_present"; return v; }
+    if (sysState == SYS_UNKNOWN)     { v.reason = "cannot_confirm"; return v; }
+    v.candidate = 1; v.reason = "ok"; return v;   /* SYS_ABSENT */
+}
+
+/* 自检辅助：断言候选判定结论（candidate 与 reason 同时相符） */
+static int OrphChk(OrphanVerdict v, int wantCand, const char* wantReason)
+{
+    return (v.candidate == wantCand && strcmp(v.reason, wantReason) == 0) ? 1 : 0;
+}
+
+/* 目录名 → 族（整名、大小写不敏感）：1=Windows 2=Linux 0=Generic(BOOT) -1=未识别。
+ * 名字表尽量列全（多列一个最坏只「永不命中→跳过」，无害）；未命中由内容兜底。 */
+static int SubdirFamilyByName(const char* name)
+{
+    static const char* winNames[] = { "Microsoft", NULL };
+    static const char* linuxNames[] = {
+        "grub", "systemd",
+        "redhat", "rhel", "centos", "fedora", "rocky", "almalinux", "alma",
+        "oracle", "scientific", "opensuse", "opensuse-leap", "suse", "sles", "mageia",
+        "debian", "ubuntu", "mint", "linuxmint", "kali", "pop", "pop_os",
+        "elementary", "zorin", "raspbian",
+        "arch", "archlinux", "manjaro", "endeavouros", "garuda",
+        "gentoo", "nixos", "alpine", "void", "slackware", "solus", "clear",
+        "kylin", "neokylin", "openkylin", "uos", "deepin", "dde",
+        "openeuler", "euler", "euleros", "fangde", "redflag", "hongqi",
+        "isoft", "puhua", "sugon", "yiming", "zt", "zteg",
+        NULL
+    };
+    int i;
+    if (!name) return -1;
+    if (streq_ci(name, "BOOT")) return 0;
+    for (i = 0; winNames[i]; i++)   if (streq_ci(name, winNames[i]))   return 1;
+    for (i = 0; linuxNames[i]; i++) if (streq_ci(name, linuxNames[i])) return 2;
+    return -1;
+}
+
+/* 单个 .efi 文件名 → 族标志（整名、大小写不敏感）：1=Windows 2=Linux 0=其它。 */
+static int EfiNameKind(const char* fileName)
+{
+    if (!fileName) return 0;
+    if (streq_ci(fileName, "bootmgfw.efi") || streq_ci(fileName, "bootmgr.efi")) return 1;
+    if (streq_ci(fileName, "grubx64.efi")  || streq_ci(fileName, "grubia32.efi") ||
+        streq_ci(fileName, "grubaa64.efi") || streq_ci(fileName, "shimx64.efi")  ||
+        streq_ci(fileName, "shimaa64.efi")) return 2;
+    return 0;
+}
+
+/* 递归扫描目录内 .efi 文件名，按签名累积 win/linux 标志（深度上限 4，防环）。 */
+static void ScanEfiNamesForFamily(const char* dir, int depth, int* win, int* linux)
+{
+    char pat[MAX_PATH];
+    char sub[MAX_PATH];
+    WIN32_FIND_DATAA fd;
+    HANDLE hFind;
+
+    if (!dir || depth > 4) return;
+    if ((int)strlen(dir) + 2 > (int)sizeof(pat)) return;
+    sprintf(pat, "%s*", dir);
+    hFind = FindFirstFileA(pat, &fd);
+    if (hFind == INVALID_HANDLE_VALUE) return;
+    do {
+        if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            int nn = (int)strlen(fd.cFileName);
+            if ((int)strlen(dir) + nn + 2 > (int)sizeof(sub)) continue;
+            sprintf(sub, "%s%s\\", dir, fd.cFileName);
+            ScanEfiNamesForFamily(sub, depth + 1, win, linux);
+        } else {
+            int nl = (int)strlen(fd.cFileName);
+            const char* ext;
+            if (nl < 4) continue;
+            ext = fd.cFileName + nl - 4;
+            if (ext[0] != '.') continue;
+            if ((ext[1] != 'e' && ext[1] != 'E') ||
+                (ext[2] != 'f' && ext[2] != 'F') ||
+                (ext[3] != 'i' && ext[3] != 'I')) continue;
+            int k = EfiNameKind(fd.cFileName);
+            if (k == 1) *win = 1;
+            else if (k == 2) *linux = 1;
+        }
+    } while (FindNextFileA(hFind, &fd));
+    FindClose(hFind);
+}
+
+/* 由 win/linux 标志与目录名判族：win→1；否则 linux→2；否则 BOOT→0；否则 -1。 */
+static int FamilyFromFlags(int win, int linux, const char* dirName)
+{
+    if (win)   return 1;
+    if (linux) return 2;
+    if (dirName && streq_ci(dirName, "BOOT")) return 0;
+    return -1;
+}
+
+/* 名字表未命中时，按目录内 .efi 文件名兜底判族（全无 .efi 时，仅 BOOT 目录认作 Generic）。 */
+static int SubdirFamilyByContent(const char* vol, const char* name)
+{
+    char dir[MAX_PATH + 16];
+    int win = 0, linux = 0;
+
+    if (!vol || !name) return -1;
+    if ((int)strlen(vol) + (int)strlen(name) + 7 > (int)sizeof(dir)) return -1;
+    sprintf(dir, "%sEFI\\%s\\", vol, name);
+    ScanEfiNamesForFamily(dir, 0, &win, &linux);
+    return FamilyFromFlags(win, linux, name);
+}
+
+/* 先名字表；未命中再内容兜底。 */
+static int SubdirFamily(const char* vol, const char* name)
+{
+    int f = SubdirFamilyByName(name);
+    if (f >= 0) return f;
+    return SubdirFamilyByContent(vol, name);
+}
+
+/* 扫描当前启动项列表：是否有任一 Boot#### 的 FilePath 引用 \EFI\<name>\（大小写不敏感）。
+ * HasFilePathNode=0 跳过；FilePath 含 '?'（文件名不可复原）→ 记「可能引用」。
+ * 返回 REF_FOUND / REF_UNKNOWN / REF_NONE。 */
+static int SubdirRefState(const UefiBootEntry* entries, int n, const char* name)
+{
+    char needle[128];
+    int i, sawUnknown = 0;
+
+    if (!entries || n <= 0 || !name) return REF_NONE;
+    if ((int)strlen(name) + 7 > (int)sizeof(needle)) return REF_UNKNOWN;
+    sprintf(needle, "\\EFI\\%s\\", name);
+    for (i = 0; i < n; i++) {
+        const UefiBootEntry* e = &entries[i];
+        if (!e->HasFilePathNode) continue;
+        if (strchr(e->FilePath, '?')) sawUnknown = 1;
+        if (stristr_ci(e->FilePath, needle)) return REF_FOUND;
+    }
+    return sawUnknown ? REF_UNKNOWN : REF_NONE;
+}
+
+/* Linux 族系统存在性探测（只读、多信号、宁漏不删），返回 SYS_*。
+ * 聚合：任一 Linux 分区有 fs 签名、或命中 Linux 卷标志 → PRESENT；
+ *       否则任一 Linux 分区无法确认 → UNKNOWN；否则（确证为空/无 Linux 分区）→ ABSENT。 */
+static int ProbeLinuxSystemState(void)
+{
+    int j;
+    int anyPresent = 0, anyUnknown = 0;
+
+    for (j = 0; j < g_exGptCount; j++) {
+        int ms0 = 0, lx0 = 0, pr;
+        const char* k = gpt_kind_name(g_exGptParts[j].TypeGuid, &ms0, &lx0);
+        if (strcmp(k, "linuxfs") != 0 && strcmp(k, "linuxlvm") != 0) continue;
+        pr = ProbeLinuxFsSignature(g_exGptParts[j].Disk, g_exGptParts[j].StartOffset);
+        if (pr == 1) anyPresent = 1;
+        else if (pr == -1) anyUnknown = 1;
+    }
+    if (anyPresent) return SYS_PRESENT;
+    if (ProbeLinuxVolumeFlag() == 1) return SYS_PRESENT;
+    if (anyUnknown) return SYS_UNKNOWN;
+    return SYS_ABSENT;
+}
+
+/* Windows 族系统存在性探测（只读、保守、独立于 UefiClassifyEntries），返回 SYS_*。
+ * 存在证据：任一已挂载卷含 <vol>Windows\System32\；
+ * 无法确认：存在任一「不可检查却可能藏 Windows」的对象（访问被拒的卷、卷名过长、
+ *           未能挂载成卷的 NTFS/basic 分区）；
+ * 否则 → ABSENT。不写固件、不改 UefiClassifyEntries 语义。 */
+static int ProbeWindowsSystemState(void)
+{
+    char vname[64];
+    HANDLE hFind;
+    int sawInaccessible = 0;
+    int i;
+
+    if (pFindFirstVolumeA && pFindNextVolumeA) {
+        hFind = pFindFirstVolumeA(vname, (DWORD)sizeof(vname));
+        if (hFind != INVALID_HANDLE_VALUE) {
+            for (;;) {
+                char full[MAX_PATH + 32];
+                if ((int)strlen(vname) + 18 > (int)sizeof(full)) {
+                    sawInaccessible = 1;      /* 卷名过长 → 无法构造检查路径，保守 */
+                } else {
+                    DWORD attr;
+                    sprintf(full, "%sWindows\\System32\\", vname);
+                    attr = GetFileAttributesA(full);
+                    if (attr != INVALID_FILE_ATTRIBUTES) {
+                        if (pFindVolumeClose) pFindVolumeClose(hFind); else CloseHandle(hFind);
+                        return SYS_PRESENT;
+                    }
+                    if (GetLastError() == ERROR_ACCESS_DENIED)
+                        sawInaccessible = 1;
+                }
+                if (!pFindNextVolumeA(hFind, vname, (DWORD)sizeof(vname))) break;
+            }
+            if (pFindVolumeClose) pFindVolumeClose(hFind); else CloseHandle(hFind);
+        }
+    }
+
+    /* 未挂载成卷的 NTFS/basic 分区 → 可能藏 Windows，无法检查 → 保守判 UNKNOWN */
+    for (i = 0; i < g_exGptCount; i++) {
+        int is_ms = 0, is_linux = 0;
+        const char* k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
+        char vp[MAX_PATH];
+        if (strcmp(k, "basic") != 0) continue;
+        if (!FindPartitionVolByGuid(g_exGptParts[i].Guid, vp, (int)sizeof(vp)))
+            sawInaccessible = 1;
+    }
+
+    return sawInaccessible ? SYS_UNKNOWN : SYS_ABSENT;
+}
+
+/* 从已缓存的三态取值（只读）：family==1→winState，2→linuxState，其它→SYS_ABSENT。
+ * 纯函数，不做探测，避免逐子目录重复探测。 */
+static int SysStateFromCache(int family, int winState, int linuxState)
+{
+    if (family == 1) return winState;
+    if (family == 2) return linuxState;
+    return SYS_ABSENT;
+}
+
+/* 只读：遍历 g_exGptParts 中 ESP 分区，枚举 <vol>EFI\ 下一级「身份可识别」子目录，
+ * 逐个预计算 refState/sysState 并调 OrphanDecide，写入 out（满则截断）。纯只读。 */
+int EspFindEfiSubdirs(const UefiBootEntry* entries, int entryCount,
+                      EspSubdirInfo* out, int max)
+{
+    int i, count = 0;
+    int winState, linuxState, winPresent, linuxPresent, genericHasOtherValidSys, fwReadable;
+
+    if (!out || max <= 0) return 0;
+
+    /* fwReadable：来自最近一次 UefiScanEntries（Ruling A：签名不变，用文件级 static 传递） */
+    fwReadable = (g_lastFwReadable && !g_lastDegraded) ? 1 : 0;
+
+    /* 每族只探测一次，结果缓存供循环内各族复用（避免逐子目录重复探测） */
+    winState     = ProbeWindowsSystemState();
+    linuxState   = ProbeLinuxSystemState();
+    winPresent   = (winState == SYS_PRESENT);
+    linuxPresent = (linuxState == SYS_PRESENT);
+    genericHasOtherValidSys = (winPresent || linuxPresent);
+
+    for (i = 0; i < g_exGptCount && count < max; i++) {
+        int is_ms, is_linux;
+        const char* k = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
+        char vol[MAX_PATH];
+        char efiDir[MAX_PATH + 8];
+        char pat[MAX_PATH + 16];
+        WIN32_FIND_DATAA fd;
+        HANDLE hFind;
+
+        if (strcmp(k, "esp") != 0) continue;
+        if (!FindPartitionVolByGuid(g_exGptParts[i].Guid, vol, (int)sizeof(vol)))
+            continue;                          /* ESP 未挂载卷 → 无法枚举，跳过 */
+        if ((int)strlen(vol) + 6 > (int)sizeof(efiDir)) continue;
+        sprintf(efiDir, "%sEFI\\", vol);       /* vol 已带尾 '\\' → ...\EFI\ */
+        if ((int)strlen(efiDir) + 2 > (int)sizeof(pat)) continue;
+        sprintf(pat, "%s*", efiDir);
+        hFind = FindFirstFileA(pat, &fd);
+        if (hFind == INVALID_HANDLE_VALUE) continue;
+
+        do {
+            char name[64];
+            int fam, refState, sysState;
+            OrphanVerdict v;
+            EspSubdirInfo* o;
+            char fdir[MAX_PATH + 96];
+
+            if (count >= max) break;
+            if (strcmp(fd.cFileName, ".") == 0 || strcmp(fd.cFileName, "..") == 0) continue;
+            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
+            if ((int)strlen(fd.cFileName) >= (int)sizeof(name)) continue;  /* 名字过长 → 跳过 */
+            strcpy(name, fd.cFileName);
+
+            fam = SubdirFamily(vol, name);
+            if (fam < 0) continue;             /* 认不出身份 → 不枚举、不碰 */
+
+            refState = SubdirRefState(entries, entryCount, name);
+            sysState = SysStateFromCache(fam, winState, linuxState);
+            v = OrphanDecide(fam, refState, sysState, fwReadable, genericHasOtherValidSys);
+
+            o = &out[count];
+            strncpy(o->vol, vol, MAX_PATH - 1); o->vol[MAX_PATH - 1] = '\0';
+            memcpy(o->guid, g_exGptParts[i].Guid, 16);
+            strncpy(o->name, name, sizeof(o->name) - 1); o->name[sizeof(o->name) - 1] = '\0';
+            o->fileCount = 0;
+            if ((int)strlen(vol) + (int)strlen(name) + 8 <= (int)sizeof(fdir)) {
+                sprintf(fdir, "%sEFI\\%s\\", vol, name);   /* CountTreeFiles 需带尾 '\\' */
+                o->fileCount = CountTreeFiles(fdir);
+            }
+            o->family = fam;
+            o->candidate = v.candidate;
+            strncpy(o->reason, v.reason, sizeof(o->reason) - 1);
+            o->reason[sizeof(o->reason) - 1] = '\0';
+            count++;
+        } while (FindNextFileA(hFind, &fd));
+        FindClose(hFind);
+    }
+    return count;
 }
 
 /* V28 分类：对 out->Entries[0..EntryCount) 逐条填充 Family/FileExists/SystemExists/
@@ -1061,6 +1798,10 @@ int UefiScanEntries(UefiCleanResult* out)
 {
     if (!out) return -1;
     memset(out, 0, sizeof(*out));
+    /* Ruling A：把本次固件可读/降级态写入文件级 static，供 EspFindEfiSubdirs 判定 fwReadable。
+     * 默认保守（不可读/降级），直到本次扫描确认为可读且不降级。 */
+    g_lastFwReadable = 0;
+    g_lastDegraded   = 1;
     ResolveFirmwareApi();
 
     out->IsUefi = DetectUefi();
@@ -1117,6 +1858,10 @@ int UefiScanEntries(UefiCleanResult* out)
         sprintf(out->Detail, "scan ok; %d invalid entr%s found",
                 out->InvalidCount, (out->InvalidCount == 1) ? "y" : "ies");
     }
+
+    /* Ruling A：记录最终固件可读/降级态（供 EspFindEfiSubdirs 判定 fwReadable） */
+    g_lastFwReadable = out->FirmwareReadable;
+    g_lastDegraded   = out->Degraded;
     return 0;
 }
 
@@ -1173,6 +1918,10 @@ int RunUefiSelfTest(const char* outPath)
     fprintf(f, "VisibleDisks=%d GptParts=%d MbrDisks=%d\n",
             layoutOkCount, g_exGptCount, g_exMbrCount);
 
+    /* v31 物理盘身份清单（只读）：必须在合成断言段（会重置 g_exGptParts）之前，
+     * 以保证 g_diskModel 在打印 GptPart/FsSig 行前已填好。 */
+    DumpPhysicalDiskIdentities(f);
+
     /* 真实卷定位验证：拿真实第一个 GPT 分区跑 FindVolumeForPartition，
      * 验证 IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS 修复在真实环境生效
      * （能返回 \\?\Volume{GUID}\ 路径即证明该 IOCTL 不再必然失败）。 */
@@ -1202,10 +1951,11 @@ int RunUefiSelfTest(const char* outPath)
         const char* kind;
         guid_canon(g_exGptParts[i].TypeGuid, gstr);
         kind = gpt_kind_name(g_exGptParts[i].TypeGuid, &is_ms, &is_linux);
-        fprintf(f, "GptPart[%d]: disk=%d start=%llu type=%s kind=%s ms=%d linux=%d\n",
+        fprintf(f, "GptPart[%d]: disk=%d start=%llu type=%s kind=%s ms=%d linux=%d model=\"%s\"\n",
                 i, g_exGptParts[i].Disk,
                 (unsigned long long)g_exGptParts[i].StartOffset,
-                gstr, kind, is_ms, is_linux);
+                gstr, kind, is_ms, is_linux,
+                DiskModelAt(g_exGptParts[i].Disk));
     }
 
     /* V30 逐 Linux 分区原始内容证据（只读；证明判据结论的来源） */
@@ -1224,13 +1974,44 @@ int RunUefiSelfTest(const char* outPath)
         mask = ScanFsSigsInBlocks(blkA, blkB, rdB);
         empty = (rdA && rdB && RegionAllZero(blkA, 0x1000) && RegionAllZero(blkB, 0x1000));
         probe = ProbeLinuxFsSignature(g_exGptParts[i].Disk, g_exGptParts[i].StartOffset);
-        fprintf(f, "FsSig[%d]: disk=%d start=%llu kind=%s read=%s ext4=%d xfs=%d btrfs=%d lvm2=%d empty=%d probe=%d\n",
+        fprintf(f, "FsSig[%d]: disk=%d start=%llu kind=%s read=%s ext4=%d xfs=%d btrfs=%d lvm2=%d empty=%d probe=%d model=\"%s\"\n",
                 i, g_exGptParts[i].Disk,
                 (unsigned long long)g_exGptParts[i].StartOffset, kind0,
                 rdA ? "ok" : "fail",
                 (mask & FSIG_EXT4) ? 1 : 0, (mask & FSIG_XFS) ? 1 : 0,
                 (mask & FSIG_BTRFS) ? 1 : 0, (mask & FSIG_LVM2) ? 1 : 0,
-                empty, probe);
+                empty, probe, DiskModelAt(g_exGptParts[i].Disk));
+    }
+
+    /* ---- ESP 分区内 EFI 引导文件只读枚举（诊断；不参与判定/删除）----
+     * 必须在下方合成断言段（会重置 g_exGptParts）之前，此处仍是真实枚举结果。 */
+    fprintf(f, "\n== ESP EFI files (read-only) ==\n");
+    DumpEspEfiFiles(f);
+
+    /* ---- ESP 内 EFI\kylin 残留文件只读定位（诊断；不参与判定/删除）----
+     * 需在下方合成断言段（会重置 g_exGptParts）之前执行，此处仍是真实枚举结果。 */
+    fprintf(f, "\n== ESP kylin files (read-only) ==\n");
+    {
+        char vols[8][MAX_PATH]; unsigned char gids[8][16]; int cnts[8];
+        int nk = EspFindKylinVols(vols, gids, cnts, 8), k;
+        if (nk == 0) fprintf(f, "EspKylin: none\n");
+        for (k = 0; k < nk; k++)
+            fprintf(f, "EspKylin[%d]: vol=%s files=%d\n", k, vols[k], cnts[k]);
+    }
+
+    /* ---- ESP 上「通用孤儿引导目录」只读枚举（诊断；不参与判定/删除）----
+     * 需在下方合成断言段（会重置 g_exGptParts）之前执行，此处仍是真实枚举结果。 */
+    fprintf(f, "\n== ESP EFI subdirs (read-only) ==\n");
+    {
+        UefiCleanResult r2; memset(&r2, 0, sizeof(r2));
+        UefiScanEntries(&r2);                /* 局部扫描结果，显式传给枚举（不引用 g_uefiResult） */
+        EspSubdirInfo items[64];
+        int n = EspFindEfiSubdirs(r2.Entries, r2.EntryCount, items, 64);
+        int k;
+        for (k = 0; k < n; k++)
+            fprintf(f, "EspSubdir[%d]: vol=%s name=%-12s files=%d family=%d candidate=%d reason=%s\n",
+                    k, items[k].vol, items[k].name, items[k].fileCount,
+                    items[k].family, items[k].candidate, items[k].reason);
     }
 
     fprintf(f, "\n== Real MBR disks ==\n");
@@ -1589,6 +2370,69 @@ int RunUefiSelfTest(const char* outPath)
                     (ckA && ckB && ckC && ckD && ckE && ckF && ckG && ckA2 && ckA3) ? 1 : 0);
         }
 
+        /* ---- v31 diskinfo 纯函数合成断言（不读盘；验证物理盘身份行格式化）---- */
+        {
+            char line[256];
+            int ok;
+            FormatDiskInfoLine(line, (int)sizeof(line), 1,
+                               "SEAGATE ST1200MM0009", "Z4A1",
+                               1200243695616ULL, 0, 11, "GPT", 6, 0u, 2);
+            ok = (strstr(line, "model=\"SEAGATE ST1200MM0009\"") != NULL &&
+                  strstr(line, "style=GPT") != NULL &&
+                  strstr(line, "linuxparts=2") != NULL &&
+                  strstr(line, "size=1200243695616B") != NULL) ? 1 : 0;
+            fprintf(f, "diskinfo_synth_allok=%d\n", ok);
+        }
+
+        /* ---- v38 OrphanDecide 纯函数合成断言（不读盘；验证候选判定真值表）---- */
+        {
+            int pass = 1;
+            pass &= OrphChk(OrphanDecide(2, REF_NONE,   SYS_ABSENT,  1, 0), 1, "ok");
+            pass &= OrphChk(OrphanDecide(2, REF_NONE,   SYS_PRESENT, 1, 0), 0, "system_present");
+            pass &= OrphChk(OrphanDecide(2, REF_NONE,   SYS_UNKNOWN, 1, 0), 0, "cannot_confirm");
+            pass &= OrphChk(OrphanDecide(2, REF_FOUND,  SYS_ABSENT,  1, 0), 0, "boot_ref");
+            pass &= OrphChk(OrphanDecide(2, REF_UNKNOWN,SYS_ABSENT,  1, 0), 0, "boot_ref_unknown");
+            pass &= OrphChk(OrphanDecide(2, REF_NONE,   SYS_ABSENT,  0, 0), 0, "firmware_unreadable");
+            pass &= OrphChk(OrphanDecide(1, REF_NONE,   SYS_ABSENT,  1, 0), 1, "ok");
+            pass &= OrphChk(OrphanDecide(1, REF_NONE,   SYS_UNKNOWN, 1, 0), 0, "cannot_confirm");
+            pass &= OrphChk(OrphanDecide(0, REF_NONE,   SYS_ABSENT,  1, 0), 1, "ok");
+            pass &= OrphChk(OrphanDecide(0, REF_NONE,   SYS_ABSENT,  1, 1), 0, "system_present");
+            pass &= OrphChk(OrphanDecide(-1,REF_NONE,   SYS_ABSENT,  1, 0), 0, "unknown_identity");
+
+            /* 内容判族：直接调纯函数（不读盘） */
+            pass &= (EfiNameKind("bootmgfw.efi") == 1);
+            pass &= (EfiNameKind("bootmgr.efi") == 1);
+            pass &= (EfiNameKind("BOOTMGFW.EFI") == 1);
+            pass &= (EfiNameKind("grubx64.efi") == 2);
+            pass &= (EfiNameKind("shimx64.efi") == 2);
+            pass &= (EfiNameKind("grubaa64.efi") == 2);
+            pass &= (EfiNameKind("BOOTX64.EFI") == 0);
+            pass &= (EfiNameKind("readme.txt") == 0);
+            pass &= (FamilyFromFlags(1, 0, "ubuntu") == 1);
+            pass &= (FamilyFromFlags(0, 1, "ubuntu") == 2);
+            pass &= (FamilyFromFlags(1, 0, "custom") == 1);
+            pass &= (FamilyFromFlags(0, 0, "BOOT") == 0);
+            pass &= (FamilyFromFlags(0, 0, "boot") == 0);
+            pass &= (FamilyFromFlags(0, 0, "custom") == -1);
+
+            /* 引用降级：构造局部启动项（不读盘），直接调 SubdirRefState */
+            {
+                UefiBootEntry A, B, C, D, E;
+                memset(&A, 0, sizeof(A)); A.HasFilePathNode = 1; strcpy(A.FilePath, "\\EFI\\foo\\boot.efi");
+                memset(&B, 0, sizeof(B)); B.HasFilePathNode = 1; strcpy(B.FilePath, "\\EFI\\?oo\\boot.efi");
+                memset(&C, 0, sizeof(C)); C.HasFilePathNode = 0; strcpy(C.FilePath, "\\EFI\\foo\\x.efi");
+                memset(&D, 0, sizeof(D)); D.HasFilePathNode = 1; strcpy(D.FilePath, "\\EFI\\bar\\x.efi");
+                memset(&E, 0, sizeof(E)); E.HasFilePathNode = 1; strcpy(E.FilePath, "\\EFI\\FOO\\boot.efi");
+                pass &= (SubdirRefState(&A, 1, "foo") == REF_FOUND);
+                pass &= (SubdirRefState(&B, 1, "foo") == REF_UNKNOWN);
+                pass &= (SubdirRefState(&C, 1, "foo") == REF_NONE);
+                pass &= (SubdirRefState(&D, 1, "foo") == REF_NONE);
+                pass &= (SubdirRefState(&E, 1, "foo") == REF_FOUND);
+            }
+
+            fprintf(f, "orphan_synth_allok=%d\n", pass ? 1 : 0);
+        }
+
         fprintf(f, "verdict_synth_allok=%d\n",
                 (hdOk && ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8) ? 1 : 0);
 
@@ -1659,8 +2503,16 @@ static const char* ErrText(int negErr)
     case ERROR_INVALID_FUNCTION:    return "ERROR_INVALID_FUNCTION";
     case ERROR_FILE_NOT_FOUND:      return "ERROR_FILE_NOT_FOUND";
     case ERROR_INVALID_PARAMETER:   return "ERROR_INVALID_PARAMETER";
+    case ERROR_ENVVAR_NOT_FOUND:    return "ERROR_ENVVAR_NOT_FOUND";
     case ERROR_INSUFFICIENT_BUFFER: return "ERROR_INSUFFICIENT_BUFFER";
     case ERROR_GEN_FAILURE:         return "ERROR_GEN_FAILURE";
+    case ERROR_WRITE_PROTECT:       return "ERROR_WRITE_PROTECT";
+    case ERROR_NOT_SUPPORTED:       return "ERROR_NOT_SUPPORTED";
+    case ERROR_OUTOFMEMORY:         return "ERROR_OUTOFMEMORY";
+    case ERROR_NOT_ENOUGH_MEMORY:   return "ERROR_NOT_ENOUGH_MEMORY";
+    case ERROR_NOACCESS:            return "ERROR_NOACCESS";
+    case ERROR_DISK_FULL:           return "ERROR_DISK_FULL";
+    case ERROR_INVALID_DATA:        return "ERROR_INVALID_DATA";
     default:                        return "write/verify failed";
     }
 }
@@ -1672,32 +2524,97 @@ static int IsPrivilegeErr(int negErr)
             negErr == -(int)ERROR_ACCESS_DENIED);
 }
 
-/* 删除单条 Boot#### 并回读校验。
- * Set(name,guid,NULL,0) 删除；随后 Get 回读：不存在即成功。
+/* 判定负错误码是否表示「固件变量本就不存在」：
+ * ERROR_FILE_NOT_FOUND(2) / ERROR_INVALID_PARAMETER(87) / ERROR_ENVVAR_NOT_FOUND(203) */
+int UefiVarAbsent(int negErr)
+{
+    int e;
+    if (negErr >= 0) return 0;
+    e = -negErr;
+    return (e == ERROR_FILE_NOT_FOUND ||
+            e == ERROR_INVALID_PARAMETER ||
+            e == ERROR_ENVVAR_NOT_FOUND);
+}
+
+/* 删除单条 Boot#### 并回读校验（V33：记录原始 Win32 错误码 + 兜底策略）。
+ * 策略：先读现有变量取 Attributes（UEFI 变量数据前 4 字节），
+ *   1) 若可用，用 SetFirmwareEnvironmentVariableExA(name,guid,NULL,0,attrs) 删除；
+ *   2) 仍存在则用传统 SetFirmwareEnvironmentVariableA(name,guid,NULL,0) 删除；
+ *   每次后均回读确认；绝不静默。
  * 返回 0=成功（已确认不存在）；负值=失败错误码（原因见 ErrText）。 */
 static int DeleteBootVar(const char* name)
 {
     unsigned char buf[2048];
-    DWORD setErr = 0;
-    DWORD got;
+    unsigned int attrs = 0;
+    DWORD err1 = 0, err2 = 0, rerr = 0;
+    int rd, got;
+    char b[200];
 
     if (!pSetFwVar || !pGetFwVar) return -(int)ERROR_INVALID_FUNCTION;
 
+    /* 先读一次现有变量取 Attributes（前 4 字节即 EFI 变量属性）。
+     * not-found/invalid-parameter/envvar-not-found → 本就不存在，直接成功返回；
+     * 其它读取错误 → 按无属性(0)继续尝试删除。 */
+    rd = ReadFirmwareVar(name, buf, (int)sizeof(buf), NULL);
+    if (rd < 0) {
+        if (UefiVarAbsent(rd))
+            return 0;                          /* 变量不存在 → 无需删除 */
+        /* 读不出来：attrs 保持 0 */
+    } else {
+        attrs = rd_u32(buf);                   /* UEFI 变量数据前 4 字节 = Attributes */
+    }
+
+    /* 策略1：带 Attributes 的 Ex 变体（可用时）；失败记原始码 */
+    if (pSetFwVarEx) {
+        SetLastError(0);
+        if (!pSetFwVarEx(name, EFI_GLOBAL_VARIABLE_GUID_STR, NULL, 0, (DWORD)attrs))
+            err1 = GetLastError();
+    }
+
+    /* 回读确认（绝不静默） */
+    got = ReadFirmwareVar(name, buf, (int)sizeof(buf), NULL);
+    if (got < 0) {
+        rerr = (DWORD)(-got);
+        if (UefiVarAbsent(got)) {
+            sprintf(b, "U5 del %s ok via %s (attrs=%lu err1=%lu)",
+                    name, pSetFwVarEx ? "SetExA" : "SetA",
+                    (unsigned long)attrs, (unsigned long)err1);
+            AppendLog(b);
+            return 0;
+        }
+    }
+
+    /* 策略2：传统 SetA(NULL,0)；失败记原始码 */
     SetLastError(0);
     if (!pSetFwVar(name, EFI_GLOBAL_VARIABLE_GUID_STR, NULL, 0))
-        setErr = GetLastError();
+        err2 = GetLastError();
 
-    /* 无论 Set 成败都回读确认（存在→失败；不存在→成功），绝不静默 */
-    SetLastError(0);
-    got = pGetFwVar(name, EFI_GLOBAL_VARIABLE_GUID_STR, buf, (DWORD)sizeof(buf));
-    if (got > 0)
-        return -(int)(setErr ? setErr : ERROR_GEN_FAILURE);  /* 变量仍在 → 未删掉 */
-    {
-        DWORD rerr = GetLastError();
-        if (rerr == ERROR_FILE_NOT_FOUND || rerr == ERROR_INVALID_PARAMETER)
-            return 0;   /* 已确认不存在 → 删除成功 */
-        return -(int)(setErr ? setErr : (rerr ? rerr : ERROR_GEN_FAILURE)); /* 回读报错：无法确认 */
+    got = ReadFirmwareVar(name, buf, (int)sizeof(buf), NULL);
+    if (got < 0) {
+        rerr = (DWORD)(-got);
+        if (UefiVarAbsent(got)) {
+            sprintf(b, "U5 del %s ok via plain SetA (err1=%lu err2=%lu)",
+                    name, (unsigned long)err1, (unsigned long)err2);
+            AppendLog(b);
+            return 0;
+        }
     }
+
+    /* 仍存在 / 无法确认：记明细原始码，绝不静默 */
+    sprintf(b, "U5 del %s failed: still present err1=%lu err2=%lu rd=%lu got=%d",
+            name, (unsigned long)err1, (unsigned long)err2,
+            (unsigned long)rerr, got);
+    AppendLog(b);
+
+    /* 返回值：优先暴露权限类错误（保证上层 IsPrivilegeErr 仍能识别降级）；
+     * 否则返回最后尝试策略的错误码；都无则 ERROR_GEN_FAILURE。 */
+    if (err1 == ERROR_PRIVILEGE_NOT_HELD || err1 == ERROR_ACCESS_DENIED)
+        return -(int)err1;
+    if (err2 == ERROR_PRIVILEGE_NOT_HELD || err2 == ERROR_ACCESS_DENIED)
+        return -(int)err2;
+    if (err2) return -(int)err2;
+    if (err1) return -(int)err1;
+    return -(int)ERROR_GEN_FAILURE;
 }
 
 /* 从 BootOrder（UINT16 数组）移除编号 num，回写并回读校验长度/内容。
@@ -1895,8 +2812,10 @@ int UefiCleanupInvalid(UefiCleanResult* out)
  * - 逐条：BootCurrent 保护 → 回读确认变量存在 → DeleteBootVar → BootOrder 维护；
  * - 不重判 Verdict（用户显式指定删除，不再按 valid/invalid 过滤）；
  * - 绝不动分区/文件；固件变量仅在删除路径内写。
+ * V39：allowBootCurrent!=0 时不再跳过当前启动项（随「强制删除」放开）。
  * ===================================================================== */
-int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count)
+int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int count,
+                        int allowBootCurrent)
 {
     char b[200];
     int enumOk;
@@ -1913,7 +2832,11 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
     }
 
     ResolveFirmwareApi();
-    AppendLog("U5 cleanup start (delete requested boot entries; BootCurrent protected)");
+    /* V40：措辞修正——allowBootCurrent!=0 时当前启动项并非受保护，日志应反映实际模式 */
+    if (allowBootCurrent)
+        AppendLog("U5 cleanup start (delete requested boot entries; current boot entry allowed)");
+    else
+        AppendLog("U5 cleanup start (delete requested boot entries; BootCurrent protected)");
 
     /* ---- 前置门：任一不满足即降级，绝不尝试删除（与 UefiCleanupInvalid 相同） ---- */
     if (!out->IsUefi) {
@@ -1959,6 +2882,7 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
     }
 
     /* ---- 逐条处理显式指定的编号 ---- */
+    out->WriteAttempted = 0;   /* 曾写即保备份：进入删除循环前清零，删除尝试中置 1 */
     for (i = 0; i < count; i++) {
         unsigned short num = nums[i];
         UefiBootEntry* e = NULL;
@@ -1981,23 +2905,29 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
         }
         desc = (e && e->Description[0]) ? e->Description : "-";
 
-        /* 保护当前引导项（不计失败） */
-        if (e && e->IsBootCurrent) {
-            sprintf(b, "U5 skip %s (BootCurrent protected)", name);
+        /* 保护当前引导项：仅当未放开（allowBootCurrent==0）时跳过（不计失败）。
+         * V39：allowBootCurrent!=0 时改为强制删除该当前启动项 */
+        if (e && e->IsBootCurrent && !allowBootCurrent) {
+            sprintf(b, "V39 skip Boot%04X (current boot, protected)", (unsigned)num);
             AppendLog(b);
             continue;
+        }
+        if (e && e->IsBootCurrent) {
+            /* 放开保护：记录将删除当前启动项（随后走正常删除路径） */
+            sprintf(b, "V39 force delete Boot%04X (current boot entry)", (unsigned)num);
+            AppendLog(b);
         }
 
         /* 回读确认变量仍存在：不存在 → skip；读不可确认 → 按删除失败处理 */
         rv = ReadFirmwareVar(name, buf, (int)sizeof(buf), NULL);
         if (rv < 0) {
-            if (rv == -(int)ERROR_FILE_NOT_FOUND || rv == -(int)ERROR_INVALID_PARAMETER) {
+            if (UefiVarAbsent(rv)) {
                 sprintf(b, "U5 skip %s (already absent)", name);
                 AppendLog(b);
                 continue;                 /* 本就不存在：不计成功不计失败 */
             }
             out->FailedCount++;
-            sprintf(b, "U5 delete %s failed: %s", name, ErrText(rv));
+            sprintf(b, "U5 delete %s failed: %s (raw=%d)", name, ErrText(rv), -rv);
             AppendLog(b);
             if (IsPrivilegeErr(rv)) {
                 out->Degraded = 1;
@@ -2008,6 +2938,8 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
             continue;
         }
 
+        /* DeleteBootVar 内部会发起 SetFwVarEx/SetFwVar 写尝试（即便最终回读失败） */
+        out->WriteAttempted = 1;
         rc = DeleteBootVar(name);
         if (rc == 0) {
             out->DeletedCount++;
@@ -2028,9 +2960,9 @@ int UefiCleanupBootNums(UefiCleanResult* out, const unsigned short* nums, int co
             continue;
         }
 
-        /* 删除失败：逐条记原因；写入被拒则降级并停止后续删除 */
+        /* 删除失败：逐条记原因（带原始 Win32 码）；写入被拒则降级并停止后续删除 */
         out->FailedCount++;
-        sprintf(b, "U5 delete %s failed: %s", name, ErrText(rc));
+        sprintf(b, "U5 delete %s failed: %s (raw=%d)", name, ErrText(rc), -rc);
         AppendLog(b);
         if (IsPrivilegeErr(rc)) {
             out->Degraded = 1;

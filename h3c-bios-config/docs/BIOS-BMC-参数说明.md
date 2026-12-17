@@ -220,7 +220,7 @@ h3c-bios-config/
 - `dataType=Integer` 按 `[long]` 下发，避免固件类型校验失败。
 - 待生效语义：写入后 `Bios` 侧需重启才变化，核对显示“待生效”。
 
-**能力矩阵（XorcoreBMC）：** `accountsWrite=false`——Apply 不发任何账号请求，连接期仅有 1 次 `AccountService` 根 GET；BIOS 可写。H3C 仍走 `scripts\bios-targets.json`，传 `-TargetPath` 会被忽略并告警（Config 文案 `-TargetPath 仅对目录模式（非 H3C 品牌）生效，已忽略`；CheckAll/Apply-All 走共享层文案 `该参数仅对 非 H3C 品牌 生效，已忽略：-TargetPath <路径>`），输出零差异。`-CatalogPath` 只有 `H3C-Config.ps1` 支持，`CheckAll` / `Apply-All` 无此参数（传了直接参数错误）。
+**能力矩阵（XorcoreBMC）：** `accountsWrite=true`（`accountsCreate=post`、`passwordPolicyWrite=standard`）——Apply 按标准 Redfish `POST /AccountService/Accounts` 建号、`PATCH /AccountService/Accounts/<id>` 改密；密码复杂度无法关闭时输出 Web 手动步骤但不阻断建号。连接期会读取 `AccountService` 根、账号集合与成员；BIOS 可写。H3C 仍走 `scripts\bios-targets.json`，传 `-TargetPath` 会被忽略并告警（Config 文案 `-TargetPath 仅对目录模式（非 H3C 品牌）生效，已忽略`；CheckAll/Apply-All 走共享层文案 `该参数仅对 非 H3C 品牌 生效，已忽略：-TargetPath <路径>`），输出零差异。`-CatalogPath` 只有 `H3C-Config.ps1` 支持，`CheckAll` / `Apply-All` 无此参数（传了直接参数错误）。
 
 > 命令行用法（`-ListCatalog`、`-TargetPath`、`-Items/-Groups/-RiskMax`、`-AllowNeedsConfirm`）见《使用手册-命令版》第十二节；品牌证据见 `docs\redfish-manual\vendors\xorcore\中科可控-BIOS属性全量说明.md`。
 

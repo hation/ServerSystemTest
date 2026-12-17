@@ -17,10 +17,13 @@
 #         值不在允许值内→400（Redfish 风格 PropertyValueNotInList）；合法→合并进 db.settings，200
 #   GET  /redfish/v1/Registries 与 /Registries/{id}(含尾斜杠)  -NoRegistry→404，否则返回 sample-registry
 #   GET  /redfish/v1/AccountService /AccountService/Accounts   -OemPasswordRule→响应含 Oem.Public.PassWordRule
+#                                             （-Brand Xorcore 品牌模式同样生效）
 #   GET  /redfish/v1/AccountService/Accounts/{id}
 #   POST /redfish/v1/AccountService/Accounts 201；PATCH /AccountService/Accounts/{id} 200
 #   PATCH /redfish/v1/AccountService  关闭 Oem.Public.PassWordRule 复杂度（需 -OemPasswordRule；-RejectComplexityPatch→400）
+#                                     -Brand Xorcore 品牌模式接受 Oem.<节点>.PassWordRule.<字段> 并持久化到 state
 #   GET/PATCH /redfish/v1/AccountService/PasswordPolicy  -NoComplexity→404；-RejectComplexityPatch→PATCH 400
+#                                             -Brand Xorcore 亦暴露根资源（含 PasswordComplexityCheck），供复杂度关闭验证
 #   -EnforceComplexity：复杂度开启时，创建/改密用过于简单的密码→400（message 含 password complexity）
 #   POST /redfish/v1/Systems/1/Actions/ComputerSystem.Reset 204
 #   GET/PATCH /redfish/v1/Managers/1/EthernetInterfaces/eth1 200；GET .../eth0 200
@@ -1032,9 +1035,37 @@ function Resolve-MockRoute {
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
         }
 
-        # PasswordPolicy（仅 -PolicyEnabledOnly 暴露；只有 Enabled 字段，测标准品牌不得误关整个策略）
+        # PasswordPolicy：-Brand Xorcore 暴露根资源（含 PasswordComplexityCheck），语义与非品牌模式通用处理器一致；
+        # 其它品牌仅 -PolicyEnabledOnly 暴露且只带 Enabled（测标准品牌不得误关整个策略）。
         $ppRoutePath = '/redfish/v1/AccountService/PasswordPolicy'
         if ($lower -eq $ppRoutePath.ToLowerInvariant()) {
+            if ($cfg.Brand -eq 'Xorcore') {
+                if ($NoComplexity) { return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false } }
+                if ($Method -eq 'GET') {
+                    return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $false }
+                }
+                if ($Method -eq 'PATCH') {
+                    if ($RejectComplexityPatch) {
+                        return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
+                    }
+                    $patch = $null
+                    try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+                    if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {
+                        return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体不是 JSON 对象"}}'; Headers = @{}; WriteOp = $false }
+                    }
+                    foreach ($prop in $patch.PSObject.Properties) {
+                        if ($Db.password_policy -is [System.Collections.IDictionary]) {
+                            $Db.password_policy[$prop.Name] = $prop.Value
+                        } elseif ($Db.password_policy.PSObject.Properties.Name -contains $prop.Name) {
+                            $Db.password_policy.$($prop.Name) = $prop.Value
+                        } else {
+                            $Db.password_policy | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                        }
+                    }
+                    return [pscustomobject]@{ Status = 200; Body = ($Db.password_policy | ConvertTo-Json -Depth 10); Headers = @{}; WriteOp = $true }
+                }
+                return [pscustomobject]@{ Status = 405; Body = $null; Headers = @{}; WriteOp = $false }
+            }
             if (-not $PolicyEnabledOnly) {
                 return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
             }
@@ -1074,8 +1105,66 @@ function Resolve-MockRoute {
             if ($cfg.Brand -eq 'Dell') {
                 return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
             }
-            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Accounts":{"@odata.id":"' + $rootAccountsPath + '"}}'
+            # Xorcore + -OemPasswordRule：附带 OpenBMC 常见复杂度位置 Oem.Public.PassWordRule（未加该开关不暴露 Oem）
+            $oemPart = ''
+            if ($cfg.Brand -eq 'Xorcore' -and $OemPasswordRule) {
+                # 空安全：旧 state 可能缺 accountservice_oem / 为 null，用默认 PassWordRule=true 节点响应
+                $oemSource = $null
+                if (($Db.PSObject.Properties.Name -contains 'accountservice_oem') -and $null -ne $Db.accountservice_oem) {
+                    $oemSource = $Db.accountservice_oem
+                } else {
+                    $oemSource = [ordered]@{ Public = [ordered]@{ PassWordRule = [ordered]@{ PasswordComplexityCheckEnabled = $true } } }
+                }
+                $oemJson = $oemSource | ConvertTo-Json -Depth 10 -Compress
+                if (-not $oemJson) { $oemJson = '{}' }
+                $oemPart = ',"Oem":' + $oemJson
+            }
+            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service"' + $oemPart + ',"Accounts":{"@odata.id":"' + $rootAccountsPath + '"}}'
             return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $false }
+        }
+        # Xorcore 品牌模式：PATCH /redfish/v1/AccountService 接受 Oem.<节点>.PassWordRule.<字段>（持久化到 state，
+        # 响应带更新后的 Oem 供客户端写后读回）；-RejectComplexityPatch → 400；其它品牌仍走通用处理器
+        if ($Method -eq 'PATCH' -and $lower -eq $rootAsPath -and $cfg.Brand -eq 'Xorcore') {
+            if ($RejectComplexityPatch) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.PatchRejected","message":"复杂度字段不可写（模拟 PATCH 被拒）"}}'; Headers = @{}; WriteOp = $false }
+            }
+            if (-not $BodyText) { return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"body 缺失"}}'; Headers = @{}; WriteOp = $false } }
+            $patch = $null
+            try { $patch = $BodyText | ConvertFrom-Json } catch { $patch = $null }
+            if ($null -eq $patch -or $patch -is [string] -or ($patch -is [System.Array])) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"请求体不是 JSON 对象"}}'; Headers = @{}; WriteOp = $false }
+            }
+            $patchedRule = $false
+            if ($null -ne $patch.Oem) {
+                foreach ($nodeProp in $patch.Oem.PSObject.Properties) {
+                    $node = $nodeProp.Value
+                    if ($null -eq $node -or -not ($node.PSObject.Properties.Name -contains 'PassWordRule')) { continue }
+                    $rulePatch = $node.PassWordRule
+                    if ($null -eq $rulePatch) { continue }
+                    # 空安全：旧 state 可能没有 accountservice_oem / 该节点 / PassWordRule（或为 null），先确保节点存在
+                    if (($Db.PSObject.Properties.Name -notcontains 'accountservice_oem') -or $null -eq $Db.accountservice_oem) {
+                        $Db | Add-Member -NotePropertyName 'accountservice_oem' -NotePropertyValue ([pscustomobject]@{}) -Force
+                    }
+                    if (($Db.accountservice_oem.PSObject.Properties.Name -notcontains $nodeProp.Name) -or $null -eq $Db.accountservice_oem.$($nodeProp.Name)) {
+                        $Db.accountservice_oem | Add-Member -NotePropertyName $nodeProp.Name -NotePropertyValue ([pscustomobject]@{ PassWordRule = [pscustomobject]@{} }) -Force
+                    }
+                    $stateNode = $Db.accountservice_oem.$($nodeProp.Name)
+                    if (($stateNode.PSObject.Properties.Name -notcontains 'PassWordRule') -or $null -eq $stateNode.PassWordRule) {
+                        $stateNode | Add-Member -NotePropertyName 'PassWordRule' -NotePropertyValue ([pscustomobject]@{}) -Force
+                    }
+                    foreach ($prop in $rulePatch.PSObject.Properties) {
+                        $stateNode.PassWordRule | Add-Member -NotePropertyName $prop.Name -NotePropertyValue $prop.Value -Force
+                    }
+                    $patchedRule = $true
+                }
+            }
+            if (-not $patchedRule) {
+                return [pscustomobject]@{ Status = 400; Body = '{"error":{"code":"Mock.InvalidBody","message":"Oem.<节点>.PassWordRule 缺失"}}'; Headers = @{}; WriteOp = $false }
+            }
+            $oemJson = $Db.accountservice_oem | ConvertTo-Json -Depth 10 -Compress
+            if (-not $oemJson) { $oemJson = '{}' }
+            $body = '{"@odata.id":"/redfish/v1/AccountService","Id":"AccountService","Name":"Account Service","Oem":' + $oemJson + ',"Accounts":{"@odata.id":"' + $rootAccountsPath + '"}}'
+            return [pscustomobject]@{ Status = 200; Body = $body; Headers = @{}; WriteOp = $true }
         }
         if ($Method -eq 'GET' -and $lower -eq $mgrAsPath) {
             if ($cfg.Brand -eq 'Dell') {
@@ -1168,6 +1257,11 @@ function Resolve-MockRoute {
         }
         if ($Method -eq 'GET' -and $lower -match ('^' + [regex]::Escape($eiBase.ToLowerInvariant()) + '/[^/]+$')) {
             $id = ($Path -split '/')[-1]
+            # D3a：Xorcore（OpenBMC）真机管理口 Id 为 MAC 派生，只有集合里声明的 id 存在；
+            # 读 eth1 这类写死名字应 404，用于证伪「读到假的管理口」。
+            if ($cfg.Brand -eq 'Xorcore' -and $id -ne '1') {
+                return [pscustomobject]@{ Status = 404; Body = $null; Headers = @{}; WriteOp = $false }
+            }
             $mac = 'AA:BB:CC:00:11:22'
             if ($cfg.Brand -eq 'HPE') { $mac = 'A0:B1:C2:D3:E4:01' }
             elseif ($cfg.Brand -eq 'Dell') { $mac = 'A0:B1:C2:D3:E4:02' }

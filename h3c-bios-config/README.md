@@ -58,7 +58,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\H3C-Config.ps1 -List
 - 新增默认目标表 `scripts/bios-profiles/xorcore.targets.default.json` / `.csv`：21 行，按 `field` 大小写不敏感匹配。
 - 新增参数：`-TargetPath`、`-CatalogPath`、`-Items`、`-Groups`、`-RiskMax`、`-AllowNeedsConfirm`、`-ListCatalog`（离线列目录）。
 - BIOS 写入链路补齐 `If-Match` 弱 ETag（保留双引号）、412 重读重试一次、`dataType=Integer` 按 `[long]` 下发。
-- 能力矩阵：XorcoreBMC `accountsWrite=false`（Apply 不发任何账号请求），BIOS 可写；H3C 走 Legacy 清单，行为与输出零差异。
+- 能力矩阵：XorcoreBMC `accountsWrite=true`（标准 Redfish POST 建号 / PATCH 改密；复杂度无法关闭时给 Web 手动步骤但不阻断），BIOS 可写；H3C 走 Legacy 清单，行为与输出零差异。
 
 详细用法见 `docs/使用手册-命令版.md` 第十二节。
 

@@ -12,8 +12,10 @@
 #   7. -Groups 只保留指定分组、-RiskMax 过滤高风险；
 #   8. 目标表拼错字段 → state=unsupported 行 + 未知字段 warning；
 #   9. -CatalogPath 显式目录生效（删 1 项 → 142 行，具判别力），且未配置项排在同段末尾（排序键 Unset 在 Priority 之前）。
-#  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=false 零账号读取；
+#  10. Apply：If-Match 条件写、Integer/枚举类型下发（Mock 类型校验双向拦截）、accountsWrite=true 真实建号/改密；
 #  11. 首次 BIOS PATCH 412 时客户端重读 ETag 重试，写入不丢行（-FailFirstBiosPatch412）。
+#  12. 复杂度关闭路由：XorcoreBMC 走标准探测（PasswordPolicy → Oem.PassWordRule 候选），不再走 H3C 老路径；
+#      候选全不命中时只给人工步骤、不阻断建号。
 #
 # 说明：被测脚本子进程调用（powershell -File）；Mock 使用 runner 分配的端口（直接单跑回退 19080）。
 
@@ -153,6 +155,10 @@ try {
     Assert-Equal (@($log2 | Where-Object { $_ -match '^GET /redfish/v1/Managers/1/EthernetInterfaces/1 200$' }).Count -ge 1) $true '管理口应按启用接口（/EthernetInterfaces/1）解析'
     $netRows1 = @($doc1.rows | Where-Object { [string]$_.type -eq 'network' })
     Assert-Equal $netRows1.Count 1 '网络行应仍只有 1 条（bmc_network[0]）'
+
+    # D3a：Xorcore 只有 /EthernetInterfaces/1，读 eth1 必 404；读当前值应走 ManagementInterface
+    Assert-True ((@($doc1.warnings) -join '|') -notmatch 'eth1') '不应出现读取 eth1 失败的警告'
+    Assert-Equal (@(Get-Content $script:MockLogFile -Encoding UTF8 | Where-Object { $_ -match '^GET /redfish/v1/Managers/1/EthernetInterfaces/eth1 404$' }).Count) 0 'Preview 不应请求不存在的 EthernetInterfaces/eth1'
 
     # 未点名项：mock 未提供的字段 → unavailable；目录只读项 → readonly
     $quiet = @($rows | Where-Object { [string]$_.field -eq 'QuietBoot' })
@@ -298,15 +304,13 @@ try {
         $biosPatches = @($log9 | Select-Object -Skip $logBefore | Where-Object { $_ -match '^PATCH /redfish/v1/Systems/1/Bios/Settings 200$' })
         Assert-True ($biosPatches.Count -ge 5) ("Bios/Settings 应发生 ≥5 次成功 PATCH（实际 {0}）" -f $biosPatches.Count)
         Assert-Equal (@($log9 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '无账号配置时不应发账号写请求'
-        # accountsWrite=false：目录构建不得读取账号（账号列表/成员/密码策略均不得出现）
-        # 注：连接阶段 Resolve-RfResources 仍会解析 AccountService 根文档（H3C-Brand-Lib.ps1 既有行为），
-        #     该 1 次 GET /redfish/v1/AccountService 不属于“读账号”，待 Brand-Lib 支持能力门控后再收敛。
+        # accountsWrite=true：目录构建会读账号集合与成员（账号行 current 才有值）
         $log9Apply = @($log9 | Select-Object -Skip $logBefore)
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts' }).Count) 0 'accountsWrite=false 时不应读取账号列表'
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/[^/]+ ' }).Count) 0 'accountsWrite=false 时不应读取任何账号成员'
-        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/PasswordPolicy' }).Count) 0 'accountsWrite=false 时不应读取密码策略'
+        Assert-True (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts 200$' }).Count -ge 1) 'accountsWrite=true 时应读取账号集合'
+        Assert-True (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/Accounts/[^/]+ 200$' }).Count -ge 1) 'accountsWrite=true 时应读取账号成员'
+        Assert-Equal (@($log9Apply | Where-Object { $_ -match '^GET /redfish/v1/AccountService/PasswordPolicy' }).Count) 0 '目录构建不应读取密码策略（策略只在账号写入前读取）'
 
-        # 8.2 带 -ConfigPath（仅账号）：accountsWrite=false 的品牌必须整段跳过，不发任何账号请求
+        # 8.2 带 -ConfigPath（仅账号）：accountsWrite=true 的品牌必须真实 POST 建号
         $accCfg = [ordered]@{
             bios     = @()
             accounts = @([ordered]@{ username = 'accgate'; password = 'Acc@123456'; roleId = 'Administrator'; apply = $true })
@@ -320,11 +324,32 @@ try {
         if ($null -ne $doc10) {
             $accRows = @($doc10.rows | Where-Object { [string]$_.type -eq 'account' })
             Assert-Equal $accRows.Count 1 '应输出 1 个账号行'
-            if ($accRows.Count -eq 1) { Assert-Equal ([string]$accRows[0].verdict) '跳过-不支持' '品牌不支持账号写入时账号行 verdict 应为 跳过-不支持' }
-            Assert-True ((@($doc10.warnings) -join '|') -match '账号写入已跳过') '应输出账号写入已跳过的 warning'
+            if ($accRows.Count -eq 1) { Assert-Equal ([string]$accRows[0].verdict) '已写入' 'accountsWrite=true 时账号行 verdict 应为 已写入' }
+            Assert-True ((@($doc10.warnings) -join '|') -notmatch '账号写入已跳过') '不应再输出账号写入已跳过的 warning'
         }
         $log10 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2)
-        Assert-Equal (@($log10 | Where-Object { $_ -match '^(PATCH|POST) /redfish/v1/AccountService' }).Count) 0 '账号能力门控：不得发账号写请求'
+        Assert-Equal (@($log10 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '应真实 POST 创建 1 个账号'
+        Assert-Equal (@($log10 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy 200$' }).Count) 1 '建号前应成功关闭密码复杂度'
+
+        # 8.2b 已存在账号（沿用 8.2 刚建的 accgate）：走 PATCH 改密且必须带 RoleId，不得重复 POST
+        $existCfg = [ordered]@{
+            bios     = @()
+            accounts = @([ordered]@{ username = 'accgate'; password = 'NewAcc@123'; roleId = 'Administrator'; apply = $true })
+        }
+        [IO.File]::WriteAllText($accCfgPath, ($existCfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+        $logBefore2b = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $r10b = Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-ConfigPath', $accCfgPath, '-BackupPath', $snapPath, '-Yes'))
+        Assert-Equal $r10b.ExitCode 0 ("已存在账号改密的 Apply 应 exit 0（输出：{0}）" -f $r10b.Output)
+        $doc10b = ConvertFrom-JsonOutput $r10b.Output
+        Assert-True ($null -ne $doc10b) '改密 Apply 应输出单个可解析 JSON 对象'
+        if ($null -ne $doc10b) {
+            $accRowsB = @($doc10b.rows | Where-Object { [string]$_.type -eq 'account' })
+            Assert-Equal $accRowsB.Count 1 '应输出 1 个账号行'
+            if ($accRowsB.Count -eq 1) { Assert-Equal ([string]$accRowsB[0].verdict) '已写入' '已存在账号改密成功后 verdict 应为 已写入' }
+        }
+        $log10b = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logBefore2b)
+        Assert-Equal (@($log10b | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/Accounts/[^/]+ 200$' }).Count) 1 '已存在账号应 PATCH 改密成功（缺 RoleId 时 Mock 返回 400）'
+        Assert-Equal (@($log10b | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts' }).Count) 0 '已存在账号不应再 POST 创建'
 
         # 8.3 类型下发：Integer 项（PXEBootWaitTime=3600）按数值写、枚举项（Bitspersecond=9600）仍按字符串写
         #     Mock 对 Xorcore 做类型校验：Integer 收字符串 → 400，枚举收数字 → 400，故“已写入”即证明类型正确
@@ -427,6 +452,93 @@ try {
 } finally {
     Stop-Mock
 }
+
+# ==== 12. 复杂度关闭路由（-Brand Xorcore）：应走标准路径，不再走 H3C 老路径 ====
+function Invoke-AccountOnlyApply {
+    param([string]$AccCfgPath, [string]$SnapPath)
+    return Invoke-ConfigScript ($script:stdArgs + @('-Action', 'Apply', '-TargetPath', $script:targetPath, '-ConfigPath', $AccCfgPath, '-BackupPath', $SnapPath, '-Yes'))
+}
+
+function New-AccountConfig {
+    param([string]$Path, [string]$User, [string]$Pwd)
+    $cfg = [ordered]@{ bios = @(); accounts = @([ordered]@{ username = $User; password = $Pwd; roleId = 'Administrator'; apply = $true }) }
+    [IO.File]::WriteAllText($Path, ($cfg | ConvertTo-Json -Depth 10), (New-Object System.Text.UTF8Encoding($false)))
+}
+
+# 12.1 路由判别：Mock 同时暴露 PasswordPolicy 与 Oem.Public.PassWordRule。
+#      老路径会 PATCH /redfish/v1/AccountService；标准路径先命中 PasswordPolicy 即返回。
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -OemPasswordRule
+    $accP = Join-Path $env:TEMP ('xorcore-acc12-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP = Join-Path $env:TEMP ('xorcore-snap12-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP 2>&1 | Out-String)
+        New-AccountConfig -Path $accP -User 'accroute' -Pwd 'Acc@123456'
+        $logA = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rA = Invoke-AccountOnlyApply -AccCfgPath $accP -SnapPath $snapP
+        Assert-Equal $rA.ExitCode 0 ("12.1 Apply 应 exit 0（输出：{0}）" -f $rA.Output)
+        $logA2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logA)
+        Assert-Equal (@($logA2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy 200$' }).Count) 1 '标准路径应先成功关闭 PasswordPolicy 复杂度'
+        Assert-Equal (@($logA2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService 200$' }).Count) 0 '中科可控不应再走 H3C 老路径（不 PATCH AccountService 根）'
+        $docA = ConvertFrom-JsonOutput $rA.Output
+        if ($null -ne $docA) { Assert-True ((@($docA.warnings) -join '|') -notmatch '密码复杂度校验未关闭') '复杂度关闭成功时不应输出未关闭警告' }
+    } finally {
+        if (Test-Path -LiteralPath $accP) { Remove-Item -LiteralPath $accP -Force }
+        if (Test-Path -LiteralPath $snapP) { Remove-Item -LiteralPath $snapP -Force }
+    }
+} finally { Stop-Mock }
+
+# 12.2 候选补强：PasswordPolicy 不可用（-NoComplexity→404），仅 Oem.Public.PassWordRule 可命中
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -OemPasswordRule -NoComplexity
+    $accP2 = Join-Path $env:TEMP ('xorcore-acc12b-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP2 = Join-Path $env:TEMP ('xorcore-snap12b-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP2 2>&1 | Out-String)
+        New-AccountConfig -Path $accP2 -User 'accoem' -Pwd 'Acc@123456'
+        $logB = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rB = Invoke-AccountOnlyApply -AccCfgPath $accP2 -SnapPath $snapP2
+        Assert-Equal $rB.ExitCode 0 ("12.2 Apply 应 exit 0（输出：{0}）" -f $rB.Output)
+        $logB2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logB)
+        Assert-True (@($logB2 | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService 200$' }).Count -ge 1) '应通过 Oem.Public.PassWordRule 候选关闭复杂度'
+        Assert-Equal (@($logB2 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '复杂度关闭后仍应建号成功'
+        $docB = ConvertFrom-JsonOutput $rB.Output
+        if ($null -ne $docB) { Assert-True ((@($docB.warnings) -join '|') -notmatch '密码复杂度校验未关闭') 'OEM 候选命中时不应输出未关闭警告' }
+    } finally {
+        if (Test-Path -LiteralPath $accP2) { Remove-Item -LiteralPath $accP2 -Force }
+        if (Test-Path -LiteralPath $snapP2) { Remove-Item -LiteralPath $snapP2 -Force }
+    }
+} finally { Stop-Mock }
+
+# 12.3 负向：所有候选都不存在（无 PasswordPolicy、无 Oem）→ 只给人工步骤，不阻断建号
+try {
+    Start-Mock -Port $script:MockPort -AuthMode Basic -Brand Xorcore -NoComplexity
+    $accP3 = Join-Path $env:TEMP ('xorcore-acc12c-' + [Guid]::NewGuid().ToString('N') + '.json')
+    $snapP3 = Join-Path $env:TEMP ('xorcore-snap12c-' + [Guid]::NewGuid().ToString('N') + '.json')
+    try {
+        $snapScript = Join-Path $script:rootDir 'scripts\H3C-Bios-Snapshot.ps1'
+        $null = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $snapScript -Base $script:MockBase -User admin -Pass admin -SnapshotPath $snapP3 2>&1 | Out-String)
+        New-AccountConfig -Path $accP3 -User 'accneg' -Pwd 'Acc@123456'
+        $logC = @(Get-Content $script:MockLogFile -Encoding UTF8).Count
+        $rC = Invoke-AccountOnlyApply -AccCfgPath $accP3 -SnapPath $snapP3
+        Assert-Equal $rC.ExitCode 0 ("12.3 Apply 应 exit 0（输出：{0}）" -f $rC.Output)
+        $docC = ConvertFrom-JsonOutput $rC.Output
+        Assert-True ($null -ne $docC) '12.3 应输出单个可解析 JSON 对象'
+        if ($null -ne $docC) {
+            Assert-True ((@($docC.warnings) -join '|') -match '密码复杂度校验未关闭') '候选全不命中时应输出未关闭警告'
+            $accRowsC = @($docC.rows | Where-Object { [string]$_.type -eq 'account' })
+            Assert-Equal $accRowsC.Count 1 '12.3 应输出 1 个账号行'
+            if ($accRowsC.Count -eq 1) { Assert-Equal ([string]$accRowsC[0].verdict) '已写入' '复杂度失败不得阻断建号，账号行应为 已写入' }
+        }
+        $logC2 = @(Get-Content $script:MockLogFile -Encoding UTF8 | Select-Object -Skip $logC)
+        Assert-Equal (@($logC2 | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count) 1 '12.3 仍应 POST 建号成功'
+    } finally {
+        if (Test-Path -LiteralPath $accP3) { Remove-Item -LiteralPath $accP3 -Force }
+        if (Test-Path -LiteralPath $snapP3) { Remove-Item -LiteralPath $snapP3 -Force }
+    }
+} finally { Stop-Mock }
 
 Write-Output ("通过 {0} / 失败 {1}" -f $script:passCount, $script:failCount)
 if ($script:failCount -gt 0) { exit 1 }

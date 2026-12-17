@@ -4,8 +4,9 @@
 
 .DESCRIPTION
     仅做编排：把 hosts 列表逐台串行交给单机脚本执行。FRU 用 H3C-FRU.ps1；BIOS 先用
-    H3C-Bios-Snapshot.ps1 快照、再 H3C-Config.ps1 应用。ok 一律以子脚本退出码
-    （$LASTEXITCODE -eq 0）判定，不依赖子结果 JSON 的 action 字段。
+    H3C-Bios-Snapshot.ps1 快照、再 H3C-Config.ps1 应用。每台均作为独立 powershell 子进程
+    串行调用（可施加超时），ok 一律以子进程退出码（0=成功）判定，不依赖子结果 JSON 的
+    action 字段。
 
     BIOS 护栏：-Kind bios 时，若 config JSON 含非空 network/protocol/accounts 数组，
     直接以退出码 2 拒绝，且不启动任何子进程。
@@ -38,7 +39,7 @@
     含单机脚本（H3C-FRU.ps1 / H3C-Bios-Snapshot.ps1 / H3C-Config.ps1）的目录绝对路径。
 
 .PARAMETER TimeoutSec
-    单台子进程超时秒数（默认 900）。
+    单台子进程超时秒数（默认 900）。超时则终止该子进程并记该台失败（reason=timeout）。
 
 .PARAMETER StopOnError
     遇首台失败即停止后续主机。
@@ -142,6 +143,81 @@ function Test-BiosConfigSafe {
         if ($items.Count -gt 0) {
             throw "BIOS 配置含非空 '$field' 数组（批量 bios 仅接受 BIOS 专用字段，拒绝网络/协议/账号写入）"
         }
+    }
+}
+
+# ---- 子进程调用辅助：以独立 powershell.exe 进程执行单机脚本，可施加超时并读子进程退出码 ----
+$powershellExe = Join-Path $PSHOME 'powershell.exe'
+if (-not (Test-Path -LiteralPath $powershellExe)) {
+    $powershellExe = (Get-Command powershell.exe -ErrorAction Stop).Source
+}
+
+function Quote-Arg {
+    param([string]$Value)
+    if ($null -eq $Value -or $Value -eq '') { return '""' }
+    if ($Value -notmatch '[ \t"]') { return $Value }
+    # Windows 命令行 CRT 转义：整串加引号，引号前的反斜杠翻倍，内嵌引号用反斜杠转义
+    $bs = [char]0x5C   # 反斜杠
+    $dq = [char]0x22   # 双引号
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append($dq)
+    $slashes = 0
+    foreach ($ch in $Value.ToCharArray()) {
+        if ($ch -eq $bs) { $slashes++; continue }
+        if ($ch -eq $dq) {
+            [void]$sb.Append($bs, ($slashes * 2 + 1))
+            [void]$sb.Append($dq)
+        }
+        else {
+            if ($slashes -gt 0) { [void]$sb.Append($bs, $slashes) }
+            [void]$sb.Append($ch)
+        }
+        $slashes = 0
+    }
+    if ($slashes -gt 0) { [void]$sb.Append($bs, ($slashes * 2)) }
+    [void]$sb.Append($dq)
+    return $sb.ToString()
+}
+
+function Invoke-SingleHostScript {
+    param([string]$ScriptPath, [System.Collections.IDictionary]$Named, [int]$TimeoutSec)
+    $tokens = New-Object System.Collections.ArrayList
+    foreach ($t in @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath)) { [void]$tokens.Add([string]$t) }
+    foreach ($k in $Named.Keys) {
+        $v = $Named[$k]
+        if ($v -is [bool]) { if ($v) { [void]$tokens.Add([string]$k) } }
+        else { [void]$tokens.Add([string]$k); [void]$tokens.Add([string]$v) }
+    }
+    $argLine = (($tokens | ForEach-Object { Quote-Arg ([string]$_) }) -join ' ')
+
+    # 用原生 System.Diagnostics.Process：Start-Process -PassThru 在非 -Wait 路径下取不到退出码
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $powershellExe
+    $psi.Arguments = $argLine
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    [void]$proc.Start()
+    # 异步排空 stdout/stderr，避免管道写满导致子进程阻塞（内容无需保留）
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    try {
+        if (-not $proc.WaitForExit($TimeoutSec * 1000)) {
+            try { $proc.Kill() } catch { }
+            try { $proc.WaitForExit() } catch { }
+            return [pscustomobject]@{ TimedOut = $true; ExitCode = $null }
+        }
+        # 确保异步读取完成，释放管道后再读退出码
+        try { [void]$outTask.GetAwaiter().GetResult() } catch { }
+        try { [void]$errTask.GetAwaiter().GetResult() } catch { }
+        return [pscustomobject]@{ TimedOut = $false; ExitCode = $proc.ExitCode }
+    }
+    finally {
+        $proc.Dispose()
     }
 }
 
@@ -274,40 +350,56 @@ try {
         }
         Write-ProgressFile -Index $idx -Total $total -HostName $h -Phase 'start' -Ok $okCount -Failed $failCount
 
-        $LASTEXITCODE = -1
-        if ($Kind -eq 'fru') {
-            $tmpFru = Join-Path $OutDir ('fru-' + $h + '.json')
-            $setMap = [ordered]@{}
-            foreach ($token in ($FruSet -split ',')) {
-                $t = $token.Trim()
-                if ($t -eq '') { continue }
-                $eq = $t.IndexOf('=')
-                if ($eq -gt 0) { $setMap[$t.Substring(0, $eq).Trim()] = $t.Substring($eq + 1).Trim() }
+        $hostOk = $false
+        $reason = ''
+        try {
+            if ($Kind -eq 'fru') {
+                $tmpFru = Join-Path $OutDir ('fru-' + $h + '.json')
+                $setMap = [ordered]@{}
+                foreach ($token in ($FruSet -split ',')) {
+                    $t = $token.Trim()
+                    if ($t -eq '') { continue }
+                    $eq = $t.IndexOf('=')
+                    if ($eq -gt 0) { $setMap[$t.Substring(0, $eq).Trim()] = $t.Substring($eq + 1).Trim() }
+                }
+                Write-JsonNoBom -Path $tmpFru -Object ([pscustomobject]$setMap)
+                $named = [ordered]@{
+                    '-Action' = 'Set'; '-JsonFile' = $tmpFru; '-Base' = ("https://$h"); '-User' = $User
+                    '-Json' = $true; '-Yes' = $true; '-Force' = $true; '-OutDir' = $hostOut
+                }
+                if ($hasPass) { $named['-Pass'] = $Pass } else { $named['-PasswordFile'] = $PasswordFile }
+                $run = Invoke-SingleHostScript -ScriptPath $fruScript -Named $named -TimeoutSec $TimeoutSec
+                if ($run.TimedOut) { $reason = 'timeout' }
+                elseif ($run.ExitCode -eq 0) { $hostOk = $true }
+                else { $reason = 'exit ' + $run.ExitCode }
             }
-            Write-JsonNoBom -Path $tmpFru -Object ([pscustomobject]$setMap)
-            if ($hasPass) {
-                $null = & $fruScript -Action Set -JsonFile $tmpFru -Base ("https://$h") -User $User -Pass $Pass -Json -Yes -Force -OutDir $hostOut *>&1
-            } else {
-                $null = & $fruScript -Action Set -JsonFile $tmpFru -Base ("https://$h") -User $User -PasswordFile $PasswordFile -Json -Yes -Force -OutDir $hostOut *>&1
-            }
-        } else {
-            $snap = Join-Path $OutDir ('snap-' + $h + '.json')
-            if ($hasPass) {
-                $null = & $snapScript -Action Snapshot -SnapshotPath $snap -Base ("https://$h") -User $User -Pass $Pass -Json -Yes -OutDir $hostOut *>&1
-            } else {
-                $null = & $snapScript -Action Snapshot -SnapshotPath $snap -Base ("https://$h") -User $User -PasswordFile $PasswordFile -Json -Yes -OutDir $hostOut *>&1
-            }
-            if ($LASTEXITCODE -eq 0) {
-                if ($hasPass) {
-                    $null = & $cfgScript -Action Apply -ConfigPath $ConfigPath -BackupPath $snap -Base ("https://$h") -User $User -Pass $Pass -Json -Yes -OutDir $hostOut *>&1
-                } else {
-                    $null = & $cfgScript -Action Apply -ConfigPath $ConfigPath -BackupPath $snap -Base ("https://$h") -User $User -PasswordFile $PasswordFile -Json -Yes -OutDir $hostOut *>&1
+            else {
+                $snap = Join-Path $OutDir ('snap-' + $h + '.json')
+                $named = [ordered]@{
+                    '-Action' = 'Snapshot'; '-SnapshotPath' = $snap; '-Base' = ("https://$h"); '-User' = $User
+                    '-Json' = $true; '-Yes' = $true; '-OutDir' = $hostOut
+                }
+                if ($hasPass) { $named['-Pass'] = $Pass } else { $named['-PasswordFile'] = $PasswordFile }
+                $run = Invoke-SingleHostScript -ScriptPath $snapScript -Named $named -TimeoutSec $TimeoutSec
+                if ($run.TimedOut) { $reason = 'timeout' }
+                elseif ($run.ExitCode -ne 0) { $reason = 'exit ' + $run.ExitCode }
+                else {
+                    $named = [ordered]@{
+                        '-Action' = 'Apply'; '-ConfigPath' = $ConfigPath; '-BackupPath' = $snap; '-Base' = ("https://$h"); '-User' = $User
+                        '-Json' = $true; '-Yes' = $true; '-OutDir' = $hostOut
+                    }
+                    if ($hasPass) { $named['-Pass'] = $Pass } else { $named['-PasswordFile'] = $PasswordFile }
+                    $run = Invoke-SingleHostScript -ScriptPath $cfgScript -Named $named -TimeoutSec $TimeoutSec
+                    if ($run.TimedOut) { $reason = 'timeout' }
+                    elseif ($run.ExitCode -eq 0) { $hostOk = $true }
+                    else { $reason = 'exit ' + $run.ExitCode }
                 }
             }
         }
+        catch {
+            $reason = 'error: ' + $_.Exception.Message
+        }
 
-        $hostOk = ($LASTEXITCODE -eq 0)
-        $reason = if ($hostOk) { '' } else { 'exit ' + $LASTEXITCODE }
         if ($hostOk) { $okCount++ } else { $failCount++ }
         [void]$results.Add([pscustomobject]@{ host = $h; ok = $hostOk; reason = $reason })
         Write-ProgressFile -Index $idx -Total $total -HostName $h -Phase 'done' -Ok $okCount -Failed $failCount

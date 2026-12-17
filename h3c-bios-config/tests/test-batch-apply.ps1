@@ -9,6 +9,7 @@ New-Item -ItemType Directory -Path $tmp -Force | Out-Null
 
 # stub 单机脚本：读 -OutDir 写子结果 JSON、追加计数文件（用于「不启动子进程」断言），
 # 退出码由 $env:HDM_STUB_FAIL（命中调用参数行子串）决定（命中 → exit 1）。
+# $env:HDM_STUB_NOEXIT=1 时成功但正常返回、不调用 exit（模拟真实 H3C-FRU.ps1 成功路径）。
 $stubBody = @'
 param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
 $out = $null
@@ -21,6 +22,7 @@ if ($out) {
     Add-Content -LiteralPath (Join-Path (Split-Path -Parent $out) 'counter.txt') -Value 'x' -Encoding UTF8
 }
 if ($env:HDM_STUB_FAIL -and (($Rest -join ' ') -like ('*' + $env:HDM_STUB_FAIL + '*'))) { exit 1 }
+if ($env:HDM_STUB_NOEXIT -eq '1') { return }
 exit 0
 '@
 foreach ($n in @('H3C-FRU.ps1', 'H3C-Bios-Snapshot.ps1', 'H3C-Config.ps1')) {
@@ -91,6 +93,41 @@ try {
     Assert-Equal $r.Code 2 'BIOS 护栏退出码 2'
     Assert-Equal ($r.Out -like '*network*') $true 'BIOS 护栏输出含 network'
     Assert-Equal (Test-Path -LiteralPath $counterPath) $false 'BIOS 护栏未启动任何子进程'
+
+    # ---- 6) FRU 成功路径不调用 exit（模拟真实 H3C-FRU.ps1 成功返回）→ 子进程退出码判定 ok=true ----
+    $env:HDM_STUB_FAIL = ''
+    $env:HDM_STUB_NOEXIT = '1'
+    $r = Invoke-Batch -CliArgs @('-Kind', 'fru', '-FruSet', 'ProductName=X', '-Hosts', $hosts, '-User', 'admin', '-Pass', 'pw', '-OutDir', $tmp, '-ScriptsDir', $tmp, '-Json')
+    Assert-Equal $r.Code 0 'FRU 成功不 exit：整批退出码 0'
+    $res = Read-Result
+    Assert-Equal $res.ok 2 'FRU 成功不 exit：ok=2'
+    Assert-Equal $res.failed 0 'FRU 成功不 exit：failed=0'
+    Assert-Equal $res.results[0].ok $true 'FRU 成功不 exit：results[0].ok=true'
+    Assert-Equal $res.results[1].ok $true 'FRU 成功不 exit：results[1].ok=true'
+    $env:HDM_STUB_NOEXIT = ''
+
+    # ---- 7) BIOS 成功路径：Snapshot→Config 两段均执行成功（每台 2 次子进程）----
+    $safeCfg = Join-Path $tmp 'bios-safe.json'
+    Set-Content -LiteralPath $safeCfg -Value '{"bios":{"boot_mode":"UEFI"}}' -Encoding UTF8
+    if (Test-Path -LiteralPath $counterPath) { Remove-Item -LiteralPath $counterPath -Force }
+    $r = Invoke-Batch -CliArgs @('-Kind', 'bios', '-ConfigPath', $safeCfg, '-Hosts', $hosts, '-User', 'admin', '-Pass', 'pw', '-OutDir', $tmp, '-ScriptsDir', $tmp, '-Json')
+    Assert-Equal $r.Code 0 'BIOS 成功退出码 0'
+    $res = Read-Result
+    Assert-Equal $res.command 'bios-apply' 'BIOS 成功 command=bios-apply'
+    Assert-Equal $res.ok 2 'BIOS 成功 ok=2'
+    $lines = @(Get-Content -LiteralPath $counterPath)
+    Assert-Equal $lines.Count 4 'BIOS 成功：两段×两台=4 次子进程'
+
+    # ---- 8) progress.json 无 BOM（首 3 字节不得为 239,187,191）----
+    Assert-Equal (((Get-Content -LiteralPath $progressPath -Encoding Byte -TotalCount 3) -join ',') -ne '239,187,191') $true 'progress.json 无 BOM'
+
+    # ---- 9) BIOS 护栏放行：空数组 network/protocol/accounts 不被拦截 ----
+    $emptyCfg = Join-Path $tmp 'bios-empty.json'
+    Set-Content -LiteralPath $emptyCfg -Value '{"network":[],"protocol":[],"accounts":[],"bios":{"x":1}}' -Encoding UTF8
+    $r = Invoke-Batch -CliArgs @('-Kind', 'bios', '-ConfigPath', $emptyCfg, '-Hosts', $hosts, '-User', 'admin', '-Pass', 'pw', '-OutDir', $tmp, '-ScriptsDir', $tmp, '-Json')
+    Assert-Equal $r.Code 0 'BIOS 空数组放行：退出码 0（未被护栏 exit 2）'
+    $res = Read-Result
+    Assert-Equal $res.ok 2 'BIOS 空数组放行：ok=2'
 }
 finally {
     Remove-Item Env:HDM_STUB_FAIL -ErrorAction SilentlyContinue

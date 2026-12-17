@@ -144,7 +144,7 @@ public sealed class ConfigBatchMutationService : IBatchMutationService
 
         // ① 快照：outDir = <outRoot>\<host>（Snapshot 的第 4 参就是 outDir）；
         //    追加 -SnapshotPath 使快照确定落到 backup.json，供②Apply 的 -BackupPath 使用（与 UI BuildSnapshotArgs 同款做法）。
-        var snapArgs = ConfigArgsBuilder.Snapshot($"https://{host}", request.User, request.Password ?? "", dir)
+        var snapArgs = ConfigArgsBuilder.Snapshot($"https://{host}", request.User, request.Password ?? "", dir).ToCommandLine()
                        + " -SnapshotPath " + ArgsBuilder.JoinArgs(new[] { backupPath });
         var s = await _runAsync(SnapshotScriptPath, snapArgs, dir, ct);
         if (s != 0)
@@ -155,7 +155,7 @@ public sealed class ConfigBatchMutationService : IBatchMutationService
         // ② 应用：以选中配置写入，-BackupPath 指向①生成的快照。
         var cfgPath = request.ConfigPath ?? "";
         var applyArgs = ConfigArgsBuilder.Apply($"https://{host}", request.User, request.Password ?? "", cfgPath, backupPath,
-            dir, reboot: false);
+            dir, reboot: false).ToCommandLine();
         var c = await _runAsync(ConfigScriptPath, applyArgs, dir, ct);
         return new BatchHostResult(host, c == 0, c == 0 ? "" : $"退出码 {c}");
     }

@@ -53,7 +53,7 @@ public sealed class FruBatchMutationService : IBatchMutationService
 
         var args = FruArgsBuilder.Set($"https://{host}", request.User, request.Password ?? "",
             request.DeviceId ?? 1, setItems: null, jsonFile: fieldsPath, force: true, yes: true, outDir: dir,
-            backupFile: null);
+            backupFile: null).ToCommandLine();
         var code = await _runAsync(FruScriptPath, args, dir, ct);
         return new BatchHostResult(host, code == 0, code == 0 ? "" : $"退出码 {code}");
     }

@@ -941,7 +941,7 @@ cmd_review() {
     local ap="$dir/actual-params.txt"
     local cons_status="PASS" cons_lines="" cons_fail=0 cons_unknown=0 cons_conflict=0
     local rc_plan rc_cmd tok plan_cpu="" plan_vm="" plan_per_mb="" plan_disk="" plan_peer="" plan_eff="" plan_keep=""
-    local ap_main_cpu="" ap_main_vm="" ap_hdd_n="" ap_hdd_dirs="" ap_vm_keep=""
+    local ap_main_cpu="" ap_main_vm="" ap_hdd_n="" ap_hdd_hogs="" ap_hdd_dirs="" ap_vm_keep=""
     local ap_label="" ap_found="" ev_ok=0
     local type_is_mem=0 type_is_hdd=0 block="" planned_kb=0
     local hdd_cwd_list="" hdd_cwd_n=0 block_hdd_n=0 cwd_unknown=0 nl=$'\n'
@@ -988,8 +988,10 @@ cmd_review() {
         ap_main_vm=$(read_actual_param "$ap" main_vm)
         ap_vm_keep=$(read_actual_param "$ap" vm_keep)
         ap_hdd_n=$(read_actual_param "$ap" hdd_processes)
+        ap_hdd_hogs=$(read_actual_param "$ap" hdd_hogs)
         ap_hdd_dirs=$(read_actual_param "$ap" hdd_dirs)
         case "$ap_hdd_n" in ''|*[!0-9]*) ap_hdd_n="" ;; esac
+        case "$ap_hdd_hogs" in ''|*[!0-9]*) ap_hdd_hogs="" ;; esac
         block=$(snapshot_block_by_label "$dir/runtime-snapshot.txt" "$ap_label")
 
         # cwd 集合直接从快照的 cwd= 行解析（保留空格/逗号）；hdd_dirs 为逗号拼接，仅作展示。
@@ -1064,8 +1066,10 @@ cmd_review() {
             cons_lines="${cons_lines}vm_keep: 计划 no（${type} 不追加 --vm-keep）/ 实际 ${ap_vm_keep:-未记录} → 不适用\n"
         fi
 
-        # 4) hdd 实际进程数 = cwd 集合数，并与计划 disk_streams 对照
+        # 4) hdd 实际 hog 数 = cwd 集合数，并与计划 disk_streams 对照
         #    （hdd_dirs 为逗号拼接的展示字段，不参与计数；peer_disks 只展示）
+        #    classic stress 的每个 hog 都是 fork 出的子进程，hdd_processes 还含 stress 父进程（包装 shell 不计），
+        #    故判定用 hog 数（--hdd N 的 N 之和），进程总数仅展示。
         if [ "$type_is_hdd" -eq 0 ]; then
             cons_lines="${cons_lines}hdd 进程数: 计划 0（${type} 模式不压盘）/ 实际 ${ap_hdd_n:-未记录} → 不适用\n"
         elif [ "$ap_hdd_n" = "0" ] && ! is_mature_label "$ap_label"; then
@@ -1082,22 +1086,40 @@ cmd_review() {
                 *[!0-9]*)  plan_disk_num=-1 ;;
                 *)         plan_disk_num=$(( 10#$plan_disk )) ;;
             esac
-            if [ "$ap_hdd_n" -ne "$hdd_cwd_n" ]; then
+            # 实际 hog 流数：优先 hdd_hogs；旧目录无该字段时按 进程总数/cwd 集合 的关系兜底。
+            local ap_hdd_streams ap_hdd_parent ap_hdd_actual
+            if [ -n "$ap_hdd_hogs" ] && [ "$ap_hdd_hogs" -gt 0 ]; then
+                ap_hdd_streams=$ap_hdd_hogs
+            elif [ "$ap_hdd_n" -eq "$hdd_cwd_n" ]; then
+                ap_hdd_streams=$ap_hdd_n
+            elif [ "$ap_hdd_n" -eq "$(( hdd_cwd_n * 2 ))" ]; then
+                ap_hdd_streams=$hdd_cwd_n
+            else
+                ap_hdd_streams=$ap_hdd_n
+            fi
+            ap_hdd_parent=$(( 10#${ap_hdd_n:-0} - 10#${ap_hdd_streams:-0} ))
+            [ "$ap_hdd_parent" -lt 0 ] && ap_hdd_parent=0
+            if [ "$ap_hdd_parent" -gt 0 ]; then
+                ap_hdd_actual="实际进程 ${ap_hdd_n}（hog ${ap_hdd_streams} + 父进程 ${ap_hdd_parent}，cwd 集合 ${hdd_cwd_n}）"
+            else
+                ap_hdd_actual="实际进程 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）"
+            fi
+            if [ "$ap_hdd_streams" -ne "$hdd_cwd_n" ]; then
                 if [ "$cwd_unknown" -eq 1 ] || [ "$block_hdd_n" -eq 0 ]; then
-                    cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk:-未记录} / 实际进程 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）→ UNKNOWN（cwd 不可用或快照缺 hdd 进程）\n"
+                    cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk:-未记录} / ${ap_hdd_actual}→ UNKNOWN（cwd 不可用或快照缺 hdd 进程）\n"
                     cons_unknown=1
                 else
-                    cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk:-未记录}（peer_disks=${plan_peer:-0} 不参与判定）/ 实际进程 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）→ FAIL（进程数与 cwd 集合数不一致）\n"
+                    cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk:-未记录}（peer_disks=${plan_peer:-0} 不参与判定）/ ${ap_hdd_actual}→ FAIL（hog 数与 cwd 集合数不一致）\n"
                     cons_fail=1
                 fi
             elif [ "$plan_disk_num" -lt 0 ]; then
-                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams 未记录 / 实际 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）→ UNKNOWN\n"
+                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams 未记录 / ${ap_hdd_actual}→ UNKNOWN\n"
                 cons_unknown=1
-            elif [ "$ap_hdd_n" -ne "$plan_disk_num" ]; then
-                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk_num}（peer_disks=${plan_peer:-0}，effective=${plan_eff:-未记录} 不参与判定）/ 实际 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）→ FAIL\n"
+            elif [ "$ap_hdd_streams" -ne "$plan_disk_num" ]; then
+                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk_num}（peer_disks=${plan_peer:-0}，effective=${plan_eff:-未记录} 不参与判定）/ ${ap_hdd_actual}→ FAIL\n"
                 cons_fail=1
             else
-                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk}（peer_disks=${plan_peer:-0}，effective=${plan_eff:-未记录} 不参与判定）/ 实际 ${ap_hdd_n}（cwd 集合 ${hdd_cwd_n}）→ PASS\n"
+                cons_lines="${cons_lines}hdd 进程数: 计划 disk_streams=${plan_disk}（peer_disks=${plan_peer:-0}，effective=${plan_eff:-未记录} 不参与判定）/ ${ap_hdd_actual}→ PASS\n"
             fi
 
             # 5) 每个 hdd cwd 均有效且在同一 cwd 集合内（集合来自快照，保留空格/逗号）

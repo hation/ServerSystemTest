@@ -237,10 +237,28 @@ def _parse_new_pcie(path) -> list:
     return cards
 
 
+def _power_id(value):
+    """电源编号归一：'0x..' → `_hex_int`；十进制数字串 → int；其余原样返回。
+
+    新包 `psu_cfg.ini` 的 `Power_ID` 为十进制（如 `1`/`2`），直接 `_hex_int` 会得 None
+    使 health 侧渲染退化为 `PSU?`；故十进制按 int、十六进制按 int、非常规原样保留，
+    与旧格式 `sds_inventory._parse_boards` 用原始串的口径等价（渲染 `PSU1`/`PSU2`）。
+    """
+    if not isinstance(value, str):
+        return value
+    hex_value = _hex_int(value)
+    if hex_value is not None:
+        return hex_value
+    stripped = value.strip()
+    if stripped.isdigit():
+        return int(stripped)
+    return value
+
+
 def _parse_new_psus(path) -> list:
     """解析 psu_cfg.ini（[PsuN] 段落，跳过 [Redundant-Num] 等非电源段）→ 电源列表。
 
-    每条：id(←_hex_int(Power_ID)) / model(←Model) / sn(←SN) /
+    每条：id(←`_power_id`(Power_ID)) / model(←Model) / sn(←SN) /
     power_status(←Present_Status 归一)。缺失 / 空 / 损坏返回空列表，绝不抛异常。
     """
     psus = []
@@ -248,7 +266,7 @@ def _parse_new_psus(path) -> list:
         if not section.lower().startswith('psu'):
             continue
         psus.append({
-            'id': _hex_int(opts.get('power_id')),
+            'id': _power_id(opts.get('power_id')),
             'model': opts.get('model'),
             'sn': opts.get('sn'),
             'power_status': _norm_status(opts.get('present_status')),

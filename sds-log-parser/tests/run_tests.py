@@ -1673,6 +1673,7 @@ def test_new_inventory():
     assert inv.memories[0]["status"] == "Present"
     assert len(inv.pcie_cards) == 5 and inv.pcie_cards[0]["status"] == "Normal"
     assert len(inv.psus) == 2 and inv.psus[0]["model"] == "CRPS1300G"
+    assert inv.psus[0]["id"] == 1 and inv.psus[1]["id"] == 2
     assert inv.nics == [] and inv.nvme_disks == []
 
 

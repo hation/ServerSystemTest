@@ -7,7 +7,7 @@ tools\dev\build.ps1 —— 开发期增量构建/测试（只跑受影响的工�
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target shared -Test -Filter "FullyQualifiedName~FileCredentialStore"
 
 参数：
-  -Target    fru / config / aoto / shared / all，可逗号分隔，默认 all
+  -Target    fru / config / aoto / restore / shared / all，可逗号分隔，默认 all
   -Test      构建完成后运行对应测试工程
   -Filter    透传给 dotnet test --filter
   -NoRestore 默认开启（--no-restore）；若工程 obj 下没有 project.assets.json 则自动补一次还原。
@@ -35,6 +35,11 @@ $buildMap = [ordered]@{
     fru = @('h3c-bios-config\gui\src\H3CFruGui\H3CFruGui.csproj')
     config = @('h3c-bios-config\gui\src\H3CConfigGui\H3CConfigGui.csproj')
     aoto = @('aoto-dev-ops\gui\src\AotoDevOpsGui\AotoDevOpsGui.csproj')
+    restore = @(
+        'server-restore\gui\src\ServerRestore.Core\ServerRestore.Core.csproj',
+        'server-restore\gui\src\ServerRestore.Cli\ServerRestore.Cli.csproj',
+        'server-restore\gui\src\ServerRestoreGui\ServerRestoreGui.csproj'
+    )
 }
 $testMap = [ordered]@{
     shared = @(
@@ -45,25 +50,26 @@ $testMap = [ordered]@{
     fru = @('h3c-bios-config\gui\tests\H3CFruGui.Tests\H3CFruGui.Tests.csproj')
     config = @('h3c-bios-config\gui\tests\H3CConfigGui.Tests\H3CConfigGui.Tests.csproj')
     aoto = @('aoto-dev-ops\gui\tests\AotoDevOpsGui.Tests\AotoDevOpsGui.Tests.csproj')
+    restore = @('server-restore\gui\tests\ServerRestore.Tests\ServerRestore.Tests.csproj')
 }
 
 function Resolve-Targets {
     param([string[]]$Raw)
-    $valid = @('fru', 'config', 'aoto', 'shared', 'all')
+    $valid = @('fru', 'config', 'aoto', 'restore', 'shared', 'all')
     $list = @()
     foreach ($item in $Raw) {
         foreach ($part in ($item -split ',')) {
             $p = $part.Trim().ToLowerInvariant()
             if (-not $p) { continue }
             if ($valid -notcontains $p) {
-                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/shared/all）" -f $part) -ForegroundColor Red
+                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/restore/shared/all）" -f $part) -ForegroundColor Red
                 exit 1
             }
-            if ($p -eq 'all') { $list += @('shared', 'fru', 'config', 'aoto') } else { $list += $p }
+            if ($p -eq 'all') { $list += @('shared', 'fru', 'config', 'aoto', 'restore') } else { $list += $p }
         }
     }
     $uniq = @($list | Select-Object -Unique)
-    if ($uniq.Count -eq 0) { $uniq = @('shared', 'fru', 'config', 'aoto') }
+    if ($uniq.Count -eq 0) { $uniq = @('shared', 'fru', 'config', 'aoto', 'restore') }
     return $uniq
 }
 

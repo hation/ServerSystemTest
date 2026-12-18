@@ -93,7 +93,8 @@ public sealed class IdentityCollector : ISectionCollector<IdentitySection>
 
     /// <summary>
     /// 网卡：System 的 <c>EthernetInterfaces</c> 链接 → 集合成员 → 逐个读 Name/MACAddress。
-    /// 集合读不到给空列表，单个网卡读不到跳过该网卡（尽力采集，失败信息由域外统一按 Missing 记录）。
+    /// 集合读不到给空列表；成员列在集合里但内容不可读时仍以资源路径占位（Name 退回路径、MAC 留空），
+    /// 保住网卡数量事实，需由编排层按数量差异判定该域不完整。
     /// </summary>
     private static async Task<IReadOnlyList<NicInfo>> ReadNicsAsync(
         IRedfishClient client,
@@ -131,17 +132,26 @@ public sealed class IdentityCollector : ISectionCollector<IdentitySection>
                 continue;
             }
 
+            JsonNode? nic = null;
             try
             {
-                if (await client.GetAsync(path, ct).ConfigureAwait(false) is JsonObject nic)
-                {
-                    // Name 缺失时退回资源路径，仍能定位是哪块网卡；MAC 缺失留空串
-                    nics.Add(new NicInfo(Text(nic, "Name") ?? path, Text(nic, "MACAddress") ?? string.Empty));
-                }
+                nic = await client.GetAsync(path, ct).ConfigureAwait(false);
             }
             catch (RedfishException)
             {
-                // 单块网卡读不到：跳过，不影响其余网卡与整域
+                // 单块网卡读不到：下面按占位处理，数量事实不丢
+            }
+
+            if (nic is JsonObject nicObject)
+            {
+                // Name 缺失时退回资源路径，仍能定位是哪块网卡；MAC 缺失留空串
+                nics.Add(new NicInfo(Text(nicObject, "Name") ?? path, Text(nicObject, "MACAddress") ?? string.Empty));
+            }
+            else
+            {
+                // 成员在集合里但内容不可读：仍占一个位置（Name 退回路径、MAC 留空），
+                // 否则网卡数量会静默偏少，R1 按数量/下标比对会假一致或错位
+                nics.Add(new NicInfo(path, string.Empty));
             }
         }
 

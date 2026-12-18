@@ -125,6 +125,26 @@ public class IdentityCollectorTests
     }
 
     [Fact]
+    public async Task Unreadable_nic_keeps_its_slot_in_the_nic_list()
+    {
+        // 集合列了两块网卡，第二块读失败：数量事实必须留住，否则 R1 按数量/下标比对会假一致或错位
+        var client = new FakeClient()
+            .Set(SystemPath, Fixture("system.json"))
+            .Set(NicCollectionPath, Fixture("ethernet-interfaces.json"))
+            .Set(NicCollectionPath + "/1", Fixture("network-interface-1.json"))
+            .Throw(NicCollectionPath + "/2", new RedfishException("Redfish GET " + NicCollectionPath + "/2 返回 HTTP 500", 500));
+
+        var result = await new IdentityCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.Equal(2, result.Value.Nics.Count);
+        Assert.Equal("NIC.1", result.Value.Nics[0].Name);
+        // 读不到的那块以资源路径占位，MAC 留空串
+        Assert.Equal(NicCollectionPath + "/2", result.Value.Nics[1].Name);
+        Assert.Equal(string.Empty, result.Value.Nics[1].Mac);
+    }
+
+    [Fact]
     public async Task Firmware_reads_bios_and_bmc_versions()
     {
         var client = new FakeClient()
@@ -186,6 +206,57 @@ public class IdentityCollectorTests
         Assert.True(result.IsMissing);
         var error = result.Error ?? string.Empty;
         Assert.Contains("firmware.bios", error);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    public async Task Blank_system_bios_version_without_bios_link_is_missing(string blank)
+    {
+        var system = FixtureNode("system.json");
+        system["BiosVersion"] = blank;
+        // 没有 Bios 链接：System 的空白版本号没有第二条路子兜底
+        var resources = new RedfishResources(SystemPath, ManagerPath, null, null);
+        var client = new FakeClient()
+            .Set(SystemPath, system)
+            .Set(ManagerPath, Fixture("manager.json"));
+
+        var result = await new FirmwareCollector().CollectAsync(client, resources, CancellationToken.None);
+
+        Assert.True(result.IsMissing);
+        var error = result.Error ?? string.Empty;
+        Assert.Contains("firmware.bios 为空", error);
+    }
+
+    [Fact]
+    public async Task Blank_manager_firmware_version_is_missing_bmc()
+    {
+        var manager = FixtureNode("manager.json");
+        manager["FirmwareVersion"] = "   ";
+        var client = new FakeClient()
+            .Set(SystemPath, Fixture("system.json"))
+            .Set(ManagerPath, manager);
+
+        var result = await new FirmwareCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsMissing);
+        var error = result.Error ?? string.Empty;
+        Assert.Contains("firmware.bmc 为空", error);
+    }
+
+    [Fact]
+    public async Task Firmware_transport_failure_becomes_missing_instead_of_an_exception()
+    {
+        var client = new FakeClient()
+            .Set(SystemPath, Fixture("system.json"))
+            .Throw(ManagerPath, new RedfishException("Redfish GET " + ManagerPath + " 返回 HTTP 500", 500));
+
+        var result = await new FirmwareCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsMissing);
+        var error = result.Error ?? string.Empty;
+        Assert.Contains("firmware.bmc", error);
+        Assert.Contains("HTTP 500", error);
     }
 
     private static string Fixture(string name) =>

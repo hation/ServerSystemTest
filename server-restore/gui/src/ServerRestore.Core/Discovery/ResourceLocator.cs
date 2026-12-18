@@ -22,9 +22,9 @@ public static class ResourceLocator
     /// Storage 与 Bios 是可选项：探测不到时为 <see langword="null"/>，不算失败。
     /// </para>
     /// <para>
-    /// 通道异常（超时、5xx、认证失败等原因抛出的 <see cref="RedfishException"/>）折成
-    /// <see cref="Result{T}.Fail"/>，调用方（probe/向导）不必再套一层 try；调用方取消照常抛
-    /// <see cref="OperationCanceledException"/>。
+    /// 关键资源读取时的通道异常（超时、5xx、认证失败等原因抛出的 <see cref="RedfishException"/>）折成
+    /// <see cref="Result{T}.Fail"/>，调用方（probe/向导）不必再套一层 try；可选资源（Storage）探测中的通道异常
+    /// 只让那一个形态作废、继续试下一个形态；调用方取消照常抛 <see cref="OperationCanceledException"/>。
     /// </para>
     /// </summary>
     public static async Task<Result<RedfishResources>> LocateAsync(
@@ -86,9 +86,17 @@ public static class ResourceLocator
             }
 
             var candidate = $"{systemPath.TrimEnd('/')}/{link.Trim('/')}";
-            if (await client.GetAsync(candidate, ct) is not null)
+            try
             {
-                return candidate;
+                if (await client.GetAsync(candidate, ct) is not null)
+                {
+                    return candidate;
+                }
+            }
+            catch (RedfishException)
+            {
+                // 该形态不可用（5xx / 超时 / 空响应体 / 非 JSON）：Storage 是可选资源，
+                // 不能因为先试的形态坏了就中断定位，继续试下一个形态。
             }
         }
 

@@ -50,6 +50,21 @@ public class ResourceLocatorTests
     }
 
     [Fact]
+    public async Task Skips_a_storage_form_whose_probe_throws()
+    {
+        // Storage 是可选资源：单数形态 500 不能拖垮整体定位，复数形态仍应被采纳
+        var brand = H3c with { StorageLinks = new[] { "Storage", "Storages" } };
+        var client = Device("1", BiosLink("1"))
+            .Throw("/redfish/v1/Systems/1/Storage", new RedfishException("Redfish GET /redfish/v1/Systems/1/Storage 返回 500", 500))
+            .Set("/redfish/v1/Systems/1/Storages", """{"Members":[]}""");
+
+        var result = await ResourceLocator.LocateAsync(client, brand, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.Equal("/redfish/v1/Systems/1/Storages", result.Value.StoragePath);
+    }
+
+    [Fact]
     public async Task Skips_blank_storage_links_instead_of_treating_the_system_as_storage()
     {
         var brand = H3c with { StorageLinks = new[] { " ", "Storages" } };

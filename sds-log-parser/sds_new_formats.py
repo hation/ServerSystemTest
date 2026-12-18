@@ -2,11 +2,11 @@
 
 承载新格式（hardwareinfo.xml / CPUDetailInfo.xml / MemoryDetailInfo.xml /
 pcie_info.ini / psu_cfg.ini / board_info.ini / storage_disk.ini /
-firmware_version.json / FRUInfo.ini / sel_list.txt 等）的解析，与旧格式
-（sds_inventory / sds_events）隔离，降低回归风险。
+firmware_version.json / FRUInfo.ini / sel_list.txt / OperateLog.json 等）的解析，
+与旧格式（sds_inventory / sds_events）隔离，降低回归风险。
 
-本模块按任务递增实现：当前含整机信息 / 固件版本 / 硬件清单解析，
-事件解析等在后续任务追加。运行时零第三方依赖，仅用 Python 标准库。
+本模块按任务递增实现：当前含整机信息 / 固件版本 / 硬件清单 / 事件
+（SEL + OperateLog）解析。运行时零第三方依赖，仅用 Python 标准库。
 """
 
 import configparser
@@ -14,6 +14,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
+from sds_events import EventRecord
 from sds_extract import read_text_file
 from sds_inventory import InventoryData
 
@@ -323,3 +324,103 @@ def parse_new_inventory(files: dict) -> InventoryData:
         psus=_parse_new_psus(files.get('psu_cfg_ini')),
         nvme_disks=[],
     )
+
+
+# 新 SEL 无级别列，按描述关键词推断严重级别（见设计 §4）。
+_MAJOR_KEYWORDS = (
+    'fail', 'fault', 'error', 'disabled', 'missing',
+    'lost', 'loss', 'critical', 'not present', 'degraded',
+)
+
+# OperateLog 仅保留上下电 / 重启 / 硬件变更类（其余为上千条配置类噪音，见设计 §3）。
+_OPERATE_KEYWORDS = re.compile(
+    r'restart|power-off|power off|power on|replaced|reset', re.IGNORECASE,
+)
+
+# SEL 传感器名末尾的通道编号（如 `#0x3d`），解析时去除。
+_SEL_SENSOR_CHANNEL = re.compile(r'#0x[0-9a-fA-F]+')
+
+
+def _infer_severity(desc: str, sensor_name: str) -> str:
+    """推断新格式 SEL 事件严重级别：描述含故障类关键词 → 'Major'，否则 'Info'。
+
+    新格式 SEL 无级别列（见设计 §4）。`sensor_name` 为接口预留参数——故障类
+    关键词只按 `desc` 判定（传感器名相关的粒度归因由 `sds_health` 负责；
+    设计 §4 中 `Button`/`System Boot Initiated`/`Event Logging Disabled` 等
+    传感器归 `Info`，与该默认返回一致，故无需在此额外分支）。
+    """
+    text = (desc or '').lower()
+    if any(keyword in text for keyword in _MAJOR_KEYWORDS):
+        return 'Major'
+    return 'Info'
+
+
+def parse_sel_list(path) -> list[EventRecord]:
+    """解析 user/sel_list.txt（6 列：记录ID | 日期 | 时间 | 传感器名(#0xNN) | 描述 | Asserted/Deasserted）。
+
+    逐行 `split('|')` 后 strip：`sensor_name` 去掉末尾 `#0xNN`；`timestamp = "日期 时间"`；
+    `desc = 第 5 列`；`suggestion` 恒为空；`source='newsel'`。末列 `Deasserted` 为恢复类，
+    级别固定 `'Info'`；否则按 `_infer_severity(desc, sensor_name)` 推断。
+    空行 / 不足 6 列的行跳过；缺文件（None）/ 空文件 / 损坏一律返回空列表，绝不抛异常。
+    """
+    if not path:
+        return []
+    try:
+        text = read_text_file(path)
+    except OSError:
+        return []
+    records = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        cells = [cell.strip() for cell in line.split('|')]
+        if len(cells) < 6:
+            continue
+        _record_id, date, time_, sensor_raw, desc, status = cells[:6]
+        sensor_name = _SEL_SENSOR_CHANNEL.sub('', sensor_raw).strip()
+        if status.lower() == 'deasserted':
+            severity = 'Info'
+        else:
+            severity = _infer_severity(desc, sensor_name)
+        records.append(EventRecord(
+            timestamp='{} {}'.format(date, time_).strip(),
+            severity=severity,
+            sensor_name=sensor_name,
+            desc=desc,
+            suggestion='',
+            source='newsel',
+        ))
+    return records
+
+
+def parse_operate_log(files: dict) -> list[EventRecord]:
+    """解析 OperateLog*.json（HDM 带外操作日志），返回 source='operate' 的 EventRecord。
+
+    读取 `operate_log` / `operate_log_auth` 两键指向的 JSON 数组，逐条取 `message`，
+    仅保留命中上下电 / 重启 / 硬件变更类关键词（`restart|power-off|power off|power on|
+    replaced|reset`，大小写不敏感）的条目（避免上千条配置类噪音，见设计 §3）。
+    `timestamp ← createtime`、`sensor_name` 置空（归入报告「其他事件」）、`desc ← message`、
+    `severity` 恒为 `'Info'`、`suggestion` 恒为空。缺键 / 缺文件 / 空 / 损坏 / 非数组 /
+    非 dict 条目一律跳过，绝不抛异常。
+    """
+    records = []
+    for key in ('operate_log', 'operate_log_auth'):
+        data = _load_json((files or {}).get(key))
+        if not isinstance(data, list):
+            continue
+        for entry in data:
+            if not isinstance(entry, dict):
+                continue
+            message = entry.get('message')
+            if not isinstance(message, str) or not _OPERATE_KEYWORDS.search(message):
+                continue
+            timestamp = entry.get('createtime')
+            records.append(EventRecord(
+                timestamp=timestamp if isinstance(timestamp, str) else '',
+                severity='Info',
+                sensor_name='',
+                desc=message,
+                suggestion='',
+                source='operate',
+            ))
+    return records

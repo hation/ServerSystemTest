@@ -35,11 +35,14 @@ from sds_health import ComponentHealth, _field_status, assess_health, build_sugg
 from sds_inventory import InventoryData, parse_inventory, parse_nvme_disks
 from sds_new_formats import (
     _hex_int,
+    _infer_severity,
     _norm_status,
     _xml_field,
     parse_new_firmware,
     parse_new_inventory,
     parse_new_machine,
+    parse_operate_log,
+    parse_sel_list,
 )
 from sds_sensors import SensorReading, parse_sensors
 
@@ -1620,7 +1623,34 @@ def _build_new_sample_sds() -> str:
             '   1 | 11/20/2026 | 04:28:52 | Event Logging Disabled #0x3d | '
             'Log area reset/cleared | Asserted\n'
             '   2 | 11/20/2026 | 04:29:28 | Button | Power Button pressed | Asserted\n'
+            '   3 | 12/17/2026 | 14:47:26 | Button | Reset Button pressed | Asserted\n'
         ),
+        'user/OperateLog.json': json.dumps([
+            {
+                'timestamp': 1797490046,
+                'createtime': '2026-12-17 14:47:26.857 UTC+08:00',
+                'hostname': 'HDM210235A4VBN26B0M0001',
+                'operatetype': 'ConfigurationLog',
+                'channeltype': 'KVM',
+                'result': 'Success',
+                'userip': '192.168.1.1',
+                'user': 'admin',
+                'message': 'The command for an immediate restart was issued.',
+                'line': 1000,
+            },
+            {
+                'timestamp': 1797488456,
+                'createtime': '2026-12-17 14:20:56.017 UTC+08:00',
+                'hostname': 'HDM210235A4VBN26B0M0001',
+                'operatetype': 'ConfigurationLog',
+                'channeltype': 'KCS',
+                'result': 'Success',
+                'userip': 'HOST',
+                'user': 'N/A',
+                'message': 'Set the HDM time to 2026-12-17 14:20:56 successfully.',
+                'line': 196,
+            },
+        ], ensure_ascii=False, indent=4),
     }
     with tarfile.open(sds_path, 'w') as tar:
         for arcname, content in files.items():
@@ -1675,6 +1705,31 @@ def test_new_inventory():
     assert len(inv.psus) == 2 and inv.psus[0]["model"] == "CRPS1300G"
     assert inv.psus[0]["id"] == 1 and inv.psus[1]["id"] == 2
     assert inv.nics == [] and inv.nvme_disks == []
+
+
+def test_infer_severity():
+    """_infer_severity：描述含故障类关键词 → Major；否则 Info。"""
+    assert _infer_severity("Drive Fault", "Drive Slot") == "Major"
+    assert _infer_severity("Reset Button pressed", "Button") == "Info"
+
+
+def test_parse_sel_list():
+    """新格式 SEL：去 #0xNN 传感器名、source='newsel'、识别 Reset Button 事件。"""
+    files = extract_sds(_build_new_sample_sds()).files
+    ev = parse_sel_list(files["sel_list"])
+    assert ev[0].sensor_name == "Event Logging Disabled"
+    assert ev[0].source == "newsel"
+    assert any(e.sensor_name == "Button" and "Reset Button" in e.desc for e in ev)
+
+
+def test_parse_operate_log():
+    """新格式 OperateLog：仅保留上下电/重启/硬件变更类，source='operate'。"""
+    files = extract_sds(_build_new_sample_sds()).files
+    ev = parse_operate_log({"operate_log": files["operate_log"], "operate_log_auth": None})
+    assert all(e.source == "operate" for e in ev)
+    assert any("immediate restart" in e.desc for e in ev)
+    # 非命中关键词的记录（设置时间）应被过滤掉
+    assert all("Set the HDM time" not in e.desc for e in ev)
 
 
 # ---------- 运行器 ----------

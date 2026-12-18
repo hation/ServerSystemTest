@@ -26,7 +26,7 @@ public sealed class RedfishException : Exception
 /// 最小只读 Redfish 客户端：Basic 认证 + GET + JSON 解析，5xx 与超时按指数退避重试。
 /// 只做"连得上、发得出、收得到"，不认识业务语义，URI 由调用方给（见设计文档 6 分层约束）。
 /// </summary>
-public sealed class RedfishClient : IRedfishClient, IDisposable
+public sealed class RedfishClient : IRedfishClient
 {
     private static readonly TimeSpan InitialBackoff = TimeSpan.FromMilliseconds(200);
 
@@ -42,32 +42,19 @@ public sealed class RedfishClient : IRedfishClient, IDisposable
     /// <param name="timeout">单次尝试的超时（设计默认：Redfish 读 30s）。</param>
     /// <param name="retries">重试次数；总尝试次数 = retries + 1。</param>
     public RedfishClient(Uri baseUri, string user, string password, bool skipTlsVerify, TimeSpan timeout, int retries)
-        : this(CreateHandler(skipTlsVerify), baseUri, user, password, timeout, retries)
+        : this(Validate(baseUri, user, password, timeout, retries), user, password, CreateHandler(skipTlsVerify), timeout, retries)
     {
     }
 
     /// <summary>测试用：注入 <see cref="HttpMessageHandler"/> 桩，不真连网。</summary>
     internal RedfishClient(HttpMessageHandler handler, Uri baseUri, string user, string password, TimeSpan timeout, int retries)
+        : this(Validate(baseUri, user, password, timeout, retries), user, password, handler, timeout, retries)
+    {
+    }
+
+    private RedfishClient(Uri baseUri, string user, string password, HttpMessageHandler handler, TimeSpan timeout, int retries)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        ArgumentNullException.ThrowIfNull(baseUri);
-        ArgumentNullException.ThrowIfNull(user);
-        ArgumentNullException.ThrowIfNull(password);
-        if (!baseUri.IsAbsoluteUri || (baseUri.Scheme != Uri.UriSchemeHttps && baseUri.Scheme != Uri.UriSchemeHttp))
-        {
-            throw new ArgumentException("baseUri 必须是绝对的 http/https 地址", nameof(baseUri));
-        }
-
-        if (timeout <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(timeout), "timeout 必须为正");
-        }
-
-        if (retries < 0)
-        {
-            throw new ArgumentOutOfRangeException(nameof(retries), "retries 不能为负");
-        }
-
         _timeout = timeout;
         _retries = retries;
         _baseUrl = baseUri.GetLeftPart(UriPartial.Authority);
@@ -151,6 +138,40 @@ public sealed class RedfishClient : IRedfishClient, IDisposable
             // 不把响应体拼进消息：BMC 出错时会夹带 HTML 页面，对排障无价值且可能很长
             throw new RedfishException($"Redfish GET {path} 响应不是合法 JSON（HTTP {status}）", status, ex);
         }
+    }
+
+    /// <summary>
+    /// 构造参数校验，返回校验后的 baseUri。刻意在创建 <see cref="HttpClientHandler"/> 之前调用：
+    /// 参数非法时不会白建连接池（否则异常路径会漏掉一个未释放的 handler）。抽成返回 baseUri 是为了能在
+    /// 构造函数链里表达"先校验、再建 handler"的顺序，而不必把 handler 变成可空字段。
+    /// </summary>
+    private static Uri Validate(Uri baseUri, string user, string password, TimeSpan timeout, int retries)
+    {
+        ArgumentNullException.ThrowIfNull(baseUri);
+        ArgumentNullException.ThrowIfNull(user);
+        ArgumentNullException.ThrowIfNull(password);
+        if (!baseUri.IsAbsoluteUri || (baseUri.Scheme != Uri.UriSchemeHttps && baseUri.Scheme != Uri.UriSchemeHttp))
+        {
+            throw new ArgumentException("baseUri 必须是绝对的 http/https 地址", nameof(baseUri));
+        }
+
+        // 浏览器地址栏复制来的 https://admin:Pa55w0rd@host 会把明文口令带进请求行与访问日志
+        if (!string.IsNullOrEmpty(baseUri.UserInfo))
+        {
+            throw new ArgumentException("baseUri 不得包含账号口令", nameof(baseUri));
+        }
+
+        if (timeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(timeout), "timeout 必须为正");
+        }
+
+        if (retries < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(retries), "retries 不能为负");
+        }
+
+        return baseUri;
     }
 
     private static HttpClientHandler CreateHandler(bool skipTlsVerify)

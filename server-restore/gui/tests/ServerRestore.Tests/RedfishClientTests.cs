@@ -67,7 +67,7 @@ public class RedfishClientTests
             () => client.GetAsync("/redfish/v1", CancellationToken.None));
 
         Assert.Null(ex.StatusCode);
-        Assert.Equal(1, handler.Requests.Count);
+        Assert.Single(handler.Requests);
     }
 
     [Fact]
@@ -81,18 +81,76 @@ public class RedfishClientTests
         Assert.Equal(HttpMethod.Get, Assert.Single(handler.Requests).Method);
 
         // 只读通道：不允许后续悄悄加 POST/PATCH/PUT/DELETE（写操作另走独立通道）
-        var writes = typeof(RedfishClient)
+        var concreteNames = typeof(RedfishClient)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
             .Select(m => m.Name)
-            .Where(name =>
-                name.StartsWith("Post", StringComparison.Ordinal) ||
-                name.StartsWith("Put", StringComparison.Ordinal) ||
-                name.StartsWith("Patch", StringComparison.Ordinal) ||
-                name.StartsWith("Delete", StringComparison.Ordinal))
             .ToArray();
-        Assert.Empty(writes);
-        Assert.Equal(new[] { "GetAsync" }, typeof(IRedfishClient).GetMethods().Select(m => m.Name).ToArray());
+        Assert.DoesNotContain(concreteNames, IsWriteVerb);
+        Assert.Contains("Dispose", concreteNames);
+
+        // 接口上只允许读取 + 释放；IDisposable 由创建者负责（采集器按接口持有连接池）
+        Assert.DoesNotContain(typeof(IRedfishClient).GetMethods().Select(m => m.Name), IsWriteVerb);
+        Assert.Contains("GetAsync", typeof(IRedfishClient).GetMethods().Select(m => m.Name));
     }
+
+    [Fact]
+    public void Interface_is_disposable_so_the_owner_can_release_connections()
+    {
+        Assert.Contains(typeof(IDisposable), typeof(IRedfishClient).GetInterfaces());
+    }
+
+    [Fact]
+    public void Rejects_base_uri_with_user_info()
+    {
+        // 从浏览器地址栏复制来的 https://admin:Pa55w0rd@host 不能把明文口令带进请求行
+        var baseUri = new Uri("https://admin:Pa55w0rd@192.0.2.10");
+
+        var ex = Assert.Throws<ArgumentException>(
+            () => new RedfishClient(baseUri, "admin", "Pa55w0rd", skipTlsVerify: true, TimeSpan.FromSeconds(5), retries: 0));
+
+        Assert.Contains("账号口令", ex.Message);
+    }
+
+    [Fact]
+    public async Task Cancellation_is_not_reported_as_timeout()
+    {
+        var handler = SlowHandler();
+        // retries: 0 让"取消被误判成超时"立刻以 RedfishException 暴露，否则会被退避中的 Task.Delay 掩盖
+        using var client = CreateClient(handler, retries: 0, timeout: TimeSpan.FromSeconds(30));
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => client.GetAsync("/redfish/v1", cts.Token));
+
+        // 调用方取消原样抛出（不能被包成 RedfishException、也不能触发重试）
+        Assert.IsNotType<RedfishException>(ex);
+        Assert.Single(handler.Requests);
+    }
+
+    [Fact]
+    public async Task Retries_timeout_then_throws()
+    {
+        var handler = SlowHandler();
+        using var client = CreateClient(handler, retries: 1, timeout: TimeSpan.FromMilliseconds(100));
+
+        var ex = await Assert.ThrowsAsync<RedfishException>(
+            () => client.GetAsync("/redfish/v1", CancellationToken.None));
+
+        Assert.Null(ex.StatusCode);
+        Assert.Equal(2, handler.Requests.Count); // 超时可重试：retries + 1 次
+    }
+
+    private static StubHttpHandler SlowHandler() => new(async (_, ct) =>
+    {
+        await Task.Delay(TimeSpan.FromSeconds(10), ct);
+        return StubHttpHandler.Ok("{}");
+    });
+
+    private static bool IsWriteVerb(string name) =>
+        name.StartsWith("Post", StringComparison.Ordinal) ||
+        name.StartsWith("Put", StringComparison.Ordinal) ||
+        name.StartsWith("Patch", StringComparison.Ordinal) ||
+        name.StartsWith("Delete", StringComparison.Ordinal);
 
     private static RedfishClient CreateClient(StubHttpHandler handler, int retries = 0, TimeSpan? timeout = null) =>
         new(handler, BaseUri, "admin", "Pa55w0rd", timeout ?? TimeSpan.FromSeconds(5), retries);

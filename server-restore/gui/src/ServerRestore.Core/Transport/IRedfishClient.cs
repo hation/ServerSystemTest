@@ -5,8 +5,9 @@ namespace ServerRestore.Core.Transport;
 /// <summary>
 /// 只读 Redfish 通道：唯一的读取入口。M1 采集只允许 GET，写操作属于后续里程碑的另一条通道，
 /// 因此这里不提供任何 Post/Patch/Put/Delete 方法。
+/// 实现持有 HTTP 连接池，调用方（采集器/向导）负责在换设备或退出时 Dispose。
 /// </summary>
-public interface IRedfishClient
+public interface IRedfishClient : IDisposable
 {
     /// <summary>
     /// GET 一个 Redfish 资源并解析为 <see cref="JsonNode"/>。

@@ -187,8 +187,12 @@ def _parse_new_cpus(path) -> list:
 def _parse_new_memories(path) -> list:
     """解析 MemoryDetailInfo.xml（合法 XML，用 ET 逐 <DIMM*> 节点取值）。
 
-    每条：location(←Name) / socket_id(←_hex_int(CPUIndex)) / size(←_hex_int(DIMMSize)，
-    单位 MB) / status(←Status 归一) / part_number(←PartNumber)。缺失 / 空 / 损坏返回空列表。
+    每条：location(←Name) / socket_id(←Name，字符串且逐条唯一；Name 缺失时回退
+    `str(_hex_int(CPUIndex))`) / size(←_hex_int(DIMMSize)，单位 MB) / status(←Status
+    归一) / part_number(←PartNumber)。缺失 / 空 / 损坏返回空列表。
+    socket_id 取字符串而非 int：health 以之为内存组件名（旧格式该字段为字符串契约），
+    用 int 会与事件组件名（如 'Memory'）混排触发排序 TypeError，且同一 CPU 下多条
+    DIMM 会归一（'1'/'2'）被 `_upsert` 合并成一行。
     """
     if not path:
         return []
@@ -206,9 +210,11 @@ def _parse_new_memories(path) -> list:
     for node in root:
         if not node.tag.upper().startswith('DIMM'):
             continue
+        name = _child_text(node, 'Name')
+        cpu_index = _hex_int(_child_text(node, 'CPUIndex'))
         memories.append({
-            'location': _child_text(node, 'Name'),
-            'socket_id': _hex_int(_child_text(node, 'CPUIndex')),
+            'location': name,
+            'socket_id': name or (str(cpu_index) if cpu_index is not None else None),
             'size': _hex_int(_child_text(node, 'DIMMSize')),
             'status': _norm_status(_child_text(node, 'Status')),
             'part_number': _child_text(node, 'PartNumber'),

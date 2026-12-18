@@ -70,14 +70,6 @@ def _run(args) -> int:
         if fmt == 'new':
             # 新格式（R4970 G7 / HDM2.22）：清单 / SEL / OperateLog
             inv = parse_new_inventory(files)
-            # 内存组件名取自 socket_id：新格式该字段为 int（_hex_int(CPUIndex)），
-            # 而 health 以之为组件名（旧格式该字段为字符串契约）；归一为字符串，
-            # 避免同「内存」类目内 int 名（清单）与 str 名（事件'Memory'）混排，
-            # 导致 sds_health 末尾排序 TypeError。
-            for mem in inv.memories:
-                sid = mem.get('socket_id')
-                if sid is not None and not isinstance(sid, str):
-                    mem['socket_id'] = str(sid)
             sensors = parse_sensors(files.get('sensor_info_ini'))
             events = parse_sel_list(files.get('sel_list')) + parse_operate_log(files)
             source_desc = 'new'

@@ -1718,6 +1718,9 @@ def test_new_inventory():
     assert inv.cpus[0]["status"] == "Present"
     assert len(inv.memories) == 16 and inv.memories[0]["size"] == 32768
     assert inv.memories[0]["status"] == "Present"
+    # socket_id 须为字符串且逐条唯一（作为 health 内存组件名，防 int/str 混排与归并）
+    assert isinstance(inv.memories[0]["socket_id"], str) and inv.memories[0]["socket_id"]
+    assert len({m["socket_id"] for m in inv.memories}) == len(inv.memories)
     assert len(inv.pcie_cards) == 5 and inv.pcie_cards[0]["status"] == "Normal"
     assert len(inv.psus) == 2 and inv.psus[0]["model"] == "CRPS1300G"
     assert inv.psus[0]["id"] == 1 and inv.psus[1]["id"] == 2

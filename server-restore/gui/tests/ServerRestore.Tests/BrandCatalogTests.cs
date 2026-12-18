@@ -56,8 +56,9 @@ public class BrandCatalogTests
     {
         var all = BrandCatalog.LoadFrom(TestPaths.BrandsDir);
 
-        Assert.DoesNotContain(all, b => b.Brand == "_default");
-        Assert.NotEmpty(all);
+        // 两个模板文件的 brand 分别是 "_default" 与 "Template"，都必须被排除，否则会变成伪品牌
+        Assert.DoesNotContain(all, b => b.Brand is "_default" or "Template");
+        Assert.Equal(7, all.Count);
     }
 
     [Fact]

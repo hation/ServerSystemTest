@@ -22,7 +22,14 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from sds_ai import build_ai_payload, call_ai
-from sds_extract import SDSNotTarError, cleanup, extract_sds, read_text_file
+from sds_extract import (
+    SDSNotTarError,
+    _FILE_SUFFIXES,
+    cleanup,
+    detect_format,
+    extract_sds,
+    read_text_file,
+)
 from sds_events import EventRecord, parse_event_csv, parse_sbe, parse_visible_log
 from sds_health import ComponentHealth, _field_status, assess_health, build_suggestions
 from sds_inventory import InventoryData, parse_inventory, parse_nvme_disks
@@ -101,6 +108,10 @@ def test_extract_basic():
                 'hardware_info', 'firmware_version_ini', 'fru_info_ini',
                 'sensor_info_ini', 'raid_bp_conf_ini', 'nvme_info_ini',
                 'bios_json', 'hdm_json',
+                'hardwareinfo_xml', 'cpu_detail_xml', 'memory_detail_xml',
+                'pcie_info_ini', 'storage_disk_ini', 'psu_cfg_ini',
+                'board_info_ini', 'firmware_version_json', 'sel_list',
+                'sdr_elist', 'operate_log', 'operate_log_auth',
             }
             assert set(result.files.keys()) == expected_keys
             # event_csv 指向 user/test.csv
@@ -123,6 +134,15 @@ def test_extract_basic():
             assert not os.path.isdir(result.root_dir), 'cleanup 后临时目录应被删除'
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_detect_format():
+    """格式探测：新格式键命中 → new；否则 old；同时命中 → new 优先。"""
+    assert detect_format({"hardwareinfo_xml": "x", "cpu_detail_xml": None}) == "new"
+    assert detect_format({"event_csv": "x", "sensor_info_ini": "x"}) == "old"
+    assert detect_format({"sensor_info_ini": "x"}) == "old"  # 都缺 → 默认 old
+    # 新旧同时命中 → new 优先
+    assert detect_format({"hardwareinfo_xml": "x", "event_csv": "x"}) == "new"
 
 
 def test_extract_non_tar():

@@ -45,7 +45,38 @@ _FILE_SUFFIXES = {
     'nvme_info_ini': 'static/nvme_info.ini',
     'bios_json': 'static/bios.json',
     'hdm_json': 'static/hdm.json',
+    # 新格式（R4970 G7 / HDM2.22）文件键
+    'hardwareinfo_xml': 'static/hardwareinfo.xml',
+    'cpu_detail_xml': 'static/cpudetailinfo.xml',
+    'memory_detail_xml': 'static/memorydetailinfo.xml',
+    'pcie_info_ini': 'static/pcie_info.ini',
+    'storage_disk_ini': 'static/storage_disk.ini',
+    'psu_cfg_ini': 'static/psu_cfg.ini',
+    'board_info_ini': 'static/board_info.ini',
+    'firmware_version_json': 'static/firmware_version.json',
+    'sel_list': 'user/sel_list.txt',
+    'sdr_elist': 'user/sdr_elist.txt',
+    'operate_log': 'user/operatelog.json',
+    'operate_log_auth': 'user/operatelognonauthlog.json',
 }
+
+
+# 格式探测用键：新格式 / 旧格式的特征键（判定只看「值非 None」）。
+_NEW_FORMAT_KEYS = ('hardwareinfo_xml', 'firmware_version_json', 'sel_list')
+_OLD_FORMAT_KEYS = ('hardware_info_ini', 'event_csv')
+
+
+def detect_format(files: dict) -> str:
+    """根据定位结果探测日志格式，返回 "new" 或 "old"。
+
+    含新格式特征键任一 → "new"（新旧同时命中时 new 优先）；
+    否则含旧格式特征键任一 → "old"；都不含 → 默认 "old"。
+    """
+    if any(files.get(key) is not None for key in _NEW_FORMAT_KEYS):
+        return 'new'
+    if any(files.get(key) is not None for key in _OLD_FORMAT_KEYS):
+        return 'old'
+    return 'old'
 
 
 def _is_unsafe_member_name(name: str) -> bool:

@@ -61,21 +61,18 @@ _FILE_SUFFIXES = {
 }
 
 
-# 格式探测用键：新格式 / 旧格式的特征键（判定只看「值非 None」）。
+# 格式探测用键：新格式特征键（判定只看「值非 None」）。
 _NEW_FORMAT_KEYS = ('hardwareinfo_xml', 'firmware_version_json', 'sel_list')
-_OLD_FORMAT_KEYS = ('hardware_info_ini', 'event_csv')
 
 
 def detect_format(files: dict) -> str:
     """根据定位结果探测日志格式，返回 "new" 或 "old"。
 
     含新格式特征键任一 → "new"（新旧同时命中时 new 优先）；
-    否则含旧格式特征键任一 → "old"；都不含 → 默认 "old"。
+    否则 → "old"（含旧格式特征键或新旧特征键都缺均归为 old）。
     """
     if any(files.get(key) is not None for key in _NEW_FORMAT_KEYS):
         return 'new'
-    if any(files.get(key) is not None for key in _OLD_FORMAT_KEYS):
-        return 'old'
     return 'old'
 
 

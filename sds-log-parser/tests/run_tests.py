@@ -24,14 +24,13 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from sds_ai import build_ai_payload, call_ai
 from sds_extract import (
     SDSNotTarError,
-    _FILE_SUFFIXES,
     cleanup,
     detect_format,
     extract_sds,
     read_text_file,
 )
 from sds_events import EventRecord, parse_event_csv, parse_sbe, parse_visible_log
-from sds_health import ComponentHealth, _field_status, assess_health, build_suggestions
+from sds_health import ComponentHealth, _attribute, _field_status, assess_health, build_suggestions
 from sds_inventory import InventoryData, parse_inventory, parse_nvme_disks
 from sds_new_formats import (
     _hex_int,
@@ -1838,6 +1837,90 @@ def test_new_format_missing_files():
     report = _read_report(tar)
     assert '（无传感器数据）' in report, 'sensor_info.ini 缺失应优雅降级为占位文案'
     assert '来源: newsel' not in report, 'sel_list.txt 缺失不应产生 SEL 事件'
+
+
+# ---------- 最终整支复查修复波次用例（R12/R13/R14） ----------
+
+def test_health_attribute_new_sensor_names():
+    """新格式 SEL 传感器名归因（R12）：Drive Slot / Bay → 硬盘、Power Supply /
+    Power Unit → 电源、Processor → CPU、Thermal → 温度；Button /
+    System Boot Initiated 等仍返回 None（不参与健康判定）。"""
+    assert _attribute("Drive Slot / Bay")[0] == "硬盘"
+    assert _attribute("Power Supply")[0] == "电源"
+    assert _attribute("Power Unit")[0] == "电源"
+    assert _attribute("Processor")[0] == "CPU"
+    assert _attribute("Thermal")[0] == "温度"
+    assert _attribute("Button") is None
+    assert _attribute("System Boot Initiated") is None
+
+
+def test_health_new_sel_drive_fault_detected():
+    """端到端假阴性防护（R12）：sensor_name='Drive Slot / Bay' 且 desc 含 'Drive Fault'
+    的 SEL 事件应归因到「硬盘」并判「异常」（此前前缀不匹配 → 事件被忽略 → 假阴性）。"""
+    inv = InventoryData(psus=[{"id": 1, "model": "CRPS1300G", "power_status": "Present"}])
+    events = [EventRecord("2026-12-17 14:00:00", "Major", "Drive Slot / Bay",
+                          "Drive Fault", "", "newsel")]
+    health = assess_health(inv, [], events)
+    assert any(c.category == "硬盘" and c.status == "异常" for c in health), \
+        f'硬盘故障事件应被归因并判异常：{[(c.category, c.status) for c in health]}'
+
+
+def test_parse_operate_log_filters_config_reset():
+    """OperateLog 负向（R13）：消息 'Reset the configuration to defaults'（配置类）
+    不应被纳入（裸 reset 关键词已移除）。"""
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        path = os.path.join(tmp_dir, "operate.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump([{"createtime": "2026-12-17 14:20:56.017 UTC+08:00",
+                        "message": "Reset the configuration to defaults"}],
+                      f, ensure_ascii=False)
+        ev = parse_operate_log({"operate_log": path, "operate_log_auth": None})
+        assert ev == [], f'配置类 reset 消息应被过滤：{[e.desc for e in ev]}'
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_parse_new_memories_socket_id_fallback_unique():
+    """socket_id 回退唯一性（R14）：DIMM 缺 <Name> 时回退串并入遍历序号，逐条唯一。"""
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        xml = os.path.join(tmp_dir, "memory.xml")
+        lines = ["<Root>"]
+        for i in range(3):
+            lines += [
+                f"<DIMM{i + 1}>",
+                "<Status>Presence</Status>",
+                "<CPUIndex>0x1</CPUIndex>",
+                "<DIMMSize>0x8000</DIMMSize>",
+                f"</DIMM{i + 1}>",
+            ]
+        lines.append("</Root>")
+        with open(xml, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines))
+        inv = parse_new_inventory({"memory_detail_xml": xml})
+        ids = [m["socket_id"] for m in inv.memories]
+        assert len(ids) == 3
+        assert len(set(ids)) == len(ids), f'socket_id 回退应逐条唯一：{ids}'
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_new_machine_baseboard_missing_fru():
+    """缺 FRUInfo.ini 时 baseboard 归 {}（R14，与 InventoryData.machine 契约一致）；
+    取到 Board Part Number 时为 {'part_number': <值>}。"""
+    assert parse_new_machine({"fru_info_ini": None})["baseboard"] == {}
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        ini = os.path.join(tmp_dir, "FRUInfo.ini")
+        with open(ini, "w", encoding="utf-8") as f:
+            f.write("[Baseboard]\n"
+                    "Product Product Name=H3C UniServer R4970 G7\n"
+                    "Board Part Number=0302A8X3\n")
+        m = parse_new_machine({"fru_info_ini": ini})
+        assert m["baseboard"] == {"part_number": "0302A8X3"}
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 # ---------- 运行器 ----------

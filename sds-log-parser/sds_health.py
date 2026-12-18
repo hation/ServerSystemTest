@@ -80,6 +80,18 @@ def _attribute(name: str) -> tuple | None:
         return ('内存', name)
     if 'temp' in low or low.startswith('inlet') or low.startswith('outlet'):
         return ('温度', name)
+    # 新格式（R4970 G7 / HDM2.22）传感器名增量映射（仅新增，不改既有规则）：
+    # 新 SEL 传感器名（'Drive Slot / Bay' / 'Power Supply' / 'Power Unit' /
+    # 'Processor' / 'Thermal'）经既有前缀均不匹配 → 返回 None 会使事件不参与健康
+    # 判定（与「数据没解析出来」同源的假阴性）；此处增量补齐归因，名称原样返回。
+    if any(k in low for k in ('drive slot', 'drive', 'bay')):
+        return ('硬盘', name)
+    if 'power supply' in low or 'power unit' in low:
+        return ('电源', name)
+    if 'processor' in low:
+        return ('CPU', name)
+    if 'thermal' in low:
+        return ('温度', name)
     return None
 
 

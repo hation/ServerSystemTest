@@ -107,15 +107,19 @@ def _json_fw_version(entry) -> str | None:
 def parse_new_machine(files: dict) -> dict:
     """解析整机信息：FRUInfo.ini [Baseboard] → 产品名 / SN / 部件号 / baseboard。
 
-    缺键返回空串；FRUInfo.ini 缺失 / 损坏时各字段为空串，绝不抛异常。
+    产品名 / SN / 部件号缺键返回空串；`baseboard` 归一为 dict
+    `{'part_number': <Board Part Number>}`，取不到部件号（含 FRUInfo.ini 缺失 /
+    损坏、无 [Baseboard] 段）时为 `{}`，与 `InventoryData.machine` 契约默认 `{}`
+    一致。绝不抛异常。
     """
     sections = _read_ini((files or {}).get('fru_info_ini'))
     base = _find_section(sections, 'Baseboard')
+    board_part_number = base.get('board part number', '')
     return {
         'product_name': base.get('product product name', ''),
         'serial_number': base.get('product serial number', ''),
         'product_part_number': base.get('product part number', ''),
-        'baseboard': base.get('board part number', ''),
+        'baseboard': {'part_number': board_part_number} if board_part_number else {},
     }
 
 
@@ -187,8 +191,9 @@ def _parse_new_cpus(path) -> list:
 def _parse_new_memories(path) -> list:
     """解析 MemoryDetailInfo.xml（合法 XML，用 ET 逐 <DIMM*> 节点取值）。
 
-    每条：location(←Name) / socket_id(←Name，字符串且逐条唯一；Name 缺失时回退
-    `str(_hex_int(CPUIndex))`) / size(←_hex_int(DIMMSize)，单位 MB) / status(←Status
+    每条：location(←Name) / socket_id(←Name，字符串且逐条唯一；Name 缺失时回退并入
+    该 DIMM 遍历序号的 `f'{CPUIndex}-{index}'`（CPUIndex 亦缺失则 `str(index)`），
+    保证回退串逐条唯一) / size(←_hex_int(DIMMSize)，单位 MB) / status(←Status
     归一) / part_number(←PartNumber)。缺失 / 空 / 损坏返回空列表。
     socket_id 取字符串而非 int：health 以之为内存组件名（旧格式该字段为字符串契约），
     用 int 会与事件组件名（如 'Memory'）混排触发排序 TypeError，且同一 CPU 下多条
@@ -207,14 +212,20 @@ def _parse_new_memories(path) -> list:
     except ET.ParseError:
         return []
     memories = []
-    for node in root:
+    for index, node in enumerate(root):
         if not node.tag.upper().startswith('DIMM'):
             continue
         name = _child_text(node, 'Name')
         cpu_index = _hex_int(_child_text(node, 'CPUIndex'))
+        if name:
+            socket_id = name
+        elif cpu_index is not None:
+            socket_id = f'{cpu_index}-{index}'
+        else:
+            socket_id = str(index)
         memories.append({
             'location': name,
-            'socket_id': name or (str(cpu_index) if cpu_index is not None else None),
+            'socket_id': socket_id,
             'size': _hex_int(_child_text(node, 'DIMMSize')),
             'status': _norm_status(_child_text(node, 'Status')),
             'part_number': _child_text(node, 'PartNumber'),
@@ -307,9 +318,10 @@ def parse_new_inventory(files: dict) -> InventoryData:
     machine / firmware ← `parse_new_machine` / `parse_new_firmware`；cpus ← CPUDetailInfo.xml；
     memories ← MemoryDetailInfo.xml；pcie_cards ← pcie_info.ini；psus ← psu_cfg.ini；
     backplanes ← board_info.ini；nics / nvme_disks 恒为空（新包无光模块数据，
-    `NVMe_info.txt` 为占位）。`machine['baseboard']` 归一为 dict
-    `{'part_number': <Board Part Number>}`，与 `InventoryData.machine` 旧契约一致。
-    缺失 / 空 / 损坏文件返回空列表与 None 字段，绝不抛异常。
+    `NVMe_info.txt` 为占位）。`machine['baseboard']` 取 `parse_new_machine` 归一后的
+    dict（`{'part_number': <Board Part Number>}`，缺失时为 `{}`），与
+    `InventoryData.machine` 契约一致。缺失 / 空 / 损坏文件返回空列表与 None 字段，
+    绝不抛异常。
     """
     files = files or {}
     raw_machine = parse_new_machine(files)
@@ -317,7 +329,7 @@ def parse_new_inventory(files: dict) -> InventoryData:
         'product_name': raw_machine.get('product_name'),
         'serial_number': raw_machine.get('serial_number'),
         'product_part_number': raw_machine.get('product_part_number'),
-        'baseboard': {'part_number': raw_machine.get('baseboard')},
+        'baseboard': raw_machine.get('baseboard', {}),
     }
     return InventoryData(
         machine=machine,
@@ -339,8 +351,9 @@ _MAJOR_KEYWORDS = (
 )
 
 # OperateLog 仅保留上下电 / 重启 / 硬件变更类（其余为上千条配置类噪音，见设计 §3）。
+# 不含裸 'reset'，避免把 'Reset the configuration to defaults' 等配置类消息误纳入。
 _OPERATE_KEYWORDS = re.compile(
-    r'restart|power-off|power off|power on|replaced|reset', re.IGNORECASE,
+    r'restart|power-off|power off|power on|poweroff|replaced', re.IGNORECASE,
 )
 
 # SEL 传感器名末尾的通道编号（如 `#0x3d`），解析时去除。
@@ -404,10 +417,11 @@ def parse_operate_log(files: dict) -> list[EventRecord]:
 
     读取 `operate_log` / `operate_log_auth` 两键指向的 JSON 数组，逐条取 `message`，
     仅保留命中上下电 / 重启 / 硬件变更类关键词（`restart|power-off|power off|power on|
-    replaced|reset`，大小写不敏感）的条目（避免上千条配置类噪音，见设计 §3）。
+    poweroff|replaced`，大小写不敏感）的条目（避免上千条配置类噪音，见设计 §3）。
     `timestamp ← createtime`、`sensor_name` 置空（归入报告「其他事件」）、`desc ← message`、
-    `severity` 恒为 `'Info'`、`suggestion` 恒为空。缺键 / 缺文件 / 空 / 损坏 / 非数组 /
-    非 dict 条目一律跳过，绝不抛异常。
+    `severity` 恒为 `'Info'`、`suggestion` 恒为空。两文件合并后按 `(timestamp, message)`
+    去重（同一操作在 OperateLog*.json 间可能重复，避免时间线重复展示）。缺键 / 缺文件 /
+    空 / 损坏 / 非数组 / 非 dict 条目一律跳过，绝不抛异常。
     """
     records = []
     for key in ('operate_log', 'operate_log_auth'):
@@ -429,4 +443,12 @@ def parse_operate_log(files: dict) -> list[EventRecord]:
                 suggestion='',
                 source='operate',
             ))
-    return records
+    deduped = []
+    seen = set()
+    for record in records:
+        key = (record.timestamp, record.desc)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(record)
+    return deduped

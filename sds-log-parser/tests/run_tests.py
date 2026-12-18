@@ -35,8 +35,10 @@ from sds_health import ComponentHealth, _field_status, assess_health, build_sugg
 from sds_inventory import InventoryData, parse_inventory, parse_nvme_disks
 from sds_new_formats import (
     _hex_int,
+    _norm_status,
     _xml_field,
     parse_new_firmware,
+    parse_new_inventory,
     parse_new_machine,
 )
 from sds_sensors import SensorReading, parse_sensors
@@ -1417,10 +1419,29 @@ def _build_new_sample_sds() -> str:
     """构造新格式样例 .sds：含 static/ 下新格式清单文件与 user/sel_list.txt。
 
     整机 SN / 固件版本取真实样例值（H3C UniServer R4970 G7 / 210235A4VBN26B0M0001 /
-    BIOS 7.60.28 / HDM 2.22.02 / CPLD V00A）；硬件清单用最小规模（1 路 CPU、2 DIMM）。
+    BIOS 7.60.28 / HDM 2.22.02 / CPLD V00A）；硬件清单规模：2 路 CPU、16 DIMM、
+    5 张 PCIe 卡、2 路电源、3 块背板/转接卡（与真实样例同构，供硬件清单断言）。
     """
     tmp_dir = tempfile.mkdtemp()
     sds_path = os.path.join(tmp_dir, 'new_sample.sds')
+
+    # 16 条 DIMM：CPU1 8 条（CH1~CH8）+ CPU2 8 条；全部 0x8000(32MB*1024=32768) / Presence
+    dimm_lines = ['<Root>']
+    for i in range(16):
+        cpu = 1 if i < 8 else 2
+        chan = (i % 8) + 1
+        silk = 'ABCDEFGH'[i % 8]
+        dimm_lines += [
+            f'\t<DIMM{i + 1}>',
+            '\t\t<Status>Presence</Status>',
+            f'\t\t<Name>CPU{cpu}_CH{chan}_D0 ({silk}0)</Name>',
+            '\t\t<PartNumber>CXMR4E832R8AS-CB1C</PartNumber>',
+            f'\t\t<CPUIndex>0x{cpu}</CPUIndex>',
+            '\t\t<DIMMSize>0x8000</DIMMSize>',
+            f'\t</DIMM{i + 1}>',
+        ]
+    dimm_lines.append('</Root>\n')
+    memory_xml = '\n'.join(dimm_lines)
     files = {
         'static/FRUInfo.ini': (
             '[Baseboard]\n'
@@ -1451,6 +1472,35 @@ def _build_new_sample_sds() -> str:
             'BoardProductName              : YRS31M2C12SA\n'
             'BoardSerialNum                : 02A8X3H25B0H004R\n'
             'CPLD Version                  : V00A\n'
+            '\n'
+            '[FrontBackplane1]\n'
+            'Health_status                 : Normal\n'
+            'BoardMfr                      : H3C\n'
+            'BoardPartNum                  : 0302A8MB\n'
+            'BoardProductName              : RS36B08SF\n'
+            'BoardSerialNum                : 02A8MBX2690CH1SJ\n'
+            'PCB Version                   : VER.B\n'
+            '\n'
+            '[Riser1]\n'
+            'Health_status                 : Normal\n'
+            'BoardMfr                      : H3C\n'
+            'BoardPartNum                  : 0302A8MC\n'
+            'BoardProductName              : RS36R3X8R\n'
+            'BoardSerialNum                : 02A8MC5269C001RQ\n'
+            '\n'
+            '[Riser2]\n'
+            'Health_status                 : Normal\n'
+            'BoardMfr                      : H3C\n'
+            'BoardPartNum                  : 0302A8MC\n'
+            'BoardProductName              : RS36R3X8R\n'
+            'BoardSerialNum                : 02A8MC5269C00170\n'
+            '\n'
+            '[BMCCard]\n'
+            'Health_status                 : Normal\n'
+            'BoardMfr                      : H3C\n'
+            'BoardPartNum                  : 0302A7GF\n'
+            'BoardProductName              : RS46BMC2000\n'
+            'BoardSerialNum                : 02A7GFX2590CH053\n'
         ),
         'static/hardwareinfo.xml': (
             '<Root>\n'
@@ -1477,28 +1527,16 @@ def _build_new_sample_sds() -> str:
             '\t\t<TotalCores>0x30</TotalCores>\n'
             '\t\t<TotalThreads>0x30</TotalThreads>\n'
             '\t</CPU1>\n'
+            '\t<CPU2>\n'
+            '\t\t<Status>Presence</Status>\n'
+            '\t\t<CPUName>S5000C B-EN48-C</CPUName>\n'
+            '\t\t<Manufacturer>Phytium</Manufacturer>\n'
+            '\t\t<TotalCores>0x30</TotalCores>\n'
+            '\t\t<TotalThreads>0x30</TotalThreads>\n'
+            '\t</CPU2>\n'
             '</Root>\n'
         ),
-        'static/MemoryDetailInfo.xml': (
-            '<Root>\n'
-            '\t<DIMM1>\n'
-            '\t\t<Status>Presence</Status>\n'
-            '\t\t<Name>CPU1_CH1_D0 (A0)</Name>\n'
-            '\t\t<PartNumber>CXMR4E832R8AS-CB1C</PartNumber>\n'
-            '\t\t<SerialNumber>8A91502549B0010ECB</SerialNumber>\n'
-            '\t\t<CPUIndex>0x1</CPUIndex>\n'
-            '\t\t<DIMMSize>0x8000</DIMMSize>\n'
-            '\t</DIMM1>\n'
-            '\t<DIMM3>\n'
-            '\t\t<Status>Presence</Status>\n'
-            '\t\t<Name>CPU1_CH2_D0 (B0)</Name>\n'
-            '\t\t<PartNumber>CXMR4E832R8AS-CB1C</PartNumber>\n'
-            '\t\t<SerialNumber>8A91502549B001106E</SerialNumber>\n'
-            '\t\t<CPUIndex>0x1</CPUIndex>\n'
-            '\t\t<DIMMSize>0x8000</DIMMSize>\n'
-            '\t</DIMM3>\n'
-            '</Root>\n'
-        ),
+        'static/MemoryDetailInfo.xml': memory_xml,
         'static/pcie_info.ini': (
             '[PCIe #1]\n'
             'PCIe Slot                     : 1\n'
@@ -1508,14 +1546,61 @@ def _build_new_sample_sds() -> str:
             'Negotiated Speed              : 16.0GT/s\n'
             'Negotiated Bandwidth          : x8\n'
             'Description                   : PCIe-1\n'
+            '\n'
+            '[PCIe #2]\n'
+            'PCIe Slot                     : 2\n'
+            'Product Name                  : NIC-ETH-RP1000P2SFP-LP-2P\n'
+            'Status                        : Normal\n'
+            'Device Manufacturer           : NETSWIFT\n'
+            'Negotiated Speed              : 8.0GT/s\n'
+            'Negotiated Bandwidth          : x8\n'
+            'Description                   : PCIe-2\n'
+            '\n'
+            '[PCIe #3]\n'
+            'PCIe Slot                     : 3\n'
+            'Product Name                  : RAID-LSI-9560-LP-8i-4GB\n'
+            'Status                        : Normal\n'
+            'Device Manufacturer           : Broadcom\n'
+            'Negotiated Speed              : 16.0GT/s\n'
+            'Negotiated Bandwidth          : x8\n'
+            'Description                   : PCIe-3\n'
+            '\n'
+            '[PCIe #4]\n'
+            'PCIe Slot                     : 4\n'
+            'Product Name                  : NIC-ETH-RP1000P2SFP-LP-2P\n'
+            'Status                        : Normal\n'
+            'Device Manufacturer           : NETSWIFT\n'
+            'Negotiated Speed              : 8.0GT/s\n'
+            'Negotiated Bandwidth          : x8\n'
+            'Description                   : PCIe-4\n'
+            '\n'
+            '[PCIe #5]\n'
+            'PCIe Slot                     : 16\n'
+            'Product Name                  : NIC-ETH-SF400T-C201-3S-4P\n'
+            'Status                        : Normal\n'
+            'Device Manufacturer           : NETSWIFT\n'
+            'Negotiated Speed              : 16.0GT/s\n'
+            'Negotiated Bandwidth          : x8\n'
+            'Description                   : PCIe-5\n'
         ),
         'static/psu_cfg.ini': (
+            '[Redundant-Num]\n'
+            'Redundant_MB=2\n'
+            'Redundant_EX=0\n'
+            '\n'
             '[Psu0]\n'
             'Power_ID=1\n'
             'Present_Status=Present\n'
             'Model=CRPS1300G\n'
             'Max_Power(W)=1300\n'
             'SN=210231ASBVN26B0M000N\n'
+            '\n'
+            '[Psu1]\n'
+            'Power_ID=2\n'
+            'Present_Status=Present\n'
+            'Model=CRPS1300G\n'
+            'Max_Power(W)=1300\n'
+            'SN=210231ASBVN26B0M000K\n'
         ),
         'static/storage_disk.ini': (
             '[Disk_000]\n'
@@ -1568,6 +1653,27 @@ def test_new_machine_and_firmware():
     assert fw["BIOS"] == "7.60.28"
     assert fw["HDM"] == "2.22.02"
     assert fw["CPLD"] == "V00A"
+
+
+def test_norm_status():
+    """_norm_status：'Presence'（大小写不敏感）→'Present'；Normal/Fault 原样保留。"""
+    assert _norm_status("Presence") == "Present"
+    assert _norm_status("presence") == "Present"
+    assert _norm_status("Normal") == "Normal"
+    assert _norm_status("Fault") == "Fault"
+
+
+def test_new_inventory():
+    """新格式硬件清单：CPU / 内存 / PCIe / 电源 / 背板 的数量与关键字段。"""
+    inv = parse_new_inventory(extract_sds(_build_new_sample_sds()).files)
+    assert len(inv.cpus) == 2 and inv.cpus[0]["model"] == "S5000C B-EN48-C"
+    assert inv.cpus[0]["cores"] == 48 and inv.cpus[0]["threads"] == 48
+    assert inv.cpus[0]["status"] == "Present"
+    assert len(inv.memories) == 16 and inv.memories[0]["size"] == 32768
+    assert inv.memories[0]["status"] == "Present"
+    assert len(inv.pcie_cards) == 5 and inv.pcie_cards[0]["status"] == "Normal"
+    assert len(inv.psus) == 2 and inv.psus[0]["model"] == "CRPS1300G"
+    assert inv.nics == [] and inv.nvme_disks == []
 
 
 # ---------- 运行器 ----------

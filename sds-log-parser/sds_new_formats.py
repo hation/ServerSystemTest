@@ -5,15 +5,17 @@ pcie_info.ini / psu_cfg.ini / board_info.ini / storage_disk.ini /
 firmware_version.json / FRUInfo.ini / sel_list.txt 等）的解析，与旧格式
 （sds_inventory / sds_events）隔离，降低回归风险。
 
-本模块按任务递增实现：当前仅含骨架与整机信息 / 固件版本解析，
-硬件清单、事件解析等在后续任务追加。运行时零第三方依赖，仅用 Python 标准库。
+本模块按任务递增实现：当前含整机信息 / 固件版本 / 硬件清单解析，
+事件解析等在后续任务追加。运行时零第三方依赖，仅用 Python 标准库。
 """
 
 import configparser
 import json
 import re
+import xml.etree.ElementTree as ET
 
 from sds_extract import read_text_file
+from sds_inventory import InventoryData
 
 # .ini 键值分隔：新格式兼有 'Key : Value'（board_info.ini）与 'Key=Value'（FRUInfo.ini），
 # 统一用 ('=', ':') 双分隔符适配。
@@ -133,3 +135,173 @@ def parse_new_firmware(files: dict) -> dict:
         cpld = _json_fw_version(data.get('BMCCPLD'))
     firmware['CPLD'] = cpld
     return firmware
+
+
+def _norm_status(value) -> str | None:
+    """状态归一化：'Presence'（大小写不敏感、允许首尾空白）→ 'Present'；其余原样返回。
+
+    新包源值为 `Presence`，而 `sds_health._field_status` 白名单只认 `present`
+    不认 `presence`，不归一会被误判为「异常」；归一只在本模块内完成，不改 health。
+    """
+    if isinstance(value, str) and value.strip().lower() == 'presence':
+        return 'Present'
+    return value
+
+
+def _child_text(node, tag: str) -> str | None:
+    """取 XML 节点的直接子标签 <tag> 文本；缺失返回 None。"""
+    child = node.find(tag)
+    if child is None:
+        return None
+    return child.text
+
+
+def _parse_new_cpus(path) -> list:
+    """解析 CPUDetailInfo.xml（标签名含空格的非标准 XML，用 _xml_field 容错）。
+
+    逐 `<CPU N>…</CPU N>` 块取值：model(←CPUName) / status(←Status 归一) /
+    cores(←_hex_int(TotalCores)) / threads(←_hex_int(TotalThreads))。
+    缺失 / 空 / 无 CPU 块返回空列表，绝不抛异常。
+    """
+    if not path:
+        return []
+    try:
+        text = read_text_file(path)
+    except OSError:
+        return []
+    if not text.strip():
+        return []
+    cpus = []
+    for match in re.finditer(r'<CPU(\d+)>(.*?)</CPU\1>', text, re.DOTALL):
+        block = match.group(2)
+        cpus.append({
+            'model': _xml_field(block, 'CPUName'),
+            'status': _norm_status(_xml_field(block, 'Status')),
+            'cores': _hex_int(_xml_field(block, 'TotalCores')),
+            'threads': _hex_int(_xml_field(block, 'TotalThreads')),
+        })
+    return cpus
+
+
+def _parse_new_memories(path) -> list:
+    """解析 MemoryDetailInfo.xml（合法 XML，用 ET 逐 <DIMM*> 节点取值）。
+
+    每条：location(←Name) / socket_id(←_hex_int(CPUIndex)) / size(←_hex_int(DIMMSize)，
+    单位 MB) / status(←Status 归一) / part_number(←PartNumber)。缺失 / 空 / 损坏返回空列表。
+    """
+    if not path:
+        return []
+    try:
+        text = read_text_file(path)
+    except OSError:
+        return []
+    if not text.strip():
+        return []
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError:
+        return []
+    memories = []
+    for node in root:
+        if not node.tag.upper().startswith('DIMM'):
+            continue
+        memories.append({
+            'location': _child_text(node, 'Name'),
+            'socket_id': _hex_int(_child_text(node, 'CPUIndex')),
+            'size': _hex_int(_child_text(node, 'DIMMSize')),
+            'status': _norm_status(_child_text(node, 'Status')),
+            'part_number': _child_text(node, 'PartNumber'),
+        })
+    return memories
+
+
+def _parse_new_pcie(path) -> list:
+    """解析 pcie_info.ini（[PCIe #N] 段落）→ PCIe 卡列表。
+
+    每条：location(←Description，缺则回退 PCIe Slot) / product_name(←Product Name) /
+    vendor_id(←Device Manufacturer) / status(←Status 归一) / current_speed(←Negotiated Speed) /
+    current_bandwidth(←Negotiated Bandwidth)。缺失 / 空 / 损坏返回空列表，绝不抛异常。
+    """
+    cards = []
+    for section, opts in _read_ini(path).items():
+        if not section.lower().startswith('pcie'):
+            continue
+        cards.append({
+            'location': opts.get('description') or opts.get('pcie slot'),
+            'product_name': opts.get('product name'),
+            'vendor_id': opts.get('device manufacturer'),
+            'status': _norm_status(opts.get('status')),
+            'current_speed': opts.get('negotiated speed'),
+            'current_bandwidth': opts.get('negotiated bandwidth'),
+        })
+    return cards
+
+
+def _parse_new_psus(path) -> list:
+    """解析 psu_cfg.ini（[PsuN] 段落，跳过 [Redundant-Num] 等非电源段）→ 电源列表。
+
+    每条：id(←_hex_int(Power_ID)) / model(←Model) / sn(←SN) /
+    power_status(←Present_Status 归一)。缺失 / 空 / 损坏返回空列表，绝不抛异常。
+    """
+    psus = []
+    for section, opts in _read_ini(path).items():
+        if not section.lower().startswith('psu'):
+            continue
+        psus.append({
+            'id': _hex_int(opts.get('power_id')),
+            'model': opts.get('model'),
+            'sn': opts.get('sn'),
+            'power_status': _norm_status(opts.get('present_status')),
+        })
+    return psus
+
+
+def _parse_new_backplanes(path) -> list:
+    """解析 board_info.ini → 背板 / 转接卡列表（跳过 [System board]、[BMCCard]）。
+
+    每条：name(←段名，如 FrontBackplane1) / part_number(←BoardPartNum) /
+    board_type(←BoardProductName) / health_status(←Health_status)。
+    缺失 / 空 / 损坏返回空列表，绝不抛异常。
+    """
+    backplanes = []
+    for section, opts in _read_ini(path).items():
+        if section.lower() in ('system board', 'bmccard'):
+            continue
+        backplanes.append({
+            'name': section,
+            'part_number': opts.get('boardpartnum'),
+            'board_type': opts.get('boardproductname'),
+            'health_status': opts.get('health_status'),
+        })
+    return backplanes
+
+
+def parse_new_inventory(files: dict) -> InventoryData:
+    """解析新格式硬件清单，返回 InventoryData（与旧格式同一 dataclass）。
+
+    machine / firmware ← `parse_new_machine` / `parse_new_firmware`；cpus ← CPUDetailInfo.xml；
+    memories ← MemoryDetailInfo.xml；pcie_cards ← pcie_info.ini；psus ← psu_cfg.ini；
+    backplanes ← board_info.ini；nics / nvme_disks 恒为空（新包无光模块数据，
+    `NVMe_info.txt` 为占位）。`machine['baseboard']` 归一为 dict
+    `{'part_number': <Board Part Number>}`，与 `InventoryData.machine` 旧契约一致。
+    缺失 / 空 / 损坏文件返回空列表与 None 字段，绝不抛异常。
+    """
+    files = files or {}
+    raw_machine = parse_new_machine(files)
+    machine = {
+        'product_name': raw_machine.get('product_name'),
+        'serial_number': raw_machine.get('serial_number'),
+        'product_part_number': raw_machine.get('product_part_number'),
+        'baseboard': {'part_number': raw_machine.get('baseboard')},
+    }
+    return InventoryData(
+        machine=machine,
+        firmware=parse_new_firmware(files),
+        cpus=_parse_new_cpus(files.get('cpu_detail_xml')),
+        memories=_parse_new_memories(files.get('memory_detail_xml')),
+        pcie_cards=_parse_new_pcie(files.get('pcie_info_ini')),
+        nics=[],
+        backplanes=_parse_new_backplanes(files.get('board_info_ini')),
+        psus=_parse_new_psus(files.get('psu_cfg_ini')),
+        nvme_disks=[],
+    )

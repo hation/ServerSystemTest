@@ -1435,12 +1435,16 @@ def test_event_csv_suggestion_dangling_trimmed():
 
 # ---------- 新格式（R4970 G7 / HDM2.22）用例 ----------
 
-def _build_new_sample_sds() -> str:
+def _build_new_sample_sds(omit: list[str] | None = None) -> str:
     """构造新格式样例 .sds：含 static/ 下新格式清单文件与 user/sel_list.txt。
 
     整机 SN / 固件版本取真实样例值（H3C UniServer R4970 G7 / 210235A4VBN26B0M0001 /
     BIOS 7.60.28 / HDM 2.22.02 / CPLD V00A）；硬件清单规模：2 路 CPU、16 DIMM、
     5 张 PCIe 卡、2 路电源、3 块背板/转接卡（与真实样例同构，供硬件清单断言）。
+
+    omit：要从合成 tar 中移除的成员 arcname 列表（如 ["user/sel_list.txt",
+    "static/sensor_info.ini"]），用于构造缺文件的容错样例；缺省 None 时行为与
+    不传参完全一致（打包全部成员）。
     """
     tmp_dir = tempfile.mkdtemp()
     sds_path = os.path.join(tmp_dir, 'new_sample.sds')
@@ -1670,7 +1674,10 @@ def _build_new_sample_sds() -> str:
         ], ensure_ascii=False, indent=4),
     }
     with tarfile.open(sds_path, 'w') as tar:
+        omit_set = set(omit or ())
         for arcname, content in files.items():
+            if arcname in omit_set:
+                continue
             data = content.encode('utf-8')
             info = tarfile.TarInfo(arcname)
             info.size = len(data)
@@ -1770,6 +1777,67 @@ def test_cli_new_format():
         assert '## 1. 整机信息' in report, '报告应含整机信息章节'
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_integration_new_sds():
+    """新格式真实样例端到端集成：把真实样例拷入临时目录后再跑 CLI（显式 -o 指向
+    临时目录，报告与材料包均落在临时目录，绝不写进样例所在用户数据目录）→ rc==0。
+
+    报告须含真机锚点（R4970 G7 / SN / CPU 型号 / CPLD V00A）、
+    `## 1. 整机信息`、`## 2. 硬件健康状态`、`## 4. 修复建议` 三章节，
+    且真实样例健康为「无异常组件」；同一临时目录另落 <name>-ai-facts.md 材料包。
+
+    注：报告「整机信息」只渲染电源数量、不渲染型号（材料包亦不含），故电源型号
+    锚点 CRPS1300G 改在真实样例清单解析层校验（_NEW_SDS_DEFAULT 同一份数据）。
+    """
+    new = _NEW_SDS_DEFAULT
+    assert os.path.isfile(new), f'新格式样例缺失：{new}'
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        base = os.path.splitext(os.path.basename(new))[0]
+        copy = os.path.join(tmp_dir, os.path.basename(new))
+        shutil.copyfile(new, copy)
+        out = os.path.join(tmp_dir, f'{base}-report.md')
+        proc = _run_cli([copy, '-o', out])
+        assert proc.returncode == 0, f'CLI 失败：{proc.stdout}\n{proc.stderr}'
+        report = _read_report(copy)
+        for anchor in ["H3C UniServer R4970 G7", "210235A4VBN26B0M0001",
+                       "S5000C B-EN48-C", "V00A"]:
+            assert anchor in report, f'报告应含锚点 {anchor}'
+        for section in ["## 1. 整机信息", "## 2. 硬件健康状态", "## 4. 修复建议"]:
+            assert section in report, f'报告应含章节 {section}'
+        assert '未发现异常组件' in report, '真实样例健康总览应为无异常组件'
+        # 材料包 -ai-facts.md 落在同一临时目录（不污染样例所在用户数据目录）
+        facts = os.path.join(tmp_dir, f'{base}-ai-facts.md')
+        assert os.path.isfile(facts), f'材料包未落盘：{facts}'
+        # 电源型号锚点（报告不渲染型号，故在清单解析层校验真实样例数据）
+        result = extract_sds(new)
+        try:
+            inv = parse_new_inventory(result.files)
+        finally:
+            cleanup(result)
+        assert any((p.get('model') or '') == 'CRPS1300G' for p in inv.psus), \
+            '真实样例电源型号应为 CRPS1300G'
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+def test_new_format_missing_files():
+    """新格式缺文件容错（Review Focus #1）：sel_list.txt 与 sensor_info.ini 缺失时
+    CLI 仍 rc==0 并优雅降级——传感器概要给出占位文案「（无传感器数据）」，
+    且 SEL 缺失不再贡献任何 newsel 事件（报告中无「来源: newsel」）。
+
+    注：brief 原断言串为「无事件数据」，但 sds_report.py 无该文案（新格式事件还由
+    OperateLog 贡献，非空），故按报告实际占位文案断言（未改产品代码）。
+    """
+    tar = _build_new_sample_sds(omit=["user/sel_list.txt", "static/sensor_info.ini"])
+    proc = _run_cli([tar])
+    assert proc.returncode == 0, f'CLI 失败：{proc.stdout}\n{proc.stderr}'
+    out = (proc.stdout or '') + (proc.stderr or '')
+    assert 'Traceback' not in out, f'不应出现 Python 堆栈：{out}'
+    report = _read_report(tar)
+    assert '（无传感器数据）' in report, 'sensor_info.ini 缺失应优雅降级为占位文案'
+    assert '来源: newsel' not in report, 'sel_list.txt 缺失不应产生 SEL 事件'
 
 
 # ---------- 运行器 ----------

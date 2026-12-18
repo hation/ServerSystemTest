@@ -33,6 +33,12 @@ from sds_extract import (
 from sds_events import EventRecord, parse_event_csv, parse_sbe, parse_visible_log
 from sds_health import ComponentHealth, _field_status, assess_health, build_suggestions
 from sds_inventory import InventoryData, parse_inventory, parse_nvme_disks
+from sds_new_formats import (
+    _hex_int,
+    _xml_field,
+    parse_new_firmware,
+    parse_new_machine,
+)
 from sds_sensors import SensorReading, parse_sensors
 
 
@@ -1403,6 +1409,165 @@ def test_event_csv_suggestion_dangling_trimmed():
             '正常结尾应保持不变'
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+# ---------- 新格式（R4970 G7 / HDM2.22）用例 ----------
+
+def _build_new_sample_sds() -> str:
+    """构造新格式样例 .sds：含 static/ 下新格式清单文件与 user/sel_list.txt。
+
+    整机 SN / 固件版本取真实样例值（H3C UniServer R4970 G7 / 210235A4VBN26B0M0001 /
+    BIOS 7.60.28 / HDM 2.22.02 / CPLD V00A）；硬件清单用最小规模（1 路 CPU、2 DIMM）。
+    """
+    tmp_dir = tempfile.mkdtemp()
+    sds_path = os.path.join(tmp_dir, 'new_sample.sds')
+    files = {
+        'static/FRUInfo.ini': (
+            '[Baseboard]\n'
+            'Board Manufacturer=H3C\n'
+            'Board Product Name=YRS31M2C12SA\n'
+            'Board Serial Number=02A8X3H25B0H004R\n'
+            'Board Part Number=0302A8X3\n'
+            'Product Manufacturer=New H3C Technologies Co., Ltd.\n'
+            'Product Product Name=H3C UniServer R4970 G7\n'
+            'Product Part Number=0235A4VB\n'
+            'Product Serial Number=210235A4VBN26B0M0001\n'
+        ),
+        'static/firmware_version.json': json.dumps({
+            'BMCP': {'Firmware Name': 'HDM', 'Firmware Version': '2.22.02',
+                     'Location': 'bmc card'},
+            'BMCCPLD': {'Firmware Name': 'BMC CPLD', 'Firmware Version': 'V005',
+                        'Location': 'bmc card'},
+            'CPLD1': {'Firmware Name': 'CPLD1', 'Firmware Version': 'V00A',
+                      'Location': 'system board'},
+            'BIOS': {'Firmware Name': 'BIOS', 'Firmware Version': '7.60.28',
+                     'Location': 'system board'},
+        }, ensure_ascii=False, indent=4),
+        'static/board_info.ini': (
+            '[System board]\n'
+            'Health_status                 : Normal\n'
+            'BoardMfr                      : H3C\n'
+            'BoardPartNum                  : 0302A8X3\n'
+            'BoardProductName              : YRS31M2C12SA\n'
+            'BoardSerialNum                : 02A8X3H25B0H004R\n'
+            'CPLD Version                  : V00A\n'
+        ),
+        'static/hardwareinfo.xml': (
+            '<Root>\n'
+            '\t<Hardware Max Number>\n'
+            '\t\t<CPU Max Number>0x2</CPU Max Number>\n'
+            '\t\t<Memory Max Number>0x10</Memory Max Number>\n'
+            '\t\t<PCIe Max Number>0x8</PCIe Max Number>\n'
+            '\t</Hardware Max Number>\n'
+            '\t<Hardware Info>\n'
+            '\t\t<CPU1 Status="Presence" CPUName="S5000C B-EN48-C">\n'
+            '\t\t\t<DIMM Slot="CPU1_CH1_D0 (A0)" SerialNumber="8A91502549B0010ECB"></DIMM>\n'
+            '\t\t\t<DIMM Slot="CPU1_CH2_D0 (B0)" SerialNumber="8A91502549B001106E"></DIMM>\n'
+            '\t\t\t<PCIE Slot="1" Name="NIC-ETH-FF5025-LP-2P-25G"></PCIE>\n'
+            '\t\t</CPU1>\n'
+            '\t</Hardware Info>\n'
+            '</Root>\n'
+        ),
+        'static/CPUDetailInfo.xml': (
+            '<Root>\n'
+            '\t<CPU1>\n'
+            '\t\t<Status>Presence</Status>\n'
+            '\t\t<CPUName>S5000C B-EN48-C</CPUName>\n'
+            '\t\t<Manufacturer>Phytium</Manufacturer>\n'
+            '\t\t<TotalCores>0x30</TotalCores>\n'
+            '\t\t<TotalThreads>0x30</TotalThreads>\n'
+            '\t</CPU1>\n'
+            '</Root>\n'
+        ),
+        'static/MemoryDetailInfo.xml': (
+            '<Root>\n'
+            '\t<DIMM1>\n'
+            '\t\t<Status>Presence</Status>\n'
+            '\t\t<Name>CPU1_CH1_D0 (A0)</Name>\n'
+            '\t\t<PartNumber>CXMR4E832R8AS-CB1C</PartNumber>\n'
+            '\t\t<SerialNumber>8A91502549B0010ECB</SerialNumber>\n'
+            '\t\t<CPUIndex>0x1</CPUIndex>\n'
+            '\t\t<DIMMSize>0x8000</DIMMSize>\n'
+            '\t</DIMM1>\n'
+            '\t<DIMM3>\n'
+            '\t\t<Status>Presence</Status>\n'
+            '\t\t<Name>CPU1_CH2_D0 (B0)</Name>\n'
+            '\t\t<PartNumber>CXMR4E832R8AS-CB1C</PartNumber>\n'
+            '\t\t<SerialNumber>8A91502549B001106E</SerialNumber>\n'
+            '\t\t<CPUIndex>0x1</CPUIndex>\n'
+            '\t\t<DIMMSize>0x8000</DIMMSize>\n'
+            '\t</DIMM3>\n'
+            '</Root>\n'
+        ),
+        'static/pcie_info.ini': (
+            '[PCIe #1]\n'
+            'PCIe Slot                     : 1\n'
+            'Product Name                  : NIC-ETH-FF5025-LP-2P-25G\n'
+            'Status                        : Normal\n'
+            'Device Manufacturer           : NETSWIFT\n'
+            'Negotiated Speed              : 16.0GT/s\n'
+            'Negotiated Bandwidth          : x8\n'
+            'Description                   : PCIe-1\n'
+        ),
+        'static/psu_cfg.ini': (
+            '[Psu0]\n'
+            'Power_ID=1\n'
+            'Present_Status=Present\n'
+            'Model=CRPS1300G\n'
+            'Max_Power(W)=1300\n'
+            'SN=210231ASBVN26B0M000N\n'
+        ),
+        'static/storage_disk.ini': (
+            '[Disk_000]\n'
+            'SerialNumber=YME8480JACHBHE00GX\n'
+            'DiskSlotDesc=Front0\n'
+            'Present=YES\n'
+        ),
+        'static/sensor_info.ini': (
+            'Sensor Name      | Reading    | Unit       | Status| Crit low  | Major low | '
+            'Minor low | Minor high| Major high| Crit high\n'
+            'Inlet_Temp       | 8.000      | degrees C  | ok    | na        | na        | '
+            'na        | 50.000    | 52.000    | 55.000\n'
+            'CPU1_Temp        | 39.000     | degrees C  | ok    | na        | na        | '
+            'na        | na        | na        | na\n'
+        ),
+        'user/sel_list.txt': (
+            '   1 | 11/20/2026 | 04:28:52 | Event Logging Disabled #0x3d | '
+            'Log area reset/cleared | Asserted\n'
+            '   2 | 11/20/2026 | 04:29:28 | Button | Power Button pressed | Asserted\n'
+        ),
+    }
+    with tarfile.open(sds_path, 'w') as tar:
+        for arcname, content in files.items():
+            data = content.encode('utf-8')
+            info = tarfile.TarInfo(arcname)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return sds_path
+
+
+def test_hex_int():
+    """_hex_int：合法 0xNN 转 int；'0x' 无数字／非 hex 串返回 None。"""
+    assert _hex_int("0x30") == 48
+    assert _hex_int("0x") is None
+    assert _hex_int("N/A") is None
+
+
+def test_xml_field_spaced_tag():
+    """_xml_field：标签名含空格时仍能容错取到值。"""
+    assert _xml_field("<CPU Max Number>0x2</CPU Max Number>", "CPU Max Number") == "0x2"
+
+
+def test_new_machine_and_firmware():
+    """新格式整机信息与固件版本：FRUInfo.ini [Baseboard] / firmware_version.json。"""
+    files = extract_sds(_build_new_sample_sds()).files
+    m = parse_new_machine(files)
+    assert m["product_name"] == "H3C UniServer R4970 G7"
+    assert m["serial_number"] == "210235A4VBN26B0M0001"
+    fw = parse_new_firmware(files)
+    assert fw["BIOS"] == "7.60.28"
+    assert fw["HDM"] == "2.22.02"
+    assert fw["CPLD"] == "V00A"
 
 
 # ---------- 运行器 ----------

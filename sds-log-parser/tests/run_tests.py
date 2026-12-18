@@ -58,21 +58,38 @@ _REAL_SDS_DEFAULT = (
 )
 _REAL_SDS_PATH = None
 
+# 新格式（H3C R4970 G7 / HDM2.22）真实样例路径
+_NEW_SDS_DEFAULT = (
+    r'c:\Users\ganxin01\Documents\trae-work\ServerSystemTest\test-souce-data'
+    r'\log\log-mission-1\210235A4VBN26B0M0001_20261218T131537+0800.sds'
+)
+
 
 def _real_sds_path() -> str:
     """返回真实样例路径（--sds 注入优先，缺省用固定默认路径）。"""
     return _REAL_SDS_PATH or _REAL_SDS_DEFAULT
 
 
-def _run_cli(args_list: list) -> subprocess.CompletedProcess:
-    """以子进程调用 sds_parser.py（强制 UTF-8 输出），供 CLI 级用例使用。"""
+def _run_cli(args_list: list, extra: list[str] | None = None) -> subprocess.CompletedProcess:
+    """以子进程调用 sds_parser.py（强制 UTF-8 输出），供 CLI 级用例使用。
+
+    extra 为追加到命令行末尾的可选参数（如 ['--format', 'auto']）。
+    """
     env = dict(os.environ)
     env['PYTHONIOENCODING'] = 'utf-8'
     return subprocess.run(
-        [sys.executable, os.path.join(_REPO_ROOT, 'sds_parser.py'), *args_list],
+        [sys.executable, os.path.join(_REPO_ROOT, 'sds_parser.py'), *args_list, *(extra or [])],
         capture_output=True, text=True, encoding='utf-8', errors='replace',
         cwd=_REPO_ROOT, timeout=180,
     )
+
+
+def _read_report(sds_path: str) -> str:
+    """读取与 <sds_path> 同目录、同 basename 的 <basename>-report.md 文本。"""
+    base = os.path.splitext(os.path.basename(sds_path))[0]
+    report = os.path.join(os.path.dirname(os.path.abspath(sds_path)), f'{base}-report.md')
+    with open(report, encoding='utf-8') as f:
+        return f.read()
 
 
 # ---------- 测试用例 ----------
@@ -1730,6 +1747,26 @@ def test_parse_operate_log():
     assert any("immediate restart" in e.desc for e in ev)
     # 非命中关键词的记录（设置时间）应被过滤掉
     assert all("Set the HDM time" not in e.desc for e in ev)
+
+
+def test_cli_new_format():
+    """新格式真实样例 CLI 全链路：--format auto 探测新格式 → 生成含
+    R4970 G7 / SN / CPU 型号 / 整机信息章节的报告。"""
+    new = _NEW_SDS_DEFAULT
+    assert os.path.isfile(new), f'新格式样例缺失：{new}'
+    tmp_dir = tempfile.mkdtemp()
+    try:
+        copy = os.path.join(tmp_dir, os.path.basename(new))
+        shutil.copyfile(new, copy)
+        proc = _run_cli([copy], extra=["--format", "auto"])
+        assert proc.returncode == 0, f'CLI 失败：{proc.stdout}\n{proc.stderr}'
+        report = _read_report(copy)
+        assert 'H3C UniServer R4970 G7' in report, '报告应含产品型号'
+        assert '210235A4VBN26B0M0001' in report, '报告应含序列号'
+        assert 'S5000C B-EN48-C' in report, '报告应含 CPU 型号'
+        assert '## 1. 整机信息' in report, '报告应含整机信息章节'
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 # ---------- 运行器 ----------

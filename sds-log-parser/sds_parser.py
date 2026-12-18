@@ -24,9 +24,10 @@ from datetime import datetime
 
 from sds_ai import build_ai_payload, call_ai
 from sds_events import parse_event_csv, parse_sbe, parse_visible_log
-from sds_extract import SDSNotTarError, cleanup, extract_sds, read_text_file
+from sds_extract import SDSNotTarError, cleanup, detect_format, extract_sds, read_text_file
 from sds_health import assess_health
 from sds_inventory import parse_inventory
+from sds_new_formats import parse_new_inventory, parse_operate_log, parse_sel_list
 from sds_report import print_summary, render_report
 from sds_sensors import parse_sensors
 
@@ -63,16 +64,34 @@ def _run(args) -> int:
 
         files = result.files
 
-        # 事件：test.csv 优先，缺失时用 .sbe 兜底；两者皆无 → 空列表
-        events = parse_event_csv(files.get('event_csv'))
-        if not events:
-            events = parse_sbe(files.get('sbe'))
-        source_desc = ('test.csv' if files.get('event_csv')
-                       else ('.sbe 兜底' if events else '无事件来源'))
+        # 格式判定：--format 显式指定（old/new）优先，否则按特征键自动探测
+        fmt = args.format if getattr(args, 'format', None) in ('old', 'new') else detect_format(files)
+
+        if fmt == 'new':
+            # 新格式（R4970 G7 / HDM2.22）：清单 / SEL / OperateLog
+            inv = parse_new_inventory(files)
+            # 内存组件名取自 socket_id：新格式该字段为 int（_hex_int(CPUIndex)），
+            # 而 health 以之为组件名（旧格式该字段为字符串契约）；归一为字符串，
+            # 避免同「内存」类目内 int 名（清单）与 str 名（事件'Memory'）混排，
+            # 导致 sds_health 末尾排序 TypeError。
+            for mem in inv.memories:
+                sid = mem.get('socket_id')
+                if sid is not None and not isinstance(sid, str):
+                    mem['socket_id'] = str(sid)
+            sensors = parse_sensors(files.get('sensor_info_ini'))
+            events = parse_sel_list(files.get('sel_list')) + parse_operate_log(files)
+            source_desc = 'new'
+        else:
+            # 旧格式事件：test.csv 优先，缺失时用 .sbe 兜底；两者皆无 → 空列表
+            events = parse_event_csv(files.get('event_csv'))
+            if not events:
+                events = parse_sbe(files.get('sbe'))
+            source_desc = ('test.csv' if files.get('event_csv')
+                           else ('.sbe 兜底' if events else '无事件来源'))
+            inv = parse_inventory(files)
+            sensors = parse_sensors(files.get('sensor_info_ini'))
 
         visible_lines = parse_visible_log(files.get('visible_log'))
-        inv = parse_inventory(files)
-        sensors = parse_sensors(files.get('sensor_info_ini'))
 
         # 背板 Raid_BP_Conf_Info.ini 原文（T5 修复：含 "Failed To Match" 判提示）
         raid_bp_text = None
@@ -137,6 +156,8 @@ def main() -> None:
                         help='解包后保留临时目录（调试用）')
     parser.add_argument('--verbose', action='store_true',
                         help='打印各模块解析输出的详细统计')
+    parser.add_argument('--format', choices=['auto', 'old', 'new'], default='auto',
+                        help='日志格式：auto（默认，按特征键自动探测）/ old（旧格式）/ new（新格式）')
     args = parser.parse_args()
     sys.exit(_run(args))
 

@@ -592,7 +592,9 @@ $xorCsv = ''
 try {
     Start-Mock -AuthMode Basic -Brand Xorcore -RequireIfMatch
     $xorCsv = Join-Path $env:TEMP ('apply-xor-' + [guid]::NewGuid().ToString('N') + '.csv')
+    # accountsWrite=true（8f2e43f 后）会使本节点也走账号段：显式传 Admin/Taobao 密码，避免依赖环境 passwords.json / 交互输入
     $r = Invoke-ApplyAll @('-Base', $MockBase, '-User', 'admin', '-Pass', 'admin', '-Brand', 'XorcoreBMC',
+                           '-AdminPassword', 'admin123456', '-TaobaoPassword', 'Taobao1234',
                            '-TargetPath', $xorTarget, '-NoReboot', '-OutCsv', $xorCsv)
     Assert-Equal $r.ExitCode 0 -Msg 'Xorcore 写入应正常退出(0)'
     Assert-Equal ($r.Output -match 'HTTP 412') $false -Msg ('Xorcore 写入不应出现 If-Match 412（输出：' + $r.Output + '）')
@@ -601,7 +603,14 @@ try {
     Assert-Equal @($log | Where-Object { $_ -eq 'PATCH /redfish/v1/Systems/1/Bios/Settings 200' }).Count 2 -Msg '两行 BIOS 均应以 200 写入（MemoryInterleaving + PXEBootWaitTime）'
     Assert-Equal @($log | Where-Object { $_ -match ' 412$' }).Count 0 -Msg '不应出现 412'
     Assert-Equal @($log | Where-Object { $_ -match ' 400$' }).Count 0 -Msg 'Integer 字段不应因字符串下发被 400（Mock 报 must be of type Integer）'
-    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService' }).Count 0 -Msg 'Xorcore 未声明账号写能力，不应 PATCH 账号/密码策略'
+    # 依据提交 8f2e43f（2026-12-x）：中科可控（XorcoreBMC）开启账号写能力
+    #   （accountsWrite=true / passwordPolicyWrite=standard），故此节点用默认清单的账号段会真实写入账号/密码策略；
+    #   旧断言「未声明账号写能力 → 不应 PATCH 账号/密码策略（0）」已相对新品牌语义过期。
+    #   覆盖去向：无账号写能力品牌的「0 账号请求」由 test-multibrand-accounts.ps1（Unknown Apply 跳过）与
+    #   test-xorcore-config.ps1（无账号配置时不应发账号写请求）承担。
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/PasswordPolicy 200$' }).Count 1 -Msg 'accountsWrite=true 时应关闭密码复杂度（PasswordPolicy PATCH 200）'
+    Assert-Equal @($log | Where-Object { $_ -match '^PATCH /redfish/v1/AccountService/Accounts/1 200$' }).Count 1 -Msg 'accountsWrite=true 时应重置 admin 账号（Accounts/1 PATCH 200）'
+    Assert-Equal @($log | Where-Object { $_ -match '^POST /redfish/v1/AccountService/Accounts 201$' }).Count 1 -Msg 'accountsWrite=true 时应创建 taobao 账号（POST 201）'
 
     # Integer 需按数值下发：Mock 落库到 settings.Attributes（字符串会被 400 挡下，故落库值即下发类型证明）
     $db = Get-Content $script:MockStateFile -Raw -Encoding UTF8 | ConvertFrom-Json

@@ -23,7 +23,15 @@ public readonly record struct Result<T>
 
     public static Result<T> Ok(T value) => new(value, false, null);
 
-    public static Result<T> Missing(string reason) => new(default!, true, reason);
+    public static Result<T> Missing(string reason)
+    {
+        ArgumentNullException.ThrowIfNull(reason);
+        return new(default!, true, reason);
+    }
 
-    public static Result<T> Fail(string error) => new(default!, false, error);
+    public static Result<T> Fail(string error)
+    {
+        ArgumentNullException.ThrowIfNull(error);
+        return new(default!, false, error);
+    }
 }

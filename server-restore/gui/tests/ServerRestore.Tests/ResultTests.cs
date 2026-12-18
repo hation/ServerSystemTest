@@ -30,4 +30,11 @@ public class ResultTests
         Assert.False(r.IsMissing);
         Assert.Equal("http 500", r.Error);
     }
+
+    [Fact]
+    public void Missing_and_Fail_reject_null_reason()
+    {
+        Assert.Throws<ArgumentNullException>(() => Result<int>.Missing(null!));
+        Assert.Throws<ArgumentNullException>(() => Result<int>.Fail(null!));
+    }
 }

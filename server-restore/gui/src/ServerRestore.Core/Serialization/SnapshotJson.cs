@@ -21,7 +21,73 @@ public static class SnapshotJson
 
     public static string Serialize(Snapshot snapshot) => JsonSerializer.Serialize(snapshot, Options);
 
-    public static Snapshot Deserialize(string json) =>
-        JsonSerializer.Deserialize<Snapshot>(json, Options)
-        ?? throw new JsonException("快照 JSON 为 null，无法反序列化");
+    public static Snapshot Deserialize(string json)
+    {
+        var snapshot = JsonSerializer.Deserialize<Snapshot>(json, Options)
+            ?? throw new JsonException("快照 JSON 为 null，无法反序列化");
+
+        return Validate(snapshot);
+    }
+
+    /// <summary>
+    /// 浅校验：截断或手改坏的文件会让某些域/列表反序列化成 null，这里按"文件损坏"处理，
+    /// 而不是返回一个"看着采集成功、实际什么都没采到"的空快照（那会被下游当成 0 失败）。
+    /// 先校验 meta 及其三个清单，再校验各域。
+    /// </summary>
+    private static Snapshot Validate(Snapshot snapshot)
+    {
+        if (snapshot.Meta is null)
+        {
+            throw Incomplete("meta");
+        }
+
+        if (snapshot.Meta.ChannelsUsed is null)
+        {
+            throw Incomplete("meta.channels_used");
+        }
+
+        if (snapshot.Meta.Unknowns is null)
+        {
+            throw Incomplete("meta.unknowns");
+        }
+
+        if (snapshot.Meta.Warnings is null)
+        {
+            throw Incomplete("meta.warnings");
+        }
+
+        if (snapshot.Identity is null)
+        {
+            throw Incomplete("identity");
+        }
+
+        if (snapshot.Firmware is null)
+        {
+            throw Incomplete("firmware");
+        }
+
+        if (snapshot.Bios is null)
+        {
+            throw Incomplete("bios");
+        }
+
+        if (snapshot.Boot is null)
+        {
+            throw Incomplete("boot");
+        }
+
+        if (snapshot.Raid is null)
+        {
+            throw Incomplete("raid");
+        }
+
+        if (snapshot.Bmc is null)
+        {
+            throw Incomplete("bmc");
+        }
+
+        return snapshot;
+    }
+
+    private static JsonException Incomplete(string field) => new($"快照结构不完整：{field}");
 }

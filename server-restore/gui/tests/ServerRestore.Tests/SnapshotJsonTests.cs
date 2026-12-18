@@ -115,4 +115,45 @@ public class SnapshotJsonTests
     {
         Assert.Throws<System.Text.Json.JsonException>(() => SnapshotJson.Deserialize("null"));
     }
+
+    [Fact]
+    public void Deserialize_rejects_missing_sections()
+    {
+        const string json = """
+            {
+              "meta": {
+                "snapshot_id": "id1",
+                "stage": "P0",
+                "collected_at": "2026-01-01T00:00:00+00:00",
+                "collector_version": "0.1.0",
+                "channels_used": ["redfish"],
+                "unknowns": [],
+                "warnings": []
+              }
+            }
+            """;
+
+        var ex = Assert.Throws<System.Text.Json.JsonException>(() => SnapshotJson.Deserialize(json));
+        Assert.Contains("identity", ex.Message);
+    }
+
+    [Fact]
+    public void Deserialize_rejects_missing_meta_lists()
+    {
+        const string json = """
+            {
+              "meta": {
+                "snapshot_id": "id1",
+                "stage": "P0",
+                "collected_at": "2026-01-01T00:00:00+00:00",
+                "collector_version": "0.1.0",
+                "channels_used": ["redfish"],
+                "warnings": []
+              }
+            }
+            """;
+
+        var ex = Assert.Throws<System.Text.Json.JsonException>(() => SnapshotJson.Deserialize(json));
+        Assert.Contains("unknowns", ex.Message);
+    }
 }

@@ -1,0 +1,22 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1",
+  "Id": "1",
+  "Name": "UniServer R4970 G7",
+  "Manufacturer": "New H3C Technologies Co., Ltd.",
+  "Model": "UniServer R4970 G7",
+  "SerialNumber": "210235A1XXXX",
+  "BiosVersion": "5.30",
+  "ProcessorSummary": {
+    "Count": 2,
+    "Model": "Intel(R) Xeon(R) Gold 6330 CPU @ 2.00GHz"
+  },
+  "MemorySummary": {
+    "TotalSystemMemoryGiB": 512
+  },
+  "EthernetInterfaces": {
+    "@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces"
+  },
+  "Bios": {
+    "@odata.id": "/redfish/v1/Systems/1/Bios"
+  }
+}

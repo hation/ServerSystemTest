@@ -1,0 +1,6 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1/EthernetInterfaces/2",
+  "Id": "2",
+  "Name": "NIC.2",
+  "MACAddress": "00:11:22:33:44:66"
+}

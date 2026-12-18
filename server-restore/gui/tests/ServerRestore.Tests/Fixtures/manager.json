@@ -1,0 +1,6 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1",
+  "Id": "1",
+  "Name": "Manager",
+  "FirmwareVersion": "2.45"
+}

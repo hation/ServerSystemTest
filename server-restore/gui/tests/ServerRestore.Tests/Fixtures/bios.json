@@ -1,0 +1,9 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1/Bios",
+  "Id": "Bios",
+  "Version": "6.00",
+  "Attributes": {
+    "BootMode": "UEFI",
+    "SecureBoot": true
+  }
+}

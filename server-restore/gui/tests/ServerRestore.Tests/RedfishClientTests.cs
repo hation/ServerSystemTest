@@ -80,17 +80,18 @@ public class RedfishClientTests
 
         Assert.Equal(HttpMethod.Get, Assert.Single(handler.Requests).Method);
 
-        // 只读通道：不允许后续悄悄加 POST/PATCH/PUT/DELETE（写操作另走独立通道）
+        // 接口成员集合相等：比"写动词前缀黑名单"严，能拦住 ExecuteActionAsync（Redfish Actions 就是 POST）、
+        // CreateSessionAsync、SetBiosAttributeAsync 这类不叫 Post/Put/Patch/Delete 的写操作。
+        // .NET 8 下接口的 GetMethods() 只返回自身声明的成员，继承来的 Dispose 不在其中，所以这里要求恰好是 GetAsync。
+        Assert.Equal(new[] { "GetAsync" }, typeof(IRedfishClient).GetMethods().Select(m => m.Name).ToArray());
+
+        // 具体类型上再补一层：防止在 RedfishClient 上偷偷加写方法绕过接口，同时确认释放入口在
         var concreteNames = typeof(RedfishClient)
             .GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.Static)
             .Select(m => m.Name)
             .ToArray();
         Assert.DoesNotContain(concreteNames, IsWriteVerb);
         Assert.Contains("Dispose", concreteNames);
-
-        // 接口上只允许读取 + 释放；IDisposable 由创建者负责（采集器按接口持有连接池）
-        Assert.DoesNotContain(typeof(IRedfishClient).GetMethods().Select(m => m.Name), IsWriteVerb);
-        Assert.Contains("GetAsync", typeof(IRedfishClient).GetMethods().Select(m => m.Name));
     }
 
     [Fact]

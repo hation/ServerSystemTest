@@ -195,6 +195,42 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
+    public void Extra_controller_in_actual_is_not_silently_ignored()
+    {
+        // 基线 2 张 RAID 卡、当前 3 张：多出来的那张是真实差异，至少要记备注，不能被判成"不适用"后给 PASS
+        var controller = new RaidController(0, "H3C RAID PM8204", [], [], HasForeign: false);
+        var baseline = TestSnapshots.P0() with
+        {
+            Raid = new RaidSection([controller with { Index = 0 }, controller with { Index = 1 }]),
+        };
+        var actual = baseline with
+        {
+            Raid = new RaidSection([controller with { Index = 0 }, controller with { Index = 1 }, controller with { Index = 2 }]),
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Note, Result(report, "r3.raid.controller_model").Status);
+        Assert.NotEqual(Verdict.Pass, report.Overall);
+        Assert.Equal(Verdict.PassWithNotes, report.Overall);
+    }
+
+    [Fact]
+    public void Identical_snapshot_with_raid_passes()
+    {
+        // 两侧键完全相同（含集合）时仍必须是 PASS：基线与当前都没有"多出项"
+        var controller = new RaidController(0, "H3C RAID PM8204", [], [], HasForeign: false);
+        var snapshot = TestSnapshots.P0() with
+        {
+            Raid = new RaidSection([controller with { Index = 0 }, controller with { Index = 1 }]),
+        };
+
+        var report = RuleEvaluator.Evaluate(snapshot, snapshot, DefaultRules);
+
+        Assert.Equal(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
     public void Baseline_with_vd_makes_r2_unverified_not_fail()
     {
         // P0 基线本身带 VD 时"VD=0"这个清空判据不适用：只能给未验证，不能判失败

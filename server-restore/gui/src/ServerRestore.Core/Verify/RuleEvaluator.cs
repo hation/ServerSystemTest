@@ -169,7 +169,8 @@ public static class RuleEvaluator
 
     /// <summary>
     /// 相等判定：<see cref="Rule.Expected"/> 是字面量就与字面量比，是 null 就与基线同路径的值/子树比。
-    /// 基线没有这一项（版本无此项）按"不适用"处理，不阻塞结论；两侧都空串说明都没采到，也不能算相等。
+    /// 基线没有这一项、当前却有值（版本新增/多出的实例）只能记备注，不能判失败也不能当成"不适用"；
+    /// 两侧都没有时走 <see cref="EvaluateAt"/> 的"不适用"分支。两侧都空串说明都没采到，也不能算相等。
     /// </summary>
     private static RuleVerdict CompareEquals(
         Rule rule,
@@ -183,7 +184,7 @@ public static class RuleEvaluator
 
         if (expected.Kind == TargetKind.Missing)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Na, $"{path} 基线无此项");
+            return new RuleVerdict(rule.Id, RuleStatus.Note, $"{path} 基线无此项（当前多出/版本新增）");
         }
 
         if (actual.Kind == TargetKind.Scalar && expected.Kind == TargetKind.Scalar &&

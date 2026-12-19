@@ -35,7 +35,7 @@ public class RaidCollectorTests
             .Set(VolumePath, Volume("VD.0", "RAID10", Drive0, Drive1, Drive2))
             .Set(Drive0, Drive("Disk.0", oemSlot: 0))
             .Set(Drive1, Drive("Disk.1"))
-            .Set(Drive2, Drive("Disk", location: """[ { "Info": "Bay 2" } ]"""));
+            .Set(Drive2, Drive("Disk", location: """[ { "PartLocation": { "LocationOrdinalValue": 2 } } ]"""));
 
         var result = await new RaidCollector().CollectAsync(client, Resources, CancellationToken.None);
 
@@ -162,6 +162,83 @@ public class RaidCollectorTests
 
         Assert.True(result.IsOk, result.Error);
         Assert.True(Assert.Single(result.Value.Controllers).HasForeign);
+    }
+
+    [Fact]
+    public async Task Bay_id_keeps_the_bay_number_instead_of_the_trailing_number()
+    {
+        // 两个 Bay 的 Id 都以 :Enclosure.0 结尾，尾号相同也不是槽位：不能取 0，更不能因去重只剩一个成员盘
+        const string bay10 = ControllerPath + "/Drives/bay10";
+        const string bay11 = ControllerPath + "/Drives/bay11";
+        var client = new FakeClient()
+            .Set(StoragePath, Members(ControllerPath))
+            .Set(ControllerPath, Controller(ControllerPath, "H3C RAID PM8204", VolumesPath))
+            .Set(VolumesPath, Members(VolumePath))
+            .Set(VolumePath, Volume("VD.0", "RAID1", bay10, bay11))
+            .Set(bay10, Drive("Disk.Bay.10:Enclosure.0"))
+            .Set(bay11, Drive("Disk.Bay.11:Enclosure.0"));
+
+        var result = await new RaidCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        var vd = Assert.Single(Assert.Single(result.Value.Controllers).Vds);
+        Assert.Equal(new[] { 10, 11 }, vd.DriveSlots);
+    }
+
+    [Fact]
+    public async Task Long_physical_id_uses_its_bay_number()
+    {
+        // Dell 形态的长 Id：Bay.10 才是槽位，末尾的 1-1 不是
+        const string drivePath = ControllerPath + "/Drives/long";
+        var client = new FakeClient()
+            .Set(StoragePath, Members(ControllerPath))
+            .Set(ControllerPath, Controller(ControllerPath, "PERC H755", VolumesPath))
+            .Set(VolumesPath, Members(VolumePath))
+            .Set(VolumePath, Volume("VD.0", "RAID1", drivePath))
+            .Set(drivePath, Drive("Disk.Bay.10:Enclosure.Internal.0-1:RAID.Integrated.1-1"));
+
+        var result = await new RaidCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.Equal(new[] { 10 }, Assert.Single(Assert.Single(result.Value.Controllers).Vds).DriveSlots);
+    }
+
+    [Theory]
+    [InlineData("Absent")]
+    [InlineData("NotPresent")]
+    [InlineData("Disabled")]
+    [InlineData("Unknown")]
+    public async Task Negative_foreign_marker_is_not_a_foreign_configuration(string marker)
+    {
+        // "Absent"/"NotPresent"/"Disabled" 都是"没有外部配置"，不能因为非空就判真
+        var controller = Controller(ControllerPath, "H3C RAID PM8204", VolumesPath);
+        controller["Oem"] = new JsonObject { ["H3C"] = new JsonObject { ["ForeignConfig"] = marker } };
+        var client = new FakeClient()
+            .Set(StoragePath, Members(ControllerPath))
+            .Set(ControllerPath, controller)
+            .Set(VolumesPath, Members());
+
+        var result = await new RaidCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.False(Assert.Single(result.Value.Controllers).HasForeign);
+    }
+
+    [Fact]
+    public async Task Foreign_support_capability_is_not_a_foreign_marker()
+    {
+        // SupportsForeignConfig 是能力位，不代表当前真的有外部配置
+        var controller = Controller(ControllerPath, "H3C RAID PM8204", VolumesPath);
+        controller["Oem"] = new JsonObject { ["H3C"] = new JsonObject { ["SupportsForeignConfig"] = true } };
+        var client = new FakeClient()
+            .Set(StoragePath, Members(ControllerPath))
+            .Set(ControllerPath, controller)
+            .Set(VolumesPath, Members());
+
+        var result = await new RaidCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.False(Assert.Single(result.Value.Controllers).HasForeign);
     }
 
     private static JsonNode Members(params string[] paths) => new JsonObject

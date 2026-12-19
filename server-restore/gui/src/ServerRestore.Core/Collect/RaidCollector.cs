@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using ServerRestore.Core.Discovery;
 using ServerRestore.Core.Model;
 using ServerRestore.Core.Transport;
@@ -22,6 +23,13 @@ namespace ServerRestore.Core.Collect;
 /// </summary>
 public sealed class RaidCollector : ISectionCollector<RaidSection>
 {
+    /// <summary>物理盘 Id 里显式的槽位语义，如 <c>Disk.Bay.10:Enclosure.0</c> 的 10。</summary>
+    private static readonly Regex BaySlotPattern = new(
+        @"(?:Bay|Slot)[.\-_: ]*(\d+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex DigitRunPattern = new(@"\d+", RegexOptions.CultureInvariant);
+
     public string Domain => "raid";
 
     public async Task<Result<RaidSection>> CollectAsync(
@@ -216,7 +224,7 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
         foreach (var reference in references)
         {
             var drive = await ReadDriveAsync(client, reference, drives, ct).ConfigureAwait(false);
-            if (drive is not null && Slot(drive) is { } slot && !slots.Contains(slot))
+            if (drive is not null && Slot(drive) is { } slot)
             {
                 slots.Add(slot);
             }
@@ -312,13 +320,45 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
         member["RAIDType"] is not null || member["VolumeType"] is not null || member["Links"] is not null;
 
     /// <summary>
-    /// 槽位解析顺序：<c>Oem.*.Slot</c> → <c>Id</c> 尾号 → <c>Location</c> 里的第一个数字；
-    /// 都解析不出返回 null（调用方按"槽位未知"处理）。
+    /// 槽位解析顺序：<c>Oem.*.Slot</c> → <c>Id</c> 里 <c>Bay</c>/<c>Slot</c> 后跟的数字 →
+    /// <c>Location.PartLocation.LocationOrdinalValue</c> → 仅当 <c>Id</c> 只有一段数字时的尾号；
+    /// 都解析不出返回 null（调用方按"槽位未知"处理），不猜。
     /// </summary>
     private static int? Slot(JsonObject drive) =>
         Number(FindOem(drive, "Slot")) ??
-        (Text(drive, "Id") is { } id ? TrailingNumber(id) : null) ??
-        (drive["Location"] is { } location ? FirstNumber(location) : null);
+        (Text(drive, "Id") is { } id ? SlotFromId(id) : null) ??
+        SlotFromLocation(drive["Location"]);
+
+    /// <summary>
+    /// 从物理盘 <c>Id</c> 取槽位：<c>Disk.Bay.10:Enclosure.0</c> 取 10，而不是末尾的 0；
+    /// 没有 <c>Bay</c>/<c>Slot</c> 语义时，只有 Id 里恰好一段数字才把尾号当槽位（<c>Disk.1</c> → 1）。
+    /// 多段数字（如 <c>...0-1:RAID...1-1</c>）的尾号并不是槽位，返回 null。
+    /// </summary>
+    private static int? SlotFromId(string id)
+    {
+        var bay = BaySlotPattern.Match(id);
+        if (bay.Success &&
+            int.TryParse(bay.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var slot))
+        {
+            return slot;
+        }
+
+        return DigitRunPattern.Matches(id).Count == 1 ? TrailingNumber(id) : null;
+    }
+
+    /// <summary>物理盘 <c>Location</c> 的标准槽位：<c>PartLocation.LocationOrdinalValue</c>（数组取第一个有值的）。</summary>
+    private static int? SlotFromLocation(JsonNode? location)
+    {
+        return location switch
+        {
+            JsonArray array => array.OfType<JsonObject>().Select(Ordinal).FirstOrDefault(slot => slot is not null),
+            JsonObject entry => Ordinal(entry),
+            _ => null,
+        };
+
+        static int? Ordinal(JsonObject entry) =>
+            entry["PartLocation"] is JsonObject part ? Number(part["LocationOrdinalValue"]) : null;
+    }
 
     /// <summary>物理盘状态：标准 <c>Status.State</c>，其次 OEM 的 <c>State</c>；取不到留空串。</summary>
     private static string State(JsonObject drive) =>
@@ -368,6 +408,12 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
     {
         foreach (var (key, value) in node)
         {
+            // 能力位（SupportsForeignConfig 之类）只说明"支持"，不代表当前存在外部配置
+            if (key.Contains("support", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             if (key.Contains("foreign", StringComparison.OrdinalIgnoreCase) && Truthy(value) is { } flag)
             {
                 return flag;
@@ -390,7 +436,12 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
         return null;
     }
 
-    /// <summary>把标记值折成布尔：布尔原样，数字非 0 为真，字符串除 false/none/no/0 外非空为真。</summary>
+    /// <summary>
+    /// 把标记值折成布尔：布尔原样，数字非 0 为真；字符串只认明确的正值
+    /// （<c>present/foreign/detected/yes/true/1</c>）与明确的负值
+    /// （<c>absent/notpresent/disabled/off/unknown/none/no/false/0</c>），
+    /// 其它写法返回 null（判定不了），避免把 <c>Absent</c> 判成"有外部配置"。
+    /// </summary>
     private static bool? Truthy(JsonNode? node)
     {
         if (node is not JsonValue value)
@@ -413,16 +464,13 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
             return null;
         }
 
-        var normalized = text.Trim();
-        if (normalized.Length == 0)
+        var normalized = text.Replace(" ", string.Empty).Replace("_", string.Empty).Trim().ToLowerInvariant();
+        return normalized switch
         {
-            return null;
-        }
-
-        return !normalized.Equals("false", StringComparison.OrdinalIgnoreCase) &&
-               !normalized.Equals("none", StringComparison.OrdinalIgnoreCase) &&
-               !normalized.Equals("no", StringComparison.OrdinalIgnoreCase) &&
-               normalized != "0";
+            "present" or "foreign" or "detected" or "yes" or "true" or "1" => true,
+            "absent" or "notpresent" or "disabled" or "off" or "unknown" or "none" or "no" or "false" or "0" => false,
+            _ => null,
+        };
     }
 
     /// <summary>把 JSON 值读成整数（数字或数字字符串）；其它类型返回 null。</summary>
@@ -460,58 +508,6 @@ public sealed class RaidCollector : ISectionCollector<RaidSection>
 
         return start < text.Length &&
                int.TryParse(text.AsSpan(start), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
-            ? number
-            : null;
-    }
-
-    /// <summary>递归找 JSON 里的第一个数字：数字原样，字符串里取第一段连续数字（如 <c>"Bay 2"</c> → 2）。</summary>
-    private static int? FirstNumber(JsonNode? node)
-    {
-        switch (node)
-        {
-            case JsonValue value:
-                return Number(value) ?? (value.TryGetValue<string>(out var text) ? FirstNumberInText(text) : null);
-            case JsonObject obj:
-                foreach (var (_, child) in obj)
-                {
-                    if (FirstNumber(child) is { } found)
-                    {
-                        return found;
-                    }
-                }
-
-                return null;
-            case JsonArray array:
-                foreach (var child in array)
-                {
-                    if (FirstNumber(child) is { } found)
-                    {
-                        return found;
-                    }
-                }
-
-                return null;
-            default:
-                return null;
-        }
-    }
-
-    private static int? FirstNumberInText(string text)
-    {
-        var start = 0;
-        while (start < text.Length && !char.IsDigit(text[start]))
-        {
-            start++;
-        }
-
-        var end = start;
-        while (end < text.Length && char.IsDigit(text[end]))
-        {
-            end++;
-        }
-
-        return end > start &&
-               int.TryParse(text.AsSpan(start, end - start), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
             ? number
             : null;
     }

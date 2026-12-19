@@ -201,6 +201,24 @@ public class SnapshotStoreTests
     }
 
     [Fact]
+    public void List_by_serial_counts_the_files_it_had_to_skip()
+    {
+        // 读不了的文件不能静默丢弃：调用方（CLI/GUI）必须能把"N 份读不了"报给用户
+        var store = new SnapshotStore(TestPaths.TempDir());
+        var good = store.Save(TestSnapshots.P0());
+        var directory = Path.GetDirectoryName(good)!;
+        File.WriteAllText(Path.Combine(directory, "P0-8.json"), "{ \"meta\": {");
+        File.WriteAllText(Path.Combine(directory, "P0-9.json"), "not json at all");
+
+        var listed = store.ListBySerial(Serial, out var skipped);
+
+        Assert.Equal(new[] { "snap-p0" }, listed.Select(s => s.Meta.SnapshotId));
+        Assert.Equal(2, skipped);
+        // 不报数的旧入口保留，行为不变
+        Assert.Single(store.ListBySerial(Serial));
+    }
+
+    [Fact]
     public void List_by_serial_on_missing_root_is_empty()
     {
         var root = Path.Combine(TestPaths.TempDir(), "not-created");

@@ -215,6 +215,7 @@ public static class Program
         }
 
         WriteVerifySummary(stdout, verification);
+        WriteNotices(stdout, verification);
 
         if (command.Out is { } reportPath)
         {
@@ -242,28 +243,49 @@ public static class Program
                 verification.Report, verification.Actual, verification.Baseline));
         }
 
+        WriteNotices(stdout, verification);
         return ExitCodes.From(verification.Report.Overall);
     }
 
-    /// <summary>一次校验的输入与结果：当前快照、基线（可能没有）与规则求值。</summary>
-    private sealed record Verification(Snapshot Actual, Snapshot? Baseline, VerifyReport Report);
+    /// <summary>
+    /// 两条最容易被误读的说明，<c>verify</c> / <c>report</c> 都要打：
+    /// 1. 库里有读不了（已跳过）的快照——少了一份可比对的快照不能被当成没发生；
+    /// 2. 当前快照本身也是 P0——此时的比对只说明采集稳定性，不代表还原后状态。
+    /// </summary>
+    private static void WriteNotices(TextWriter stdout, Verification verification)
+    {
+        if (verification.Skipped > 0)
+        {
+            stdout.WriteLine($"另有 {verification.Skipped} 份快照读取失败（已跳过）");
+        }
+
+        if (string.Equals(verification.Actual.Meta.Stage, BaselineStage, StringComparison.OrdinalIgnoreCase))
+        {
+            stdout.WriteLine("当前快照本身也是 P0：本次比对只说明采集稳定性，不代表还原后状态");
+        }
+    }
+
+    /// <summary>一次校验的输入与结果：当前快照、基线（可能没有）、规则求值，以及读不了被跳过的快照份数。</summary>
+    private sealed record Verification(Snapshot Actual, Snapshot? Baseline, VerifyReport Report, int Skipped);
 
     /// <summary>
     /// 载入快照并求值。当前快照取 <c>--actual</c> 或库里同 SN 最新一份；基线取 <c>--baseline</c>
     /// 或同 SN 最新 P0。找不到当前快照写 stderr 返回 null（退 1）；没有基线不是错误，退 4 由结论决定。
+    /// 库里读不了（已跳过）的快照份数一并带出去，由调用方报给用户。
     /// </summary>
     private static Verification? Evaluate(ParsedCommand command, TextWriter stderr)
     {
         var store = new SnapshotStore(command.StoreRoot);
 
         Snapshot actual;
+        var skipped = 0;
         if (command.Actual is { } actualPath)
         {
             actual = store.Load(actualPath);
         }
         else
         {
-            var snapshots = store.ListBySerial(command.Serial);
+            var snapshots = store.ListBySerial(command.Serial, out skipped);
             if (snapshots.Count == 0)
             {
                 stderr.WriteLine($"快照库里没有 SN {command.Serial} 的采集记录：{command.StoreRoot}");
@@ -274,13 +296,19 @@ public static class Program
         }
 
         // 采集时身份没读到（SN 为空）就没有"同 SN"可查：按无基线处理（结论 Unverified），不抛参数异常
+        var baselineSkipped = 0;
         var baseline = command.Baseline is { } baselinePath
             ? store.Load(baselinePath)
             : string.IsNullOrWhiteSpace(actual.Identity.SerialNumber)
                 ? null
-                : LatestP0(store.ListBySerial(actual.Identity.SerialNumber), actual);
+                : LatestP0(store.ListBySerial(actual.Identity.SerialNumber, out baselineSkipped), actual);
 
-        return new Verification(actual, baseline, RuleEvaluator.Evaluate(actual, baseline, RuleSet.LoadDefault()));
+        // 两次列举查的是同一个 SN（同一批文件）：取较大值而不是相加，避免把同一份读不了的文件报两遍
+        return new Verification(
+            actual,
+            baseline,
+            RuleEvaluator.Evaluate(actual, baseline, RuleSet.LoadDefault()),
+            Math.Max(skipped, baselineSkipped));
     }
 
     /// <summary>缺省基线：同 SN 最新一份 P0（按采集时间升序取最后一份），排除当前快照自身。</summary>
@@ -291,7 +319,7 @@ public static class Program
 
     private static void WriteVerifySummary(TextWriter stdout, Verification verification)
     {
-        var (actual, baseline, report) = verification;
+        var (actual, baseline, report, _) = verification;
 
         stdout.WriteLine(
             $"机型：{OrDash(actual.Identity.Model)}  SN：{OrDash(actual.Identity.SerialNumber)}  " +

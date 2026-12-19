@@ -87,10 +87,18 @@ public sealed class SnapshotStore
     /// 按序列号列举快照（跨机型目录），按采集时间升序；时间戳相同的按 <c>SnapshotId</c>、再按文件路径定序，
     /// 保证两次列举顺序一致。损坏/半截/正被写入的文件跳过（一条坏文件不能让整台机器列不出来），根目录不存在返回空列表。
     /// </summary>
-    public IReadOnlyList<Snapshot> ListBySerial(string serialNumber)
+    public IReadOnlyList<Snapshot> ListBySerial(string serialNumber) => ListBySerial(serialNumber, out _);
+
+    /// <summary>
+    /// 同上，并把"读取失败被跳过"的份数带出来：静默跳过会让"少了一份可比对的快照"看起来像没发生，
+    /// 调用方（CLI/GUI）必须能把它报给用户。
+    /// </summary>
+    /// <param name="skipped">损坏/占用/无权限而跳过的文件份数。</param>
+    public IReadOnlyList<Snapshot> ListBySerial(string serialNumber, out int skipped)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(serialNumber);
 
+        skipped = 0;
         if (!Directory.Exists(_rootDir))
         {
             return Array.Empty<Snapshot>();
@@ -127,6 +135,8 @@ public sealed class SnapshotStore
                 // 无权限读取：同上
             }
         }
+
+        skipped = files.Count - snapshots.Count;
 
         return snapshots
             .OrderBy(entry => entry.Snapshot.Meta.CollectedAt)

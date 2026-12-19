@@ -139,6 +139,19 @@ public class SnapshotCollectorTests
     }
 
     [Fact]
+    public async Task Zero_nics_becomes_unknown()
+    {
+        // 一张网卡都没采到不等于"这台机器没有网卡"：不写 unknowns，R1 会把空列表当成"一致"
+        var system = FixtureNode("system.json");
+        system.AsObject().Remove("EthernetInterfaces");
+
+        var snapshot = await CollectAsync(Healthy().Set(SystemPath, system));
+
+        Assert.Empty(snapshot.Identity.Nics);
+        Assert.Contains("identity.nics 为空", snapshot.Meta.Unknowns);
+    }
+
+    [Fact]
     public async Task Unknowns_are_deduplicated_and_sorted()
     {
         // 同一原因被多个域/多条数据重复报出时只留一条，并按序排列，便于跨快照 diff

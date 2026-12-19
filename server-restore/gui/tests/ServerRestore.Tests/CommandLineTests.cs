@@ -202,6 +202,44 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("NOSUCHSN", stderr, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Verify_reports_snapshots_it_could_not_read()
+    {
+        // 库里有读不了的快照必须报数：否则"少了一份可比对的快照"会被当成没发生
+        var store = new SnapshotStore(_dir);
+        var p0 = store.Save(WithStage(TestSnapshots.P0(), "P0"));
+        store.Save(WithStage(TestSnapshots.P0(), "P3"));
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(p0)!, "P3-9.json"), "{ \"meta\": {");
+
+        var (code, stdout, _) = await RunAsync("verify", "--sn", "210235A1XX", "--store", _dir);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("另有 1 份快照读取失败（已跳过）", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_says_so_when_the_current_snapshot_is_also_p0()
+    {
+        // 最新一份也是 P0 时，本次比对只说明采集稳定性；不能说成"还原后状态与基线一致"
+        var store = new SnapshotStore(_dir);
+        var first = WithStage(TestSnapshots.P0(), "P0");
+        store.Save(first);
+        store.Save(first with
+        {
+            Meta = first.Meta with
+            {
+                SnapshotId = "P0-210235A1XX-second",
+                CollectedAt = first.Meta.CollectedAt.AddHours(1),
+            },
+        });
+
+        var (code, stdout, _) = await RunAsync("verify", "--sn", "210235A1XX", "--store", _dir);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("当前快照本身也是 P0", stdout, StringComparison.Ordinal);
+        Assert.Contains("不代表还原后状态", stdout, StringComparison.Ordinal);
+    }
+
     private static async Task<(int Code, string Stdout, string Stderr)> RunAsync(params string[] args)
     {
         var stdout = new StringWriter();

@@ -160,7 +160,12 @@ public sealed class SnapshotCollector
             unknowns.Add("identity.cpu_count 为空");
         }
 
-        if (identity.Nics.Any(nic => string.IsNullOrWhiteSpace(nic.Mac)))
+        if (identity.Nics.Count == 0)
+        {
+            // 一张网卡都没采到：空的网卡列表不能当成"这台机器没有网卡"，R1 会据此假一致
+            unknowns.Add("identity.nics 为空");
+        }
+        else if (identity.Nics.Any(nic => string.IsNullOrWhiteSpace(nic.Mac)))
         {
             unknowns.Add("identity.nics 的 MAC 为空");
         }

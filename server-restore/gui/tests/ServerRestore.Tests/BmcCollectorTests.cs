@@ -65,6 +65,9 @@ public class BmcCollectorTests
         var error = result.Error ?? string.Empty;
         Assert.Contains("bmc.users", error);
         Assert.Contains("403", error);
+        // 账号表读不到时整域已缺失，不该再去探测网络/服务（白打 GET，还可能触发额外锁定）
+        Assert.DoesNotContain(InterfaceCollectionPath, client.Requests);
+        Assert.DoesNotContain(NetworkProtocolPath, client.Requests);
     }
 
     [Fact]

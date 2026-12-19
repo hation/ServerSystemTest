@@ -166,6 +166,7 @@ public sealed class BmcCollector : ISectionCollector<BmcSection>
         {
             if (protocolObject[name] is JsonObject protocol && Bool(protocol["ProtocolEnabled"]) is { } enabled)
             {
+                // 键为小写协议名是模型层的跨任务契约（见 BmcSection.Services），下游按同一套键查
                 services[name.ToLowerInvariant()] = enabled;
             }
         }

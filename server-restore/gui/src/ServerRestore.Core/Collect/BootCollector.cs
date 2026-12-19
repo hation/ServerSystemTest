@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using ServerRestore.Core.Discovery;
 using ServerRestore.Core.Model;
@@ -9,7 +10,8 @@ namespace ServerRestore.Core.Collect;
 /// 启动域采集：读 System 的 <c>Boot</c> 对象得到启动顺序与启动项，启动模式的口径与 BIOS 域一致
 /// （见 <see cref="BootModeReader"/>）。
 /// <para>
-/// 启动顺序取 <c>Boot.BootOrder</c>；启动项取 <c>BootOptions</c> 集合（先用 System 或 Boot 里的链接，
+/// 启动顺序取 <c>Boot.BootOrder</c>；标准字段为空时退回 BIOS 属性的 <c>BootOrder1..N</c>（H3C 实测位置），
+/// 两处都取不到才给空列表。启动项取 <c>BootOptions</c> 集合（先用 System 或 Boot 里的链接，
 /// 没有链接才退回 <c>{SystemPath}/BootOptions</c> 的标准位置）。缺省一律给空列表而不是 null，
 /// 取不到启动项不影响启动域成立；单个启动项读不到时仍以资源路径占位，保住启动项数量事实。
 /// </para>
@@ -20,6 +22,9 @@ namespace ServerRestore.Core.Collect;
 /// </summary>
 public sealed class BootCollector : ISectionCollector<BootSection>
 {
+    /// <summary>BIOS 属性里启动顺序的键前缀，实际键形如 <c>BootOrder1</c>。</summary>
+    private const string OrderAttributePrefix = "BootOrder";
+
     public string Domain => "boot";
 
     public async Task<Result<BootSection>> CollectAsync(
@@ -54,6 +59,12 @@ public sealed class BootCollector : ISectionCollector<BootSection>
                    BootModeReader.FromOverride(boot);
 
         var order = ReadOrder(boot);
+        if (order.Count == 0 && attributes is not null)
+        {
+            // 标准字段为空时才回退：H3C 把启动顺序放在 BIOS 属性 BootOrder1..N 里
+            order = ReadOrderFromAttributes(attributes);
+        }
+
         var entries = await ReadEntriesAsync(client, systemObject, boot, resources.SystemPath, ct).ConfigureAwait(false);
 
         if (mode is null && order.Count == 0 && entries.Count == 0)
@@ -82,6 +93,35 @@ public sealed class BootCollector : ISectionCollector<BootSection>
         }
 
         return order;
+    }
+
+    /// <summary>
+    /// 启动顺序兜底：H3C 实测把顺序放在 BIOS 属性 <c>BootOrder1..N</c>（值是 <c>Hard Disk</c>/<c>Network</c> 这类），
+    /// 按后缀数字序号排序（<c>BootOrder10</c> 排在 <c>BootOrder3</c> 之后），空值跳过；没有这类键给空列表。
+    /// </summary>
+    private static IReadOnlyList<string> ReadOrderFromAttributes(IReadOnlyDictionary<string, string> attributes)
+    {
+        var order = new SortedDictionary<int, string>();
+        foreach (var (key, value) in attributes)
+        {
+            if (key.Length <= OrderAttributePrefix.Length ||
+                !key.StartsWith(OrderAttributePrefix, StringComparison.Ordinal) ||
+                !int.TryParse(
+                    key.AsSpan(OrderAttributePrefix.Length),
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var index))
+            {
+                continue;
+            }
+
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                order[index] = value.Trim();
+            }
+        }
+
+        return order.Values.ToList();
     }
 
     /// <summary>

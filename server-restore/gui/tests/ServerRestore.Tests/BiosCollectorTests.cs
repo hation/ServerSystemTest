@@ -206,6 +206,52 @@ public class BiosCollectorTests
     }
 
     [Fact]
+    public async Task Boot_order_prefers_the_standard_boot_order_field()
+    {
+        // 标准字段有值就用标准值，不再回退到属性，避免顺序口径在两处漂移
+        var client = new FakeClient()
+            .Set(SystemPath, SystemWithBoot("""{ "BootOrder": [ "Boot0001", "Boot0002" ] }"""))
+            .Set(BiosPath, Bios("""{ "BootMode": "UEFI", "BootOrder1": "Network", "BootOrder2": "CD/DVD" }"""));
+
+        var result = await new BootCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        Assert.Equal(new[] { "Boot0001", "Boot0002" }, result.Value.Order);
+    }
+
+    [Fact]
+    public async Task Boot_order_falls_back_to_the_bios_attribute_indices_in_numeric_order()
+    {
+        // H3C 实测把启动顺序放在属性 BootOrder1..N：乱序给出、含空值，也要按序号排序并跳过空值
+        var client = new FakeClient()
+            .Set(SystemPath, SystemWithBoot("""{ "BootSourceOverrideMode": "UEFI" }"""))
+            .Set(
+                BiosPath,
+                Bios("""{ "BootOrder3": "CD/DVD", "BootOrder1": "Hard Disk", "BootOrder2": "Network", "BootOrder4": "  ", "BootOrder10": "Other Device" }"""));
+
+        var result = await new BootCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        Assert.True(result.IsOk, result.Error);
+        // 按数字序号排序（10 排在 3 之后），空值跳过
+        Assert.Equal(new[] { "Hard Disk", "Network", "CD/DVD", "Other Device" }, result.Value.Order);
+    }
+
+    [Fact]
+    public async Task Boot_order_stays_empty_when_neither_source_has_it()
+    {
+        var client = new FakeClient()
+            .Set(SystemPath, SystemWithBoot("{}"))
+            .Set(BiosPath, Bios("""{ "BootMode": "UEFI" }"""));
+
+        var result = await new BootCollector().CollectAsync(client, Resources, CancellationToken.None);
+
+        // 两处都没有顺序：给空列表，不报错（启动域靠启动模式成立）
+        Assert.True(result.IsOk, result.Error);
+        Assert.Equal("UEFI", result.Value.Mode);
+        Assert.Empty(result.Value.Order);
+    }
+
+    [Fact]
     public async Task Missing_bios_still_leaves_the_boot_domain_ok()
     {
         // BiosPath == null：BIOS 域 Missing，但启动域靠 System 里的信息仍可 Ok

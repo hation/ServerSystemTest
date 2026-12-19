@@ -35,15 +35,15 @@ public sealed class SnapshotPairingTests
     [Fact]
     public void Select_uses_that_baseline_when_latest_is_p0()
     {
-        // 刚采完基线：最新一份是 P0，不能与旧 P0 互比（旧口径会给出误导性的 Fail）
+        // 刚采完基线：最新一份是 P0；更早的 P1 描述的是旧基线下的状态，不能拿它当"当前"
         var oldP0 = Snap("P0-old", "P0", Base);
-        var newP0 = Snap("P0-new", "P0", Base.AddHours(1));
         var olderP1 = Snap("P1-old", "P1", Base.AddMinutes(30));
+        var newP0 = Snap("P0-new", "P0", Base.AddHours(1));
 
         var pair = SnapshotPairing.Select(new[] { oldP0, olderP1, newP0 });
 
         Assert.Equal("P0-new", pair.Baseline!.Meta.SnapshotId);
-        Assert.Equal("P1-old", pair.Actual!.Meta.SnapshotId);
+        Assert.Null(pair.Actual);
     }
 
     [Fact]
@@ -56,6 +56,33 @@ public sealed class SnapshotPairingTests
 
         Assert.Equal("P0-b", pair.Baseline!.Meta.SnapshotId);
         Assert.Null(pair.Actual);
+    }
+
+    [Fact]
+    public void Select_returns_baseline_only_when_latest_p0_is_newer_than_the_non_baseline()
+    {
+        // 现场顺序：采集基线(P0) → 在线校验(P1) → 改配置 → 重新采集基线(P0)
+        // 新 P0 晚于旧 P1：旧 P1 描述的是改配置之前的状态，不能拿它和新基线比（会误判 Fail）
+        var p1 = Snap("P1-old", "P1", Base.AddHours(1));
+        var newP0 = Snap("P0-new", "P0", Base.AddHours(2));
+
+        var pair = SnapshotPairing.Select(new[] { p1, newP0 });
+
+        Assert.Equal("P0-new", pair.Baseline!.Meta.SnapshotId);
+        Assert.Null(pair.Actual);
+    }
+
+    [Fact]
+    public void Select_still_pairs_when_non_baseline_is_newer_than_latest_p0()
+    {
+        // 守卫不得误伤正常顺序：旧 P0 基线 + 更新的 P1 仍要配对
+        var p0 = Snap("P0-a", "P0", Base);
+        var p1 = Snap("P1-new", "P1", Base.AddHours(1));
+
+        var pair = SnapshotPairing.Select(new[] { p0, p1 });
+
+        Assert.Equal("P0-a", pair.Baseline!.Meta.SnapshotId);
+        Assert.Equal("P1-new", pair.Actual!.Meta.SnapshotId);
     }
 
     [Fact]

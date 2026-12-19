@@ -283,8 +283,9 @@ public partial class MainWindow : HandyControl.Controls.Window
     }
 
     /// <summary>
-    /// 取同 SN 最新快照 vs 最新 P0（排除当前快照自身），本地求值并写 Markdown 报告。
-    /// 没有可读快照/规则缺失/写盘失败都返回 null 并给状态，不生成"看起来成功"的空报告。
+    /// 按 <see cref="SnapshotPairing"/> 的口径取"基线 vs 当前"（最新一份是 P0 时它即基线，
+    /// 早于该基线的旧 P1 不算当前），本地求值并写 Markdown 报告。
+    /// 没有可读快照/只有基线/规则缺失/写盘失败都返回 null 并给状态，不生成"看起来成功"的空报告。
     /// </summary>
     private ReportOutcome? WriteReport(string serial)
     {

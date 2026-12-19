@@ -47,6 +47,29 @@ public class DiffEngineTests
     }
 
     [Fact]
+    public void Ignores_stage_because_verify_always_compares_p0_with_a_later_stage()
+    {
+        // 验证场景固定是 "P0 基线 vs 当前阶段"，把 stage 计入差异会让零差异永远表达不出来
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with { Meta = baseline.Meta with { Stage = "P2" } };
+
+        Assert.Empty(DiffEngine.Compare(baseline, actual));
+    }
+
+    [Fact]
+    public void Empty_boot_order_has_placeholder()
+    {
+        var baseline = TestSnapshots.P0();
+        var emptyOrder = baseline with { Boot = baseline.Boot with { Order = [] } };
+
+        Assert.Equal("<none>", SnapshotFlattener.Flatten(emptyOrder)["boot.order"]);
+        // 清空启动顺序必须能被看见，而不是"键消失"后无从判断
+        Assert.Contains(DiffEngine.Compare(emptyOrder, baseline), diff =>
+            diff.Domain == "boot" && diff.Path == "order" &&
+            diff.Baseline == "<none>" && diff.Actual is null && diff.Kind == DiffKind.MissingInActual);
+    }
+
+    [Fact]
     public void Ignores_volatile_keys()
     {
         var baseline = TestSnapshots.P0();

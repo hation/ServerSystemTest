@@ -6,8 +6,9 @@ namespace ServerRestore.Core.Diff;
 /// 两份快照的差异引擎：先摊平成路径字典（<see cref="SnapshotFlattener"/>），再逐键比字符串原值。
 /// <para>
 /// 三条约定：
-/// 1. 易变键不参与比较：<c>meta.snapshot_id</c>/<c>collected_at</c>/<c>collector_version</c>/
-///    <c>channels_used</c>/<c>warnings</c>。它们每次采集都变，计入差异会淹没真正的变化；
+/// 1. 易变键不参与比较：<c>meta.snapshot_id</c>/<c>stage</c>/<c>collected_at</c>/<c>collector_version</c>/
+///    <c>channels_used</c>/<c>warnings</c>。它们每次采集都变（验证固定是"P0 基线 vs 当前阶段"，
+///    stage 必然不同），计入差异会淹没真正的变化；
 ///    而 <c>meta.unknowns</c> <b>不忽略</b>——"哪一项没采到"变了是必须让人看见的差异。
 /// 2. 值只按序数比较，不做模糊归一：<c>"1"</c> 与 <c>"1.0"</c> 算差异（类型归一已在采集器完成）。
 /// 3. 输出先按域、再按路径（序数）排序，同一输入两次比较给出完全相同的顺序。
@@ -19,6 +20,7 @@ public static class DiffEngine
     private static readonly string[] IgnoredKeys =
     [
         "meta.snapshot_id",
+        "meta.stage",
         "meta.collected_at",
         "meta.collector_version",
         "meta.channels_used",

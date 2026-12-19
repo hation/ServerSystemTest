@@ -120,7 +120,15 @@ public static class SnapshotFlattener
     private static void FlattenBoot(BootSection boot, Dictionary<string, string> flat)
     {
         flat["boot.mode"] = boot.Mode ?? string.Empty;
-        FlattenTexts("boot.order", boot.Order, flat);
+
+        if (boot.Order.Count == 0)
+        {
+            flat["boot.order"] = NonePlaceholder;
+        }
+        else
+        {
+            FlattenTexts("boot.order", boot.Order, flat);
+        }
 
         if (boot.Entries.Count == 0)
         {

@@ -9,6 +9,8 @@ tools\dev\deploy.ps1 —— 安全部署到运行目录（占用检测 + 备份 
 
 参数：
   -Target   fru / config / aoto / restore / all（默认 all，逗号分隔）
+            all = fru + config + aoto；restore 只在显式指定时部署（需先跑 server-restore\gui\pack-gui.ps1），
+            避免缺 restore 包时把既有三件套的部署一起挡掉
   -ZipPath  可选；指定后只部署该 zip（要求只有一个 target），默认用各工具 dist\ 下的使用版 zip
   -Force    强杀正在运行的对应进程（含残留的常驻 Session worker）后再部署
   -DryRun   只做前置检查、占用检测与常驻 worker 探测，打印将要执行的动作后退出：
@@ -84,11 +86,11 @@ function Resolve-Targets {
                 Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/restore/all）" -f $part) -ForegroundColor Red
                 exit 1
             }
-            if ($p -eq 'all') { $list += @('fru', 'config', 'aoto', 'restore') } else { $list += $p }
+            if ($p -eq 'all') { $list += @('fru', 'config', 'aoto') } else { $list += $p }
         }
     }
     $uniq = @($list | Select-Object -Unique)
-    if ($uniq.Count -eq 0) { $uniq = @('fru', 'config', 'aoto', 'restore') }
+    if ($uniq.Count -eq 0) { $uniq = @('fru', 'config', 'aoto') }
     return $uniq
 }
 

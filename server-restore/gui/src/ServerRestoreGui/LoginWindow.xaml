@@ -1,0 +1,29 @@
+<hc:Window x:Class="ServerRestoreGui.LoginWindow"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           xmlns:sw="clr-namespace:ServerTools.Gui.Wpf;assembly=ServerTools.Gui.Wpf"
+           Title="Server Restore — 登录"
+           Width="820" MinWidth="780" SizeToContent="Height"
+           WindowStartupLocation="CenterScreen"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <StackPanel Margin="{StaticResource Spacing.L}">
+    <TextBlock Text="Server Restore 服务器还原验收"
+               FontSize="{StaticResource FontSize.Title}" FontWeight="Bold"/>
+    <TextBlock Text="首次使用需登录 HDM（BMC）：成功后本机记住主机与凭据，之后启动直接进主窗口、无需联网。"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               FontSize="{StaticResource FontSize.Caption}"
+               TextWrapping="Wrap"
+               Margin="{StaticResource Spacing.XS}"/>
+
+    <!-- 共享连接面板：本页只用它的「连接」按钮，连接 = 只读能力探测（校验地址/账号/口令可用） -->
+    <sw:ConnectionPanel x:Name="Conn" ConnectButtonText="连接并进入"/>
+
+    <TextBlock x:Name="StatusText"
+               Text="请输入 HDM 地址、用户名与密码后连接。"
+               TextWrapping="Wrap"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.XS}"/>
+  </StackPanel>
+</hc:Window>

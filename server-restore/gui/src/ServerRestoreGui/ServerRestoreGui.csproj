@@ -7,10 +7,18 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>ServerRestoreGui</RootNamespace>
+    <!-- 自定义入口：创建窗口前声明高 DPI 感知并强制软件渲染（与三件套一致） -->
+    <StartupObject>ServerRestoreGui.Program</StartupObject>
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- 与三件套同一版本，只为渲染共享 ConnectionPanel/主题所需要的控件集 -->
+    <PackageReference Include="HandyControl" Version="3.5.1" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\ServerRestore.Core\ServerRestore.Core.csproj" />
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Wpf\ServerTools.Gui.Wpf.csproj" />
   </ItemGroup>
 
 </Project>

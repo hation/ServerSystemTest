@@ -16,6 +16,8 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\ServerRestore.Core\ServerRestore.Core.csproj" />
     <ProjectReference Include="..\..\src\ServerRestore.Cli\ServerRestore.Cli.csproj" />
+    <!-- 连接记忆的用例直接读共享登录记忆（login.json），显式引用避免依赖传递引用 -->
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Core\ServerTools.Gui.Core.csproj" />
   </ItemGroup>
 
   <ItemGroup>

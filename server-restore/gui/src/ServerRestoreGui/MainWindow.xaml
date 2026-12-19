@@ -1,9 +1,73 @@
-<Window x:Class="ServerRestoreGui.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Server Restore"
-        Width="1200" Height="760"
-        MinWidth="900" MinHeight="560"
-        WindowStartupLocation="CenterScreen">
-  <Grid/>
-</Window>
+<hc:Window x:Class="ServerRestoreGui.MainWindow"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="Server Restore — 服务器还原验收"
+           Width="1180" Height="720"
+           MinWidth="900" MinHeight="560"
+           WindowStartupLocation="CenterScreen"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}">
+  <Grid Margin="{StaticResource Spacing.M}">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- 顶部连接状态条：当前主机 + 切换/连接（脱机时也显示，离线动作不需要会话） -->
+    <hc:Card Grid.Row="0" Padding="{StaticResource Spacing.S}" Margin="{StaticResource Spacing.XS}">
+      <DockPanel LastChildFill="True">
+        <Button x:Name="SwitchButton" Content="切换/连接" DockPanel.Dock="Right"
+                Style="{StaticResource ButtonDefault}" MinWidth="110" Height="32"
+                Click="SwitchConnection" Margin="{StaticResource Spacing.XS}"/>
+        <TextBlock x:Name="HostText" Text="当前主机：-" VerticalAlignment="Center"
+                   Margin="{StaticResource Spacing.XS}"/>
+      </DockPanel>
+    </hc:Card>
+
+    <!-- 快照库概况：读不了的文件必须显式报数（ListBySerial 会静默跳过） -->
+    <TextBlock Grid.Row="1" x:Name="SnapshotNote" Text="正在读取快照库…"
+               FontSize="{StaticResource FontSize.Caption}"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               TextWrapping="Wrap"
+               Margin="{StaticResource Spacing.XS}"/>
+
+    <!-- 机器列表：SN / 机型 / 最近基线时间 / 最近结论；列表只读本地快照，无需联网 -->
+    <DataGrid Grid.Row="2" x:Name="MachineGrid"
+              AutoGenerateColumns="False" IsReadOnly="True" CanUserAddRows="False"
+              SelectionMode="Single" SelectionUnit="FullRow"
+              HeadersVisibility="Column" GridLinesVisibility="Horizontal"
+              Margin="{StaticResource Spacing.XS}">
+      <DataGrid.Columns>
+        <DataGridTextColumn Header="SN" Binding="{Binding Serial}" Width="200"/>
+        <DataGridTextColumn Header="机型" Binding="{Binding Model}" Width="*"/>
+        <DataGridTextColumn Header="最近基线时间" Binding="{Binding BaselineText}" Width="170"/>
+        <DataGridTextColumn Header="最近结论" Binding="{Binding VerdictText}" Width="230"/>
+        <DataGridTextColumn Header="快照" Binding="{Binding SnapshotText}" Width="230"/>
+      </DataGrid.Columns>
+    </DataGrid>
+
+    <TextBlock Grid.Row="3" x:Name="StatusText" Text="就绪。列表与报告不依赖连接；采集基线/在线校验需要 HDM 登录。"
+               TextWrapping="Wrap"
+               Foreground="{DynamicResource SecondaryTextBrush}"
+               Margin="{StaticResource Spacing.XS}"/>
+
+    <!-- 底部动作：采集基线/在线校验需要会话（无会话先弹登录）；离线校验/查看报告纯本地 -->
+    <WrapPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right"
+               Margin="{StaticResource Spacing.XS}">
+      <Button x:Name="CaptureButton" Content="采集基线" Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Width="120" Height="34" Click="CaptureBaseline" Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="OnlineVerifyButton" Content="在线校验" Style="{StaticResource ButtonPrimary}"
+              Foreground="{StaticResource ButtonTextBrush}"
+              Width="120" Height="34" Click="OnlineVerify" Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="OfflineVerifyButton" Content="离线校验" Style="{StaticResource ButtonDefault}"
+              Width="120" Height="34" Click="OfflineVerify" Margin="{StaticResource Spacing.XS}"/>
+      <Button x:Name="OpenReportButton" Content="查看报告" Style="{StaticResource ButtonDefault}"
+              Width="120" Height="34" Click="OpenReport" Margin="{StaticResource Spacing.XS}"/>
+    </WrapPanel>
+  </Grid>
+</hc:Window>

@@ -11,6 +11,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- 登录记忆复用共享凭据层（DPAPI 密文 + 界面记忆），不自己造一套落盘格式 -->
+    <ProjectReference Include="..\..\..\..\shared\gui\ServerTools.Gui.Core\ServerTools.Gui.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- 品牌描述的唯一真值在 shared（PowerShell 与 C# 共用），这里只链接复制到输出 brands\，不复制源文件 -->
     <Content Include="..\..\..\..\shared\powershell\brands\*.brand.json"
              Link="brands\%(Filename)%(Extension)"

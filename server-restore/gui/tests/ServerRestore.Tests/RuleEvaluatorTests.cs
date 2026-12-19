@@ -20,6 +20,25 @@ public class RuleEvaluatorTests
         new BmcNetwork(string.Empty, false),
         new Dictionary<string, bool>());
 
+    /// <summary>H3C 把启动顺序放在 BIOS 属性 <c>BootOrder1..N</c> 里（同时也会被 bios.attributes 收录）。</summary>
+    private static Dictionary<string, string> BootOrderAttributes(params string[] order)
+    {
+        var attributes = new Dictionary<string, string>
+        {
+            ["BootMode"] = "UEFI",
+            ["SecureBoot"] = "Disabled",
+        };
+        for (var index = 0; index < order.Length; index++)
+        {
+            attributes[$"BootOrder{index + 1}"] = order[index];
+        }
+
+        return attributes;
+    }
+
+    private static Snapshot WithBootOrderAttributes(params string[] order) =>
+        TestSnapshots.P0() with { Bios = TestSnapshots.P0().Bios with { Attributes = BootOrderAttributes(order) } };
+
     [Fact]
     public void Any_r2_failure_makes_overall_fail()
     {
@@ -477,6 +496,68 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
+    public void Boot_order_attributes_are_excluded_from_bios_attributes()
+    {
+        // H3C 的启动顺序存在 BIOS 属性 BootOrder1..N 里：只改这两项不许把 r3.bios.attributes 判成 FAIL，
+        // 否则 r3.boot.order 的 onFail=Note 会被全等规则吞掉
+        var baseline = WithBootOrderAttributes("nic.1", "hdd.1");
+        var actual = baseline with
+        {
+            Bios = baseline.Bios with { Attributes = BootOrderAttributes("hdd.1", "nic.1") },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Pass, Result(report, "r3.bios.attributes").Status);
+        Assert.NotEqual(Verdict.Fail, report.Overall);
+    }
+
+    [Fact]
+    public void Boot_order_reorder_is_note_when_attributes_and_order_both_move()
+    {
+        // 真机形态：BootOrder1..N 与 boot.order 一起变 → 只有 Note，最多 PassWithNotes
+        var baseline = WithBootOrderAttributes("nic.1", "hdd.1");
+        var actual = baseline with
+        {
+            Bios = baseline.Bios with { Attributes = BootOrderAttributes("hdd.1", "nic.1") },
+            Boot = baseline.Boot with { Order = ["hdd.1", "nic.1"] },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Pass, Result(report, "r3.bios.attributes").Status);
+        Assert.Equal(RuleStatus.Note, Result(report, "r3.boot.order").Status);
+        Assert.Equal(Verdict.PassWithNotes, report.Overall);
+    }
+
+    [Fact]
+    public void Identical_snapshot_with_boot_order_attributes_still_passes()
+    {
+        // 一致快照（含 BootOrder* 属性）仍必须是 PASS：排除机制不能把两列表都变成"不适用"以外的结论
+        var snapshot = WithBootOrderAttributes("nic.1", "hdd.1");
+
+        var report = RuleEvaluator.Evaluate(snapshot, snapshot, DefaultRules);
+
+        Assert.Equal(RuleStatus.Pass, Result(report, "r3.bios.attributes").Status);
+        Assert.Equal(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
+    public void Exclude_list_only_skips_matching_attribute_keys()
+    {
+        // 排除表只跳 BootOrder*：其它属性变了照样 FAIL
+        var baseline = WithBootOrderAttributes("nic.1", "hdd.1");
+        var attributes = BootOrderAttributes("nic.1", "hdd.1");
+        attributes["SecureBoot"] = "Enabled";
+        var actual = baseline with { Bios = baseline.Bios with { Attributes = attributes } };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Fail, Result(report, "r3.bios.attributes").Status);
+        Assert.Equal(Verdict.Fail, report.Overall);
+    }
+
+    [Fact]
     public void Rule_file_is_loaded_from_the_build_output()
     {
         var rules = DefaultRules;
@@ -488,5 +569,9 @@ public class RuleEvaluatorTests
         Assert.All(rules.Rules, rule => Assert.True(rule.Id.Length > 0 && rule.Path.Length > 0));
         Assert.All(rules.Rules, rule => Assert.True(
             rule.OnMissing is RuleStatus.Fail or RuleStatus.Note or RuleStatus.Na));
+
+        // 启动顺序存在 BIOS 属性 BootOrder1..N：这条规则必须排除它们，否则重排会被判 FAIL
+        var attributes = rules.Rules.Single(rule => rule.Id == "r3.bios.attributes");
+        Assert.Equal(["BootOrder*"], attributes.Exclude ?? []);
     }
 }

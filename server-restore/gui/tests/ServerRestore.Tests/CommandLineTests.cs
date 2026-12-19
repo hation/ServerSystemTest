@@ -240,6 +240,24 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("不代表还原后状态", stdout, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Report_without_out_keeps_stdout_pure_markdown()
+    {
+        // report 不带 --out 时 stdout 就是报告正文：诊断提示必须走 stderr，否则会污染 Markdown
+        var store = new SnapshotStore(_dir);
+        var p0 = store.Save(WithStage(TestSnapshots.P0(), "P0"));
+        store.Save(WithStage(TestSnapshots.P0(), "P3"));
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(p0)!, "P3-9.json"), "{ \"meta\": {");
+
+        var (code, stdout, stderr) = await RunAsync("report", "--sn", "210235A1XX", "--store", _dir);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.StartsWith("# 服务器还原验收报告", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("另有", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("当前快照本身也是 P0", stdout, StringComparison.Ordinal);
+        Assert.Contains("另有 1 份快照读取失败（已跳过）", stderr, StringComparison.Ordinal);
+    }
+
     private static async Task<(int Code, string Stdout, string Stderr)> RunAsync(params string[] args)
     {
         var stdout = new StringWriter();

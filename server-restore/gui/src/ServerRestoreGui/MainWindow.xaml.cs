@@ -367,10 +367,13 @@ public partial class MainWindow : HandyControl.Controls.Window
         ReadTimeout,
         ReadRetries);
 
-    /// <summary>可预期故障（网络/凭据/磁盘/非法参数）：一律转成状态栏文案，不崩窗口。</summary>
+    /// <summary>
+    /// 可预期故障（网络/凭据/磁盘/非法参数/规则文件不可用）：一律转成状态栏文案，不崩窗口。
+    /// <see cref="InvalidDataException"/> 是规则文件空/字段非法时 <see cref="RuleSet"/> 抛的，必须在这里拦住。
+    /// </summary>
     private static bool IsExpected(Exception ex) =>
-        ex is RedfishException or IOException or UnauthorizedAccessException or ArgumentException or
-            InvalidOperationException or JsonException;
+        ex is RedfishException or IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or InvalidOperationException or JsonException;
 
     private RuleSet? LoadRules()
     {
@@ -380,7 +383,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
         catch (Exception ex) when (IsExpected(ex))
         {
-            SetStatus($"校验规则加载失败：{ex.Message}（列表只能显示快照信息）", true);
+            SetStatus($"校验规则不可用：{ex.Message}（列表只能显示快照信息，请检查 rules\\default.rules.json）", true);
             return null;
         }
     }

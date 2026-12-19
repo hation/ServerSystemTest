@@ -225,7 +225,10 @@ public static class Program
         return ExitCodes.From(verification.Report.Overall);
     }
 
-    /// <summary>Markdown 报告：只写文件（或 stdout），不额外打摘要；退出码与校验同口径。</summary>
+    /// <summary>
+    /// Markdown 报告：只写文件（或 stdout），不额外打摘要；退出码与校验同口径。
+    /// 不带 <c>--out</c> 时 stdout 就是报告正文，因此诊断提示一律走 stderr，保证 stdout 是纯 Markdown。
+    /// </summary>
     private static int Report(ParsedCommand command, TextWriter stdout, TextWriter stderr)
     {
         if (Evaluate(command, stderr) is not { } verification)
@@ -243,25 +246,29 @@ public static class Program
                 verification.Report, verification.Actual, verification.Baseline));
         }
 
-        WriteNotices(stdout, verification);
+        WriteNotices(stderr, verification);
         return ExitCodes.From(verification.Report.Overall);
     }
 
     /// <summary>
-    /// 两条最容易被误读的说明，<c>verify</c> / <c>report</c> 都要打：
+    /// 两条最容易被误读的说明：
     /// 1. 库里有读不了（已跳过）的快照——少了一份可比对的快照不能被当成没发生；
     /// 2. 当前快照本身也是 P0——此时的比对只说明采集稳定性，不代表还原后状态。
+    /// <para>
+    /// 写哪一路由调用方决定：<c>verify</c> 的 stdout 是人读摘要，可以写 stdout；
+    /// <c>report</c> 不带 <c>--out</c> 时 stdout 就是 Markdown 正文，只能写 stderr。
+    /// </para>
     /// </summary>
-    private static void WriteNotices(TextWriter stdout, Verification verification)
+    private static void WriteNotices(TextWriter writer, Verification verification)
     {
         if (verification.Skipped > 0)
         {
-            stdout.WriteLine($"另有 {verification.Skipped} 份快照读取失败（已跳过）");
+            writer.WriteLine($"另有 {verification.Skipped} 份快照读取失败（已跳过）");
         }
 
         if (string.Equals(verification.Actual.Meta.Stage, BaselineStage, StringComparison.OrdinalIgnoreCase))
         {
-            stdout.WriteLine("当前快照本身也是 P0：本次比对只说明采集稳定性，不代表还原后状态");
+            writer.WriteLine("当前快照本身也是 P0：本次比对只说明采集稳定性，不代表还原后状态");
         }
     }
 

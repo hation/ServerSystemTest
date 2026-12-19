@@ -109,7 +109,8 @@
       "expected": null,
       "onFail": "Fail",
       "onMissing": "Note",
-      "message": "BIOS 属性必须与 P0 基线逐项一致（属性值变了 R3 不通过）"
+      "exclude": ["BootOrder*"],
+      "message": "BIOS 属性必须与 P0 基线逐项一致（BootOrder* 是启动顺序，交给 boot.order 判，本规则跳过）"
     },
     {
       "id": "r3.boot.order",

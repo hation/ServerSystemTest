@@ -130,11 +130,11 @@ public static class RuleEvaluator
         IReadOnlyDictionary<string, string> actualFlat,
         IReadOnlyDictionary<string, string>? baselineFlat)
     {
-        var actual = Read(actualFlat, path);
+        var actual = Read(actualFlat, path, rule.Exclude);
         if (actual.Kind == TargetKind.Missing)
         {
             // 基线也没有这一项 = "不适用"；基线有而当前没有才按 onMissing 处理（如网卡全丢 → FAIL）
-            return baselineFlat is not null && Read(baselineFlat, path).Kind == TargetKind.Missing
+            return baselineFlat is not null && Read(baselineFlat, path, rule.Exclude).Kind == TargetKind.Missing
                 ? Status(rule, RuleStatus.Na, $"{path} 在基线与当前都不存在")
                 : Missing(rule, $"当前快照没有 {path}");
         }
@@ -161,12 +161,12 @@ public static class RuleEvaluator
         Target actual,
         IReadOnlyDictionary<string, string>? baselineFlat)
     {
-        if (baselineFlat is not null && Read(baselineFlat, path).Count > 0)
+        if (baselineFlat is not null && Read(baselineFlat, path, rule.Exclude).Count > 0)
         {
             return Status(
                 rule,
                 RuleStatus.Unverified,
-                $"{path} 的 P0 基线本身不为 0（{Read(baselineFlat, path).Count} 项），" +
+                $"{path} 的 P0 基线本身不为 0（{Read(baselineFlat, path, rule.Exclude).Count} 项），" +
                 "R2 清空判定不适用；请重建干净的 P0 基线，或改走 R3 基线比对");
         }
 
@@ -187,7 +187,7 @@ public static class RuleEvaluator
         IReadOnlyDictionary<string, string>? baselineFlat)
     {
         var expected = rule.Expected is null
-            ? Read(baselineFlat!, path)
+            ? Read(baselineFlat!, path, rule.Exclude)
             : Target.ScalarValue(rule.Expected);
 
         if (expected.Kind == TargetKind.Missing)
@@ -370,19 +370,29 @@ public static class RuleEvaluator
     }
 
     /// <summary>读一个目标：标量（含空串与 <c>&lt;none&gt;</c>）、集合（有子键）、或不存在。</summary>
-    private static Target Read(IReadOnlyDictionary<string, string> flat, string path)
+    /// <param name="exclude">规则声明的排除表：命中的子键不参与比较（见 <see cref="Rule.Exclude"/>）。</param>
+    private static Target Read(
+        IReadOnlyDictionary<string, string> flat,
+        string path,
+        IReadOnlyList<string>? exclude = null)
     {
         if (flat.TryGetValue(path, out var scalar))
         {
             return Target.ScalarValue(scalar);
         }
 
-        var children = Children(flat, path);
+        var children = Children(flat, path, exclude);
         return children.Count == 0 ? Target.Missing : new Target(TargetKind.Collection, null, children);
     }
 
-    /// <summary>取 <paramref name="path"/> 下的直接子键（相对键，如 <c>[0].vds[0].level</c>、<c>.ip</c>）。</summary>
-    private static IReadOnlyDictionary<string, string> Children(IReadOnlyDictionary<string, string> flat, string path)
+    /// <summary>
+    /// 取 <paramref name="path"/> 下的直接子键（相对键，如 <c>[0].vds[0].level</c>、<c>.ip</c>），
+    /// 命中 <paramref name="exclude"/> 的子键直接跳过。
+    /// </summary>
+    private static IReadOnlyDictionary<string, string> Children(
+        IReadOnlyDictionary<string, string> flat,
+        string path,
+        IReadOnlyList<string>? exclude)
     {
         var children = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (key, value) in flat)
@@ -392,13 +402,30 @@ public static class RuleEvaluator
                 continue;
             }
 
-            if (key[path.Length] is '.' or '[')
+            if (key[path.Length] is ('.' or '[') && !Excluded(key[path.Length..], exclude))
             {
                 children[key[path.Length..]] = value;
             }
         }
 
         return children;
+    }
+
+    /// <summary>
+    /// 子键是否被排除表命中：<c>BootOrder*</c> 命中 <c>.BootOrder1</c>，<c>BootMode</c> 只命中同名字键。
+    /// 比较的是去掉前导 <c>.</c>/<c>[</c> 的名字。
+    /// </summary>
+    private static bool Excluded(string relativeKey, IReadOnlyList<string>? exclude)
+    {
+        if (exclude is not { Count: > 0 })
+        {
+            return false;
+        }
+
+        var name = relativeKey.TrimStart('.', '[');
+        return exclude.Any(pattern => pattern.EndsWith('*')
+            ? name.StartsWith(pattern[..^1], StringComparison.Ordinal)
+            : name.Equals(pattern, StringComparison.Ordinal));
     }
 
     private static bool Same(Target actual, Target expected) =>

@@ -183,10 +183,45 @@ public class CapabilityProbeTests
         Assert.Equal("仅 M2 实现", capability.Reason);
     }
 
+    [Fact]
+    public async Task Unreachable_bmc_still_returns_report()
+    {
+        // 现场最高频的失败：BMC 不可达（或 401）。探测必须降级成报告，不能把异常抛给界面
+        var handler = new OfflineHandler();
+
+        var report = await Probe(handler).RunAsync(Host, "admin", "Pa55w0rd", skipTls: true, CancellationToken.None);
+
+        Assert.Equal(Host, report.Host);
+        Assert.Equal("UNKNOWN", report.Brand);
+        Assert.Null(report.Model);
+        Assert.Null(report.Serial);
+        Assert.Null(report.Resources);
+        Assert.Equal(CapabilityNames, report.Capabilities.Select(capability => capability.Name));
+        Assert.All(report.Capabilities, capability => Assert.Equal(CapabilityState.Unavailable, capability.State));
+        Assert.All(report.Capabilities, capability => Assert.False(string.IsNullOrWhiteSpace(capability.Reason)));
+
+        // 原因要能看出是通道问题，而不是"这台机器什么都不支持"
+        Assert.Contains("连接失败", Single(report, "inventory.read").Reason);
+        Assert.Equal("仅 M2 实现", Single(report, "bios.set_default").Reason);
+    }
+
+    [Fact]
+    public void Missing_probe_status_falls_back_to_unavailable()
+    {
+        // 能力清单与试读结果靠人工同步：漏一处也不能抛 KeyNotFoundException，只降级成"未探测该域"
+        var capability = CapabilityProbe.Capability(
+            "bios.read",
+            new Dictionary<string, (bool Ok, string? Reason)>(StringComparer.Ordinal));
+
+        Assert.Equal(CapabilityState.Unavailable, capability.State);
+        Assert.Null(capability.Via);
+        Assert.Equal("未探测该域", capability.Reason);
+    }
+
     private static CapabilityResult Single(ProbeReport report, string name) =>
         Assert.Single(report.Capabilities, capability => capability.Name == name);
 
-    private static CapabilityProbe Probe(RouteHandler handler) => new(
+    private static CapabilityProbe Probe(HttpMessageHandler handler) => new(
         (baseUri, user, password, skipTlsVerify) =>
             new RedfishClient(handler, baseUri, user, password, TimeSpan.FromSeconds(5), retries: 0),
         BrandCatalog.LoadFrom(TestPaths.BrandsDir));
@@ -274,5 +309,12 @@ public class CapabilityProbeTests
             _routes[path] = (status, body);
             return this;
         }
+    }
+
+    /// <summary>不可达的 BMC：所有请求都在传输层失败（无路由/拒绝连接），用来验证"探测失败只降级不抛"。</summary>
+    private sealed class OfflineHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            throw new HttpRequestException("No route to host");
     }
 }

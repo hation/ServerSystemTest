@@ -31,6 +31,7 @@ public sealed class CapabilityProbe
     private const string RedfishVia = "redfish";
     private const string M2Only = "仅 M2 实现";
     private const string InBandOnly = "仅 M2 实现：OS 盘读写需要带内通道";
+    private const string NotProbed = "未探测该域";
 
     // 设计文档 10.4：Redfish 读 30s / 重试 2
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(30);
@@ -186,8 +187,12 @@ public sealed class CapabilityProbe
 
     private static (bool Ok, string? Reason) Status<T>(Result<T> result) => (result.IsOk, result.Error);
 
-    /// <summary>读能力按试读结论给三态；写能力一律不可用（M1 只读）。</summary>
-    private static CapabilityResult Capability(
+    /// <summary>
+    /// 读能力按试读结论给三态；写能力一律不可用（M1 只读）。
+    /// 试读结果里缺该项（能力清单与试读字典靠人工同步，漏一处）时降级成"未探测该域"，
+    /// 不能直接索引把整份探测抛成 <see cref="KeyNotFoundException"/>。
+    /// </summary>
+    internal static CapabilityResult Capability(
         string name,
         IReadOnlyDictionary<string, (bool Ok, string? Reason)> statuses)
     {
@@ -196,7 +201,11 @@ public sealed class CapabilityProbe
             return new CapabilityResult(name, CapabilityState.Unavailable, null, M2Only);
         }
 
-        var status = statuses[name];
+        if (!statuses.TryGetValue(name, out var status))
+        {
+            return new CapabilityResult(name, CapabilityState.Unavailable, null, NotProbed);
+        }
+
         return status.Ok
             ? new CapabilityResult(name, CapabilityState.Native, RedfishVia, null)
             : new CapabilityResult(name, CapabilityState.Unavailable, null, status.Reason);

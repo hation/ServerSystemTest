@@ -4,7 +4,7 @@
 # TCC 缺 comctl32/advapi32 导入库，用 .def 文件作为链接输入生成。
 $ErrorActionPreference = "Stop"
 
-$root = "C:\Users\ganxin01\Documents\trae-work\ServerSystemTest\firpe-cleaner-native"
+$root = $PSScriptRoot
 $tcc  = "C:\Users\ganxin01\Documents\trae-work\ServerSystemTest\native-tcc\tcc"
 $src  = "$root\src"
 $dist = "$root\dist"

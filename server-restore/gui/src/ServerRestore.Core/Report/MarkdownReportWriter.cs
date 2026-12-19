@@ -135,6 +135,8 @@ public static class MarkdownReportWriter
             return;
         }
 
+        markdown.AppendLine("本表期望为规则类别要求；逐项期望/实际值以差异章与取证快照为准。");
+        markdown.AppendLine();
         Table(markdown, 4, "规则", "期望", "实测", "结果");
         foreach (var result in report.Results)
         {
@@ -262,6 +264,10 @@ public static class MarkdownReportWriter
         Row(markdown, label, Cell(snapshot.Meta.Stage), Cell(snapshot.Meta.SnapshotId), Cell(relative));
     }
 
+    /// <summary>
+    /// 列表项：换行折成空格再 Trim。unknowns 是采集器/异常原文（HTTP 错误体常带换行），
+    /// 不压平会让后续行脱离列表项，以 <c>#</c>/<c>&gt;</c> 开头的行还会被当成 Markdown 结构。
+    /// </summary>
     private static void WriteList(StringBuilder markdown, IReadOnlyList<string> items)
     {
         if (items.Count == 0)
@@ -272,8 +278,8 @@ public static class MarkdownReportWriter
 
         foreach (var item in items)
         {
-            var text = string.IsNullOrWhiteSpace(item) ? Dash : item.Trim();
-            markdown.AppendLine($"- {text}");
+            var text = item.ReplaceLineEndings(" ").Trim();
+            markdown.AppendLine($"- {(text.Length == 0 ? Dash : text)}");
         }
     }
 
@@ -325,11 +331,19 @@ public static class MarkdownReportWriter
         };
     }
 
-    /// <summary>"实测"列：优先显示规则判定的说明（失败时形如"期望 X，实际 Y"），判为通过且无说明时写"一致"。</summary>
-    private static string Measured(RuleVerdict verdict) =>
-        string.IsNullOrWhiteSpace(verdict.Message)
-            ? verdict.Status == RuleStatus.Pass ? "一致" : Dash
-            : Cell(verdict.Message);
+    /// <summary>
+    /// "实测"列：优先显示规则判定的说明（失败时形如"期望 X，实际 Y"）。判为通过时规则本身不带说明，
+    /// 只写"一致"会让最需要外发的全绿报告无法复核，所以必须指向可取实际值的快照。
+    /// </summary>
+    private static string Measured(RuleVerdict verdict)
+    {
+        if (!string.IsNullOrWhiteSpace(verdict.Message))
+        {
+            return Cell(verdict.Message);
+        }
+
+        return verdict.Status == RuleStatus.Pass ? "一致（实际值见「取证路径」快照 JSON）" : Dash;
+    }
 
     private static string VerdictText(Verdict verdict) => verdict switch
     {

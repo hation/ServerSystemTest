@@ -142,6 +142,36 @@ public class MarkdownReportWriterTests
     }
 
     [Fact]
+    public void Pass_checks_point_to_evidence_for_actual_values()
+    {
+        // 全绿报告最需要能复核：Pass 且规则无说明时不能只写"一致"，必须指向可取实际值的快照
+        var markdown = MarkdownReportWriter.Write(
+            Report(Verdict.Pass, [new RuleVerdict("r1.identity.model", RuleStatus.Pass, null)]),
+            Actual(),
+            P0());
+
+        Assert.Contains("一致（实际值见「取证路径」快照 JSON）", markdown, StringComparison.Ordinal);
+        Assert.Contains("本表期望为规则类别要求", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Multiline_unknown_does_not_break_list()
+    {
+        // unknowns 来自采集器/异常文本，多行（HTTP 错误体）很常见：折成一行，否则后续行会脱离列表项
+        var unknown = "bmc.users 不可读：HTTP 403\n# 不是标题\n> 不是引用";
+        var actual = Actual() with
+        {
+            Meta = Actual().Meta with { Unknowns = [unknown] },
+        };
+
+        var markdown = MarkdownReportWriter.Write(Report(Verdict.PassWithNotes), actual, P0());
+
+        Assert.Contains("- bmc.users 不可读：HTTP 403 # 不是标题 > 不是引用", markdown, StringComparison.Ordinal);
+        Assert.DoesNotContain("\n# 不是标题", markdown.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+        Assert.DoesNotContain("\n> 不是引用", markdown.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Empty_unknowns_lists_none()
     {
         var markdown = MarkdownReportWriter.Write(Report(Verdict.Pass), Actual(), P0());

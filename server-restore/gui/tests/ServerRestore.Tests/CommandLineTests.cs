@@ -1,0 +1,227 @@
+using ServerRestore.Cli;
+using ServerRestore.Core.Model;
+using ServerRestore.Core.Serialization;
+using ServerRestore.Core.Store;
+
+namespace ServerRestore.Tests;
+
+/// <summary>
+/// CLI 契约：参数解析、四个子命令的分发与退出码映射。全部用临时目录与本地快照文件，
+/// 不建连、不发请求（probe/capture 的连线路径只由 Parse 层用例覆盖）。
+/// </summary>
+public sealed class CommandLineTests : IDisposable
+{
+    private readonly string _dir = TestPaths.TempDir();
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_dir, true);
+        }
+        catch (IOException)
+        {
+        }
+    }
+
+    [Fact]
+    public void Parses_capture_with_host_and_out()
+    {
+        var parsed = CommandLine.Parse(["capture", "--host", "10.0.0.9", "--out", @"D:\snaps"]);
+
+        Assert.True(parsed.IsValid);
+        Assert.Null(parsed.Error);
+        Assert.Equal(CliCommand.Capture, parsed.Command);
+        Assert.Equal("10.0.0.9", parsed.Host);
+        Assert.Equal(@"D:\snaps", parsed.Out);
+        Assert.Equal("P0", parsed.Stage);
+        Assert.Null(parsed.Store);
+    }
+
+    [Fact]
+    public async Task Unknown_command_returns_arg_error()
+    {
+        var parsed = CommandLine.Parse(["restore", "--host", "10.0.0.9"]);
+        Assert.False(parsed.IsValid);
+
+        var (code, _, stderr) = await RunAsync("restore", "--host", "10.0.0.9");
+
+        Assert.Equal(1, code);
+        Assert.Equal(ExitCodes.ArgError, code);
+        Assert.Contains("未知命令", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_with_fail_verdict_maps_to_exit_2()
+    {
+        var baseline = WriteSnapshot(TestSnapshots.P0(), "baseline.json");
+        var actual = TestSnapshots.P0() with
+        {
+            Identity = TestSnapshots.P0().Identity with { SerialNumber = "210235A1CHANGED" }
+        };
+        var actualPath = WriteSnapshot(actual, "actual.json");
+
+        var (code, stdout, _) = await RunAsync(
+            "verify", "--actual", actualPath, "--baseline", baseline, "--store", _dir);
+
+        Assert.Equal(ExitCodes.VerifyFailed, code);
+        Assert.Equal(2, code);
+        Assert.Contains("Fail", stdout, StringComparison.Ordinal);
+        Assert.Contains("r1.identity.serial_number", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_with_unverified_maps_to_exit_4()
+    {
+        var baseline = WriteSnapshot(TestSnapshots.P0(), "baseline.json");
+        var actualPath = WriteSnapshot(WithoutCpuKnowledge(), "actual.json");
+
+        var (code, stdout, _) = await RunAsync(
+            "verify", "--actual", actualPath, "--baseline", baseline, "--store", _dir);
+
+        Assert.Equal(ExitCodes.Unverified, code);
+        Assert.Equal(4, code);
+        Assert.Contains("Unverified", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_without_baseline_returns_exit_4()
+    {
+        var actualPath = WriteSnapshot(TestSnapshots.P0(), "actual.json");
+
+        var (code, stdout, _) = await RunAsync("verify", "--actual", actualPath, "--store", EmptyStore());
+
+        Assert.Equal(ExitCodes.Unverified, code);
+        Assert.Contains("无基线", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_without_serial_in_snapshot_treats_baseline_as_missing()
+    {
+        var actual = TestSnapshots.P0() with
+        {
+            Identity = TestSnapshots.P0().Identity with { SerialNumber = string.Empty }
+        };
+        var actualPath = WriteSnapshot(actual, "no-serial.json");
+
+        var (code, stdout, _) = await RunAsync("verify", "--actual", actualPath, "--store", EmptyStore());
+
+        Assert.Equal(ExitCodes.Unverified, code);
+        Assert.Contains("无基线", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Plaintext_password_argument_is_rejected()
+    {
+        foreach (var args in new[]
+                 {
+                     new[] { "probe", "--host", "10.0.0.9", "--password", "s3cret" },
+                     new[] { "probe", "--host", "10.0.0.9", "--password=s3cret" },
+                 })
+        {
+            var parsed = CommandLine.Parse(args);
+            Assert.False(parsed.IsValid);
+            Assert.Contains("--password-file", parsed.Error, StringComparison.Ordinal);
+
+            var (code, stdout, stderr) = await RunAsync(args);
+            Assert.Equal(ExitCodes.ArgError, code);
+            Assert.Contains("--password-file", stderr, StringComparison.Ordinal);
+            // 明文口令不得出现在任何输出里
+            Assert.DoesNotContain("s3cret", stdout, StringComparison.Ordinal);
+            Assert.DoesNotContain("s3cret", stderr, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task Report_accepts_only_markdown_format()
+    {
+        var actualPath = WriteSnapshot(TestSnapshots.P0(), "actual.json");
+
+        var (code, _, stderr) = await RunAsync(
+            "report", "--actual", actualPath, "--store", EmptyStore(), "--format", "html");
+
+        Assert.Equal(ExitCodes.ArgError, code);
+        Assert.Contains("md", stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Report_writes_markdown_file()
+    {
+        var baseline = WriteSnapshot(TestSnapshots.P0(), "baseline.json");
+        var actualPath = WriteSnapshot(TestSnapshots.P0(), "actual.json");
+        var reportPath = Path.Combine(_dir, "out", "report.md");
+
+        var (code, stdout, _) = await RunAsync(
+            "report", "--actual", actualPath, "--baseline", baseline, "--format", "md", "--out", reportPath);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("# 服务器还原验收报告", File.ReadAllText(reportPath), StringComparison.Ordinal);
+        Assert.Contains(reportPath, stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_uses_latest_p0_baseline_by_serial_when_baseline_omitted()
+    {
+        var store = new SnapshotStore(_dir);
+        store.Save(WithStage(TestSnapshots.P0(), "P0"));
+        store.Save(WithStage(TestSnapshots.P0(), "P3"));
+
+        var (code, stdout, _) = await RunAsync("verify", "--sn", "210235A1XX", "--store", _dir);
+
+        Assert.Equal(ExitCodes.Ok, code);
+        Assert.Contains("Pass", stdout, StringComparison.Ordinal);
+        Assert.Contains("P0", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_without_any_snapshot_returns_arg_error()
+    {
+        var (code, _, stderr) = await RunAsync("verify", "--sn", "NOSUCHSN", "--store", EmptyStore());
+
+        Assert.Equal(ExitCodes.ArgError, code);
+        Assert.Contains("NOSUCHSN", stderr, StringComparison.Ordinal);
+    }
+
+    private static async Task<(int Code, string Stdout, string Stderr)> RunAsync(params string[] args)
+    {
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+        var code = await Program.RunAsync(args, stdout, stderr, TextReader.Null, CancellationToken.None);
+        return (code, stdout.ToString(), stderr.ToString());
+    }
+
+    private string EmptyStore()
+    {
+        var path = Path.Combine(_dir, "empty-store");
+        Directory.CreateDirectory(path);
+        return path;
+    }
+
+    private string WriteSnapshot(Snapshot snapshot, string name)
+    {
+        var path = Path.Combine(_dir, name);
+        File.WriteAllText(path, SnapshotJson.Serialize(snapshot));
+        return path;
+    }
+
+    private static Snapshot WithStage(Snapshot snapshot, string stage) => snapshot with
+    {
+        Meta = snapshot.Meta with { Stage = stage, SnapshotId = $"{stage}-{snapshot.Identity.SerialNumber}" }
+    };
+
+    /// <summary>CPU 没采到（unknowns 提到 identity.cpus）→ 关键 R1 规则只能判 Unverified。</summary>
+    private static Snapshot WithoutCpuKnowledge()
+    {
+        var snapshot = TestSnapshots.P0();
+        return snapshot with
+        {
+            Meta = snapshot.Meta with
+            {
+                SnapshotId = "snap-p3",
+                Stage = "P3",
+                Unknowns = ["identity.cpus 为空"]
+            },
+            Identity = snapshot.Identity with { Cpus = [] }
+        };
+    }
+}

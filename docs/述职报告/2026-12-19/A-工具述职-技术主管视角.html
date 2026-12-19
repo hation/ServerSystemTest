@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>工具述职报告 · 技术主管视角</title>
+<style>
+  :root{
+    --ink:#1b2733; --navy:#1f2a44; --navy2:#2b415e; --accent:#2f5b8c;
+    --line:#d7dee8; --bg:#eef1f6; --card:#ffffff; --muted:#5b6b7c;
+    --ok:#2f7d5b; --part:#b07a26; --no:#a0432f;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Microsoft YaHei","PingFang SC","Hiragino Sans GB","Segoe UI",sans-serif;
+    line-height:1.75;-webkit-font-smoothing:antialiased;}
+  .page{max-width:1180px;margin:0 auto;padding:0 24px 64px;}
+  .hero{background:linear-gradient(135deg,#1f2a44,#2f4a74);color:#eaf0f7;
+    padding:46px 42px;border-radius:0 0 18px 18px;box-shadow:0 8px 26px rgba(31,42,68,.20);}
+  .hero .kicker{letter-spacing:.20em;font-size:12.5px;color:#9fb6d4;margin:0 0 12px;}
+  .hero h1{margin:0;font-size:30px;letter-spacing:.05em;font-weight:700;}
+  .hero .sub{margin-top:14px;font-size:14px;color:#cfdaeb;max-width:940px;}
+  .hero .tags{margin-top:20px;display:flex;gap:10px;flex-wrap:wrap;}
+  .tag{border:1px solid rgba(255,255,255,.34);border-radius:20px;padding:4px 14px;font-size:12.5px;color:#dfe8f4;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;
+    padding:24px 28px;margin-top:22px;box-shadow:0 2px 10px rgba(31,42,68,.06);}
+  .conclusion{background:#13233d;color:#f2f6fb;border:none;box-shadow:0 8px 24px rgba(19,35,61,.22);}
+  .conclusion .label{color:#8fb0d8;font-size:12.5px;letter-spacing:.16em;}
+  .conclusion h2{color:#fff;margin:8px 0 14px;font-size:21px;border:none;padding:0;}
+  .conclusion p{margin:0;color:#e6edf6;font-size:15px;}
+  h2.sec{font-size:20px;color:var(--navy);margin:38px 0 14px;padding-left:14px;border-left:5px solid var(--accent);}
+  h3.sub{font-size:15.5px;color:var(--navy2);margin:24px 0 10px;}
+  p{margin:10px 0;font-size:14px;}
+  .note{color:var(--muted);font-size:12.8px;margin:8px 0;}
+  .kbd{background:#eef3fa;border:1px solid #dbe4f0;border-radius:5px;padding:1px 6px;font-size:12.5px;
+    font-family:Consolas,Menlo,monospace;color:#2b415e;}
+  ul.list{margin:10px 0;padding-left:22px;}
+  ul.list li{margin:7px 0;font-size:14px;}
+  .tw{overflow-x:auto;border:1px solid var(--line);border-radius:10px;background:#fff;margin:12px 0;}
+  table{border-collapse:collapse;width:100%;font-size:13px;}
+  th,td{border:1px solid #dde4ee;padding:8px 10px;vertical-align:top;text-align:left;}
+  th{background:#22314e;color:#eaf0f7;font-weight:600;white-space:nowrap;}
+  tbody tr:nth-child(even){background:#f5f8fc;}
+  .matrix th,.matrix td{text-align:center;white-space:nowrap;}
+  .matrix td.stage{text-align:left;font-weight:600;background:#eef3fa;white-space:nowrap;}
+  .s-ok{color:var(--ok);font-weight:700;}
+  .s-part{color:var(--part);font-weight:700;}
+  .s-no{color:var(--no);font-weight:700;}
+  .badge{display:inline-block;border-radius:6px;padding:1px 8px;font-size:12px;font-weight:700;color:#fff;}
+  .b0{background:#a0432f;} .b1{background:#b07a26;} .b2{background:#2f5b8c;} .b3{background:#5b6b7c;}
+  .fig{background:#fff;border:1px solid var(--line);border-radius:12px;padding:14px 10px;margin:12px 0;overflow-x:auto;}
+  footer{margin-top:30px;padding-top:18px;border-top:1px solid var(--line);color:var(--muted);font-size:12.5px;}
+</style>
+</head>
+<body>
+<div class="page">
+
+  <header class="hero">
+    <p class="kicker">SERVER TOOLING REVIEW · 2026-12-19</p>
+    <h1>工具述职报告 · 技术主管视角</h1>
+    <p class="sub">面向直属技术主管 / 研发领导：以「架构收敛 · 可测性 · 技术债」为主线，讲清 12 个自研工具的全景与边界、现状自评、行业对标，以及一套可增量交付的基建补齐方案。全文为定性结论，不罗列具体数字。</p>
+    <div class="tags">
+      <span class="tag">12 个工具全景</span>
+      <span class="tag">生命周期覆盖</span>
+      <span class="tag">SSoT · 防漂移</span>
+      <span class="tag">行业对标</span>
+      <span class="tag">基建补齐 P0–P3</span>
+    </div>
+  </header>
+
+  <section class="card conclusion">
+    <div class="label">结论先行</div>
+    <h2>能力齐全、护栏扎实；下一步是「收敛 + 平台化」</h2>
+    <p>我们把服务器「出厂—交付—检测—回收」全链自研成了成体系的工具组合，靠共享底座做到<strong>单一事实来源与防漂移</strong>，工程化与安全底线是最扎实的部分。三块技术债——<strong>「重操作」工具缺自动化回归、批量装机与批量配置未收敛到统一编排平台、固件/驱动生命周期管理缺位</strong>——是下一阶段最值得投入的方向：补齐它们几乎都能复用现有资产，且<strong>首选三项（产线诊断编排、固件基线合规、RAS 注错验证）属纯软件、可快速见效</strong>。</p>
+  </section>
+
+  <h2 class="sec">一、工具全景与生命周期映射</h2>
+
+  <h3 class="sub">1.1 工具全景（12 项）</h3>
+  <p class="note">取自设计 §5.1；按要求去掉「版本」列，平台与技术栈改为定性描述。</p>
+  <div class="tw">
+    <table>
+      <thead><tr><th>#</th><th>工具</th><th>目标平台</th><th>技术栈</th><th>一句话定位</th></tr></thead>
+      <tbody>
+        <tr><td>1</td><td><strong>h3c-bios-config</strong>（FRU GUI + BIOS Config GUI）</td><td>H3C 服务器；多品牌兼容</td><td>PowerShell + C#/.NET WPF</td><td>Redfish 一键核对/写入 BIOS·BMC；FRU 字段读写 + SN 身份链 + 备份回滚</td></tr>
+        <tr><td>2</td><td><strong>aoto-dev-ops</strong>（批量装机 GUI）</td><td>H3C HDM/BMC（需固件达基线）；Kylin / Windows Server</td><td>PowerShell + C#/.NET WPF</td><td>基于 HDM/Redfish 的批量无人装机 + BMC 账号批量运维</td></tr>
+        <tr><td>3</td><td><strong>offline-stress-pkg</strong>（离线压测包）</td><td>Kylin（x86_64 / ARM64）</td><td>Bash（入口 + lib 拆分）</td><td>无网国产服务器离线安装 stress，CPU/内存/盘整机压测 + 自动复盘</td></tr>
+        <tr><td>4</td><td><strong>sds-log-parser</strong>（HDM 体检）</td><td>HDM/BMC SDS 日志</td><td>Python（零依赖）</td><td>解析 HDM SDS 日志 → 中文硬件健康「体检报告」</td></tr>
+        <tr><td>5</td><td><strong>server-wipe-pkg</strong>（清盘）</td><td>Linux（Kylin/openEuler/CentOS），ARM64/x86_64</td><td>Bash（零依赖）</td><td>系统内/救援模式整机清盘，恢复为不可启动裸机</td></tr>
+        <tr><td>6</td><td><strong>firpe-cleaner-native</strong>（WinPE 清理）</td><td>FirPE WinPE x86/x64；Linkdata PS3Stor</td><td>原生 C（TCC）</td><td>WinPE 下 diskpart 清盘 + RAID 驱动自愈 + UEFI 启动项清理</td></tr>
+        <tr><td>7</td><td><strong>server-restore</strong>（状态还原）</td><td>多品牌服务器（Redfish）；Windows 客户端</td><td>C#/.NET（Core/Cli/GUI）</td><td>把压测完的机器还原到「装机前 P0 快照」，并出举证报告</td></tr>
+        <tr><td>8</td><td><strong>server-test-kit</strong>（测试方法论包）</td><td>服务器整机（不限品牌）</td><td>文档 + PS/Python 模板</td><td>服务器整机测试的通用方法论与工程骨架</td></tr>
+        <tr><td>9</td><td><strong>shared</strong>（共享底座）</td><td>控制机 Windows</td><td>C#/.NET + WPF + PowerShell</td><td>各 GUI 的公共 Core/WPF + 品牌/发现/凭据底座（SSoT）</td></tr>
+        <tr><td>10</td><td><strong>gui-template</strong>（GUI 脚手架）</td><td>Windows（.NET WPF）</td><td>C#/.NET WPF</td><td>把 CLI/脚本包装成 WPF exe 的三层工程骨架 + 契约</td></tr>
+        <tr><td>11</td><td><strong>native-tcc</strong>（内置编译器）</td><td>Windows x86/x64</td><td>Tiny C Compiler</td><td>为 firpe-cleaner-native 提供零依赖 C 编译链</td></tr>
+        <tr><td>12</td><td><strong>tools/dev + build</strong>（开发基建）</td><td>Windows PowerShell</td><td>PowerShell</td><td>增量构建/测试/部署 + 共享层物化与防漂移校验</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">另有单文件工具 <span class="kbd">inspur-fru-board-rewrite.ps1</span>（浪潮 BMC FRU board 区改写/回滚），并入 FRU 能力一并叙述。</p>
+
+  <h3 class="sub">1.2 生命周期总览</h3>
+  <div class="fig">
+    <svg width="1080" height="312" viewBox="0 0 1080 312" role="img" aria-label="服务器生命周期各环节与对应工具总览">
+      <!-- 主链卡片 -->
+      <g font-family="Microsoft YaHei, PingFang SC, sans-serif">
+        <rect x="20"  y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+        <rect x="196" y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+        <rect x="372" y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+        <rect x="548" y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+        <rect x="724" y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+        <rect x="900" y="20" width="160" height="150" rx="12" fill="#f3f7fc" stroke="#cfd8e3"/>
+
+        <text x="100" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">出厂 / 在网配置</text>
+        <text x="276" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">批量交付 · 装机</text>
+        <text x="452" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">出厂质量 · 压测</text>
+        <text x="628" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">硬件健康 · 体检</text>
+        <text x="804" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">交付 / 回收 · 清盘</text>
+        <text x="980" y="48" text-anchor="middle" font-size="13.5" font-weight="700" fill="#1f2a44">状态还原</text>
+
+        <text x="100" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">h3c-bios-config</text>
+        <text x="100" y="106" text-anchor="middle" font-size="11.5" fill="#5b6b7c">BIOS/BMC + FRU</text>
+
+        <text x="276" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">aoto-dev-ops</text>
+        <text x="276" y="106" text-anchor="middle" font-size="11.5" fill="#5b6b7c">批量无人装机</text>
+
+        <text x="452" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">offline-stress-pkg</text>
+        <text x="452" y="106" text-anchor="middle" font-size="11.5" fill="#5b6b7c">整机压测</text>
+
+        <text x="628" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">sds-log-parser</text>
+        <text x="628" y="106" text-anchor="middle" font-size="11.5" fill="#5b6b7c">HDM 日志体检</text>
+
+        <text x="804" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">server-wipe-pkg</text>
+        <text x="804" y="106" text-anchor="middle" font-size="11.5" fill="#2b415e">firpe-cleaner-native</text>
+
+        <text x="980" y="86"  text-anchor="middle" font-size="11.5" fill="#2b415e">server-restore</text>
+        <text x="980" y="106" text-anchor="middle" font-size="11.5" fill="#5b6b7c">P0 快照还原</text>
+
+        <!-- 箭头 -->
+        <polygon points="183,88 193,95 183,102" fill="#2f5b8c"/>
+        <polygon points="359,88 369,95 359,102" fill="#2f5b8c"/>
+        <polygon points="535,88 545,95 535,102" fill="#2f5b8c"/>
+        <polygon points="711,88 721,95 711,102" fill="#2f5b8c"/>
+        <polygon points="887,88 897,95 887,102" fill="#2f5b8c"/>
+
+        <!-- 基建底座 -->
+        <rect x="20" y="195" width="1040" height="44" rx="10" fill="#e7edf5" stroke="#cfd8e3"/>
+        <text x="36" y="222" font-size="13" font-weight="700" fill="#1f2a44">基建底座</text>
+        <text x="122" y="222" font-size="11.5" fill="#2b415e">shared（共享 Core/WPF · 品牌/发现/凭据底座） ｜ gui-template（WPF 三层脚手架） ｜ tools/dev + build（增量构建/测试/部署 · 防漂移）</text>
+
+        <!-- 方法论 / 工具链 -->
+        <rect x="20" y="247" width="1040" height="44" rx="10" fill="#e7edf5" stroke="#cfd8e3"/>
+        <text x="36" y="274" font-size="13" font-weight="700" fill="#1f2a44">方法论 / 工具链</text>
+        <text x="182" y="274" font-size="11.5" fill="#2b415e">server-test-kit（整机测试通用方法论与工程骨架） ｜ native-tcc（零依赖 C 编译链）</text>
+      </g>
+    </svg>
+  </div>
+
+  <h2 class="sec">二、每个工具的边界（「不做什么」）</h2>
+  <p class="note">述职必须讲清边界，下表来自设计 §5.3，原样引用。</p>
+  <div class="tw">
+    <table>
+      <thead><tr><th>工具</th><th>边界（不做 / 不能做）</th></tr></thead>
+      <tbody>
+        <tr><td>h3c-bios-config</td><td>只读核对默认安全；可写字段收窄（board 4 + product 6，chassis 只读）；口令仅 DPAPI；不用会崩的 <span class="kbd">fru edit</span>，改走镜像级改写</td></tr>
+        <tr><td>aoto-dev-ops</td><td><span class="kbd">hosts.csv</span> 为唯一白名单；不存明文口令；生产禁 Mock；<span class="kbd">DONE_UNVERIFIED</span> 须现场抽查</td></tr>
+        <tr><td>offline-stress-pkg</td><td>包目录不可拆（缺 lib 即退）；默认只擦分区表/签名，<span class="kbd">--secure</span> 才整盘覆写；系统盘/U 盘永不参与；RAID 需另在 BIOS/HDM 删</td></tr>
+        <tr><td>sds-log-parser</td><td>只做<strong>事后</strong>日志分析，不碰实时监控；AI 章节为可选，未配置则跳过</td></tr>
+        <tr><td>server-wipe-pkg</td><td>不做数据销毁认证（非 DoD/NIST purge）；不清 RAID/BIOS/BMC；不做分区级、不修盘、不备份</td></tr>
+        <tr><td>firpe-cleaner-native</td><td>仅逻辑清除；非目标硬件绝不注入驱动；UEFI 删除 fail-closed；精简 WinPE 字体/控件取舍</td></tr>
+        <tr><td>server-restore</td><td><strong>M1 只读</strong>，不写 BIOS/RAID/BMC、不重启；写设备（M2）未做；无 P0 标 <span class="kbd">Unverified</span></td></tr>
+        <tr><td>server-test-kit</td><td>纯方法论/模板，判据数值为示例，套用前须替换</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 class="sec">三、现状自评：强项与短板</h2>
+
+  <h3 class="sub">3.1 做得好的（有证据的强项）</h3>
+  <ul class="list">
+    <li><strong>全生命周期覆盖</strong>：从出厂配置 → 批量装机 → 压测体检 → 清盘/还原，一条链基本齐了；行业里少有团队把「质检 + 交付 + 回收」都工具化。</li>
+    <li><strong>架构有章法（SSoT + 防漂移）</strong>：<span class="kbd">shared/</span> 作为单一事实来源，物化脚本 + 哈希校验把关，各打包单元前置强制同步与校验——从机制上堵住「改一处要改多处」的经典漂移。</li>
+    <li><strong>安全底线统一</strong>：口令一律 DPAPI + <span class="kbd">FileCredentialStore</span>，脚本侧口令只走环境变量、拒绝命令行明文；破坏性操作带二次确认/白名单/预演/失败回滚。</li>
+    <li><strong>配置与解析类工具有扎实单测</strong>：共享底座、FRU/Config、状态还原、批量装机、HDM 体检等，均有成规模、可回归的单元测试。</li>
+    <li><strong>信创 / 离线适配</strong>：压测包同时带 x86_64 与 aarch64 的 RPM；清盘/压测在国产麒麟 ARM64 实机验证过。</li>
+    <li><strong>交付有工程化</strong>：版本位 + 语义化打包（使用版与备份版内容一致）、开发期增量构建/测试/部署脚本。</li>
+  </ul>
+
+  <h3 class="sub">3.2 待完善的（技术债，按影响排序）</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>优先级</th><th>短板</th><th>证据 / 现状</th><th>影响</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge b0">高</span></td><td><strong>「重操作」类工具无自动化回归</strong></td><td>清盘/压测/PE 无 xUnit 类单测，仅靠 verify.sh / 诊断自测</td><td>回归慢、现场风险高</td></tr>
+        <tr><td><span class="badge b0">高</span></td><td><strong>未形成「平台」</strong>：批量装机 vs 批量配置各写一套</td><td>aoto 业务层仍保留同名独立实现，未收敛到共享层</td><td>复用受限、维护成本高</td></tr>
+        <tr><td><span class="badge b0">高</span></td><td><strong>缺固件/驱动生命周期管理</strong></td><td>无固件仓库/基线目录/漂移检测工具</td><td>跨 SKU 固件版本不一致无感知</td></tr>
+        <tr><td><span class="badge b1">中</span></td><td><strong>firpe-cleaner-native 版本失控</strong></td><td>文档 / README / 打包产物的版本标识互不一致</td><td>追溯困难、易发错包</td></tr>
+        <tr><td><span class="badge b1">中</span></td><td><strong>server-restore 仍是半成品</strong></td><td>仅 M1 只读，M2 写设备未做</td><td>「还原」能力未闭环</td></tr>
+        <tr><td><span class="badge b1">中</span></td><td><strong>资产/合规类空白</strong></td><td>无部件级资产一账通、无擦除合规证据、无 BMC 合规基线</td><td>审计与追溯困难</td></tr>
+        <tr><td><span class="badge b3">低</span></td><td><strong>sds-log-parser 无版本位</strong></td><td>无独立 VERSION 文件</td><td>版本追溯弱</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">这三块「高」优先级短板，恰好都指向<strong>架构收敛、可测性、平台化</strong>——正是下方基建方案的落点。</p>
+
+  <h2 class="sec">四、行业对标</h2>
+  <p class="note">调研口径：厂商官方/权威文档 + 开源/标准。矩阵内符号含义：<span class="s-ok">✔</span>=有成熟工具，<span class="s-part">△</span>=部分/间接，<span class="s-no">✘</span>=缺。</p>
+
+  <h3 class="sub">4.1 阶段 × 厂商覆盖矩阵（一线 + 二线国产 + ODM）</h3>
+  <p class="note">取自设计 §7.1，原样引用。</p>
+  <div class="tw">
+    <table class="matrix">
+      <thead><tr><th>生命周期阶段</th><th>Dell</th><th>HPE</th><th>Lenovo</th><th>浪潮</th><th>超微</th><th>华为/xFusion</th><th>宁畅/中兴/曙光</th><th>ODM</th></tr></thead>
+      <tbody>
+        <tr><td class="stage">①出厂/BIOS-BMC 配置</td><td>LC/iDRAC</td><td>SSA/UEFI/ilorest</td><td>LXPM/OneCLI</td><td>ISBMC</td><td>IPMICFG</td><td>iBMC</td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td></tr>
+        <tr><td class="stage">②部署装机</td><td>LC</td><td>Intelligent Provisioning</td><td>LXCA OS 部署</td><td>无状态部署</td><td>SAA</td><td>SmartKit</td><td><span class="s-ok">✔</span></td><td><span class="s-part">△</span></td></tr>
+        <tr><td class="stage">③固件/驱动 LCM</td><td>DRM/OME</td><td><strong>SPP+SUM+Amplifier</strong></td><td>LXCA</td><td><span class="s-part">△</span></td><td>SUM/SAA</td><td>SmartKit</td><td>部分</td><td><span class="s-no">✘</span></td></tr>
+        <tr><td class="stage">④监控与远程管理</td><td>iDRAC/OME</td><td>iLO/OneView</td><td>XCC/LXCA</td><td>ISBMC/InManage</td><td>SSM/SD5</td><td>FusionDirector</td><td><span class="s-ok">✔</span></td><td>OpenBMC</td></tr>
+        <tr><td class="stage">⑤诊断与日志采集</td><td><strong>ePSA/DSET</strong></td><td>IML/ActiveHealth</td><td>DSA</td><td><span class="s-part">△</span></td><td><span class="s-part">△</span></td><td><strong>SmartKit</strong></td><td><span class="s-ok">✔</span></td><td><span class="s-no">✘</span></td></tr>
+        <tr><td class="stage">⑥硬件健康/告警</td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td>SD5</td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td><span class="s-part">△</span></td></tr>
+        <tr><td class="stage">⑦资产/清单一账通</td><td>OME</td><td>OneView</td><td>LXCA</td><td>InManage</td><td><span class="s-part">△</span></td><td>FusionDirector</td><td><span class="s-ok">✔</span></td><td><span class="s-no">✘</span></td></tr>
+        <tr><td class="stage">⑧安全与合规</td><td>iDRAC 加固</td><td>iLO 安全版</td><td><strong>Compliance Policy</strong></td><td><span class="s-part">△</span></td><td><span class="s-part">△</span></td><td><span class="s-part">△</span></td><td>ZTE BMC 加固</td><td><span class="s-no">✘</span></td></tr>
+        <tr><td class="stage">⑨回收/擦除/重置</td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td><span class="s-ok">✔</span></td><td>无状态</td><td><span class="s-part">△</span></td><td><span class="s-part">△</span></td><td><span class="s-part">△</span></td><td><span class="s-no">✘</span></td></tr>
+        <tr><td class="stage">⑩批量运维编排</td><td>OME</td><td>OneView</td><td>LXCA</td><td>InManage</td><td>SAA</td><td>FusionDirector</td><td><span class="s-ok">✔</span></td><td><span class="s-no">✘</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><strong>共性结论</strong>：一线厂商已形成「带外 BMC（实时）+ 集中平台（LCM/编排）+ 自动报修」三位一体；二线国产在「统一平台 + 批量运维」上追平，差距主要在<strong>平台化成熟度</strong>（合规策略、自动工单、离线固件仓库、驱动耦合）。</p>
+  <p class="note"><strong>技术视角解读</strong>：对标的本质不是「功能有没有」，而是<strong>引擎与抽象层次</strong>——一线把配置、固件、资产、安全都做成了可复用的集中平台 + 策略引擎；我方是「能力齐全、各工具自成一体」，差距在<strong>编排层与平台抽象</strong>，不在单点功能。</p>
+
+  <h3 class="sub">4.2 最值得借鉴的单点能力（引擎 / 抽象角度）</h3>
+  <ul class="list">
+    <li><strong>配置模板化 + 合规策略</strong>（Lenovo Server Pattern / 固件 Compliance Policy；HPE OneView Profile）——「一台调好 → 模板 → 批量复制」，把配置从「命令」抽象成「模板对象」。</li>
+    <li><strong>离线固件仓库 + 基线目录</strong>（Dell DRM/DUP Bundle；HPE SPP）——离线批量刷固件的标准载体，对应我方固件基线空白。</li>
+    <li><strong>文本/文件驱动批量配置</strong>（Supermicro SUM 人类可读文本；HPE CONREP）——低门槛脚本化，是「声明式配置」的工程化范本。</li>
+    <li><strong>免 OS 预启动诊断 + 错误码定位</strong>（Dell ePSA/PSA）——不依赖 OS 的整机自检，可作为产线编排器的能力模板。</li>
+    <li><strong>维护一体化工具</strong>（华为 SmartKit：一键采集 + 巡检 + 硬盘健康分析 + 批量固件/BIOS）——与本团队「HDM SDS 日志 → 体检报告」高度同构，是明确的升级模板。</li>
+    <li><strong>监控生态集成 + 物理/3D 拓扑</strong>（超微 SD5 的 Nagios/Zabbix 集成；浪潮 InManage 3D 孪生/RFID 部件级资产）——把工具接进既有监控生态，而非再造孤岛。</li>
+  </ul>
+
+  <h3 class="sub">4.3 我方已覆盖 vs 空白点</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>阶段</th><th>我方现状</th><th>判定</th></tr></thead>
+      <tbody>
+        <tr><td>①出厂/BIOS-BMC & FRU 配置</td><td>已有</td><td><span class="s-ok">✔</span> 已覆盖</td></tr>
+        <tr><td>②部署装机</td><td>已有（批量 OS）</td><td><span class="s-ok">✔</span> 已覆盖</td></tr>
+        <tr><td>⑤诊断与日志采集</td><td>已有（SDS 日志 → 体检，<strong>但为事后批处理</strong>）</td><td><span class="s-ok">✔</span> 已覆盖</td></tr>
+        <tr><td>⑨回收/擦除/重置</td><td>已有（清盘 + P0 还原）</td><td><span class="s-ok">✔</span> 已覆盖</td></tr>
+        <tr><td>出厂前压力验证</td><td>已有（离线压测，<strong>行业少有官方独立压测工具</strong>）</td><td><span class="s-ok">✔</span> 差异化</td></tr>
+        <tr><td>⑥硬件健康/告警</td><td>仅事后日志分析，<strong>缺实时传感器 + 告警转发</strong></td><td><span class="s-part">△</span> 部分</td></tr>
+        <tr><td>⑩批量运维编排</td><td>有「批量装机/配置」，<strong>无统一编排平台</strong></td><td><span class="s-part">△</span> 部分</td></tr>
+        <tr><td>③固件/驱动 LCM</td><td>未提及</td><td><span class="s-no">✘</span> 空白</td></tr>
+        <tr><td>④集中监控/远程管理平台</td><td>未提及</td><td><span class="s-no">✘</span> 空白</td></tr>
+        <tr><td>⑦资产/清单一账通</td><td>未提及</td><td><span class="s-no">✘</span> 空白</td></tr>
+        <tr><td>⑧安全与合规</td><td>仅凭据基础设施，<strong>无 BMC 加固/合规策略/基线校验</strong></td><td><span class="s-no">✘</span> 空白</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="sub">4.4 开源 / 标准生态可借鉴（择要）</h3>
+  <ul class="list">
+    <li><strong>接口基线</strong>：DMTF Redfish（带外管理与固件更新的统一接口）——标准中立、跨厂商，我方已在用；继续对齐「更新服务 / 固件盘点」。</li>
+    <li><strong>BMC 固件栈</strong>：OpenBMC（ARM 原生参考实现）——可作 BMC 仿真与测试基线。</li>
+    <li><strong>带外与盘工具</strong>：ipmitool + smartmontools + nvme-cli——SEL/传感器/FRU、盘健康、NVMe 安全擦除，均有 aarch64 包、可离线存。</li>
+    <li><strong>擦除合规链</strong>：NIST / IEEE / TC260 的介质擦除与退役标准——构成清盘 / 退役的合规证据依据。</li>
+    <li><strong>烧机底座</strong>：stress-ng / fio / memtester / memtest 系 / LTP——离线压测包的能力扩展与交叉校验。</li>
+    <li><strong>RAS 底座（ARM64 专用）</strong>：rasdaemon + EDAC + kdump/kexec——RAS 监控与崩溃转储取证。</li>
+    <li><strong>固件更新客户端</strong>：fwupd（离线需预置镜像）；<strong>编排范式</strong>：Ansible collection（可私有化离线）。</li>
+    <li><strong>引导与初始化</strong>：iPXE（arm64 EFI）+ cloud-init；<strong>安全基线扫描</strong>：OpenSCAP + scap-security-guide。</li>
+    <li><strong>资产底座</strong>：NetBox / GLPI（CMDB / 资产 Source of Truth）；<strong>供应链完整性</strong>：CycloneDX + in-toto + sigstore（可离线生成 SBOM）。</li>
+    <li>⚠️ <strong>避坑</strong>：mcelog / turbostat 仅 x86，ARM64 应改用 rasdaemon/EDAC/APEI；nwipe（ShredOS 仅 x86）/ DBAN（停更）在 ARM64 不可直接套用。</li>
+  </ul>
+
+  <h2 class="sec">五、基建工具方案（推荐补齐）</h2>
+  <p class="note">侧重「收敛、可测性、品牌适配插件化」——先补平台骨架与工程护栏，再补单点能力。</p>
+
+  <h3 class="sub">5.1 选型标准</h3>
+  <ul class="list">
+    <li><strong>复用现有资产</strong>（Redfish/BMC、SDS 日志、压测框架、清盘/FRU 工具）——不另起炉灶。</li>
+    <li><strong>纯软件优先</strong>（不依赖温箱/声学腔/器件实验室的放前面）。</li>
+    <li><strong>形成「证据链」</strong>（能被审计/举证）——对齐行业「可审计交付」的主流要求。</li>
+    <li><strong>离线/信创友好</strong>（Kylin ARM64、无外网）。</li>
+    <li><strong>可增量交付</strong>（能拆成小步，先见效）。</li>
+  </ul>
+
+  <h3 class="sub">5.2 推荐清单（P0–P3）</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>优先级</th><th>工具/能力</th><th>解决的问题</th><th>复用资产</th><th>难度</th></tr></thead>
+      <tbody>
+        <tr><td><span class="badge b0">P0</span></td><td><strong>产线/出厂自动诊断编排器</strong></td><td>产线缺「统一编排 + 黄金配置基线 + PASS/FAIL 结果闭环」，靠人工判断</td><td>离线压测、批量装机、Redfish 盘点</td><td>低</td></tr>
+        <tr><td><span class="badge b0">P0</span></td><td><strong>固件基线合规 & 漂移检测</strong></td><td>跨 SKU 固件版本不一致/被篡改无感知</td><td>Redfish <span class="kbd">FirmwareInventory</span></td><td>低</td></tr>
+        <tr><td><span class="badge b0">P0</span></td><td><strong>RAS 注错验证套件</strong></td><td>现网才发现日志缺失、CE 误判触发换件</td><td>HDM SDS 日志解析</td><td>低-中</td></tr>
+        <tr><td><span class="badge b1">P1</span></td><td><strong>资产追溯 & FRU/EEPROM 完整性校验</strong></td><td>追溯断裂、FRU 数据错漏，FA/召回难</td><td>FRU 配置工具</td><td>中</td></tr>
+        <tr><td><span class="badge b1">P1</span></td><td><strong>出厂擦除合规报告器</strong></td><td>擦除缺「合规证据」，审计过不了</td><td>清盘工具</td><td>低</td></tr>
+        <tr><td><span class="badge b1">P1</span></td><td><strong>统一质量数据湖 / 报告中心</strong></td><td>各工具数据孤岛，无批次级趋势</td><td>各工具输出</td><td>中</td></tr>
+        <tr><td><span class="badge b1">P1</span></td><td><strong>实时监控 + 告警转发</strong></td><td>只有事后体检，无实时传感器与告警</td><td>SDS 日志、Redfish 传感器</td><td>中</td></tr>
+        <tr><td><span class="badge b2">P2</span></td><td><strong>老化/HASS 编排 + 长时 soak 平台</strong></td><td>老化靠人工、验收判据不统一</td><td>离线压测（需接温箱/治具）</td><td>中-高</td></tr>
+        <tr><td><span class="badge b2">P2</span></td><td><strong>免 OS 预启动诊断（ePSA 式）</strong></td><td>缺「免 OS 整机自检 + 错误码定位」</td><td>Redfish / 复用 SDS 判据</td><td>中</td></tr>
+        <tr><td><span class="badge b2">P2</span></td><td><strong>热/功耗/噪声测试自动化</strong></td><td>散热/噪声验收未闭环</td><td>—（需仪器）</td><td>高</td></tr>
+        <tr><td><span class="badge b3">P3</span></td><td><strong>HCL/AVL 兼容性平台</strong></td><td>部件组合不兼容、认证数据分散</td><td>—（需实验室）</td><td>高</td></tr>
+        <tr><td><span class="badge b3">P3</span></td><td><strong>深度 RAS 故障注入平台</strong></td><td>复杂 RAS 特性无系统化验证</td><td>注错套件（进阶）</td><td>高</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 class="sub">5.3 分阶段路线</h3>
+  <ul class="list">
+    <li><strong>第一阶段（快速见效，P0）</strong>：产线编排器 + 固件基线合规 + RAS 注错验证。三者几乎纯软件，直接复用 Redfish/SDS 资产，<strong>最先形成「出厂验收证据链」</strong>。</li>
+    <li><strong>第二阶段（业务闭环，P1）</strong>：把资产追溯、擦除合规、实时监控、质量数据湖并入，覆盖 FRU 与擦除两块既有业务。</li>
+    <li><strong>第三阶段（偏硬件，P2/P3）</strong>：老化/soak、免 OS 诊断、热/功耗/噪声、HCL/AVL、深度 RAS——取决于是否投入温箱/声学/器件实验室硬件。</li>
+  </ul>
+
+  <h3 class="sub">5.4 与现有工具的关系（避免重复造轮子）</h3>
+  <div class="tw">
+    <table>
+      <thead><tr><th>新能力</th><th>主要复用</th><th>关系</th></tr></thead>
+      <tbody>
+        <tr><td>产线诊断编排器</td><td>aoto-dev-ops + offline-stress-pkg</td><td>编排层，不重写装机/压测</td></tr>
+        <tr><td>固件基线合规</td><td>h3c-bios-config 的 Redfish 层 + shared</td><td>新增「仓库 + 漂移检测」，复用连接/凭据</td></tr>
+        <tr><td>RAS 注错验证</td><td>sds-log-parser</td><td>新增注错驱动，复用日志判据</td></tr>
+        <tr><td>资产追溯</td><td>FRU 工具 + SN 身份链</td><td>扩展，不改 FRU 写入语义</td></tr>
+        <tr><td>擦除合规报告器</td><td>server-wipe-pkg</td><td>新增「证据/证书」输出</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note"><strong>收敛</strong>：产线编排器即「把批量装机/批量配置/发现收敛到统一编排层」的抓手——新增编排，不改写既有装机/压测实现，从根上消除 aoto 本地重复实现。</p>
+
+  <h2 class="sec">六、技术演进展望</h2>
+  <ul class="list">
+    <li><strong>收敛</strong>：把「批量装机/批量配置/发现」收敛到统一编排层，消除 aoto 本地重复实现（对齐 shared 单一事实来源）。</li>
+    <li><strong>可测性</strong>：给清盘/压测/PE 三类「重操作」工具补自动化回归（mock 设备 + 录制回放），把「现场才敢跑」变成「CI 敢跑」。</li>
+    <li><strong>抽象</strong>：品牌适配插件化（brand json 单点扩展）、connector 层统一 Redfish/IPMI/SSH。</li>
+    <li><strong>治理</strong>：firpe 版本信号统一、sds 补版本位、所有工具「证据可导出、报告可脱敏」。</li>
+  </ul>
+  <p><strong>一句话收束</strong>：先收敛（编排层 + 插件化品牌适配）、再补护栏（重操作自动化回归）、同步治理（版本位与证据导出）——这三步都建立在现有 <span class="kbd">shared</span> 底座之上，<strong>投入小、见效快、风险可控</strong>。</p>
+
+  <footer>
+    工具述职报告 · 技术主管视角 ｜ 2026-12-19 ｜ 事实源：设计文档 §5–§9（定性口径，不列具体数字）。本页为单文件自包含版本，可离线打开与转发。
+  </footer>
+
+</div>
+</body>
+</html>

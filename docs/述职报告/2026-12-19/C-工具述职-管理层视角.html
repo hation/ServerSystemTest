@@ -1,0 +1,369 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>工具述职报告 · 管理层视角（C）</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: #f4f6f9;
+    color: #2d3748;
+    font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, -apple-system, sans-serif;
+    line-height: 1.75;
+    font-size: 15px;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 32px 24px 56px; }
+  header {
+    background: linear-gradient(135deg, #1f3a5f 0%, #2b6cb0 100%);
+    color: #fff;
+    border-radius: 14px;
+    padding: 30px 34px;
+    box-shadow: 0 10px 28px rgba(31,58,95,.22);
+  }
+  header h1 { margin: 0 0 10px; font-size: 25px; letter-spacing: .5px; }
+  header .meta { font-size: 13.5px; opacity: .92; }
+  header .meta span { display: inline-block; margin-right: 18px; }
+  .tag {
+    display: inline-block; margin-top: 14px; padding: 3px 12px;
+    background: rgba(255,255,255,.16); border: 1px solid rgba(255,255,255,.34);
+    border-radius: 999px; font-size: 12.5px;
+  }
+  .section { margin-top: 34px; }
+  h2 {
+    font-size: 19px; color: #1f3a5f; margin: 0 0 16px;
+    padding-left: 14px; border-left: 5px solid #2b6cb0;
+    line-height: 1.4;
+  }
+  h3 { font-size: 15.5px; color: #2b6cb0; margin: 18px 0 8px; }
+  p { margin: 8px 0; }
+  .muted { color: #5b6b82; font-size: 13px; }
+
+  .card {
+    background: #fff; border-radius: 12px; padding: 20px 24px;
+    box-shadow: 0 4px 16px rgba(31,58,95,.08);
+  }
+
+  /* 结论卡 */
+  .conclusion { border-left: 6px solid #2b6cb0; }
+  .conclusion h2 { border-left: none; padding-left: 0; margin-bottom: 10px; }
+  .conclusion ul { margin: 6px 0 0; padding-left: 20px; }
+  .conclusion li { margin: 9px 0; }
+  .conclusion b { color: #1f3a5f; }
+
+  /* 网格卡 */
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  .vcard { background: #fff; border-radius: 12px; padding: 18px 20px; border-top: 4px solid #2b6cb0; box-shadow: 0 4px 16px rgba(31,58,95,.08); }
+  .vcard h3 { margin: 0 0 8px; color: #1f3a5f; font-size: 15.5px; }
+  .vcard ul { margin: 0; padding-left: 18px; }
+  .vcard li { margin: 6px 0; }
+
+  /* 表格 */
+  table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 10px; overflow: hidden; box-shadow: 0 4px 16px rgba(31,58,95,.08); margin: 6px 0 4px; }
+  th, td { text-align: left; padding: 10px 13px; border-bottom: 1px solid #e6ecf3; vertical-align: top; font-size: 14px; }
+  th { background: #1f3a5f; color: #fff; font-weight: 600; white-space: nowrap; }
+  tbody tr:nth-child(even) { background: #f7fafd; }
+  tbody tr:last-child td { border-bottom: none; }
+  .p0 { color: #b02a2a; font-weight: 700; white-space: nowrap; }
+  .p1 { color: #b06a12; font-weight: 700; white-space: nowrap; }
+  .p2 { color: #2b6cb0; font-weight: 700; white-space: nowrap; }
+  .p3 { color: #5b6b82; font-weight: 700; white-space: nowrap; }
+  .ok { color: #1f7a4d; font-weight: 600; }
+  .gap { color: #b02a2a; font-weight: 600; }
+  .part { color: #b06a12; font-weight: 600; }
+
+  /* 梯队 */
+  .tier { background: #fff; border-radius: 12px; padding: 18px 20px; margin: 14px 0; box-shadow: 0 4px 16px rgba(31,58,95,.08); }
+  .tier .badge { display: inline-block; padding: 3px 12px; border-radius: 999px; font-size: 12.5px; font-weight: 700; color: #fff; margin-right: 10px; }
+  .tier.p0 .badge { background: #34506f; }
+  .tier.p1 .badge { background: #4b82b3; }
+  .tier.p2 .badge { background: #8db6d9; color: #12385f; }
+  .tier .head { font-weight: 700; color: #1f3a5f; font-size: 15px; }
+  .tier .items { margin-top: 8px; }
+  .tier .chip { display: inline-block; background: #eef3f9; border: 1px solid #d6e3f0; color: #24486e; border-radius: 8px; padding: 5px 11px; margin: 4px 6px 0 0; font-size: 13px; }
+  .tier .note { margin-top: 10px; color: #5b6b82; font-size: 13px; }
+
+  .svgbox { background: #fff; border-radius: 12px; padding: 12px 12px 6px; box-shadow: 0 4px 16px rgba(31,58,95,.08); }
+  svg { width: 100%; height: auto; display: block; }
+  .cap { color: #5b6b82; font-size: 12.5px; text-align: center; margin: 4px 0 0; }
+
+  footer { margin-top: 34px; padding-top: 16px; border-top: 1px dashed #cdd9e6; color: #5b6b82; font-size: 13px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <h1>工具述职报告 · 管理层视角</h1>
+    <div class="meta">
+      <span>面向：部门领导 / 更高层</span>
+      <span>汇报日期：2026-12-19</span>
+      <span>口径：定性结论，正文不列具体数字</span>
+    </div>
+    <div class="tag">服务器厂商 · 软件工程岗 · 自研工具资产盘点</div>
+  </header>
+
+  <!-- 1. 一页纸结论 -->
+  <div class="section">
+    <div class="card conclusion">
+      <h2>一页纸结论</h2>
+      <ul>
+        <li><b>我们已建成什么</b>：一套覆盖「出厂配置 — 批量装机 — 压测体检 — 清盘 / 还原」全生命周期的自研工具集，由统一共享底座支撑、可交付可复制，是对内的工程资产，而不是一次性脚本。</li>
+        <li><b>带来了什么</b>：用工具替代人工判读、批量重复操作与返工，直接省人力、降返修与误操作风险；对国产化 / 离线（信创多平台）的适配，可支撑国产项目交付。</li>
+        <li><b>对标位置</b>：一线厂商已形成「带外 BMC（实时）+ 集中平台 + 自动报修」的组合；我方在配置、装机、诊断日志、回收擦除、出厂独立压测上已覆盖（其中出厂独立压测是行业少见的差异化），差距主要在平台化成熟度、固件 / 驱动生命周期、资产与合规、实时监控。</li>
+        <li><b>下一步投入</b>：建议先落地 P0 级基建 —— 产线 / 出厂自动诊断编排器、固件基线合规与漂移检测、RAS 注错验证；它们几乎纯软件、直接复用现有资产，最先形成「出厂验收证据链」。</li>
+        <li><b>风险控制</b>：统一安全底线（凭据加密存储、破坏性操作二次确认 / 白名单 / 失败回滚），把重操作风险收敛进工具护栏。</li>
+      </ul>
+    </div>
+  </div>
+
+  <!-- 2. 工具资产概览 -->
+  <div class="section">
+    <h2>2. 工具资产概览：我们已经建成了什么</h2>
+    <p>以「单一事实来源」的共享底座 + 一套 GUI / 脚本工具，把服务器「配置 — 装机 — 检测 — 回收」的关键环节都工具化；行业里少有团队把质检、交付、回收三段都做成工具链。</p>
+
+    <div class="svgbox">
+      <svg viewBox="0 0 1040 320" role="img" aria-label="服务器全生命周期自研工具资产全景">
+        <text x="20" y="30" font-size="15" font-weight="700" fill="#1f3a5f">服务器全生命周期 · 自研工具资产全景</text>
+
+        <!-- 环节 1 -->
+        <rect x="20" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="95" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">出厂 / 在网配置</text>
+        <text x="95" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">h3c-bios-config</text>
+        <text x="95" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">BIOS/BMC + FRU</text>
+
+        <!-- 环节 2 -->
+        <rect x="190" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="265" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">批量交付 / 装机</text>
+        <text x="265" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">aoto-dev-ops</text>
+        <text x="265" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">HDM/Redfish 批量装机</text>
+
+        <!-- 环节 3 -->
+        <rect x="360" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="435" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">出厂质量 · 压测</text>
+        <text x="435" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">offline-stress-pkg</text>
+        <text x="435" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">CPU/内存/盘 整机压测</text>
+
+        <!-- 环节 4 -->
+        <rect x="530" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="605" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">硬件健康 · 体检</text>
+        <text x="605" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">sds-log-parser</text>
+        <text x="605" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">HDM SDS 日志→体检</text>
+
+        <!-- 环节 5 -->
+        <rect x="700" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="775" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">交付 / 回收 · 清盘</text>
+        <text x="775" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">server-wipe-pkg</text>
+        <text x="775" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">firpe-cleaner-native</text>
+
+        <!-- 环节 6 -->
+        <rect x="870" y="70" width="150" height="120" rx="10" fill="#f2f7fc" stroke="#34506f" stroke-width="1.4"/>
+        <text x="945" y="96" text-anchor="middle" font-size="12.5" font-weight="700" fill="#1f3a5f">状态还原</text>
+        <text x="945" y="124" text-anchor="middle" font-size="9" fill="#3b4d63">server-restore</text>
+        <text x="945" y="140" text-anchor="middle" font-size="9" fill="#5b6b82">P0 快照还原 + 举证</text>
+
+        <!-- 连接箭头 -->
+        <polygon points="176,124 188,130 176,136" fill="#34506f"/>
+        <polygon points="346,124 358,130 346,136" fill="#34506f"/>
+        <polygon points="516,124 528,130 516,136" fill="#34506f"/>
+        <polygon points="686,124 698,130 686,136" fill="#34506f"/>
+        <polygon points="856,124 868,130 856,136" fill="#34506f"/>
+
+        <!-- 底座 -->
+        <rect x="20" y="225" width="1000" height="72" rx="10" fill="#eef3f9" stroke="#cdd9e6" stroke-width="1.2"/>
+        <text x="40" y="254" font-size="11.5" font-weight="700" fill="#1f3a5f">基建底座：shared（单一事实来源）· gui-template · tools/dev + build</text>
+        <text x="40" y="277" font-size="11" fill="#3b4d63">方法论：server-test-kit　｜　另有单文件工具（浪潮 BMC FRU board 区改写 / 回滚）并入 FRU 章节</text>
+      </svg>
+      <p class="cap">图：出厂 → 装机 → 压测体检 → 清盘 / 还原 全生命周期，由统一共享底座承载</p>
+    </div>
+
+    <h3>按生命周期看（每段对应的工具）</h3>
+    <table>
+      <thead><tr><th>环节</th><th>就用这些工具</th></tr></thead>
+      <tbody>
+        <tr><td>出厂 / 在网配置</td><td>h3c-bios-config（BIOS/BMC + FRU：一键核对 / 写入、SN 身份链、备份回滚）</td></tr>
+        <tr><td>批量交付 / 装机</td><td>aoto-dev-ops（HDM/Redfish 批量无人装机 + BMC 账号批量运维）</td></tr>
+        <tr><td>出厂质量 · 压测</td><td>offline-stress-pkg（离线 CPU / 内存 / 盘整机压测 + 自动复盘）</td></tr>
+        <tr><td>硬件健康 · 体检</td><td>sds-log-parser（HDM SDS 日志 → 中文硬件健康体检报告）</td></tr>
+        <tr><td>交付 / 回收 · 清盘</td><td>server-wipe-pkg、firpe-cleaner-native（系统内 / 救援模式整机清盘、WinPE 清盘）</td></tr>
+        <tr><td>状态还原</td><td>server-restore（还原到「装机前 P0 快照」并出举证报告）</td></tr>
+        <tr><td>基建底座</td><td>shared、gui-template、tools/dev + build（共享层防漂移）</td></tr>
+        <tr><td>方法论</td><td>server-test-kit（服务器整机测试方法论与工程骨架）</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">管理层关注点：这些工具不是散落的脚本，而是共用底座 + 统一版本与打包产物、具备被复用与对外交付形态的工程资产。</p>
+  </div>
+
+  <!-- 3. 价值与对标 -->
+  <div class="section">
+    <h2>3. 价值与对标</h2>
+    <div class="grid2">
+      <div class="vcard">
+        <h3>业务价值</h3>
+        <ul>
+          <li>全生命周期覆盖：配置、装机、压测体检、清盘 / 还原一条链基本闭合，把「质检 + 交付 + 回收」都工具化。</li>
+          <li>从「手工 / 经验驱动」转为「工具 / 证据驱动」：操作有判据、有记录、有回滚，降低对个别熟练人员的依赖。</li>
+        </ul>
+      </div>
+      <div class="vcard">
+        <h3>人力节省</h3>
+        <ul>
+          <li>用工具替代人工判读、批量重复操作与返工（批量装机、批量配置、日志体检），把现场重复劳动交给工具。</li>
+          <li>把「重操作」的风险收敛到工具护栏（二次确认 / 白名单），减少误操作导致的返工与返修。</li>
+        </ul>
+      </div>
+      <div class="vcard">
+        <h3>差异化竞争力</h3>
+        <ul>
+          <li>出厂前独立压力验证：行业少有厂商提供官方独立压测工具，我方自研的离线压测包是差异化点。</li>
+          <li>信创 / 离线适配：在国产 ARM64（Kylin 等）实机验证，离线包同时覆盖 x86_64 与 aarch64 架构。</li>
+          <li>无外网可用：整套工具在无网环境可运行，契合信创与现场交付场景。</li>
+        </ul>
+      </div>
+      <div class="vcard">
+        <h3>风险控制</h3>
+        <ul>
+          <li>统一安全底线：口令一律加密存储（DPAPI 凭据存储），脚本侧拒绝明文口令；破坏性操作带二次确认、白名单、预演与失败回滚。</li>
+          <li>边界清晰：每个工具都明确「不做什么」（如清盘不做合规销毁认证、还原工具默认只读），避免越界造成损失。</li>
+        </ul>
+      </div>
+    </div>
+
+    <h3>对标小结：已覆盖 vs 空白</h3>
+    <table>
+      <thead><tr><th>阶段</th><th>我方现状</th><th>判定</th></tr></thead>
+      <tbody>
+        <tr><td>出厂 / BIOS-BMC &amp; FRU 配置</td><td>已有</td><td class="ok">已覆盖</td></tr>
+        <tr><td>部署装机</td><td>已有（批量 OS）</td><td class="ok">已覆盖</td></tr>
+        <tr><td>诊断与日志采集</td><td>已有（SDS 日志 → 体检，事后批处理）</td><td class="ok">已覆盖</td></tr>
+        <tr><td>回收 / 擦除 / 重置</td><td>已有（清盘 + P0 还原）</td><td class="ok">已覆盖</td></tr>
+        <tr><td>出厂前压力验证</td><td>已有（离线压测）</td><td class="ok">差异化</td></tr>
+        <tr><td>硬件健康 / 告警</td><td>仅事后日志分析，缺实时传感器与告警转发</td><td class="part">部分</td></tr>
+        <tr><td>批量运维编排</td><td>有批量装机 / 配置，无统一编排平台</td><td class="part">部分</td></tr>
+        <tr><td>固件 / 驱动生命周期</td><td>未覆盖</td><td class="gap">空白</td></tr>
+        <tr><td>集中监控 / 远程管理平台</td><td>未覆盖</td><td class="gap">空白</td></tr>
+        <tr><td>资产 / 清单一账通</td><td>未覆盖</td><td class="gap">空白</td></tr>
+        <tr><td>安全与合规</td><td>仅凭据基础设施，无 BMC 加固 / 合规策略 / 基线校验</td><td class="gap">空白</td></tr>
+      </tbody>
+    </table>
+    <p class="muted">对标结论：我方强在「工具已落地、链条已闭合」，弱在「平台化与合规」—— 这正是下一步投入的靶心。</p>
+  </div>
+
+  <!-- 4. 基建方案与投入方向 -->
+  <div class="section">
+    <h2>4. 基建方案与投入方向</h2>
+
+    <h3>4.1 优先级梯队（先做哪一段）</h3>
+    <div class="svgbox">
+      <svg viewBox="0 0 1000 260" role="img" aria-label="基建方案优先级梯队">
+        <!-- 第一阶段 -->
+        <rect x="40" y="170" width="300" height="70" rx="10" fill="#34506f"/>
+        <text x="190" y="204" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">第一阶段 · P0</text>
+        <text x="190" y="224" text-anchor="middle" font-size="10.5" fill="#dfe9f4">快速见效（几乎纯软件）</text>
+        <!-- 第二阶段 -->
+        <rect x="360" y="110" width="300" height="130" rx="10" fill="#4b82b3"/>
+        <text x="510" y="174" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">第二阶段 · P1</text>
+        <text x="510" y="194" text-anchor="middle" font-size="10.5" fill="#e6f0f9">业务闭环</text>
+        <!-- 第三阶段 -->
+        <rect x="680" y="50" width="300" height="190" rx="10" fill="#8db6d9"/>
+        <text x="830" y="114" text-anchor="middle" font-size="12.5" font-weight="700" fill="#12385f">第三阶段 · P2 / P3</text>
+        <text x="830" y="134" text-anchor="middle" font-size="10.5" fill="#12385f">偏硬件（视实验室投入）</text>
+      </svg>
+      <p class="cap">图：投入梯队 —— 先软后硬、先见效后闭环（不含时间估算）</p>
+    </div>
+
+    <div class="tier p0">
+      <span class="badge">第一阶段 · P0</span><span class="head">快速见效｜几乎纯软件，直接复用现有资产</span>
+      <div class="items">
+        <span class="chip">产线 / 出厂自动诊断编排器</span>
+        <span class="chip">固件基线合规 &amp; 漂移检测</span>
+        <span class="chip">RAS 注错验证套件</span>
+      </div>
+      <div class="note">最先形成「出厂验收证据链」。</div>
+    </div>
+
+    <div class="tier p1">
+      <span class="badge">第二阶段 · P1</span><span class="head">业务闭环｜覆盖 FRU 与擦除既有业务</span>
+      <div class="items">
+        <span class="chip">资产追溯 &amp; FRU/EEPROM 完整性校验</span>
+        <span class="chip">出厂擦除合规报告器</span>
+        <span class="chip">统一质量数据湖 / 报告中心</span>
+        <span class="chip">实时监控 + 告警转发</span>
+      </div>
+    </div>
+
+    <div class="tier p2">
+      <span class="badge">第三阶段 · P2 / P3</span><span class="head">偏硬件｜取决于是否投入温箱 / 声学 / 器件实验室</span>
+      <div class="items">
+        <span class="chip">老化 / HASS 编排 + 长时 soak 平台</span>
+        <span class="chip">免 OS 预启动诊断（ePSA 式）</span>
+        <span class="chip">热 / 功耗 / 噪声测试自动化</span>
+        <span class="chip">HCL/AVL 兼容性平台</span>
+        <span class="chip">深度 RAS 故障注入平台</span>
+      </div>
+    </div>
+
+    <h3>4.2 推荐清单（按优先级）</h3>
+    <table>
+      <thead><tr><th>优先级</th><th>工具 / 能力</th><th>解决的问题</th><th>复用资产</th><th>难度</th></tr></thead>
+      <tbody>
+        <tr><td class="p0">P0</td><td>产线 / 出厂自动诊断编排器</td><td>产线缺「统一编排 + 黄金配置基线 + PASS/FAIL 结果闭环」，靠人工判断</td><td>离线压测、批量装机、Redfish 盘点</td><td>低</td></tr>
+        <tr><td class="p0">P0</td><td>固件基线合规 &amp; 漂移检测</td><td>跨 SKU 固件版本不一致 / 被篡改无感知</td><td>Redfish 固件清单（FirmwareInventory）</td><td>低</td></tr>
+        <tr><td class="p0">P0</td><td>RAS 注错验证套件</td><td>现网才发现日志缺失、CE 误判触发换件</td><td>HDM SDS 日志解析</td><td>低-中</td></tr>
+        <tr><td class="p1">P1</td><td>资产追溯 &amp; FRU/EEPROM 完整性校验</td><td>追溯断裂、FRU 数据错漏，FA / 召回难</td><td>FRU 配置工具</td><td>中</td></tr>
+        <tr><td class="p1">P1</td><td>出厂擦除合规报告器</td><td>擦除缺「合规证据」，审计过不了</td><td>清盘工具</td><td>低</td></tr>
+        <tr><td class="p1">P1</td><td>统一质量数据湖 / 报告中心</td><td>各工具数据孤岛，无批次级趋势</td><td>各工具输出</td><td>中</td></tr>
+        <tr><td class="p1">P1</td><td>实时监控 + 告警转发</td><td>只有事后体检，无实时传感器与告警</td><td>SDS 日志、Redfish 传感器</td><td>中</td></tr>
+        <tr><td class="p2">P2</td><td>老化 / HASS 编排 + 长时 soak 平台</td><td>老化靠人工、验收判据不统一</td><td>离线压测（需接温箱 / 治具）</td><td>中-高</td></tr>
+        <tr><td class="p2">P2</td><td>免 OS 预启动诊断（ePSA 式）</td><td>缺「免 OS 整机自检 + 错误码定位」</td><td>Redfish / 复用 SDS 判据</td><td>中</td></tr>
+        <tr><td class="p2">P2</td><td>热 / 功耗 / 噪声测试自动化</td><td>散热 / 噪声验收未闭环</td><td>—（需仪器）</td><td>高</td></tr>
+        <tr><td class="p3">P3</td><td>HCL/AVL 兼容性平台</td><td>部件组合不兼容、认证数据分散</td><td>—（需实验室）</td><td>高</td></tr>
+        <tr><td class="p3">P3</td><td>深度 RAS 故障注入平台</td><td>复杂 RAS 特性无系统化验证</td><td>注错套件（进阶）</td><td>高</td></tr>
+      </tbody>
+    </table>
+
+    <h3>4.3 为什么先做 P0 这批基建</h3>
+    <div class="card">
+      <ul>
+        <li><b>产线 / 出厂自动诊断编排器</b>：解决产线缺「统一编排 + 黄金基线 + PASS/FAIL 结果闭环」、靠人工判断的问题；复用离线压测 + 批量装机 + Redfish 盘点。</li>
+        <li><b>固件基线合规与漂移检测</b>：解决跨 SKU 固件版本不一致 / 被篡改无感知；复用 Redfish 的固件清单接口。</li>
+        <li><b>RAS 注错验证套件</b>：解决现网才发现日志缺失、CE 误判换件；复用 HDM SDS 日志解析。</li>
+        <li><b>共性</b>：几乎纯软件、不依赖硬件实验室、可增量交付，能最快见效并形成验收证据链。</li>
+      </ul>
+    </div>
+
+    <h3>4.4 复用现有资产（避免重复造轮子）</h3>
+    <table>
+      <thead><tr><th>新能力</th><th>主要复用</th><th>关系</th></tr></thead>
+      <tbody>
+        <tr><td>产线诊断编排器</td><td>aoto-dev-ops + offline-stress-pkg</td><td>编排层，不重写装机 / 压测</td></tr>
+        <tr><td>固件基线合规</td><td>h3c-bios-config 的 Redfish 层 + shared</td><td>新增「仓库 + 漂移检测」，复用连接 / 凭据</td></tr>
+        <tr><td>RAS 注错验证</td><td>sds-log-parser</td><td>新增注错驱动，复用日志判据</td></tr>
+        <tr><td>资产追溯</td><td>FRU 工具 + SN 身份链</td><td>扩展，不改 FRU 写入语义</td></tr>
+        <tr><td>擦除合规报告器</td><td>server-wipe-pkg</td><td>新增「证据 / 证书」输出</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 5. 展望 -->
+  <div class="section">
+    <h2>5. 展望</h2>
+    <div class="card">
+      <ul>
+        <li><b>工具平台化</b>：把工具从「单点」升级为「平台」（统一编排 + 数据湖），形成对内的效率壁垒。</li>
+        <li><b>对外竞争力</b>：把已验证的工程资产沉淀为可对外展示 / 交付的能力，形成差异化竞争力。</li>
+        <li><b>规模化推广</b>：以共享底座与模板把能力复制到更多机型 / 项目 / 团队，降低重复建设成本。</li>
+        <li><b>资产化定位</b>：这套工具集是可交付、可复制的工程资产，而非一次性脚本；配合信创多平台覆盖，可持续支撑国产项目交付。</li>
+      </ul>
+    </div>
+  </div>
+
+  <footer>
+    说明：本报告与同批次《技术主管视角》《质量·交付·售后视角》共享同一事实底稿，结论一致；按管理层关注点裁剪为「价值 / 对标 / 投入 / 展望」。
+  </footer>
+
+</div>
+</body>
+</html>

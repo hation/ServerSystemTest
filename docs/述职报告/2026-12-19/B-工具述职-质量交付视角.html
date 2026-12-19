@@ -1,0 +1,378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>B · 工具述职报告 —— 质量 · 交付 · 售后 视角</title>
+<style>
+  :root{
+    --navy:#1e2a3a; --navy2:#27384d; --accent:#2b6cb0; --accent2:#1f4e79;
+    --ok:#2f855a; --okbg:#e6f4ea; --part:#b7791f; --partbg:#fdf3e3;
+    --gap:#b03a2e; --gapbg:#fbe9e7; --line:#dbe3ec; --bg:#f4f6f9; --ink:#1f2a37; --muted:#5b6b7c;
+  }
+  *{box-sizing:border-box;}
+  body{
+    margin:0; background:var(--bg); color:var(--ink); line-height:1.7;
+    font-family:"Microsoft YaHei","PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",sans-serif;
+    font-size:15px;
+  }
+  .page{max-width:1120px; margin:0 auto; padding:0 24px 64px;}
+  header{
+    background:linear-gradient(135deg,var(--navy) 0%,var(--navy2) 60%,var(--accent2) 100%);
+    color:#fff; padding:38px 40px 30px; border-radius:0 0 12px 12px; margin-bottom:24px;
+    box-shadow:0 6px 18px rgba(15,30,55,.18);
+  }
+  header h1{margin:0 0 10px; font-size:30px; letter-spacing:1px; font-weight:700;}
+  header .sub{font-size:14px; opacity:.9;}
+  header .tags{margin-top:14px;}
+  .tag{display:inline-block; background:rgba(255,255,255,.14); border:1px solid rgba(255,255,255,.28);
+       padding:3px 12px; border-radius:20px; font-size:12.5px; margin:4px 8px 0 0;}
+  .card{background:#fff; border:1px solid var(--line); border-radius:10px; padding:22px 26px; margin-bottom:22px;
+        box-shadow:0 2px 8px rgba(31,42,55,.05);}
+  .conclusion{border-left:6px solid var(--accent); background:#f0f6fc; border-radius:8px;
+        padding:22px 26px; margin-bottom:22px; box-shadow:0 2px 8px rgba(31,42,55,.06);}
+  .conclusion .label{display:inline-block; background:var(--accent); color:#fff; font-size:12.5px;
+        padding:3px 12px; border-radius:6px; letter-spacing:1px; margin-bottom:12px;}
+  .conclusion p{margin:0; font-size:16.5px; line-height:1.85;}
+  .conclusion b{color:var(--accent2);}
+  h2{margin:6px 0 16px; font-size:21px; color:var(--navy2); border-bottom:2px solid var(--accent);
+     padding-bottom:8px;}
+  h2 .idx{color:var(--accent); font-weight:800; margin-right:8px;}
+  h3{margin:20px 0 10px; font-size:16.5px; color:var(--accent2);}
+  p{margin:8px 0;}
+  .lead{color:var(--muted); font-size:14px;}
+  table{width:100%; border-collapse:collapse; margin:12px 0; font-size:14px; background:#fff;}
+  table th{background:var(--navy2); color:#fff; text-align:left; padding:9px 11px; font-weight:600; border:1px solid #334963;}
+  table td{padding:9px 11px; border:1px solid var(--line); vertical-align:top;}
+  table tr:nth-child(even) td{background:#f8fafc;}
+  .sym-ok{color:var(--ok); font-weight:700;}
+  .sym-part{color:var(--part); font-weight:700;}
+  .sym-gap{color:var(--gap); font-weight:700;}
+  ul,ol{margin:8px 0 8px 4px; padding-left:22px;}
+  li{margin:6px 0;}
+  .grid2{display:grid; grid-template-columns:1fr 1fr; gap:20px;}
+  @media(max-width:820px){.grid2{grid-template-columns:1fr;}}
+  .panel{border:1px solid var(--line); border-radius:8px; padding:16px 18px; background:#fbfcfe;}
+  .panel h4{margin:0 0 10px; font-size:14.5px; color:var(--accent2);}
+  .pro-list li{margin:7px 0;}
+  .chips{display:flex; flex-direction:column; gap:9px;}
+  .chip{display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:8px;
+        padding:9px 13px; background:#fff;}
+  .dot{width:11px; height:11px; border-radius:50%; flex:0 0 auto;}
+  .dot.ok{background:var(--ok);} .dot.part{background:var(--part);} .dot.gap{background:var(--gap);}
+  .chip .st{font-size:12.5px; font-weight:700; padding:1px 9px; border-radius:12px; margin-left:auto; white-space:nowrap;}
+  .chip.ok{background:var(--okbg);} .chip.ok .st{background:#cbe8d7; color:var(--ok);}
+  .chip.part{background:var(--partbg);} .chip.part .st{background:#f7e2bf; color:var(--part);}
+  .chip.gap{background:var(--gapbg);} .chip.gap .st{background:#f3cdc7; color:var(--gap);}
+  .legend{display:flex; gap:18px; flex-wrap:wrap; margin:4px 0 14px; font-size:13px; color:var(--muted);}
+  .legend span{display:inline-flex; align-items:center; gap:6px;}
+  .pri{font-weight:700; padding:2px 9px; border-radius:5px;}
+  .p0{background:#e8f0fb; color:#1f4e79;}
+  .p1{background:#eef4ee; color:#2f6b45;}
+  .p2{background:#f6f1e6; color:#8a6d1f;}
+  .p3{background:#f3eef4; color:#6b4d78;}
+  .highlight{border-left:5px solid var(--ok); background:#f2f9f4; border-radius:8px; padding:14px 18px; margin:14px 0;}
+  .highlight h3{margin-top:0;}
+  footer{color:var(--muted); font-size:12.5px; text-align:center; border-top:1px solid var(--line); padding-top:18px; margin-top:28px;}
+  .svgwrap{overflow-x:auto; padding:6px 0;}
+  svg{display:block; margin:0 auto;}
+</style>
+</head>
+<body>
+<div class="page">
+
+<header>
+  <h1>B｜工具述职报告 —— 质量 · 交付 · 售后 视角</h1>
+  <div class="sub">面向质量 / 交付 / 售后 跨部门｜关注：出厂质量闭环 · 交付效率 · 返修率 · 证据可审计 · 合规</div>
+  <div class="sub" style="margin-top:6px;">事实底稿与另两份报告同源，表述按本角色裁剪，结论互不矛盾｜日期：2026-12-19</div>
+  <div class="tags">
+    <span class="tag">12 个自研工具</span>
+    <span class="tag">全生命周期覆盖</span>
+    <span class="tag">出厂质检 → 交付 → 回收</span>
+    <span class="tag">可审计交付</span>
+  </div>
+</header>
+
+<div class="conclusion">
+  <span class="label">一句话结论</span>
+  <p>本团队自研的 <b>12 个服务器工具</b>已覆盖"配置 → 装机 → 检测 → 回收"全生命周期，其中 <b>"出厂质检 → 批量交付 → 回收/还原"环节已经闭环</b>；下一步的落点，是把"压测 + 体检 + 清盘 + 还原"升级为 <b>"产线自动诊断 + 黄金基线比对 + 结果留存"的出厂验收闭环</b>，并补齐 <b>固件基线合规</b> 与 <b>擦除合规证据</b>，让每一台出厂机器都能带上一份 <b>可审计、可举证</b> 的出厂质量报告。</p>
+</div>
+
+<!-- 2. 全景 + 闭环 -->
+<div class="card">
+  <h2><span class="idx">01</span>工具全景与生命周期映射</h2>
+  <h3>工具全景（12 项）</h3>
+  <table>
+    <tr><th>#</th><th>工具</th><th>目标平台</th><th>技术栈</th><th>一句话定位</th></tr>
+    <tr><td>1</td><td><b>h3c-bios-config</b>（FRU GUI + BIOS Config GUI）</td><td>H3C 服务器；多品牌兼容</td><td>PowerShell + C#/.NET WPF</td><td>Redfish 一键核对/写入 BIOS·BMC；FRU 字段读写 + SN 身份链 + 备份回滚</td></tr>
+    <tr><td>2</td><td><b>aoto-dev-ops</b>（批量装机 GUI）</td><td>H3C HDM/BMC（需固件达基线）；Kylin / Windows Server</td><td>PowerShell + C#/.NET WPF</td><td>基于 HDM/Redfish 的批量无人装机 + BMC 账号批量运维</td></tr>
+    <tr><td>3</td><td><b>offline-stress-pkg</b>（离线压测包）</td><td>Kylin 国产服务器（x86_64 / ARM64）</td><td>Bash（入口 + lib 拆分）</td><td>无网国产服务器离线安装 stress，CPU/内存/盘整机压测 + 自动复盘</td></tr>
+    <tr><td>4</td><td><b>sds-log-parser</b>（HDM 体检）</td><td>HDM/BMC SDS 日志</td><td>Python（零依赖）</td><td>解析 HDM SDS 日志 → 中文硬件健康"体检报告"</td></tr>
+    <tr><td>5</td><td><b>server-wipe-pkg</b>（清盘）</td><td>Linux（Kylin/openEuler/CentOS）ARM64/x86_64</td><td>Bash（零依赖）</td><td>系统内/救援模式整机清盘，恢复为不可启动裸机</td></tr>
+    <tr><td>6</td><td><b>firpe-cleaner-native</b>（WinPE 清理）</td><td>FirPE WinPE x86/x64；Linkdata PS3Stor</td><td>原生 C（TCC）</td><td>WinPE 下 diskpart 清盘 + RAID 驱动自愈 + UEFI 启动项清理</td></tr>
+    <tr><td>7</td><td><b>server-restore</b>（状态还原）</td><td>多品牌服务器（Redfish）；Windows 客户端</td><td>C#/.NET（Core/Cli/GUI）</td><td>把压测完的机器还原到"装机前 P0 快照"，并出举证报告</td></tr>
+    <tr><td>8</td><td><b>server-test-kit</b>（测试方法论包）</td><td>服务器整机（不限品牌）</td><td>文档 + PS/Python 模板</td><td>服务器整机测试的通用方法论与工程骨架</td></tr>
+    <tr><td>9</td><td><b>shared</b>（共享底座）</td><td>控制机 Windows</td><td>C#/.NET + WPF + PowerShell</td><td>各 GUI 的公共 Core/WPF + 品牌/发现/凭据底座（SSoT）</td></tr>
+    <tr><td>10</td><td><b>gui-template</b>（GUI 脚手架）</td><td>Windows（.NET WPF）</td><td>C#/.NET WPF</td><td>把 CLI/脚本包装成 WPF exe 的三层工程骨架 + 契约</td></tr>
+    <tr><td>11</td><td><b>native-tcc</b>（内置编译器）</td><td>Windows x86/x64</td><td>Tiny C Compiler</td><td>为 firpe-cleaner-native 提供零依赖 C 编译链</td></tr>
+    <tr><td>12</td><td><b>tools/dev + build</b>（开发基建）</td><td>Windows PowerShell</td><td>PowerShell</td><td>增量构建/测试/部署 + 共享层物化与防漂移校验</td></tr>
+  </table>
+  <p class="lead">另有单文件脚本 <b>inspur-fru-board-rewrite.ps1</b>（浪潮 BMC FRU board 区改写/回滚），并入 FRU 相关章节叙述。</p>
+
+  <h3>质检 / 交付 / 回收 环节闭环</h3>
+  <p class="lead">下方为质量与交付视角下的主线链路：出厂质检段把不合格拦在出厂前，交付装机段把效率提升到成批无人，回收/还原段让机器可安全再利用。</p>
+  <div class="svgwrap">
+  <svg viewBox="0 0 1080 300" style="width:100%;max-width:1080px;height:auto" role="img" aria-label="质检交付回收闭环图">
+    <defs>
+      <style>
+        .n{fill:#eef2f7; stroke:#2b6cb0; stroke-width:1.6; rx:10;}
+        .nhl{fill:#fde9c8; stroke:#d98a1f; stroke-width:2;}
+        .nt{font-family:"Microsoft YaHei","PingFang SC",sans-serif; font-size:15px; font-weight:700; fill:#1e2a3a; text-anchor:middle;}
+        .nsub{font-family:"Microsoft YaHei",sans-serif; font-size:11.5px; fill:#5b6b7c; text-anchor:middle;}
+        .arw{stroke:#2b6cb0; stroke-width:2; fill:none;}
+        .ret{stroke:#2f855a; stroke-width:2.2; fill:none;}
+        .rt{font-family:"Microsoft YaHei",sans-serif; font-size:13px; fill:#2f855a; text-anchor:middle; font-weight:600;}
+        .cap{font-family:"Microsoft YaHei",sans-serif; font-size:13px; fill:#1f4e79; text-anchor:middle; font-weight:700;}
+      </style>
+    </defs>
+    <text class="cap" x="540" y="30">出厂验收闭环主线（质检 → 交付 → 回收 → 还原）</text>
+
+    <!-- nodes -->
+    <rect class="n" x="35"  y="70" width="170" height="80"/>
+    <rect class="n" x="245" y="70" width="170" height="80"/>
+    <rect class="nhl" x="455" y="70" width="170" height="80"/>
+    <rect class="n" x="665" y="70" width="170" height="80"/>
+    <rect class="n" x="875" y="70" width="170" height="80"/>
+
+    <text class="nt" x="120" y="104">出厂配置</text>
+    <text class="nsub" x="120" y="126">FRU / BIOS·BMC</text>
+
+    <text class="nt" x="330" y="104">批量交付装机</text>
+    <text class="nsub" x="330" y="126">白名单 · 无人批量 OS</text>
+
+    <text class="nt" x="540" y="104">出厂质检</text>
+    <text class="nsub" x="540" y="126">整机压测 + SDS 体检</text>
+
+    <text class="nt" x="750" y="104">回收 / 清盘</text>
+    <text class="nsub" x="750" y="126">整机清盘 / 不可启动</text>
+
+    <text class="nt" x="960" y="104">状态还原</text>
+    <text class="nsub" x="960" y="126">P0 快照 + 举证报告</text>
+
+    <!-- forward arrows -->
+    <line class="arw" x1="205" y1="110" x2="233" y2="110"/><path class="arw" d="M245 110 l-13 -7 l0 14 z"/>
+    <line class="arw" x1="415" y1="110" x2="443" y2="110"/><path class="arw" d="M455 110 l-13 -7 l0 14 z"/>
+    <line class="arw" x1="625" y1="110" x2="653" y2="110"/><path class="arw" d="M665 110 l-13 -7 l0 14 z"/>
+    <line class="arw" x1="835" y1="110" x2="863" y2="110"/><path class="arw" d="M875 110 l-13 -7 l0 14 z"/>
+
+    <!-- return loop -->
+    <path class="ret" d="M960 150 L960 240 L120 240 L120 163"/>
+    <path class="ret" d="M120 150 l-7 13 l14 0 z"/>
+    <text class="rt" x="540" y="266">出厂验收闭环 · 结果留存 · 黄金基线比对 · 批次趋势</text>
+  </svg>
+  </div>
+
+  <h3>生命周期映射</h3>
+  <table>
+    <tr><th>环节</th><th>就用这些工具</th></tr>
+    <tr><td>出厂/在网配置</td><td>h3c-bios-config（BIOS/BMC + FRU）</td></tr>
+    <tr><td>批量交付/装机</td><td>aoto-dev-ops</td></tr>
+    <tr><td>出厂质量·压测</td><td>offline-stress-pkg</td></tr>
+    <tr><td>硬件健康·体检</td><td>sds-log-parser</td></tr>
+    <tr><td>交付/回收·清盘</td><td>server-wipe-pkg、firpe-cleaner-native</td></tr>
+    <tr><td>状态还原</td><td>server-restore</td></tr>
+    <tr><td>基建底座</td><td>shared、gui-template、tools/dev、build</td></tr>
+    <tr><td>方法论</td><td>server-test-kit</td></tr>
+  </table>
+</div>
+
+<!-- 3. 边界 -->
+<div class="card">
+  <h2><span class="idx">02</span>每个工具的边界（不做什么）</h2>
+  <table>
+    <tr><th>工具</th><th>边界（不做 / 不能做）</th></tr>
+    <tr><td>h3c-bios-config</td><td>只读核对默认安全；可写字段收窄（board 4 + product 6，chassis 只读）；口令仅 DPAPI；不用会崩的 <code>fru edit</code>，改走镜像级改写</td></tr>
+    <tr><td>aoto-dev-ops</td><td><code>hosts.csv</code> 为唯一白名单；不存明文口令；生产禁 Mock；<code>DONE_UNVERIFIED</code> 须现场抽查</td></tr>
+    <tr><td>offline-stress-pkg</td><td>包目录不可拆（缺 lib 即退）；默认只擦分区表/签名，<code>--secure</code> 才整盘覆写；系统盘/U 盘永不参与；RAID 需另在 BIOS/HDM 删</td></tr>
+    <tr><td>sds-log-parser</td><td>只做<b>事后</b>日志分析，不碰实时监控；AI 章节为可选，未配置则跳过</td></tr>
+    <tr><td>server-wipe-pkg</td><td>不做数据销毁认证（非 DoD/NIST purge）；不清 RAID/BIOS/BMC；不做分区级、不修盘、不备份</td></tr>
+    <tr><td>firpe-cleaner-native</td><td>仅逻辑清除；非目标硬件绝不注入驱动；UEFI 删除 fail-closed；精简 WinPE 字体/控件取舍</td></tr>
+    <tr><td>server-restore</td><td><b>M1 只读</b>，不写 BIOS/RAID/BMC、不重启；写设备（M2）未做；无 P0 标 <code>Unverified</code></td></tr>
+    <tr><td>server-test-kit</td><td>纯方法论/模板，判据数值为示例，套用前须替换</td></tr>
+  </table>
+  <div class="highlight">
+    <p style="margin:0;">对质量/交付而言，<b>"出厂质检"目前是"事后体检 + 离线压测"的打法，而不是产线在线闭环</b>——这正是下文缺口与方案的立足点。</p>
+  </div>
+</div>
+
+<!-- 4. 自评 -->
+<div class="card">
+  <h2><span class="idx">03</span>现状自评</h2>
+  <div class="grid2">
+    <div class="panel">
+      <h4>做得好的（有证据的强项）</h4>
+      <ol class="pro-list">
+        <li><b>全生命周期覆盖</b>：出厂配置 → 批量装机 → 压测体检 → 清盘/还原，一条链基本齐了，行业里少有团队把"质检 + 交付 + 回收"都工具化。</li>
+        <li><b>架构有章法（SSoT + 防漂移）</b>：<code>shared/</code> 单一事实来源，物化 + 哈希逐项校验，各打包单元前置强制 Sync+Test，避免经典漂移。</li>
+        <li><b>安全底线统一</b>：口令一律 DPAPI + <code>FileCredentialStore</code>，脚本侧只走环境变量；破坏性操作带二次确认/白名单/预演/失败回滚——支撑"可审计交付"。</li>
+        <li><b>配置类工具有扎实单测</b>：shared、FRU/Config、server-restore、aoto、sds 等配置类工具都有成规模的自动化用例托底。</li>
+        <li><b>信创/离线适配</b>：压测包同时带 x86_64 与 aarch64 的 RPM；清盘/压测在 Kylin ARM64 实机验证过。</li>
+        <li><b>交付有工程化</b>：版本位 + 语义化打包（使用版与备份版产物内容一致）、开发期增量构建/测试/部署脚本。</li>
+      </ol>
+    </div>
+    <div class="panel">
+      <h4>待完善的（短板，按影响排序）</h4>
+      <p><span class="pri p0" style="background:#fbe9e7;color:#b03a2e;">高</span> "重操作"类工具无自动化回归：清盘/压测/PE 无 xUnit 类单测，仅靠 verify.sh / 诊断自测 → 回归慢、现场风险高。</p>
+      <p><span class="pri p0" style="background:#fbe9e7;color:#b03a2e;">高</span> 未形成"平台"：批量装机 vs 批量配置各写一套，aoto 业务层仍保留同名独立实现 → 复用受限、维护成本高。</p>
+      <p><span class="pri p0" style="background:#fbe9e7;color:#b03a2e;">高</span> 缺固件/驱动生命周期管理：无固件仓库/基线目录/漂移检测 → 跨 SKU 固件版本不一致无感知。</p>
+      <p><span class="pri p2">中</span> firpe-cleaner-native 版本失控：文档 / README / 打包三处版本标识不一致 → 追溯困难、易发错包。</p>
+      <p><span class="pri p2">中</span> server-restore 仍是半成品：仅 M1 只读，M2 写设备未做 → "还原"能力未闭环。</p>
+      <p><span class="pri p2">中</span> 资产/合规类空白：无部件级资产一账通、无擦除合规证据、无 BMC 合规基线 → 审计与追溯困难。</p>
+      <p><span class="pri p3">低</span> sds-log-parser 无版本位：无独立版本标识文件 → 版本追溯弱。</p>
+    </div>
+  </div>
+  <div class="highlight">
+    <p style="margin:0;">放进"出厂质量闭环 / 证据链 / 返修效率 / 合规"四把尺子：<b>缺在线闭环、缺可审计证据、被"重操作无回归 + 还原未闭环"拖住、缺合规前置</b>——四点决定了对标方向与补齐方案。</p>
+  </div>
+</div>
+
+<!-- 5. 对标 -->
+<div class="card">
+  <h2><span class="idx">04</span>行业对标</h2>
+
+  <h3>量产质量与出厂测试方法（业界做法与启示）</h3>
+  <table>
+    <tr><th>主题</th><th>业界做法（要点）</th><th>对我方的启示</th></tr>
+    <tr><td>老化/Burn-in</td><td>大电流/循环电压下的长时间满负载烧机 + 自研产线诊断</td><td>压测包可升级为"应力曲线 + 巡检 + 降温复测 + 批次判定"</td></tr>
+    <tr><td>产线自动诊断</td><td>厂商预启动诊断（ePSA 式）；黄金件以 PAT/CPK 为基线</td><td>需"PXE 自动测试套件 + 黄金基线比对 + 结果留存"</td></tr>
+    <tr><td>HCL/AVL</td><td>厂商兼容矩阵；OEM AVL 来自实验室测试</td><td>建器件兼容矩阵（中长期）</td></tr>
+    <tr><td>固件一致性/合规</td><td>固件包管理 + 漂移管理 + 固件弹性三段（NIST 固件弹性指引）</td><td>建固件基线 + 漂移检测</td></tr>
+    <tr><td>RAS/故障注入</td><td>APEI EINJ、EDAC、PCIe AER；内存 CE 按 Green/Yellow 分级</td><td>用注错验证"日志采集完整性"</td></tr>
+    <tr><td>热/功耗/噪声</td><td>ISO / ETSI 噪声与功耗测量标准；风扇策略档位</td><td>需仪器/腔体（中长期）</td></tr>
+    <tr><td>长稳验收</td><td>产线 / DOA / 复现分级的时长基线（soak 数小时~数天）</td><td>固化"时长 + 判据 + 证据"验收模板</td></tr>
+    <tr><td>资产追溯</td><td>IPMI FRU / SMBIOS（含固件盘点记录）/ TCG 平台证书</td><td>建部件级资产一账通</td></tr>
+    <tr><td>擦除合规</td><td>NIST / IEEE / TC260 介质擦除标准（Clear/Purge/Destroy）；带外 Secure Erase</td><td>清盘工具升级为"合规证据报告器"</td></tr>
+  </table>
+  <div class="highlight">
+    <p style="margin:0;">最直接的四条行业要求：<b>可审计交付</b>（每台机器一份带程序/版本/限值/证据的报告）、<b>证据链</b>（判据、结果、原始日志可追溯）、<b>合规前置</b>（固件基线 + 擦除标准）、<b>闭环留存</b>（PASS/FAIL 结果进批次趋势）。</p>
+  </div>
+
+  <h3>阶段 × 厂商 覆盖矩阵（一线 + 二线国产 + ODM）</h3>
+  <table>
+    <tr><th>生命周期阶段</th><th>Dell</th><th>HPE</th><th>Lenovo</th><th>浪潮</th><th>超微</th><th>华为/xFusion</th><th>宁畅/中兴/曙光</th><th>ODM</th></tr>
+    <tr><td>①出厂/BIOS-BMC 配置</td><td>LC/iDRAC</td><td>SSA/UEFI/ilorest</td><td>LXPM/OneCLI</td><td>ISBMC</td><td>IPMICFG</td><td>iBMC</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td></tr>
+    <tr><td>②部署装机</td><td>LC</td><td>Intelligent Provisioning</td><td>LXCA OS 部署</td><td>无状态部署</td><td>SAA</td><td>SmartKit</td><td class="sym-ok">✔</td><td class="sym-part">△</td></tr>
+    <tr><td>③固件/驱动 LCM</td><td>DRM/OME</td><td><b>SPP+SUM+Amplifier</b></td><td>LXCA</td><td class="sym-part">△</td><td>SUM/SAA</td><td>SmartKit</td><td>部分</td><td class="sym-gap">✘</td></tr>
+    <tr><td>④监控与远程管理</td><td>iDRAC/OME</td><td>iLO/OneView</td><td>XCC/LXCA</td><td>ISBMC/InManage</td><td>SSM/SD5</td><td>FusionDirector</td><td class="sym-ok">✔</td><td>OpenBMC</td></tr>
+    <tr><td>⑤诊断与日志采集</td><td><b>ePSA/DSET</b></td><td>IML/ActiveHealth</td><td>DSA</td><td class="sym-part">△</td><td class="sym-part">△</td><td><b>SmartKit</b></td><td class="sym-ok">✔</td><td class="sym-gap">✘</td></tr>
+    <tr><td>⑥硬件健康/告警</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td>SD5</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td class="sym-part">△</td></tr>
+    <tr><td>⑦资产/清单一账通</td><td>OME</td><td>OneView</td><td>LXCA</td><td>InManage</td><td class="sym-part">△</td><td>FusionDirector</td><td class="sym-ok">✔</td><td class="sym-gap">✘</td></tr>
+    <tr><td>⑧安全与合规</td><td>iDRAC 加固</td><td>iLO 安全版</td><td><b>Compliance Policy</b></td><td class="sym-part">△</td><td class="sym-part">△</td><td class="sym-part">△</td><td>ZTE BMC 加固</td><td class="sym-gap">✘</td></tr>
+    <tr><td>⑨回收/擦除/重置</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td class="sym-ok">✔</td><td>无状态</td><td class="sym-part">△</td><td class="sym-part">△</td><td class="sym-part">△</td><td class="sym-gap">✘</td></tr>
+    <tr><td>⑩批量运维编排</td><td>OME</td><td>OneView</td><td>LXCA</td><td>InManage</td><td>SAA</td><td>FusionDirector</td><td class="sym-ok">✔</td><td class="sym-gap">✘</td></tr>
+  </table>
+  <p class="lead"><b>共性结论</b>：一线厂商已形成"带外 BMC（实时）+ 集中平台（LCM/编排）+ 自动报修"三位一体；二线国产在"统一平台 + 批量运维"上追平，差距主要在<b>平台化成熟度</b>（合规策略、自动工单、离线固件仓库、驱动耦合）。</p>
+
+  <h3>我方已覆盖 vs 空白点</h3>
+  <div class="legend">
+    <span><span class="dot ok"></span>已覆盖 / 差异化</span>
+    <span><span class="dot part"></span>部分覆盖</span>
+    <span><span class="dot gap"></span>空白</span>
+  </div>
+  <div class="chips">
+    <div class="chip ok"><span class="dot ok"></span><span>① 出厂/BIOS-BMC &amp; FRU 配置 —— 已有</span><span class="st">已覆盖</span></div>
+    <div class="chip ok"><span class="dot ok"></span><span>② 部署装机 —— 已有（批量 OS）</span><span class="st">已覆盖</span></div>
+    <div class="chip ok"><span class="dot ok"></span><span>⑤ 诊断与日志采集 —— 已有（SDS 日志 → 体检，但为事后批处理）</span><span class="st">已覆盖</span></div>
+    <div class="chip ok"><span class="dot ok"></span><span>⑨ 回收/擦除/重置 —— 已有（清盘 + P0 还原）</span><span class="st">已覆盖</span></div>
+    <div class="chip ok"><span class="dot ok"></span><span>出厂前压力验证 —— 已有（行业少有官方独立压测工具）</span><span class="st">差异化</span></div>
+    <div class="chip part"><span class="dot part"></span><span>⑥ 硬件健康/告警 —— 仅事后日志分析，缺实时传感器 + 告警转发</span><span class="st">部分</span></div>
+    <div class="chip part"><span class="dot part"></span><span>⑩ 批量运维编排 —— 有批量装机/配置，无统一编排平台</span><span class="st">部分</span></div>
+    <div class="chip gap"><span class="dot gap"></span><span>③ 固件/驱动 LCM —— 未提及</span><span class="st">空白</span></div>
+    <div class="chip gap"><span class="dot gap"></span><span>④ 集中监控/远程管理平台 —— 未提及</span><span class="st">空白</span></div>
+    <div class="chip gap"><span class="dot gap"></span><span>⑦ 资产/清单一账通 —— 未提及</span><span class="st">空白</span></div>
+    <div class="chip gap"><span class="dot gap"></span><span>⑧ 安全与合规 —— 仅凭据基础设施，无 BMC 加固/合规策略/基线校验</span><span class="st">空白</span></div>
+  </div>
+  <p class="lead" style="margin-top:14px;">我方在出厂配置、部署装机、诊断采集、回收擦除、出厂压测五段已覆盖并有差异化；在固件生命周期、集中监控、资产一账通、安全合规上是空白，在实时告警、统一编排上是部分覆盖——这些恰是"可审计交付 + 合规"落不了地的根因。</p>
+</div>
+
+<!-- 6. 方案 -->
+<div class="card">
+  <h2><span class="idx">05</span>基建工具方案（补齐短板）</h2>
+
+  <h3>选型标准</h3>
+  <ol>
+    <li><b>复用现有资产</b>（Redfish/BMC、SDS 日志、压测框架、清盘/FRU 工具）——不另起炉灶。</li>
+    <li><b>纯软件优先</b>（不依赖温箱/声学腔/器件实验室的放前面）。</li>
+    <li><b>形成"证据链"</b>（能被审计/举证）——对齐行业"可审计交付"的主流要求。</li>
+    <li><b>离线/信创友好</b>（Kylin ARM64、无外网）。</li>
+    <li><b>可增量交付</b>（能拆成小步，先见效）。</li>
+  </ol>
+
+  <h3>推荐清单（按优先级）</h3>
+  <table>
+    <tr><th>优先级</th><th>工具/能力</th><th>解决的问题</th><th>复用资产</th><th>难度</th></tr>
+    <tr><td><span class="pri p0">P0</span></td><td><b>产线/出厂自动诊断编排器</b></td><td>产线缺"统一编排 + 黄金配置基线 + PASS/FAIL 结果闭环"，靠人工判断</td><td>离线压测、批量装机、Redfish 盘点</td><td>低</td></tr>
+    <tr><td><span class="pri p0">P0</span></td><td><b>固件基线合规 &amp; 漂移检测</b></td><td>跨 SKU 固件版本不一致/被篡改无感知</td><td>Redfish <code>FirmwareInventory</code></td><td>低</td></tr>
+    <tr><td><span class="pri p0">P0</span></td><td><b>RAS 注错验证套件</b></td><td>现网才发现日志缺失、CE 误判触发换件</td><td>HDM SDS 日志解析</td><td>低-中</td></tr>
+    <tr><td><span class="pri p1">P1</span></td><td><b>资产追溯 &amp; FRU/EEPROM 完整性校验</b></td><td>追溯断裂、FRU 数据错漏，FA/召回难</td><td>FRU 配置工具</td><td>中</td></tr>
+    <tr><td><span class="pri p1">P1</span></td><td><b>出厂擦除合规报告器</b></td><td>擦除缺"合规证据"，审计过不了</td><td>清盘工具</td><td>低</td></tr>
+    <tr><td><span class="pri p1">P1</span></td><td><b>统一质量数据湖 / 报告中心</b></td><td>各工具数据孤岛，无批次级趋势</td><td>各工具输出</td><td>中</td></tr>
+    <tr><td><span class="pri p1">P1</span></td><td><b>实时监控 + 告警转发</b></td><td>只有事后体检，无实时传感器与告警</td><td>SDS 日志、Redfish 传感器</td><td>中</td></tr>
+    <tr><td><span class="pri p2">P2</span></td><td><b>老化/HASS 编排 + 长时 soak 平台</b></td><td>老化靠人工、验收判据不统一</td><td>离线压测（需接温箱/治具）</td><td>中-高</td></tr>
+    <tr><td><span class="pri p2">P2</span></td><td><b>免 OS 预启动诊断（ePSA 式）</b></td><td>缺"免 OS 整机自检 + 错误码定位"</td><td>Redfish / 复用 SDS 判据</td><td>中</td></tr>
+    <tr><td><span class="pri p2">P2</span></td><td><b>热/功耗/噪声测试自动化</b></td><td>散热/噪声验收未闭环</td><td>—（需仪器）</td><td>高</td></tr>
+    <tr><td><span class="pri p3">P3</span></td><td><b>HCL/AVL 兼容性平台</b></td><td>部件组合不兼容、认证数据分散</td><td>—（需实验室）</td><td>高</td></tr>
+    <tr><td><span class="pri p3">P3</span></td><td><b>深度 RAS 故障注入平台</b></td><td>复杂 RAS 特性无系统化验证</td><td>注错套件（进阶）</td><td>高</td></tr>
+  </table>
+
+  <div class="highlight">
+    <h3>质量 / 交付视角的重点（P0 + 与出厂直接相关的 P1）</h3>
+    <ul style="margin:0;">
+      <li><b>产线/出厂自动诊断编排器（P0）</b>：把"压测 + 体检 + 清盘 + 还原"串成一条产线动作，带黄金配置基线与 PASS/FAIL 结果闭环——出厂验收闭环的第一块拼图。</li>
+      <li><b>固件基线合规 &amp; 漂移检测（P0）</b>：复用 Redfish <code>FirmwareInventory</code>，给跨 SKU 固件建基线、做漂移告警——把"合规前置"落成可查的基线。</li>
+      <li><b>RAS 注错验证套件（P0）</b>：用注错验证"日志采集完整性"，避免现网才发现日志缺失、CE 误判换件——降低返修误判。</li>
+      <li><b>出厂擦除合规报告器（P1）</b>：把清盘工具升级为按标准出"合规证据/证书"——让擦除经得起审计。</li>
+      <li><b>统一质量数据湖 / 报告中心（P1）</b>：汇拢各工具输出，形成批次级趋势——让"每台机器的报告"变成"每批机器的质量态势"。</li>
+    </ul>
+  </div>
+
+  <h3>分阶段路线（按阶段，不含时间估算）</h3>
+  <ul>
+    <li><b>第一阶段（快速见效，P0）</b>：产线编排器 + 固件基线合规 + RAS 注错验证——几乎纯软件，直接复用 Redfish/SDS 资产，最先形成"出厂验收证据链"。</li>
+    <li><b>第二阶段（业务闭环，P1）</b>：并入资产追溯、擦除合规、实时监控、质量数据湖，覆盖 FRU 与擦除两块既有业务。</li>
+    <li><b>第三阶段（偏硬件，P2/P3）</b>：老化/soak、免 OS 诊断、热/功耗/噪声、HCL/AVL、深度 RAS——取决于是否投入温箱/声学/器件实验室硬件。</li>
+  </ul>
+
+  <h3>与现有工具的关系（避免重复造轮子）</h3>
+  <table>
+    <tr><th>新能力</th><th>主要复用</th><th>关系</th></tr>
+    <tr><td>产线诊断编排器</td><td>aoto-dev-ops + offline-stress-pkg</td><td>编排层，不重写装机/压测</td></tr>
+    <tr><td>固件基线合规</td><td>h3c-bios-config 的 Redfish 层 + shared</td><td>新增"仓库 + 漂移检测"，复用连接/凭据</td></tr>
+    <tr><td>RAS 注错验证</td><td>sds-log-parser</td><td>新增注错驱动，复用日志判据</td></tr>
+    <tr><td>资产追溯</td><td>FRU 工具 + SN 身份链</td><td>扩展，不改 FRU 写入语义</td></tr>
+    <tr><td>擦除合规报告器</td><td>server-wipe-pkg</td><td>新增"证据/证书"输出</td></tr>
+  </table>
+  <p class="lead"><b>开源/标准底座（复用而非自造）</b>：接口基线续用 DMTF Redfish（<code>UpdateService</code>/<code>FirmwareInventory</code>）；烧机底座 stress-ng / fio / memtester / memtest86+ / Phoronix；RAS 底座（ARM64 专用）rasdaemon + EDAC + kdump/kexec（不在 ARM 用 mcelog/turbostat）；擦除合规链 NIST → IEEE → TC260 的介质擦除与退役标准；合规扫描 OpenSCAP + scap-security-guide。</p>
+</div>
+
+<!-- 7. 展望 -->
+<div class="card">
+  <h2><span class="idx">06</span>质量与交付展望</h2>
+  <ul>
+    <li><b>闭环</b>：把现有"压测 + 体检 + 清盘 + 还原"升级为"产线自动诊断 + 黄金基线比对 + 结果留存"的出厂验收闭环。</li>
+    <li><b>证据链</b>：每台机器一份可审计报告（测试程序/版本/限值/证据），对齐行业"可审计交付"。</li>
+    <li><b>合规前置</b>：固件基线合规（对齐 Lenovo Compliance Policy）+ 擦除合规证据（NIST / TC260 擦除标准）。</li>
+    <li><b>提效</b>：实时监控 + 告警转发 + 资产一账通，减少现场排查与重复判读。</li>
+  </ul>
+  <div class="highlight">
+    <p style="margin:0;">一句话收束：<b>先把"产线闭环 + 证据链 + 合规前置"三件事做成，出厂质量从"靠人判"变成"靠证据判"；再用"实时监控 + 资产一账通"把现场排查与重复判读降下来</b>——这既是质量/交付的下一步，也是本团队工具资产从"单点"走向"平台"的必经一步。</p>
+  </div>
+</div>
+
+<footer>
+  工具述职报告（质量 · 交付 · 售后 视角）｜2026-12-19｜与另两份报告共享同一事实底稿，表述按角色裁剪
+</footer>
+
+</div>
+</body>
+</html>

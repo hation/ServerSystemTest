@@ -6,6 +6,8 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+    <!-- 进程名/运行目录约定：C:\server-restore 下的 Server-Restore.exe（与 tools\dev\deploy.ps1 一致） -->
+    <AssemblyName>Server-Restore</AssemblyName>
     <RootNamespace>ServerRestoreGui</RootNamespace>
     <!-- 自定义入口：创建窗口前声明高 DPI 感知并强制软件渲染（与三件套一致） -->
     <StartupObject>ServerRestoreGui.Program</StartupObject>

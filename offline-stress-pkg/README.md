@@ -2,7 +2,7 @@
 
 ## 1. 背景与适用环境
 
-- 当前包版本：v1.5.2（打包时按语义化递增：修复/小改动补丁号+1，新增功能次版本号+1，破坏性变更主版本号+1）
+- 当前包版本：v1.6.0（打包时按语义化递增：修复/小改动补丁号+1，新增功能次版本号+1，破坏性变更主版本号+1）
 - 本包用于在**无网络**的服务器上离线安装 Linux 压测工具 `stress`（1.0.4）。
 
 - 适用系统：Kylin V10 SP3 2403 **x86_64** 与 **aarch64（ARM64）**（`install.sh` 按 `uname -m` 自动选包：x86_64 用 `*.x86_64.rpm`，aarch64 用 `*.aarch64.rpm`；已适配 H3C UniServer R4970 G7（2× 飞腾 S5000C，ARM64）这类国产 ARM 机型）
@@ -23,6 +23,8 @@ offline-stress-pkg/
 ├── stress-lib-snapshot.sh         stress 快照子模块（运行时证据快照/实际参数解析）
 ├── stress-lib-monitor.sh          stress 监控子模块（monitor-loop/状态与结束落盘）
 ├── stress-lib-commands.sh         stress 命令子模块（cmd_start/status/stop/review/snapshot 实现）
+├── stress-report.sh               压测报告入口（单机报告 + 批次汇总：--dir/--out/--title，纯 bash+awk）
+├── stress-lib-report.sh           报告子模块（判定规则/分时段聚合/报告与汇总渲染）
 ├── oneclick.sh                    一键压测入口（菜单/子命令：自动挂载+分窗+自动复盘+自动清理）
 ├── oneclick-lib-basic.sh          oneclick 基础子模块（usage/环境快照/命令显示）
 ├── oneclick-lib-run.sh            oneclick 运行子模块（precheck/计划/启动/等待/复盘/自动清理）
@@ -31,6 +33,8 @@ offline-stress-pkg/
 ├── disk-mount-lib-plan.sh         挂载计划子模块（build_plan/挂载点编号/重建步骤）
 ├── disk-mount-lib-commands.sh     挂载命令子模块（cmd_list/cmd_mount/cmd_umount/cmd_clean 实现）
 ├── disk-wipe.sh                   人工勾选清盘向导（清单→序号勾选→YES 双确认→释放链 swap/LVM/RAID/umount→强制释放(--force/FORCE)→wipefs -a(-f)+partprobe，零依赖独立脚本）
+├── wipe-all.sh                    救援模式一键清盘（整机恢复出厂：列盘自动跳过 U 盘→y/yes 确认→释放占用→wipefs/清 GPT/清零前 64MiB→blkid 校验→清 UEFI Kylin/Linux 启动项；--dry-run/-y/--secure/--no-efi）
+│   （整机清理工具已独立到 ../server-wipe-pkg/：diag.sh 自检 + self-wipe.sh 系统内清盘 + wipe-live.sh 救援清盘）
 ├── mount-iso.sh                   U盘+yum源脚本入口（build/mount/status/umount，构建源并配置本地源）
 ├── mount-iso-lib-usb.sh           U盘识别与挂载子模块（usb_disk/mount_usb）
 ├── mount-iso-lib-repo.sh          yum 源构建子模块（createrepo/复制/写 repo 文件）
@@ -38,7 +42,7 @@ offline-stress-pkg/
 ├── usb-eject.sh                   U盘安全弹出脚本入口（自动识别并卸载全部挂载点，--poweroff 可断电）
 ├── usb-eject-lib.sh               usb-eject 子模块（卸载/断电弹出/占用排查）
 ├── usb-mount-guide.md             U盘挂载操作说明（未挂载时先看这个，纯命令可直接复制）
-├── factory-reset-guide.md         整机恢复出厂（清盘）手册：Kylin 救援模式清空全部磁盘 + 清残留 UEFI 启动项
+├── factory-reset-guide.md         整机恢复出厂（清盘）手册：Kylin 救援模式跑 wipe-all.sh 清空全部磁盘 + 清残留 UEFI 启动项
 ├── operation-manual.md            压测操作手册（三类机型 CPU/内存/硬盘实操）
 └── rpms/
     ├── stress-1.0.4-24.el8.x86_64.rpm       stress RPM（x86_64）
@@ -49,7 +53,7 @@ offline-stress-pkg/
     └── nvme-cli-1.14-3.el8.aarch64.rpm      nvme-cli RPM（aarch64）
 ```
 
-拷贝时请**保持整个目录结构不变**：各入口脚本通过 `source` 加载同目录的 `*-lib-*.sh` 子模块，**整个目录（含全部 14 个 lib 子模块）必须整体拷贝**，缺失任一 lib 文件入口脚本会提示"缺少模块文件"并退出；脚本另按相对路径 `rpms/` 定位 RPM 文件。
+拷贝时请**保持整个目录结构不变**：各入口脚本通过 `source` 加载同目录的 `*-lib-*.sh` 子模块，**整个目录（含全部 15 个 lib 子模块）必须整体拷贝**，缺失任一 lib 文件入口脚本会提示"缺少模块文件"并退出；脚本另按相对路径 `rpms/` 定位 RPM 文件。
 
 > `oneclick.sh` 每次运行会在批次目录 `/root/stress-test/oneclick-<时间>/` 下**自动生成**三个记录文件（命令清单 + 重放脚本 + 环境快照）（不属于离线包内容，随每次执行重建）：
 >
@@ -243,6 +247,36 @@ sudo bash disk-wipe.sh --disks sda,sde --yes  # 非交互指定盘（--yes 跳�
 - **动作与校验**：`wipefs` 失败时判 `未清空（设备忙）` 并打印 `fuser -vm` / `lsof | grep` 占用排查命令、其它盘继续处理（退出码 1）；`blkid` 按 util-linux 语义判定：退出码 `0`/`2` 且有输出 = `仍有签名：…`（未清空，退出码 1）、退出码 `0` 且无输出 = `已清空（无签名）`、退出码 `2` 且无输出 = 同样 `已清空（无签名）`（util-linux 用 2 表示"未找到任何签名"）、其它退出码或 `blkid` 报错 = `校验失败（未验证，请手工执行 blkid /dev/<盘> 确认）`（计为该盘失败，退出码 1）；
 - **退出码**：`0` 全部成功、`1` 存在失败/被拒绝的盘或用法错误、`2` 用户取消（直接回车 / 空输入 / 输入非 `YES`，零写操作）；汇总区分"已清空"、"未清空（仍有挂载点）"、"未清空（设备忙）"、"未验证"；清空后盘为无分区空盘，压测会整盘 `mkfs.ext4` 后挂载。
 
+**救援模式一键清盘（wipe-all.sh，整机恢复出厂）**：
+
+```bash
+bash wipe-all.sh               # 救援 shell 内：列出内部盘（U 盘自动跳过）→ 输入 y/yes → 清空全部内部盘
+bash wipe-all.sh --dry-run     # 只列清单与磁盘结构，零写操作
+bash wipe-all.sh -y            # 跳过确认（脚本化调用）
+bash wipe-all.sh --secure      # 清完后再整盘覆写 0（数据不可恢复，耗时按容量）
+bash wipe-all.sh --no-efi      # 不清理 UEFI 里的 Kylin/Linux 启动项
+```
+
+- **运行环境**：只能从 **U 盘救援模式**运行（Kylin 安装盘 → Troubleshooting → Rescue → `3) Skip to shell`）；在已安装的系统里运行会被直接拒绝（根文件系统在内部盘上），避免自清系统盘；
+- **动作**：列盘（`TYPE=disk`，跳过 `TRAN=usb`/可移动盘/光驱/loop/md/dm）→ 输入 `y/yes` 确认 → `swapoff -a`/`vgchange -an`/`mdadm --stop`/`dmsetup remove_all` → 卸载挂载点 → 逐盘 `wipefs -a`（失败升 `-f`）→ `sgdisk --zap-all` → 清零前 64MiB → `partprobe` → `blkid` 校验；
+- **启动项**：默认删除 UEFI 启动项中标签含 `Kylin`/`Linux` 的项（USB/网络项保留）；救援镜像无 `efibootmgr` 时提示去 HDM 手工删；
+- **退出码**：`0` 全部清空、`1` 有失败/环境不符、`2` 用户取消；完整流程与验收清单见 `factory-reset-guide.md`。
+
+**现系统自毁式清盘（self-wipe.sh）**：
+
+已独立为整机清理工具 `server-wipe-pkg`，见仓库根目录 `../server-wipe-pkg/`：
+
+```bash
+sudo bash ../server-wipe-pkg/diag.sh              # 先自检（只读）
+sudo bash ../server-wipe-pkg/self-wipe.sh         # 系统内清盘
+bash ../server-wipe-pkg/wipe-live.sh              # U 盘救援清盘
+```
+
+- 仅用于"系统确定报废、机器恢复裸机"：执行成功后重启即无可启动系统；
+- 顺序固定：清数据盘 → 系统盘最后只擦签名/分区表 → `reboot -f`；任一块盘失败即停止，不清系统盘、不自动重启；
+- 识别不到系统盘时直接中止（fail-closed）；挂 `/`、`/boot` 的盘一律按系统盘处理；
+- U 盘/可移动盘/光驱/loop/md/dm 自动跳过。
+
 ### 4.4 结果判定要点
 
 `stress-test.sh review` 生成 `summary.txt`，首行按以下**优先级**给出 `结论:`（后者不覆盖前者）：
@@ -250,7 +284,7 @@ sudo bash disk-wipe.sh --disks sda,sde --yes  # 非交互指定盘（--yes 跳�
 1. **内核 I/O 错误 → 异常**：`dmesg` 增量命中 `EXT4-fs error`、`I/O error`、`Buffer I/O error`、`blk_update_request`、`critical medium error`、`ata`/`nvme` 错误等即判 `异常（内核 I/O 错误，见 error.log）`，**即使 `status.txt` 为 `OK` 也不覆盖**；错误按设备归因（`devices.txt` 记录本任务分区名 + 整盘名 + `lsblk` KNAME），报错行带 SN 标注 `dmesg io: (dev=nvme2n1 SN=SH231801357) <原始行>`（SN 经 sysfs 零依赖采集），其他盘的报错进入 `error-unattributed.log`（未归因日志同样标注 `dmesg io 未归因: (dev=X SN=Y) <行>`；无 SN 时保持原样），只计数、不污染本盘结论（summary 中显示 `未归因内核 I/O 错误 N 条`）；每次 `start` 还会在结果目录生成 `disk-map.txt`（全机数据盘定位表，每行 `设备名 | SN | 挂载点`），供按 SN 定位物理盘；
 2. **ENOSPC → 空间不足（非磁盘故障）**：命中 `No space left on device` 时结论为 `异常（空间不足 ENOSPC，非磁盘故障）`，与磁盘硬件故障区分；
 3. 其他 `error.log` 命中（`检测到 stress` / `dmesg`）→ 异常；否则按 `status.txt`（`OK` 正常 / `FAILED` 异常 / `ABORTED` 按原因 / `STOPPED` 已手动停止）。
-4. **执行一致性**：`review` 会把 `run-config.txt` 的计划值与 `actual-params.txt` 的实际 CPU/VM worker、`--vm-keep`、hdd 进程数、cwd、RSS 逐项对拍，输出 `== 执行一致性 ==` 的 PASS/FAIL/UNKNOWN。UNKNOWN（旧目录、缺字段、只有 start/60s 快照）不改变结论；FAIL 只在原结论为“正常”时改为“异常（执行与计划不一致）”，I/O/ENOSPC/STOPPED 优先级不变。
+4. **执行一致性**：`review` 会把 `run-config.txt` 的计划值与 `actual-params.txt` 的实际 CPU/VM worker、`--vm-keep`、hdd Hog 数（`--hdd N` 的 N，与计划 disk_streams 比较；进程总数含 stress 父进程，包装 shell 不计，仅展示）、cwd、RSS 逐项对拍，输出 `== 执行一致性 ==` 的 PASS/FAIL/UNKNOWN。UNKNOWN（旧目录、缺字段、只有 start/60s 快照）不改变结论；FAIL 只在原结论为“正常”时改为“异常（执行与计划不一致）”，I/O/ENOSPC/STOPPED 优先级不变。
 
 **运行时证据文件**：`runtime-snapshot.txt`（启动、60s、600s、之后每 600s 及手动 `snapshot` 的进程 cmdline/cwd/VmRSS/Threads）、`actual-params.txt`（最新实际参数）、`runtime-final.txt`（结束状态与退出码）。运行中可执行 `bash stress-test.sh snapshot <结果目录>` 手动补抓一次，仅作展示、不作为一致性证据。
 
@@ -320,6 +354,18 @@ bash stress-test.sh start combo
 # 显式覆盖示例（显式参数优先，仍受分配上限告警提示）
 bash stress-test.sh start mem --vm 16 --vm-bytes 56G
 ```
+
+**压测跑完出正式报告**（结论先行 + 判定表 + 分时段数据 + 异常风险 + 执行明细，纯 bash + awk 生成，报告口径见 `operation-manual.md` 第 13 节）：
+
+```bash
+# 单机：只出该机单机报告
+bash stress-report.sh --dir /root/stress-test --out ./压测报告-$(date +%Y%m%d)
+
+# 双机/多机：出 N 份单机报告 + 1 份批次汇总（--dir 可重复或逗号分隔）
+bash stress-report.sh --dir /mnt/usb/A1 --dir /mnt/usb/B1 --out /tmp/rpt --title full
+```
+
+判定要点（改口径先改 `stress-lib-report.sh` 头部注释与手册 §13.5）：实跑 < 计划超时 × 95% → **不通过（时长不足）**；覆盖率分母按**计划时长**算；全部任务缺 `status.txt` → **不通过（证据缺失）**；任何缺采集依据的字段写**"未采集（缺少 xxx.txt）"**，不编造 0 值、不默认"无异常"；`--dir` 下没有 `*-combo`/`*-hdd` 时直接报错退出、不产出 md。`--title` 默认取本批第一台机器的模式（如 `full`），只影响汇总文件名与标题。
 
 `--model <品牌-型号|auto>` 仅用于 `run-config.txt` / `review` 的机型标注与"实测线程 vs 标称线程"交叉校验，**不影响任何压测参数**（默认 `auto` 已够用）：支持海光四位数字型号（如 5380/7380/7360/9800）、AMD EPYC（如 `EPYC-7763`）、Intel Xeon（如 `Xeon-6338`）。`auto` 优先从 CPU 信息**智能识别多品牌型号**（`lscpu "Model name"` / `/proc/cpuinfo "model name"`：海光提取 `C86-3G` 后型号数字、AMD 提取 `EPYC-<数字>`、Intel 提取 `Xeon-<数字>`，兼容中英文输出），启动时打印"检测到机型 X（来源: 智能识别 CPU 信息）"并写入 `run-config.txt` 机型字段；无品牌匹配（识别失败）才回退**逻辑线程分界**（≥120→7380、≥90→7360、≥64→5380；线程不可用时按内存兜底：MemTotal ≥800G→7380、≥450G→7360、否则 5380，来源标注"逻辑线程分界/内存兜底"）。识别结果与实测逻辑线程交叉校验：不一致（偏差 >10%）时明确提示"型号识别结果与实测线程不符"；**仅海光四位数字型号与实测矛盾时才按实测线程分界修正**（如检测 5380 但实测 128 线程 → 修正为 7380），AMD/Intel 品牌型号保留品牌标注、不做分界修正（避免把 EPYC/Xeon 误标成海光档位）；型号标称未知（如 `EPYC-9999`）时跳过标称校验不误报。CPU/内存参数一律按实测推导，型号仅用于标注，显式指定如 `bash stress-test.sh start mem --model EPYC-7763` 亦可。
 

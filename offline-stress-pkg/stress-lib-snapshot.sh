@@ -151,7 +151,8 @@ runtime_snapshot() {
 
     # 5) 解析实际参数（main 取含 --cpu/--vm 的 stress 进程；hdd 取含 --hdd 的 stress 进程）
     local main_pid="" main_fallback="" main_cpu="" main_vm="" main_vm_bytes="" vm_keep="no"
-    local hdd_processes=0 hdd_dirs="" hdd_dirs_seen=""
+    local hdd_processes=0 hdd_hogs=0 hdd_dirs="" hdd_dirs_seen=""
+    local -A hdd_pid=()
     for pid in $order; do
         [ -n "${have[$pid]:-}" ] || continue
         cmd="${cmd_of[$pid]}"
@@ -179,6 +180,7 @@ runtime_snapshot() {
         is_stress_proc "$cmd" || continue
         case " $cmd " in *" --hdd "*) ;; *) continue ;; esac
         hdd_processes=$((hdd_processes + 1))
+        hdd_pid[$pid]=1
         cwd="${cwd_of[$pid]}"
         case ",$hdd_dirs_seen," in
             *",$cwd,"*) ;;
@@ -186,6 +188,17 @@ runtime_snapshot() {
         esac
     done
     hdd_dirs="$hdd_dirs_seen"
+
+    # 5b) hog 数：classic stress 的每个 hog 都是 fork 出的子进程，父进程本身不算 hog。
+    #     故 ppid 也是“含 --hdd 的 stress 进程”的进程各计 1 个 hog（复用本轮 pid→ppid 映射，不再额外 ps）。
+    #     整轮 hog 数为 0（旧 stress 不分叉）时退化为进程总数。
+    local hdd_parent
+    for pid in $order; do
+        [ -n "${hdd_pid[$pid]:-}" ] || continue
+        hdd_parent="${ppid_of[$pid]:-0}"
+        [ -n "${hdd_pid[$hdd_parent]:-}" ] && hdd_hogs=$((hdd_hogs + 1))
+    done
+    [ "$hdd_hogs" -gt 0 ] || hdd_hogs=$hdd_processes
 
     # 6) 写 actual-params：found=0 不覆盖已有有效证据；manual 只展示，不覆盖 60s/600s/periodic 证据
     local old_found="" old_label="" write_ap=1
@@ -210,6 +223,7 @@ runtime_snapshot() {
         echo "main_vm_bytes=${main_vm_bytes:-}"
         echo "vm_keep=$vm_keep"
         echo "hdd_processes=$hdd_processes"
+        echo "hdd_hogs=$hdd_hogs"
         echo "hdd_dirs=$hdd_dirs"
         echo "rss_total_kb=$rss_total"
         echo "found=$found_n"

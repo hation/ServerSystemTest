@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using ServerRestore.Core.Brands;
 using ServerRestore.Core.Collect;
 using ServerRestore.Core.Discovery;
@@ -25,8 +24,6 @@ namespace ServerRestore.Core.Probe;
 /// </summary>
 public sealed class CapabilityProbe
 {
-    private const string ServiceRoot = "/redfish/v1";
-    private const string SystemsCollection = "/redfish/v1/Systems";
     private const string UnknownBrand = "UNKNOWN";
     private const string RedfishVia = "redfish";
     private const string M2Only = "仅 M2 实现";
@@ -105,33 +102,22 @@ public sealed class CapabilityProbe
         ArgumentException.ThrowIfNullOrWhiteSpace(user);
         ArgumentNullException.ThrowIfNull(password);
 
-        using var client = _clientFactory(BaseUri(host), user, password, skipTls);
+        using var client = _clientFactory(RedfishSession.BaseUri(host), user, password, skipTls);
         // 同一次探测内 System/Bios 会被身份、定位与多个域重复读：缓存收敛成一次 GET
         var channel = new CachedRedfishClient(client);
 
-        var identity = await ReadIdentityAsync(channel, ct).ConfigureAwait(false);
-        if (!identity.IsOk)
+        // 连通性 → 身份 → 品牌归 RedfishSession（与 CLI capture 同一套顺序），探测只负责"读能力"这一层
+        var identified = await RedfishSession.IdentifyAsync(channel, _brands, ct).ConfigureAwait(false);
+        if (!identified.IsOk)
         {
-            return UnavailableReport(host, UnknownBrand, null, null, null, identity.Error!);
+            return UnavailableReport(host, UnknownBrand, null, null, null, identified.Error!);
         }
 
-        var (manufacturer, model, serial) = identity.Value;
-        var brand = BrandCatalog.Match(manufacturer, model, _brands);
-        if (brand is null)
-        {
-            return UnavailableReport(
-                host,
-                UnknownBrand,
-                model,
-                serial,
-                null,
-                $"未知品牌：{manufacturer}/{model}，M1 未适配");
-        }
-
-        var located = await ResourceLocator.LocateAsync(channel, brand, ct).ConfigureAwait(false);
+        var machine = identified.Value;
+        var located = await ResourceLocator.LocateAsync(channel, machine.Profile, ct).ConfigureAwait(false);
         if (!located.IsOk)
         {
-            return UnavailableReport(host, brand.Brand, model, serial, null, located.Error!);
+            return UnavailableReport(host, machine.Brand, machine.Model, machine.Serial, null, located.Error!);
         }
 
         var resources = located.Value;
@@ -154,11 +140,14 @@ public sealed class CapabilityProbe
 
         return new ProbeReport(
             host,
-            brand.Brand,
-            model,
-            serial,
+            machine.Brand,
+            machine.Model,
+            machine.Serial,
             resources,
-            CapabilityOrder.Select(name => Capability(name, statuses)).ToList());
+            CapabilityOrder.Select(name => Capability(name, statuses)).ToList())
+        {
+            Succeeded = true
+        };
     }
 
     /// <summary>
@@ -234,75 +223,5 @@ public sealed class CapabilityProbe
             serial,
             resources,
             CapabilityOrder.Select(name => Capability(name, statuses)).ToList());
-    }
-
-    /// <summary>
-    /// 身份读取（品牌识别要用）：连通性 <c>GET /redfish/v1</c> → Systems 集合 → 首个 System 资源，
-    /// 取 Manufacturer / Model / SerialNumber。Manufacturer 或 Model 缺失时无法识别品牌，按失败返回原因。
-    /// </summary>
-    private static async Task<Result<(string Manufacturer, string Model, string? Serial)>> ReadIdentityAsync(
-        IRedfishClient client,
-        CancellationToken ct)
-    {
-        try
-        {
-            if (await client.GetAsync(ServiceRoot, ct).ConfigureAwait(false) is null)
-            {
-                return Result<(string, string, string?)>.Missing($"GET {ServiceRoot} 不可读：BMC 未返回服务根");
-            }
-
-            var systems = await client.GetAsync(SystemsCollection, ct).ConfigureAwait(false);
-            if (FirstMemberPath(systems) is not { } systemPath)
-            {
-                return Result<(string, string, string?)>.Missing(
-                    $"GET {SystemsCollection} 未返回任何成员");
-            }
-
-            if (await client.GetAsync(systemPath, ct).ConfigureAwait(false) is not JsonObject system)
-            {
-                return Result<(string, string, string?)>.Missing($"GET {systemPath} 不可读");
-            }
-
-            var manufacturer = Text(system, "Manufacturer");
-            var model = Text(system, "Model");
-            if (manufacturer is null)
-            {
-                return Result<(string, string, string?)>.Missing("System 未给出 Manufacturer，无法识别品牌");
-            }
-
-            if (model is null)
-            {
-                return Result<(string, string, string?)>.Missing("System 未给出 Model，无法识别品牌");
-            }
-
-            return Result<(string, string, string?)>.Ok((manufacturer, model, Text(system, "SerialNumber")));
-        }
-        catch (RedfishException ex)
-        {
-            return Result<(string, string, string?)>.Missing($"身份读取失败：{ex.Message}");
-        }
-    }
-
-    /// <summary>取集合里第一个成员的 <c>@odata.id</c>；集合缺失或无成员时返回 <see langword="null"/>。</summary>
-    private static string? FirstMemberPath(JsonNode? collection) =>
-        collection is JsonObject obj && obj["Members"] is JsonArray members
-            ? members.OfType<JsonObject>().Select(entry => Text(entry, "@odata.id")).FirstOrDefault(path => path is not null)
-            : null;
-
-    /// <summary>读字符串字段：非字符串、空串与纯空白都算"没采到"，返回 null（去掉首尾空白）。</summary>
-    private static string? Text(JsonObject obj, string name) =>
-        obj[name] is JsonValue value &&
-        value.TryGetValue<string>(out var text) &&
-        !string.IsNullOrWhiteSpace(text)
-            ? text.Trim()
-            : null;
-
-    /// <summary>已带 scheme 的地址原样用；只给主机名/端口时按 https 处理（BMC 普遍是 https）。</summary>
-    private static Uri BaseUri(string host)
-    {
-        var text = host.Trim();
-        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-            ? uri
-            : new Uri("https://" + text);
     }
 }

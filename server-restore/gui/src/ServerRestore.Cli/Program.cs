@@ -1,7 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using ServerRestore.Core;
 using ServerRestore.Core.Brands;
 using ServerRestore.Core.Collect;
 using ServerRestore.Core.Discovery;
@@ -25,15 +23,34 @@ namespace ServerRestore.Cli;
 /// </summary>
 public static class Program
 {
-    private const string UnknownBrand = "UNKNOWN";
-    private const string BaselineStage = "P0";
+    private const string BaselineStage = CommandLine.DefaultStage;
 
     // 与能力探测同一口径（设计文档 10.4）：Redfish 读 30s / 重试 2
     private static readonly TimeSpan ReadTimeout = TimeSpan.FromSeconds(30);
     private const int ReadRetries = 2;
 
-    public static Task<int> Main(string[] args) =>
-        RunAsync(args, Console.Out, Console.Error, Console.In, CancellationToken.None);
+    /// <summary>
+    /// 进程入口：Ctrl+C 不交给运行时直接终止，而是先取消再走退出码 5（现场"按了 Ctrl+C"要能被脚本识别成中断）。
+    /// </summary>
+    public static async Task<int> Main(string[] args)
+    {
+        using var cts = new CancellationTokenSource();
+        ConsoleCancelEventHandler onCancel = (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+
+        Console.CancelKeyPress += onCancel;
+        try
+        {
+            return await RunAsync(args, Console.Out, Console.Error, Console.In, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            Console.CancelKeyPress -= onCancel;
+        }
+    }
 
     /// <summary>
     /// 可注入标准输入输出的入口：测试用临时快照文件跑 verify/report，不真连网、不重定向控制台。
@@ -62,6 +79,9 @@ public static class Program
 
         try
         {
+            // verify/report 是纯本地计算、不看令牌，这里先统一挡一次，保证已取消时一律退 5
+            ct.ThrowIfCancellationRequested();
+
             return command.Command switch
             {
                 CliCommand.Probe => await ProbeAsync(command, stdout, stderr, stdin, ct).ConfigureAwait(false),
@@ -84,6 +104,12 @@ public static class Program
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
         {
             stderr.WriteLine($"读写失败：{ex.Message}");
+            return ExitCodes.ArgError;
+        }
+        catch (Exception ex)
+        {
+            // 白名单之外的意外：照样写 stderr 并退 1，但不打堆栈（口令/环境信息可能夹在堆栈里）
+            stderr.WriteLine($"内部错误：{ex.GetType().Name}：{ex.Message}");
             return ExitCodes.ArgError;
         }
     }
@@ -120,7 +146,7 @@ public static class Program
             stdout.WriteLine($"  {capability.Name}：{CapabilityText(capability)}");
         }
 
-        if (string.Equals(report.Brand, UnknownBrand, StringComparison.Ordinal))
+        if (!report.Succeeded)
         {
             stderr.WriteLine($"探测失败：{FirstReason(report)}");
             return ExitCodes.ArgError;
@@ -143,17 +169,20 @@ public static class Program
         }
 
         using var client = new RedfishClient(
-            BaseUri(command.Host), command.User, password, command.SkipTls, ReadTimeout, ReadRetries);
+            RedfishSession.BaseUri(command.Host), command.User, password, command.SkipTls, ReadTimeout, ReadRetries);
 
-        var located = await LocateAsync(client, ct).ConfigureAwait(false);
-        if (!located.IsOk)
+        // 与 probe 同一套入口：连通性 → 身份 → 品牌 → 定位，失败原因/退出码口径一致
+        var opened = await RedfishSession
+            .OpenAsync(client, BrandCatalog.LoadFrom(BrandCatalog.DefaultBrandsDirectory), ct)
+            .ConfigureAwait(false);
+        if (!opened.IsOk)
         {
-            stderr.WriteLine($"连接/定位失败：{located.Error}");
+            stderr.WriteLine($"连接/定位失败：{opened.Error}");
             return ExitCodes.ArgError;
         }
 
         var snapshot = await new SnapshotCollector()
-            .CollectAsync(client, located.Value, command.Stage, ct)
+            .CollectAsync(client, opened.Value.Resources, command.Stage, ct)
             .ConfigureAwait(false);
 
         var path = new SnapshotStore(command.StoreRoot).Save(snapshot);
@@ -320,47 +349,6 @@ public static class Program
         stdout.WriteLine($"报告已写入：{full}");
     }
 
-    /// <summary>
-    /// 建连后定位资源：品牌识别要先读 System 资源（Manufacturer/Model），Core 把这段放在能力探测内部，
-    /// CLI 按同一顺序重放；连不上/品牌不认识/定位失败都折成失败原因，只有取消才抛。
-    /// </summary>
-    private static async Task<Result<RedfishResources>> LocateAsync(IRedfishClient client, CancellationToken ct)
-    {
-        try
-        {
-            var systems = await client.GetAsync("/redfish/v1/Systems", ct).ConfigureAwait(false);
-            if (FirstMemberPath(systems) is not { } systemPath)
-            {
-                return Result<RedfishResources>.Missing("GET /redfish/v1/Systems 未返回任何成员");
-            }
-
-            if (await client.GetAsync(systemPath, ct).ConfigureAwait(false) is not JsonObject system)
-            {
-                return Result<RedfishResources>.Missing($"GET {systemPath} 不可读");
-            }
-
-            var manufacturer = Text(system, "Manufacturer");
-            var model = Text(system, "Model");
-            if (manufacturer is null || model is null)
-            {
-                return Result<RedfishResources>.Missing("System 资源缺少 Manufacturer/Model，无法识别品牌");
-            }
-
-            var brand = BrandCatalog.Match(
-                manufacturer, model, BrandCatalog.LoadFrom(BrandCatalog.DefaultBrandsDirectory));
-            if (brand is null)
-            {
-                return Result<RedfishResources>.Missing($"未知品牌：{manufacturer}/{model}，M1 未适配");
-            }
-
-            return await ResourceLocator.LocateAsync(client, brand, ct).ConfigureAwait(false);
-        }
-        catch (RedfishException ex)
-        {
-            return Result<RedfishResources>.Missing($"身份读取失败：{ex.Message}");
-        }
-    }
-
     /// <summary>口令来源：<c>--password-file</c>（去掉行尾换行）或交互掩码输入；两者都失败返回 null（退 1）。</summary>
     private static string? ReadPassword(ParsedCommand command, TextWriter stderr, TextReader stdin)
     {
@@ -434,30 +422,6 @@ public static class Program
 
         stderr.WriteLine();
         return builder.ToString();
-    }
-
-    /// <summary>与能力探测同口径：集合取首个成员的 <c>@odata.id</c>；字符串字段空/空白视为没采到。</summary>
-    private static string? FirstMemberPath(JsonNode? collection) =>
-        collection is JsonObject obj && obj["Members"] is JsonArray members
-            ? members.OfType<JsonObject>()
-                .Select(entry => Text(entry, "@odata.id"))
-                .FirstOrDefault(path => path is not null)
-            : null;
-
-    private static string? Text(JsonObject obj, string name) =>
-        obj[name] is JsonValue value &&
-        value.TryGetValue<string>(out var text) &&
-        !string.IsNullOrWhiteSpace(text)
-            ? text.Trim()
-            : null;
-
-    /// <summary>已带 scheme 的地址原样用；只给主机名/端口时按 https 处理（BMC 普遍是 https）。</summary>
-    private static Uri BaseUri(string host)
-    {
-        var text = host.Trim();
-        return Uri.TryCreate(text, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
-            ? uri
-            : new Uri("https://" + text);
     }
 
     private static string CapabilityText(CapabilityResult capability) => capability.State switch

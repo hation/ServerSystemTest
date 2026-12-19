@@ -46,4 +46,12 @@ public sealed record ProbeReport(
     string? Model,
     string? Serial,
     RedfishResources? Resources,
-    IReadOnlyList<CapabilityResult> Capabilities);
+    IReadOnlyList<CapabilityResult> Capabilities)
+{
+    /// <summary>
+    /// 身份已读到且资源已定位（可以继续采集）时为 <see langword="true"/>；
+    /// <see langword="false"/> 表示这份报告只是"为什么做不了"的原因（连不上 / 品牌不识 / 定位失败）。
+    /// 调用方按这个信号决定退出码，不要去比 <see cref="Brand"/> 的字面量。
+    /// </summary>
+    public bool Succeeded { get; init; }
+}

@@ -104,7 +104,7 @@ public static class ResourceLocator
     }
 
     /// <summary>取集合里第一个成员的 <c>@odata.id</c>；集合缺失、无成员或成员没给路径时返回 <see langword="null"/>。</summary>
-    private static string? FirstMemberPath(JsonNode? collection)
+    internal static string? FirstMemberPath(JsonNode? collection)
     {
         if (collection is not JsonObject obj || obj["Members"] is not JsonArray members)
         {

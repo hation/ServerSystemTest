@@ -111,6 +111,26 @@ public sealed class CommandLineTests : IDisposable
     }
 
     [Fact]
+    public async Task Cancelled_run_returns_interrupted()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        var stdout = new StringWriter();
+        var stderr = new StringWriter();
+
+        var code = await Program.RunAsync(
+            ["verify", "--sn", "210235A1XX", "--store", EmptyStore()],
+            stdout,
+            stderr,
+            TextReader.Null,
+            cts.Token);
+
+        Assert.Equal(ExitCodes.Interrupted, code);
+        Assert.Equal(5, code);
+        Assert.Contains("中断", stderr.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Plaintext_password_argument_is_rejected()
     {
         foreach (var args in new[]

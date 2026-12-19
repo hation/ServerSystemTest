@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using ServerRestore.Core.Model;
 using ServerRestore.Core.Serialization;
 
@@ -28,7 +29,7 @@ public sealed class SnapshotStore
 
     /// <summary>
     /// 落盘一份快照，返回写出的文件全路径。同机型/同 SN/同阶段已存在时写 <c>&lt;stage&gt;-N.json</c>，
-    /// 不覆盖已有文件。
+    /// 不覆盖已有文件；正文先写 <c>.tmp</c> 再 rename，进程中途被杀不会留下截断的正式文件。
     /// </summary>
     public string Save(Snapshot snapshot)
     {
@@ -46,14 +47,26 @@ public sealed class SnapshotStore
         for (var index = 1; index < MaxAttempts; index++)
         {
             var path = Path.Combine(directory, index == 1 ? $"{stage}.json" : $"{stage}-{index}.json");
+            if (File.Exists(path))
+            {
+                continue;
+            }
+
+            // 先写临时文件再 rename：进程被杀只会留下可丢弃的 .tmp，不会留下截断的正式文件
+            var temp = $"{path}.{Guid.NewGuid():N}.tmp";
             try
             {
-                WriteNew(path, json);
+                WriteNew(temp, json);
+                File.Move(temp, path);
                 return path;
             }
             catch (IOException) when (File.Exists(path))
             {
-                // 同名已存在：换下一个序号，绝不覆盖上一份
+                // 并发保存抢先写了同名文件：换下一个序号，绝不覆盖上一份
+            }
+            finally
+            {
+                DeleteQuietly(temp);
             }
         }
 
@@ -71,8 +84,8 @@ public sealed class SnapshotStore
     }
 
     /// <summary>
-    /// 按序列号列举快照（跨机型目录），按采集时间升序；时间戳相同的按文件路径定序，保证两次列举顺序一致。
-    /// 根目录不存在时返回空列表。
+    /// 按序列号列举快照（跨机型目录），按采集时间升序；时间戳相同的按 <c>SnapshotId</c>、再按文件路径定序，
+    /// 保证两次列举顺序一致。损坏/半截/正被写入的文件跳过（一条坏文件不能让整台机器列不出来），根目录不存在返回空列表。
     /// </summary>
     public IReadOnlyList<Snapshot> ListBySerial(string serialNumber)
     {
@@ -94,10 +107,32 @@ public sealed class SnapshotStore
             }
         }
 
-        return files
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .Select(Load)
-            .OrderBy(snapshot => snapshot.Meta.CollectedAt)
+        var snapshots = new List<(string Path, Snapshot Snapshot)>();
+        foreach (var file in files)
+        {
+            try
+            {
+                snapshots.Add((file, Load(file)));
+            }
+            catch (JsonException)
+            {
+                // 截断/手改坏：跳过，不拖垮其它快照
+            }
+            catch (IOException)
+            {
+                // 正被写入/被独占占用：本次列举先跳过，下次再读
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // 无权限读取：同上
+            }
+        }
+
+        return snapshots
+            .OrderBy(entry => entry.Snapshot.Meta.CollectedAt)
+            .ThenBy(entry => entry.Snapshot.Meta.SnapshotId, StringComparer.Ordinal)
+            .ThenBy(entry => entry.Path, StringComparer.Ordinal)
+            .Select(entry => entry.Snapshot)
             .ToList();
     }
 
@@ -107,5 +142,20 @@ public sealed class SnapshotStore
         using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
         using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         writer.Write(json);
+    }
+
+    /// <summary>清理临时文件：清不掉也不能盖住真正要抛的异常。</summary>
+    private static void DeleteQuietly(string path)
+    {
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 }

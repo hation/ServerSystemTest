@@ -107,4 +107,47 @@ public sealed class ConnectionMemoryTests
 
         Assert.Throws<ArgumentException>(() => memory.Remember(new ConnectionProfile("   ", "admin", "secret")));
     }
+
+    [Fact]
+    public void Remember_with_remember_password_stores_credential()
+    {
+        var dir = TestPaths.TempDir();
+        new ConnectionMemory(dir).Remember(new ConnectionProfile("192.168.1.10", "admin", "P@ssw0rd!"), rememberPassword: true);
+
+        var credential = new FileCredentialStore(Path.Combine(dir, ConnectionMemory.CredentialsFileName)).Read("192.168.1.10");
+        Assert.NotNull(credential);
+        Assert.Equal("P@ssw0rd!", credential!.Pass);
+        Assert.True(new ConnectionMemory(dir).TryRestore(out _));
+    }
+
+    [Fact]
+    public void Remember_without_remember_password_keeps_host_but_stores_no_credential()
+    {
+        // 共享机器上用户主动取消「记住密码」：只记主机，不得留下可解出的口令
+        var dir = TestPaths.TempDir();
+        var memory = new ConnectionMemory(dir);
+        memory.Remember(new ConnectionProfile("192.168.1.10", "admin", "P@ssw0rd!"), rememberPassword: false);
+
+        Assert.False(memory.TryRestore(out var restored));
+        Assert.Null(restored);
+        Assert.Null(new FileCredentialStore(Path.Combine(dir, ConnectionMemory.CredentialsFileName)).Read("192.168.1.10"));
+        var preferences = new LoginPreferencesStore(Path.Combine(dir, ConnectionMemory.PreferencesFileName)).Load();
+        Assert.Equal("192.168.1.10", preferences.LastHost);
+        Assert.False(preferences.RememberPassword);
+    }
+
+    [Fact]
+    public void Remember_without_remember_password_clears_previous_credential()
+    {
+        // 先记住过 A 主机，再以"不记住密码"登录 B：两台主机的旧密文都不能留在磁盘上
+        var dir = TestPaths.TempDir();
+        var memory = new ConnectionMemory(dir);
+        memory.Remember(new ConnectionProfile("10.0.0.10", "admin", "first"));
+        memory.Remember(new ConnectionProfile("10.0.0.11", "admin", "second"), rememberPassword: false);
+
+        var credentials = new FileCredentialStore(Path.Combine(dir, ConnectionMemory.CredentialsFileName));
+        Assert.Null(credentials.Read("10.0.0.10"));
+        Assert.Null(credentials.Read("10.0.0.11"));
+        Assert.False(new ConnectionMemory(dir).TryRestore(out _));
+    }
 }

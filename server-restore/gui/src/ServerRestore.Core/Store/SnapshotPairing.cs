@@ -1,0 +1,54 @@
+using ServerRestore.Core.Model;
+
+namespace ServerRestore.Core.Store;
+
+/// <summary>
+/// "基线 / 当前"配对：<see cref="Baseline"/> 为 P0 基线，<see cref="Actual"/> 为要判定的当前快照；
+/// 两者都可能为 null（没有基线 / 只有基线还没采过后继快照）。
+/// </summary>
+public sealed record SnapshotPair(Snapshot? Baseline, Snapshot? Actual);
+
+/// <summary>
+/// 从同一台机器的快照列表里挑"基线 vs 当前"，GUI 列表与报告共用同一口径。
+/// <para>
+/// 硬约定：<b>最新一份是 P0 时，它就是基线</b>，当前快照取最新非 P0；没有非 P0 就返回
+/// <see cref="SnapshotPair.Actual"/> = null（界面显示"只有基线、未校验"）。
+/// 否则"刚采完基线"会变成"最新 P0 vs 上一份 P0"的互比，内容一变就显示误导性的 Fail。
+/// </para>
+/// <para>
+/// 定序与 <see cref="SnapshotStore.ListBySerial"/> 一致：采集时间 → SnapshotId（序数）→ 输入顺序兜底。
+/// </para>
+/// </summary>
+public static class SnapshotPairing
+{
+    /// <summary>基线阶段标签（与 CLI 的 <c>CommandLine.DefaultStage</c> 一致）。</summary>
+    public const string BaselineStage = "P0";
+
+    public static SnapshotPair Select(IReadOnlyList<Snapshot> snapshots)
+    {
+        ArgumentNullException.ThrowIfNull(snapshots);
+
+        var ordered = snapshots
+            .OrderBy(snapshot => snapshot.Meta.CollectedAt)
+            .ThenBy(snapshot => snapshot.Meta.SnapshotId, StringComparer.Ordinal)
+            .ToList();
+        if (ordered.Count == 0)
+        {
+            return new SnapshotPair(null, null);
+        }
+
+        var latest = ordered[^1];
+        if (IsBaseline(latest))
+        {
+            return new SnapshotPair(latest, ordered.LastOrDefault(snapshot => !IsBaseline(snapshot)));
+        }
+
+        var baseline = ordered.LastOrDefault(snapshot =>
+            IsBaseline(snapshot) &&
+            !string.Equals(snapshot.Meta.SnapshotId, latest.Meta.SnapshotId, StringComparison.Ordinal));
+        return new SnapshotPair(baseline, latest);
+    }
+
+    private static bool IsBaseline(Snapshot snapshot) =>
+        string.Equals(snapshot.Meta.Stage, BaselineStage, StringComparison.OrdinalIgnoreCase);
+}

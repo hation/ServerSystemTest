@@ -42,9 +42,6 @@ internal sealed record MachineListResult(IReadOnlyList<MachineRow> Rows, int Unr
 /// </summary>
 internal static class MachineListLoader
 {
-    /// <summary>基线阶段（与 CLI 的 <c>CommandLine.DefaultStage</c> 一致）：最近结论按"最新快照 vs 最新 P0"算。</summary>
-    internal const string BaselineStage = "P0";
-
     public static MachineListResult Load(string rootDir, RuleSet? rules)
     {
         if (!Directory.Exists(rootDir))
@@ -112,33 +109,28 @@ internal static class MachineListLoader
             .ThenBy(snapshot => snapshot.Meta.SnapshotId, StringComparer.Ordinal)
             .ToList();
 
-        var latest = ordered.Count > 0 ? ordered[^1] : null;
+        // 基线/当前用共享口径（最新一份是 P0 时它就是基线，不再与旧 P0 互比）
+        var pair = SnapshotPairing.Select(ordered);
         var serial = FirstNonEmpty(ordered.Select(snapshot => snapshot.Identity.SerialNumber)) ?? group.DirName;
         var model = FirstNonEmpty(ordered.Select(snapshot => snapshot.Identity.Model)) ?? "-";
-        var baselineAt = ordered
-            .Where(IsBaseline)
-            .Select(snapshot => (DateTimeOffset?)snapshot.Meta.CollectedAt)
-            .LastOrDefault();
 
         return new MachineRow(
             serial,
             model,
             ordered.Count,
             group.Unreadable,
-            baselineAt,
-            VerdictLabel(ordered, latest, rules, group.Unreadable));
+            pair.Baseline?.Meta.CollectedAt,
+            VerdictLabel(pair, rules, group.Unreadable));
     }
 
-    /// <summary>最近结论：最新一份快照 vs 同 SN 最新 P0（排除自己），纯本地求值，不联网。</summary>
-    private static string VerdictLabel(
-        IReadOnlyList<Snapshot> ordered,
-        Snapshot? latest,
-        RuleSet? rules,
-        int unreadable)
+    /// <summary>最近结论：基线 vs 当前快照，纯本地求值，不联网；只有基线时明说"未校验"。</summary>
+    private static string VerdictLabel(SnapshotPair pair, RuleSet? rules, int unreadable)
     {
-        if (latest is null)
+        if (pair.Actual is null)
         {
-            return unreadable > 0 ? "快照读不了" : "无快照";
+            return pair.Baseline is null
+                ? (unreadable > 0 ? "快照读不了" : "无快照")
+                : "基线（未校验）";
         }
 
         if (rules is null)
@@ -146,15 +138,8 @@ internal static class MachineListLoader
             return "规则缺失";
         }
 
-        var baseline = ordered.LastOrDefault(snapshot =>
-            IsBaseline(snapshot) &&
-            !string.Equals(snapshot.Meta.SnapshotId, latest.Meta.SnapshotId, StringComparison.Ordinal));
-
-        return VerdictText(RuleEvaluator.Evaluate(latest, baseline, rules).Overall);
+        return VerdictText(RuleEvaluator.Evaluate(pair.Actual, pair.Baseline, rules).Overall);
     }
-
-    private static bool IsBaseline(Snapshot snapshot) =>
-        string.Equals(snapshot.Meta.Stage, BaselineStage, StringComparison.OrdinalIgnoreCase);
 
     private static string? FirstNonEmpty(IEnumerable<string?> values) =>
         values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value));

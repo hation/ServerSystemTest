@@ -75,10 +75,13 @@ public sealed class ConnectionMemory
     }
 
     /// <summary>
-    /// 记住一次成功登录：主机归一化后作为凭据 target，口令经 DPAPI 加密落盘；
-    /// 同时写入"上次主机/用户名/记住密码 = true"。落盘失败会抛出（由调用方决定是否阻断本次使用）。
+    /// 记住一次登录：主机归一化后作为凭据 target。
+    /// <paramref name="rememberPassword"/> 为 true 时口令经 DPAPI 加密落盘、下次启动可直接恢复；
+    /// 为 false 时<b>只记主机/用户名并删除该主机的已存密文</b>（下次启动回落到登录页）。
+    /// 无论哪种都清掉上一台主机的旧密文（本工具只记一台主机，旧口令不留在磁盘上）。
+    /// 落盘失败会抛出（由调用方决定是否阻断本次使用）。
     /// </summary>
-    public void Remember(ConnectionProfile profile)
+    public void Remember(ConnectionProfile profile, bool rememberPassword = true)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
@@ -89,12 +92,28 @@ public sealed class ConnectionMemory
         }
 
         var user = profile.User ?? string.Empty;
-        _credentials.Write(host, user, profile.Password ?? string.Empty);
+        var previous = HostNormalizer.Normalize(_preferences.Load().LastHost);
+
+        if (rememberPassword)
+        {
+            _credentials.Write(host, user, profile.Password ?? string.Empty);
+        }
+        else
+        {
+            // 不记密码：删掉该主机可能已存的旧密文，避免"取消勾选仍被记住"
+            _credentials.Delete(host);
+        }
+
+        if (previous.Length > 0 && !string.Equals(previous, host, StringComparison.OrdinalIgnoreCase))
+        {
+            _credentials.Delete(previous);
+        }
+
         _preferences.Save(new LoginPreferences
         {
             LastHost = host,
             LastUser = user,
-            RememberPassword = true,
+            RememberPassword = rememberPassword,
         });
     }
 

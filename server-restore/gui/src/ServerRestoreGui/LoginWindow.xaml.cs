@@ -1,3 +1,5 @@
+using System.Diagnostics;
+using System.IO;
 using System.Windows;
 using System.Windows.Media;
 using ServerRestore.Core.Connect;
@@ -7,12 +9,13 @@ using ServerTools.Gui.Core;
 namespace ServerRestoreGui;
 
 /// <summary>
-/// 登录页：只放共享 <see cref="ServerTools.Gui.Wpf.ConnectionPanel"/> 的「连接」按钮。
+/// 登录页：复用共享 <see cref="ServerTools.Gui.Wpf.ConnectionPanel"/>。
 /// 「连接」= 一次只读能力探测（校验地址/账号/口令真的能用，断开/错口令都有明确原因），
-/// 成功后 <see cref="ConnectionMemory.Remember"/> 记住主机与凭据，再让宿主进主窗口。
+/// 成功后按「记住密码」勾选状态调用 <see cref="ConnectionMemory.Remember"/>，再让宿主进主窗口。
 /// <para>
-/// 面板上的扫描 BMC / DHCP 发现 / 设置本机IP / 清除登录状态 / 日志 不属于本任务，
-/// 本页不订阅其事件（点击无动作），不影响登录主流程。
+/// 面板上的其它按钮在本工具没有对应业务，但必须<b>有明确响应</b>（点了没反应会被当成卡死）：
+/// 扫描 BMC / DHCP 发现 / 设置本机IP → 状态栏说明"不可用"；
+/// 清除登录状态 → 真正清掉本机登录记忆（本工具唯一的"忘记凭据"入口）；日志 → 打开本机数据目录。
 /// </para>
 /// </summary>
 public partial class LoginWindow : HandyControl.Controls.Window
@@ -27,6 +30,14 @@ public partial class LoginWindow : HandyControl.Controls.Window
         _memory = memory;
 
         Conn.ConnectRequested += Connect;
+        Conn.ScanRequested += (_, _) => NotAvailable("扫描 BMC");
+        Conn.DhcpDiscoverRequested += (_, _) => NotAvailable("DHCP 发现");
+        Conn.LocalIpRequested += (_, _) => NotAvailable("设置本机IP");
+        Conn.ClearSessionRequested += (_, _) => ForgetLoginMemory();
+        Conn.LogRequested += (_, _) => OpenDataDirectory();
+
+        // 默认勾选「记住密码」：restore 的决策是"记住主机+凭据、下次直接进主窗口"；
+        // 用户可主动取消，取消后只记主机、不落口令（下次启动回落到本页）
         Conn.RememberPassword = true;
 
         // 地址记忆：已记住的主机 + 主窗口当前主机（切换时带入），归一化后去重
@@ -75,7 +86,8 @@ public partial class LoginWindow : HandyControl.Controls.Window
             var profile = new ConnectionProfile(host, user, pass);
             try
             {
-                _memory.Remember(profile);
+                // 按用户的「记住密码」选择执行：取消勾选 → 只记主机并删除已存密文
+                _memory.Remember(profile, rememberPassword: Conn.RememberPassword);
             }
             catch (Exception ex)
             {
@@ -93,6 +105,49 @@ public partial class LoginWindow : HandyControl.Controls.Window
         finally
         {
             SetBusy(false);
+        }
+    }
+
+    /// <summary>本工具没有的业务：给出明确原因，不让按钮看起来"点了没反应"。</summary>
+    private void NotAvailable(string feature) =>
+        SetStatus($"{feature} 在 Server Restore 中不可用（请直接输入 HDM 地址、账号与口令）。", true);
+
+    /// <summary>清除登录状态 = 忘记本机登录记忆（主机 + DPAPI 密文），并清空已输入的密码。</summary>
+    private void ForgetLoginMemory()
+    {
+        try
+        {
+            _memory.Forget();
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"清除本机登录记忆失败：{ex.Message}", true);
+            return;
+        }
+
+        Conn.Password = "";
+        Conn.RememberPassword = false;
+        SetStatus("已清除本机登录记忆（主机与凭据），下次启动需重新登录。", false);
+    }
+
+    /// <summary>「日志」：本工具没有脚本日志，打开本机数据目录（登录记忆/错误日志所在处）。</summary>
+    private void OpenDataDirectory()
+    {
+        var dir = AppPaths.AppDataDir;
+        if (!Directory.Exists(dir))
+        {
+            SetStatus($"暂无本机数据目录：{dir}", true);
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+            SetStatus($"已打开本机数据目录：{dir}", false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"打不开数据目录：{ex.Message}（{dir}）", true);
         }
     }
 

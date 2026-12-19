@@ -154,7 +154,7 @@ public partial class MainWindow : HandyControl.Controls.Window
 
             using var client = NewClient(profile);
             var snapshot = await new SnapshotCollector()
-                .CollectAsync(client, resources, MachineListLoader.BaselineStage, CancellationToken.None);
+                .CollectAsync(client, resources, SnapshotPairing.BaselineStage, CancellationToken.None);
             var path = _store.Save(snapshot);
 
             var unknowns = snapshot.Meta.Unknowns.Count;
@@ -311,13 +311,19 @@ public partial class MainWindow : HandyControl.Controls.Window
             return null;
         }
 
-        var actual = snapshots[^1];
-        var baseline = snapshots.LastOrDefault(snapshot =>
-            string.Equals(snapshot.Meta.Stage, MachineListLoader.BaselineStage, StringComparison.OrdinalIgnoreCase) &&
-            !string.Equals(snapshot.Meta.SnapshotId, actual.Meta.SnapshotId, StringComparison.Ordinal));
+        var pair = SnapshotPairing.Select(snapshots);
+        if (pair.Actual is not { } actual)
+        {
+            SetStatus(
+                pair.Baseline is null
+                    ? $"快照库里没有 SN {serial} 的可读快照（读不了的文件见列表提示）。"
+                    : $"SN {serial} 的最新一份是 P0 基线，还没有可校验的后续快照；先做一次「在线校验」。",
+                true);
+            return null;
+        }
 
-        var report = RuleEvaluator.Evaluate(actual, baseline, _rules);
-        var markdown = MarkdownReportWriter.Write(report, actual, baseline);
+        var report = RuleEvaluator.Evaluate(actual, pair.Baseline, _rules);
+        var markdown = MarkdownReportWriter.Write(report, actual, pair.Baseline);
         var path = Path.Combine(
             AppPaths.ReportsDir,
             $"report-{PathSafe.Sanitize(serial)}-{DateTime.Now:yyyyMMdd-HHmmss}.md");

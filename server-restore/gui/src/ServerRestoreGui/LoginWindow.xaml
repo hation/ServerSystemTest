@@ -11,7 +11,7 @@
   <StackPanel Margin="{StaticResource Spacing.L}">
     <TextBlock Text="Server Restore 服务器还原验收"
                FontSize="{StaticResource FontSize.Title}" FontWeight="Bold"/>
-    <TextBlock Text="首次使用需登录 HDM（BMC）：成功后本机记住主机与凭据，之后启动直接进主窗口、无需联网。"
+    <TextBlock Text="首次使用需登录 HDM（BMC）：勾选「记住密码」后本机记住主机与凭据，之后启动直接进主窗口、无需联网；取消勾选则只记主机，下次启动仍需登录。"
                Foreground="{DynamicResource SecondaryTextBrush}"
                FontSize="{StaticResource FontSize.Caption}"
                TextWrapping="Wrap"

@@ -104,17 +104,13 @@ public static class RuleEvaluator
             return new RuleVerdict(rule.Id, RuleStatus.Unverified, "没有基线快照，无法比较");
         }
 
-        // 计数类只看当前快照：基线多出来的实例不是"当前还有"（例如基线有控制器、当前没有，VD 仍然是 0）
-        var paths = Expand(
-            rule.Path,
-            actualFlat,
-            rule.Op == RuleOperator.CountIsZero ? null : baselineFlat);
+        var paths = Expand(rule.Path, actualFlat, baselineFlat);
         if (paths.Count == 0)
         {
-            // 通配路径一个实例都没有（例如机器上根本没有 RAID 卡）：计数类规则天然为 0
+            // 通配路径两侧一个实例都没有（例如机器上根本没有 RAID 卡）：计数类规则天然为 0，其余是"不适用"
             return rule.Op == RuleOperator.CountIsZero
                 ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
-                : Missing(rule, $"{rule.Path} 不存在");
+                : new RuleVerdict(rule.Id, RuleStatus.Na, $"{rule.Path} 在基线与当前都不存在");
         }
 
         return Combine(rule, paths.Select(path => EvaluateAt(rule, path, actualFlat, baselineFlat)).ToList());
@@ -129,7 +125,10 @@ public static class RuleEvaluator
         var actual = Read(actualFlat, path);
         if (actual.Kind == TargetKind.Missing)
         {
-            return Missing(rule, $"当前快照没有 {path}");
+            // 基线也没有这一项 = "不适用"；基线有而当前没有才按 onMissing 处理（如网卡全丢 → FAIL）
+            return baselineFlat is not null && Read(baselineFlat, path).Kind == TargetKind.Missing
+                ? new RuleVerdict(rule.Id, RuleStatus.Na, $"{path} 在基线与当前都不存在")
+                : Missing(rule, $"当前快照没有 {path}");
         }
 
         return rule.Op switch
@@ -138,17 +137,39 @@ public static class RuleEvaluator
             RuleOperator.IsEmpty => actual.IsEmpty
                 ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
                 : Failed(rule, $"{path} 应为空，实际 {Describe(actual)}"),
-            RuleOperator.CountIsZero => actual.Count == 0
-                ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
-                : Failed(rule, $"{path} 应为 0 项，实际 {actual.Count} 项"),
+            RuleOperator.CountIsZero => CountIsZero(rule, path, actual, baselineFlat),
             RuleOperator.Exists => new RuleVerdict(rule.Id, RuleStatus.Pass, null),
             _ => throw new ArgumentOutOfRangeException(nameof(rule), rule.Op, "未知的规则算子"),
         };
     }
 
     /// <summary>
+    /// "必须归零"类：先看基线同路径的计数。P0 基线本身就不为 0 时，这条清空判据不适用，
+    /// 只能判 <see cref="RuleStatus.Unverified"/>——否则"恢复成功"会被自己判成 FAIL。
+    /// </summary>
+    private static RuleVerdict CountIsZero(
+        Rule rule,
+        string path,
+        Target actual,
+        IReadOnlyDictionary<string, string>? baselineFlat)
+    {
+        if (baselineFlat is not null && Read(baselineFlat, path).Count > 0)
+        {
+            return new RuleVerdict(
+                rule.Id,
+                RuleStatus.Unverified,
+                $"{path} 的 P0 基线本身不为 0（{Read(baselineFlat, path).Count} 项），" +
+                "R2 清空判定不适用；请重建干净的 P0 基线，或改走 R3 基线比对");
+        }
+
+        return actual.Count == 0
+            ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
+            : Failed(rule, $"{path} 应为 0 项，实际 {actual.Count} 项");
+    }
+
+    /// <summary>
     /// 相等判定：<see cref="Rule.Expected"/> 是字面量就与字面量比，是 null 就与基线同路径的值/子树比。
-    /// 基线没有这一项多半是"版本无此项"，记备注而不是判失败；两侧都空串说明都没采到，也不能算相等。
+    /// 基线没有这一项（版本无此项）按"不适用"处理，不阻塞结论；两侧都空串说明都没采到，也不能算相等。
     /// </summary>
     private static RuleVerdict CompareEquals(
         Rule rule,
@@ -162,7 +183,7 @@ public static class RuleEvaluator
 
         if (expected.Kind == TargetKind.Missing)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Note, $"{path} 基线无此项");
+            return new RuleVerdict(rule.Id, RuleStatus.Na, $"{path} 基线无此项");
         }
 
         if (actual.Kind == TargetKind.Scalar && expected.Kind == TargetKind.Scalar &&
@@ -214,10 +235,24 @@ public static class RuleEvaluator
         token.Equals(domain, StringComparison.Ordinal) ||
         token.StartsWith(domain + ".", StringComparison.Ordinal);
 
-    private static bool Covers(string token, string path) =>
-        token.Equals(path, StringComparison.Ordinal) ||
-        path.StartsWith(token + ".", StringComparison.Ordinal) ||
-        path.StartsWith(token + "[", StringComparison.Ordinal);
+    private static bool Covers(string token, string path) => Tokens(token).Any(candidate =>
+        candidate.Equals(path, StringComparison.Ordinal) ||
+        path.StartsWith(candidate + ".", StringComparison.Ordinal) ||
+        path.StartsWith(candidate + "[", StringComparison.Ordinal));
+
+    /// <summary>
+    /// 采集器写的 unknowns 用的是域内字段名（<c>identity.cpu_count</c>、<c>raid.controller</c>），
+    /// 规则路径用的是扁平键（<c>identity.cpus[0].count</c>、<c>raid.controllers[0].model</c>）；
+    /// 这里把 token 归一成规则侧的前缀，否则"没采到"会被判成值变了。
+    /// </summary>
+    private static IReadOnlyList<string> Tokens(string token) => token switch
+    {
+        "identity.cpu_count" => [token, "identity.cpus"],
+        "raid.controller" => [token, "raid.controllers"],
+        "raid.volumes" => [token, "raid.controllers"],
+        "raid.storage" => [token, "raid.controllers"],
+        _ => [token],
+    };
 
     /// <summary>该域是否采到了任何数据；空 + unknowns 提到它，才说明是"整域没采到"而不是"真的是空"。</summary>
     private static bool DomainHasData(Snapshot actual, string domain) => domain switch

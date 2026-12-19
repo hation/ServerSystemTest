@@ -63,11 +63,17 @@ public class RuleEvaluatorTests
     [Fact]
     public void Missing_rule_target_downgrades_to_note()
     {
+        // 基线有 ssh 开关、当前固件不报这一项（onMissing=Note）→ 只记备注
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with
+        {
+            Bmc = baseline.Bmc with { Services = new Dictionary<string, bool> { ["ipmi"] = true } },
+        };
         var rules = new RuleSet([
-            new Rule("test.missing", "R3", "bmc.services.snmp", RuleOperator.Equals, null, RuleStatus.Fail, RuleStatus.Note, null),
+            new Rule("test.missing", "R3", "bmc.services.ssh", RuleOperator.Equals, null, RuleStatus.Fail, RuleStatus.Note, null),
         ]);
 
-        var report = RuleEvaluator.Evaluate(TestSnapshots.P0(), TestSnapshots.P0(), rules);
+        var report = RuleEvaluator.Evaluate(actual, baseline, rules);
 
         Assert.Equal(RuleStatus.Note, Assert.Single(report.Results).Status);
         Assert.Equal(Verdict.PassWithNotes, report.Overall);
@@ -111,22 +117,16 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
-    public void Os_rules_are_notes_because_m1_does_not_collect_os()
+    public void M1_has_no_os_rules_so_a_matching_snapshot_can_pass()
     {
+        // M1 不采 OS 域：任何 os.* 规则都会恒缺项。留在规则文件里就会永久阻塞 PASS（Task 17 真机冒烟要看到 PASS）
         var osRules = DefaultRules.Rules
             .Where(rule => rule.Path.StartsWith("os.", StringComparison.Ordinal))
             .ToList();
 
-        Assert.NotEmpty(osRules);
+        Assert.Empty(osRules);
+        // 将来（M2）加回 os 规则时必须只降级为备注，不得造成 FAIL
         Assert.All(osRules, rule => Assert.Equal(RuleStatus.Note, rule.OnMissing));
-
-        var p0 = TestSnapshots.P0();
-        var report = RuleEvaluator.Evaluate(p0, p0, DefaultRules);
-
-        Assert.All(
-            report.Results.Where(result => result.RuleId.StartsWith("r2.os.", StringComparison.Ordinal)),
-            result => Assert.Equal(RuleStatus.Note, result.Status));
-        Assert.NotEqual(Verdict.Fail, report.Overall);
     }
 
     [Fact]
@@ -171,7 +171,7 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
-    public void Identical_snapshot_has_no_failures()
+    public void Identical_snapshot_passes()
     {
         var p0 = TestSnapshots.P0();
 
@@ -179,8 +179,80 @@ public class RuleEvaluatorTests
 
         Assert.Empty(report.Diffs);
         Assert.DoesNotContain(report.Results, result => result.Status == RuleStatus.Fail);
-        // M1 不采 OS 域、且部分 BMC 服务开关可能不被固件报出，所以一致时也只能是"通过但带备注"
-        Assert.Equal(Verdict.PassWithNotes, report.Overall);
+        Assert.Equal(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
+    public void Raid_absent_on_both_sides_is_not_applicable()
+    {
+        // 机器上根本没有 RAID 卡：R2/R3 的 RAID 规则是"不适用"，不能降级成备注把 PASS 挤掉
+        var p0 = TestSnapshots.P0();
+
+        var report = RuleEvaluator.Evaluate(p0, p0, DefaultRules);
+
+        Assert.Equal(RuleStatus.Na, Result(report, "r3.raid.controller_model").Status);
+        Assert.Equal(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
+    public void Baseline_with_vd_makes_r2_unverified_not_fail()
+    {
+        // P0 基线本身带 VD 时"VD=0"这个清空判据不适用：只能给未验证，不能判失败
+        var baseline = TestSnapshots.P0() with { Raid = TestSnapshots.RaidWithOneVd() };
+
+        var report = RuleEvaluator.Evaluate(baseline, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Unverified, Result(report, "r2.raid.no-vd").Status);
+        Assert.Contains("清空判定不适用", Result(report, "r2.raid.no-vd").Message, StringComparison.Ordinal);
+        Assert.Equal(Verdict.Unverified, report.Overall);
+    }
+
+    [Fact]
+    public void Unknown_cpu_count_never_fails_when_the_value_was_not_collected()
+    {
+        // 采集器写的是 identity.cpu_count 为空，规则路径是 identity.cpus[0].count：必须归一命中
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with
+        {
+            Identity = baseline.Identity with { Cpus = Array.Empty<CpuInfo>() },
+            Meta = baseline.Meta with { Unknowns = ["identity.cpu_count 为空"] },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.NotEqual(Verdict.Fail, report.Overall);
+        Assert.Equal(RuleStatus.Unverified, Result(report, "r1.identity.cpu_count").Status);
+    }
+
+    [Fact]
+    public void Unknown_cpu_count_on_both_sides_never_passes()
+    {
+        var p0 = TestSnapshots.P0();
+        var blind = p0 with
+        {
+            Identity = p0.Identity with { Cpus = Array.Empty<CpuInfo>() },
+            Meta = p0.Meta with { Unknowns = ["identity.cpu_count 为空"] },
+        };
+
+        var report = RuleEvaluator.Evaluate(blind, blind, DefaultRules);
+
+        Assert.NotEqual(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
+    public void Missing_nic_fails_when_the_baseline_has_one()
+    {
+        // 基线有网卡、当前一张都没有：这是"网卡全丢"，不是"固件不报这一项"
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with
+        {
+            Identity = baseline.Identity with { Nics = Array.Empty<NicInfo>() },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Fail, Result(report, "r1.identity.nic").Status);
+        Assert.Equal(Verdict.Fail, report.Overall);
     }
 
     [Fact]

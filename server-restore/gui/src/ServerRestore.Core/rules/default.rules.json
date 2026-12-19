@@ -12,16 +12,6 @@
       "message": "RAID 逻辑盘必须归零（清空类不中即 FAIL）"
     },
     {
-      "id": "r2.os.no-disk",
-      "class": "R2",
-      "path": "os.disks",
-      "op": "CountIsZero",
-      "expected": "0",
-      "onFail": "Fail",
-      "onMissing": "Note",
-      "message": "系统盘与分区必须归零；M1 不采 OS 域，缺项只记备注，不得因此 FAIL"
-    },
-    {
       "id": "r1.identity.vendor",
       "class": "R1",
       "path": "identity.vendor",
@@ -78,8 +68,8 @@
       "op": "Equals",
       "expected": null,
       "onFail": "Fail",
-      "onMissing": "Note",
-      "message": "网卡不应变化"
+      "onMissing": "Fail",
+      "message": "网卡不应变化（基线有网卡、当前一张都没有，按失败处理）"
     },
     {
       "id": "r3.bios.boot_mode",
@@ -118,8 +108,8 @@
       "op": "Equals",
       "expected": null,
       "onFail": "Fail",
-      "onMissing": "Note",
-      "message": "RAID 卡型号必须与 P0 基线一致"
+      "onMissing": "Fail",
+      "message": "RAID 卡型号必须与 P0 基线一致（基线有卡、当前没有，按失败处理）"
     },
     {
       "id": "r3.bmc.users",

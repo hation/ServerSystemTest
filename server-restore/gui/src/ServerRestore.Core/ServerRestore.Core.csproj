@@ -15,6 +15,11 @@
     <Content Include="..\..\..\..\shared\powershell\brands\*.brand.json"
              Link="brands\%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest" />
+
+    <!-- 默认校验规则随构建复制到输出 rules\，GUI/CLI 与测试都读同一份 -->
+    <Content Include="rules\default.rules.json"
+             Link="rules\default.rules.json"
+             CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

@@ -1,0 +1,195 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "r2.raid.no-vd",
+      "class": "R2",
+      "path": "raid.controllers[*].vds",
+      "op": "CountIsZero",
+      "expected": "0",
+      "onFail": "Fail",
+      "onMissing": "Na",
+      "message": "RAID 逻辑盘必须归零（清空类不中即 FAIL）"
+    },
+    {
+      "id": "r2.os.no-disk",
+      "class": "R2",
+      "path": "os.disks",
+      "op": "CountIsZero",
+      "expected": "0",
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "系统盘与分区必须归零；M1 不采 OS 域，缺项只记备注，不得因此 FAIL"
+    },
+    {
+      "id": "r1.identity.vendor",
+      "class": "R1",
+      "path": "identity.vendor",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "厂商不应变化"
+    },
+    {
+      "id": "r1.identity.model",
+      "class": "R1",
+      "path": "identity.model",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "机型不应变化"
+    },
+    {
+      "id": "r1.identity.serial_number",
+      "class": "R1",
+      "path": "identity.serial_number",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "序列号不应变化"
+    },
+    {
+      "id": "r1.identity.memory_total_gb",
+      "class": "R1",
+      "path": "identity.memory_total_gb",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "内存容量不应变化"
+    },
+    {
+      "id": "r1.identity.cpu_count",
+      "class": "R1",
+      "path": "identity.cpus[0].count",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "CPU 颗数不应变化"
+    },
+    {
+      "id": "r1.identity.nic",
+      "class": "R1",
+      "path": "identity.nics[0].mac",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "网卡不应变化"
+    },
+    {
+      "id": "r3.bios.boot_mode",
+      "class": "R3",
+      "path": "bios.boot_mode",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "启动模式必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bios.secure_boot",
+      "class": "R3",
+      "path": "bios.secure_boot",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "安全启动必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.boot.mode",
+      "class": "R3",
+      "path": "boot.mode",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "启动域模式必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.raid.controller_model",
+      "class": "R3",
+      "path": "raid.controllers[*].model",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "RAID 卡型号必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bmc.users",
+      "class": "R3",
+      "path": "bmc.users",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BMC 账号表（名字/角色/启用）必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bmc.services.ssh",
+      "class": "R3",
+      "path": "bmc.services.ssh",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BMC SSH 服务开关必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bmc.services.https",
+      "class": "R3",
+      "path": "bmc.services.https",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BMC HTTPS 服务开关必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bmc.services.ipmi",
+      "class": "R3",
+      "path": "bmc.services.ipmi",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BMC IPMI 服务开关必须与 P0 基线一致"
+    },
+    {
+      "id": "r3.bmc.services.snmp",
+      "class": "R3",
+      "path": "bmc.services.snmp",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BMC SNMP 服务开关必须与 P0 基线一致"
+    },
+    {
+      "id": "r4.bmc.network.ip",
+      "class": "R4",
+      "path": "bmc.network.ip",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Note",
+      "onMissing": "Na",
+      "message": "BMC 管理地址可能因 DHCP 变化，只记录不判失败"
+    },
+    {
+      "id": "r4.bmc.network.dhcp",
+      "class": "R4",
+      "path": "bmc.network.dhcp",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Note",
+      "onMissing": "Na",
+      "message": "BMC DHCP 开关可能因现场组网变化，只记录不判失败"
+    }
+  ]
+}

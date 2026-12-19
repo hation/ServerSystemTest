@@ -18,6 +18,29 @@ public sealed record IdentifiedMachine(BrandProfile Profile, string Manufacturer
 }
 
 /// <summary>
+/// 身份识别结果：失败时也带回已经读到的身份字段。
+/// <para>
+/// 品牌不识（未适配厂商）只说明"不支持"，机型/序列号仍然有效——报告与 GUI 都要显示机器，
+/// 所以这里不能像 <see cref="Result{T}"/> 那样只留一条原因。
+/// </para>
+/// </summary>
+/// <param name="Manufacturer">System 资源的 <c>Manufacturer</c>；身份都没读到为 <see langword="null"/>。</param>
+/// <param name="Model">System 资源的 <c>Model</c>；未知品牌时仍有值。</param>
+/// <param name="Serial">System 资源的 <c>SerialNumber</c>；未知品牌时仍有值。</param>
+/// <param name="Machine">识别成功时的完整身份；失败为 <see langword="null"/>。</param>
+/// <param name="Reason">失败原因；成功为 <see langword="null"/>。</param>
+public sealed record IdentifyOutcome(
+    string? Manufacturer,
+    string? Model,
+    string? Serial,
+    IdentifiedMachine? Machine,
+    string? Reason)
+{
+    /// <summary>品牌已识别（可以继续定位/采集）。</summary>
+    public bool Succeeded => Machine is not null;
+}
+
+/// <summary>
 /// 识别 + 资源定位后的会话：采集与后续写操作都从这里取资源路径，不再各自拼 URI。
 /// </summary>
 /// <param name="Machine">品牌与身份。</param>
@@ -42,8 +65,8 @@ public sealed record LocatedSession(IdentifiedMachine Machine, RedfishResources 
 /// 给出不同失败原因。
 /// </para>
 /// <para>
-/// 失败一律折成 <see cref="Result{T}.Missing"/>：连不上、System 资源读不到、品牌不认识、定位失败都不是异常，
-/// 只有调用方取消才抛 <see cref="OperationCanceledException"/>。只发 GET。
+/// 失败不抛异常：连不上、System 资源读不到、品牌不认识、定位失败都折成原因（<see cref="IdentifyOutcome"/>
+/// 或 <see cref="Result{T}.Missing"/>），只有调用方取消才抛 <see cref="OperationCanceledException"/>。只发 GET。
 /// </para>
 /// </summary>
 public static class RedfishSession
@@ -63,9 +86,10 @@ public static class RedfishSession
     }
 
     /// <summary>
-    /// 连通性 + 身份 + 品牌识别。定位失败也想给出"是哪台机器"的调用方（能力探测的报告）用这一层。
+    /// 连通性 + 身份 + 品牌识别，失败时也带回已读到的机型/序列号。
+    /// 需要"报告为什么做不了、但机器是谁仍要说清"的调用方（能力探测）用这一层。
     /// </summary>
-    public static async Task<Result<IdentifiedMachine>> IdentifyAsync(
+    public static async Task<IdentifyOutcome> TryIdentifyAsync(
         IRedfishClient client,
         IReadOnlyList<BrandProfile> brands,
         CancellationToken ct)
@@ -77,46 +101,66 @@ public static class RedfishSession
         {
             if (await client.GetAsync(ServiceRoot, ct).ConfigureAwait(false) is null)
             {
-                return Result<IdentifiedMachine>.Missing($"GET {ServiceRoot} 不可读：BMC 未返回服务根");
+                return NotIdentified($"GET {ServiceRoot} 不可读：BMC 未返回服务根");
             }
 
             var systems = await client.GetAsync(SystemsCollection, ct).ConfigureAwait(false);
             if (ResourceLocator.FirstMemberPath(systems) is not { } systemPath)
             {
-                return Result<IdentifiedMachine>.Missing($"GET {SystemsCollection} 未返回任何成员");
+                return NotIdentified($"GET {SystemsCollection} 未返回任何成员");
             }
 
             if (await client.GetAsync(systemPath, ct).ConfigureAwait(false) is not JsonObject system)
             {
-                return Result<IdentifiedMachine>.Missing($"GET {systemPath} 不可读");
+                return NotIdentified($"GET {systemPath} 不可读");
             }
 
             var manufacturer = Text(system, "Manufacturer");
             if (manufacturer is null)
             {
-                return Result<IdentifiedMachine>.Missing("System 未给出 Manufacturer，无法识别品牌");
+                return NotIdentified("System 未给出 Manufacturer，无法识别品牌");
             }
 
             var model = Text(system, "Model");
             if (model is null)
             {
-                return Result<IdentifiedMachine>.Missing("System 未给出 Model，无法识别品牌");
+                return NotIdentified("System 未给出 Model，无法识别品牌");
             }
 
+            var serial = Text(system, "SerialNumber");
             var profile = BrandCatalog.Match(manufacturer, model, brands);
-            if (profile is null)
-            {
-                return Result<IdentifiedMachine>.Missing($"未知品牌：{manufacturer}/{model}，M1 未适配");
-            }
-
-            return Result<IdentifiedMachine>.Ok(
-                new IdentifiedMachine(profile, manufacturer, model, Text(system, "SerialNumber")));
+            return profile is null
+                // 品牌不识 ≠ 不知道机器是谁：Manufacturer/Model/Serial 照常带回去
+                ? new IdentifyOutcome(manufacturer, model, serial, null, $"未知品牌：{manufacturer}/{model}，M1 未适配")
+                : new IdentifyOutcome(
+                    manufacturer,
+                    model,
+                    serial,
+                    new IdentifiedMachine(profile, manufacturer, model, serial),
+                    null);
         }
         catch (RedfishException ex)
         {
-            return Result<IdentifiedMachine>.Missing($"身份读取失败：{ex.Message}");
+            return NotIdentified($"身份读取失败：{ex.Message}");
         }
     }
+
+    /// <summary>
+    /// 连通性 + 身份 + 品牌识别（严格版）：失败只留原因。需要机型/序列号时用 <see cref="TryIdentifyAsync"/>。
+    /// </summary>
+    public static async Task<Result<IdentifiedMachine>> IdentifyAsync(
+        IRedfishClient client,
+        IReadOnlyList<BrandProfile> brands,
+        CancellationToken ct)
+    {
+        var outcome = await TryIdentifyAsync(client, brands, ct).ConfigureAwait(false);
+        return outcome.Succeeded
+            ? Result<IdentifiedMachine>.Ok(outcome.Machine!)
+            : Result<IdentifiedMachine>.Missing(outcome.Reason!);
+    }
+
+    /// <summary>身份没读到时的结果：三个身份字段都为空（不能把"没读到"当成"读到了空值"）。</summary>
+    private static IdentifyOutcome NotIdentified(string reason) => new(null, null, null, null, reason);
 
     /// <summary>连通性 + 身份 + 品牌 + 资源定位。走通即可直接交给 <c>SnapshotCollector</c> 采集。</summary>
     public static async Task<Result<LocatedSession>> OpenAsync(

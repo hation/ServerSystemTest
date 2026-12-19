@@ -107,13 +107,15 @@ public sealed class CapabilityProbe
         var channel = new CachedRedfishClient(client);
 
         // 连通性 → 身份 → 品牌归 RedfishSession（与 CLI capture 同一套顺序），探测只负责"读能力"这一层
-        var identified = await RedfishSession.IdentifyAsync(channel, _brands, ct).ConfigureAwait(false);
-        if (!identified.IsOk)
+        var identified = await RedfishSession.TryIdentifyAsync(channel, _brands, ct).ConfigureAwait(false);
+        if (!identified.Succeeded)
         {
-            return UnavailableReport(host, UnknownBrand, null, null, null, identified.Error!);
+            // 品牌不识只是"没适配"：已读到的机型/序列号照常上报，报告不能连"是哪台机器"一起丢
+            return UnavailableReport(
+                host, UnknownBrand, identified.Model, identified.Serial, null, identified.Reason!);
         }
 
-        var machine = identified.Value;
+        var machine = identified.Machine!;
         var located = await ResourceLocator.LocateAsync(channel, machine.Profile, ct).ConfigureAwait(false);
         if (!located.IsOk)
         {

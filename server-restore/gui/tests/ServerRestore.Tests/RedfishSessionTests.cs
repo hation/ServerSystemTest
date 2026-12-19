@@ -63,6 +63,43 @@ public class RedfishSessionTests
     }
 
     [Fact]
+    public async Task Try_identify_keeps_identity_when_brand_is_unknown()
+    {
+        var system = Fixture("system.json").AsObject();
+        system["Manufacturer"] = "Acme";
+        system["Model"] = "Mystery Rack 9000";
+        var client = new StubClient(new Dictionary<string, JsonNode?>
+        {
+            [ServiceRoot] = new JsonObject { ["RedfishVersion"] = "1.11.0" },
+            [SystemsCollection] = Members(SystemPath),
+            [SystemPath] = system,
+        });
+
+        var outcome = await RedfishSession.TryIdentifyAsync(client, Brands(), CancellationToken.None);
+
+        // 品牌不识只代表"没适配"，已读到的机型/序列号必须留给报告与 GUI
+        Assert.False(outcome.Succeeded);
+        Assert.Null(outcome.Machine);
+        Assert.Contains("未知品牌", outcome.Reason, StringComparison.Ordinal);
+        Assert.Equal("Acme", outcome.Manufacturer);
+        Assert.Equal("Mystery Rack 9000", outcome.Model);
+        Assert.Equal("210235A1XXXX", outcome.Serial);
+    }
+
+    [Fact]
+    public async Task Try_identify_has_no_identity_when_system_is_unreadable()
+    {
+        var outcome = await RedfishSession.TryIdentifyAsync(
+            new OfflineClient(), Brands(), CancellationToken.None);
+
+        Assert.False(outcome.Succeeded);
+        Assert.Null(outcome.Machine);
+        Assert.Null(outcome.Model);
+        Assert.Null(outcome.Serial);
+        Assert.Contains("身份读取失败", outcome.Reason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Identify_folds_transport_failure_into_reason()
     {
         var identified = await RedfishSession.IdentifyAsync(

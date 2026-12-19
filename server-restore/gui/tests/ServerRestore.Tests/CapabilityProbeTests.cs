@@ -84,6 +84,7 @@ public class CapabilityProbeTests
         Assert.Equal(ManagerPath, report.Resources.ManagerPath);
         Assert.Equal(BiosPath, report.Resources.BiosPath);
         Assert.Equal(StoragePath, report.Resources.StoragePath);
+        Assert.True(report.Succeeded);
 
         // 能力名与顺序稳定（GUI/计划器按名字查）
         Assert.Equal(CapabilityNames, report.Capabilities.Select(capability => capability.Name));
@@ -134,6 +135,11 @@ public class CapabilityProbeTests
         Assert.Equal("UNKNOWN", report.Brand);
         Assert.Null(report.Resources);
 
+        // 品牌不识不能连"是哪台机器"一起丢：机型/序列号仍然要上报（GUI 靠它显示机器）
+        Assert.Equal("Mystery Rack 9000", report.Model);
+        Assert.Equal("210235A1XXXX", report.Serial);
+        Assert.False(report.Succeeded);
+
         // 全部能力不可用，且每条都带原因（不能只有空壳状态）
         Assert.Equal(CapabilityNames, report.Capabilities.Select(capability => capability.Name));
         Assert.All(report.Capabilities, capability => Assert.Equal(CapabilityState.Unavailable, capability.State));
@@ -161,6 +167,7 @@ public class CapabilityProbeTests
         Assert.Equal("UniServer R4970 G7", report.Model);
         Assert.Equal("210235A1XXXX", report.Serial);
         Assert.Null(report.Resources);
+        Assert.False(report.Succeeded);
         Assert.Equal(CapabilityNames, report.Capabilities.Select(capability => capability.Name));
 
         var inventory = Single(report, "inventory.read");
@@ -196,6 +203,7 @@ public class CapabilityProbeTests
         Assert.Null(report.Model);
         Assert.Null(report.Serial);
         Assert.Null(report.Resources);
+        Assert.False(report.Succeeded);
         Assert.Equal(CapabilityNames, report.Capabilities.Select(capability => capability.Name));
         Assert.All(report.Capabilities, capability => Assert.Equal(CapabilityState.Unavailable, capability.State));
         Assert.All(report.Capabilities, capability => Assert.False(string.IsNullOrWhiteSpace(capability.Reason)));

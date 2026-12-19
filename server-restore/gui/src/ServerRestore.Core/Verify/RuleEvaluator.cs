@@ -12,9 +12,10 @@ namespace ServerRestore.Core.Verify;
 /// 2. 判定顺序固定 R2（清空类）→ R1（身份类）→ R3（基线类）→ R4（只记录），同类内保持规则文件顺序；
 /// 3. 没采到的项不许当成"相等"：整域为空且 unknowns 提到该域、或 unknowns 覆盖到规则路径时，
 ///    该规则判 <see cref="RuleStatus.Unverified"/>（例如 BMC 域 users 403 导致整域缺失）；
+///    <b>基线侧同样要查</b>——基线没采到这项时"当前有值"不是差异，而是无法比较；
 ///    两侧都是空串时降级为 <see cref="RuleStatus.Note"/>；
-/// 4. 任何一条规则判失败就是 <see cref="Verdict.Fail"/>；没有基线、或有未验证的 R1/R2/R3 规则时是
-///    <see cref="Verdict.Unverified"/>；只有备注是 <see cref="Verdict.PassWithNotes"/>；
+/// 4. 任何一条规则判失败就是 <see cref="Verdict.Fail"/>；没有基线、一条规则都没判、或有未验证的
+///    R1/R2/R3 规则时是 <see cref="Verdict.Unverified"/>；只有备注是 <see cref="Verdict.PassWithNotes"/>；
 ///    当前快照 unknowns 非空时最多也只能到 <see cref="Verdict.PassWithNotes"/>。
 /// </para>
 /// </summary>
@@ -37,7 +38,7 @@ public static class RuleEvaluator
             .Select((rule, index) => (Rule: rule, Index: index))
             .OrderBy(item => Rank(item.Rule.Class))
             .ThenBy(item => item.Index)
-            .Select(item => (item.Rule, Verdict: EvaluateRule(item.Rule, actual, actualFlat, baselineFlat)))
+            .Select(item => (item.Rule, Verdict: EvaluateRule(item.Rule, actual, baseline, actualFlat, baselineFlat)))
             .ToList();
 
         return new VerifyReport(
@@ -64,6 +65,12 @@ public static class RuleEvaluator
         Snapshot actual,
         Snapshot? baseline)
     {
+        // 一条规则都没判（规则文件被清空/解析出空表）：不能落成 PASS
+        if (results.Count == 0)
+        {
+            return Verdict.Unverified;
+        }
+
         if (results.Any(item => item.Verdict.Status == RuleStatus.Fail))
         {
             return Verdict.Fail;
@@ -91,17 +98,18 @@ public static class RuleEvaluator
     private static RuleVerdict EvaluateRule(
         Rule rule,
         Snapshot actual,
+        Snapshot? baseline,
         IReadOnlyDictionary<string, string> actualFlat,
         IReadOnlyDictionary<string, string>? baselineFlat)
     {
-        if (BlindReason(rule, actual) is { } blind)
+        if (BlindReason(rule, actual, baseline) is { } blind)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Unverified, blind);
+            return Status(rule, RuleStatus.Unverified, blind);
         }
 
         if (rule.Op == RuleOperator.Equals && rule.Expected is null && baselineFlat is null)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Unverified, "没有基线快照，无法比较");
+            return Status(rule, RuleStatus.Unverified, "没有基线快照，无法比较");
         }
 
         var paths = Expand(rule.Path, actualFlat, baselineFlat);
@@ -109,8 +117,8 @@ public static class RuleEvaluator
         {
             // 通配路径两侧一个实例都没有（例如机器上根本没有 RAID 卡）：计数类规则天然为 0，其余是"不适用"
             return rule.Op == RuleOperator.CountIsZero
-                ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
-                : new RuleVerdict(rule.Id, RuleStatus.Na, $"{rule.Path} 在基线与当前都不存在");
+                ? Status(rule, RuleStatus.Pass, null)
+                : Status(rule, RuleStatus.Na, $"{rule.Path} 在基线与当前都不存在");
         }
 
         return Combine(rule, paths.Select(path => EvaluateAt(rule, path, actualFlat, baselineFlat)).ToList());
@@ -127,7 +135,7 @@ public static class RuleEvaluator
         {
             // 基线也没有这一项 = "不适用"；基线有而当前没有才按 onMissing 处理（如网卡全丢 → FAIL）
             return baselineFlat is not null && Read(baselineFlat, path).Kind == TargetKind.Missing
-                ? new RuleVerdict(rule.Id, RuleStatus.Na, $"{path} 在基线与当前都不存在")
+                ? Status(rule, RuleStatus.Na, $"{path} 在基线与当前都不存在")
                 : Missing(rule, $"当前快照没有 {path}");
         }
 
@@ -135,10 +143,10 @@ public static class RuleEvaluator
         {
             RuleOperator.Equals => CompareEquals(rule, path, actual, baselineFlat),
             RuleOperator.IsEmpty => actual.IsEmpty
-                ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
+                ? Status(rule, RuleStatus.Pass, null)
                 : Failed(rule, $"{path} 应为空，实际 {Describe(actual)}"),
             RuleOperator.CountIsZero => CountIsZero(rule, path, actual, baselineFlat),
-            RuleOperator.Exists => new RuleVerdict(rule.Id, RuleStatus.Pass, null),
+            RuleOperator.Exists => Status(rule, RuleStatus.Pass, null),
             _ => throw new ArgumentOutOfRangeException(nameof(rule), rule.Op, "未知的规则算子"),
         };
     }
@@ -155,15 +163,15 @@ public static class RuleEvaluator
     {
         if (baselineFlat is not null && Read(baselineFlat, path).Count > 0)
         {
-            return new RuleVerdict(
-                rule.Id,
+            return Status(
+                rule,
                 RuleStatus.Unverified,
                 $"{path} 的 P0 基线本身不为 0（{Read(baselineFlat, path).Count} 项），" +
                 "R2 清空判定不适用；请重建干净的 P0 基线，或改走 R3 基线比对");
         }
 
         return actual.Count == 0
-            ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
+            ? Status(rule, RuleStatus.Pass, null)
             : Failed(rule, $"{path} 应为 0 项，实际 {actual.Count} 项");
     }
 
@@ -184,40 +192,57 @@ public static class RuleEvaluator
 
         if (expected.Kind == TargetKind.Missing)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Note, $"{path} 基线无此项（当前多出/版本新增）");
+            return Status(rule, RuleStatus.Note, $"{path} 基线无此项（当前多出/版本新增）");
         }
 
         if (actual.Kind == TargetKind.Scalar && expected.Kind == TargetKind.Scalar &&
             actual.Scalar!.Length == 0 && expected.Scalar!.Length == 0)
         {
-            return new RuleVerdict(rule.Id, RuleStatus.Note, $"{path} 两侧均为空串（未采到），无法判定");
+            return Status(rule, RuleStatus.Note, $"{path} 两侧均为空串（未采到），无法判定");
         }
 
         return Same(actual, expected)
-            ? new RuleVerdict(rule.Id, RuleStatus.Pass, null)
+            ? Status(rule, RuleStatus.Pass, null)
             : Failed(rule, $"{path} 期望 {Describe(expected)}，实际 {Describe(actual)}");
     }
 
     /// <summary>
     /// 未验证判定：整域没有数据且 unknowns 提到该域（BMC 域 users 403 会让整域为空，不可拆），
     /// 或 unknowns 的首个 token 正好覆盖该规则路径（如 <c>identity.cpus 为空</c> 覆盖 CPU 核数规则）。
+    /// <para>
+    /// 基线侧同样要查：基线没采到这项时，"当前有值"不是差异，而是无从比较——必须判
+    /// <see cref="RuleStatus.Unverified"/>，不能引成 FAIL。
+    /// </para>
     /// </summary>
-    private static string? BlindReason(Rule rule, Snapshot actual)
+    private static string? BlindReason(Rule rule, Snapshot actual, Snapshot? baseline)
+    {
+        if (BlindOn(rule, actual) is { } actualBlind)
+        {
+            return actualBlind;
+        }
+
+        return baseline is not null && BlindOn(rule, baseline) is { } baselineBlind
+            ? $"基线没有采到这项，无法比较：{baselineBlind}"
+            : null;
+    }
+
+    /// <summary>某一侧（当前快照或基线）在某条规则上是否"没采到"。</summary>
+    private static string? BlindOn(Rule rule, Snapshot snapshot)
     {
         var domain = Domain(rule.Path);
-        if (!DomainHasData(actual, domain) &&
-            FirstUnknown(actual, unknown => IsUnder(Token(unknown), domain)) is { } domainUnknown)
+        if (!DomainHasData(snapshot, domain) &&
+            FirstUnknown(snapshot, unknown => IsUnder(Token(unknown), domain)) is { } domainUnknown)
         {
             return $"{domain} 域没有采到数据（{domainUnknown}）";
         }
 
-        return FirstUnknown(actual, unknown => Covers(Token(unknown), rule.Path)) is { } fieldUnknown
+        return FirstUnknown(snapshot, unknown => Covers(Token(unknown), rule.Path)) is { } fieldUnknown
             ? $"{rule.Path} 没有采到数据（{fieldUnknown}）"
             : null;
     }
 
-    private static string? FirstUnknown(Snapshot actual, Func<string, bool> predicate) =>
-        actual.Meta.Unknowns.FirstOrDefault(predicate);
+    private static string? FirstUnknown(Snapshot snapshot, Func<string, bool> predicate) =>
+        snapshot.Meta.Unknowns.FirstOrDefault(predicate);
 
     private static string Domain(string path)
     {
@@ -330,7 +355,8 @@ public static class RuleEvaluator
                 continue;
             }
 
-            var close = key.IndexOf(']', StringComparison.Ordinal);
+            // 从 head 之后找右括号：多级通配（raid.controllers[0].vds[0]）里更靠前的括号属于上一层
+            var close = key.IndexOf(']', head.Length);
             if (close > head.Length &&
                 int.TryParse(
                     key.AsSpan(head.Length, close - head.Length),
@@ -392,19 +418,26 @@ public static class RuleEvaluator
         _ => "不存在",
     };
 
+    /// <summary>
+    /// 造一条结论：除了 id/状态/说明，还把规则作者写的类别、期望值与说明带出去，
+    /// 报告层就不用按 id 前缀猜"这条规则在要求什么"。
+    /// </summary>
+    private static RuleVerdict Status(Rule rule, string status, string? message) =>
+        new(rule.Id, status, message, rule.Class, rule.Expected, rule.Message);
+
     /// <summary>缺项按 <see cref="Rule.OnMissing"/> 处理（例如 OS 规则在 M1 一律降级为备注）。</summary>
     private static RuleVerdict Missing(Rule rule, string message) => rule.OnMissing switch
     {
-        RuleStatus.Fail => new RuleVerdict(rule.Id, RuleStatus.Fail, message),
-        RuleStatus.Na => new RuleVerdict(rule.Id, RuleStatus.Na, message),
-        _ => new RuleVerdict(rule.Id, RuleStatus.Note, message),
+        RuleStatus.Fail => Status(rule, RuleStatus.Fail, message),
+        RuleStatus.Na => Status(rule, RuleStatus.Na, message),
+        _ => Status(rule, RuleStatus.Note, message),
     };
 
     /// <summary>不满足按 <see cref="Rule.OnFail"/> 处理（<c>Note</c> 用于"允许差异"类）。</summary>
     private static RuleVerdict Failed(Rule rule, string message) =>
         rule.OnFail == RuleStatus.Note
-            ? new RuleVerdict(rule.Id, RuleStatus.Note, message)
-            : new RuleVerdict(rule.Id, RuleStatus.Fail, message);
+            ? Status(rule, RuleStatus.Note, message)
+            : Status(rule, RuleStatus.Fail, message);
 
     /// <summary>通配路径的多条结论合成一条：Fail &gt; Unverified &gt; Note &gt; Na &gt; Pass。</summary>
     private static RuleVerdict Combine(Rule rule, IReadOnlyList<RuleVerdict> verdicts)
@@ -422,7 +455,7 @@ public static class RuleEvaluator
             }
         }
 
-        return new RuleVerdict(rule.Id, RuleStatus.Pass, null);
+        return Status(rule, RuleStatus.Pass, null);
     }
 
     private enum TargetKind

@@ -83,6 +83,12 @@ public sealed class RuleSet
             rules.Add(Read(element));
         }
 
+        // 空规则表等于"什么都没校验"：必须报错，否则空文件会让校验以 Pass + 退出码 0 收场
+        if (rules.Count == 0)
+        {
+            throw new InvalidDataException("规则文件没有任何规则");
+        }
+
         return new RuleSet(rules);
     }
 

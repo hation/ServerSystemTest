@@ -329,6 +329,154 @@ public class RuleEvaluatorTests
     }
 
     [Fact]
+    public void Changed_bios_attributes_are_fail()
+    {
+        // bios.attributes 是 R3 的覆盖点：属性值变了必须 FAIL，不能只在差异表里躺着
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with
+        {
+            Bios = baseline.Bios with
+            {
+                Attributes = new Dictionary<string, string>
+                {
+                    ["BootMode"] = "UEFI",
+                    ["SecureBoot"] = "Enabled",
+                },
+            },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Fail, Result(report, "r3.bios.attributes").Status);
+        Assert.Equal(Verdict.Fail, report.Overall);
+    }
+
+    [Fact]
+    public void Changed_boot_order_is_note_not_fail()
+    {
+        // 启动顺序重排可能是合法的：只记备注（不给 PASS），也不判 FAIL
+        var baseline = TestSnapshots.P0();
+        var actual = baseline with { Boot = baseline.Boot with { Order = ["hdd.1", "nic.1"] } };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Note, Result(report, "r3.boot.order").Status);
+        Assert.Equal(Verdict.PassWithNotes, report.Overall);
+    }
+
+    [Fact]
+    public void Changed_raid_vd_level_is_fail()
+    {
+        // RAID 拓扑（逻辑盘级别）必须与基线一致，不能因为"VD 数量没变"就放过
+        var baseline = TestSnapshots.P0() with { Raid = TestSnapshots.RaidWithOneVd() };
+        var actual = baseline with
+        {
+            Raid = new RaidSection([
+                new RaidController(
+                    0,
+                    "H3C RAID PM8204",
+                    [new VirtualDrive("vd0", "RAID5", [0, 1])],
+                    [new PhysicalDrive(0, "Online"), new PhysicalDrive(1, "Online")],
+                    HasForeign: true),
+            ]),
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, baseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Fail, Result(report, "r3.raid.vds_level").Status);
+        Assert.Equal(Verdict.Fail, report.Overall);
+    }
+
+    [Fact]
+    public void Identical_snapshot_still_passes_with_the_extra_r3_rules()
+    {
+        // 新增 R3 规则后，一致快照仍必须是 PASS：不能被新的 onMissing 或 Note 挤成 PassWithNotes
+        var controller = new RaidController(0, "H3C RAID PM8204", [], [], HasForeign: false);
+        var snapshot = TestSnapshots.P0() with { Raid = new RaidSection([controller]) };
+
+        var report = RuleEvaluator.Evaluate(snapshot, snapshot, DefaultRules);
+
+        Assert.Equal(RuleStatus.Pass, Result(report, "r3.bios.attributes").Status);
+        Assert.Equal(RuleStatus.Pass, Result(report, "r3.boot.order").Status);
+        // 没有逻辑盘：这条"不适用"，同样不能把 PASS 挤成 PassWithNotes
+        Assert.Equal(RuleStatus.Na, Result(report, "r3.raid.vds_level").Status);
+        Assert.Equal(Verdict.Pass, report.Overall);
+    }
+
+    [Fact]
+    public void Rule_class_expected_and_message_reach_the_verdict()
+    {
+        // 报告要显示规则作者写的说明，不能让报告层按 id 前缀猜
+        var report = RuleEvaluator.Evaluate(TestSnapshots.P0(), TestSnapshots.P0(), DefaultRules);
+
+        var secureBoot = Result(report, "r3.bios.secure_boot");
+        Assert.Equal("R3", secureBoot.RuleClass);
+        Assert.Contains("安全启动", secureBoot.RuleMessage, StringComparison.Ordinal);
+
+        var noVd = Result(report, "r2.raid.no-vd");
+        Assert.Equal("R2", noVd.RuleClass);
+        Assert.Equal("0", noVd.RuleExpected);
+    }
+
+    [Fact]
+    public void Baseline_unknown_makes_the_rule_unverified_not_failed()
+    {
+        // 基线本身没采到 CPU 核数：不能拿"当前有值"去和"基线没采到"比出 FAIL
+        var baseline = TestSnapshots.P0();
+        var blindBaseline = baseline with
+        {
+            Identity = baseline.Identity with { Cpus = [] },
+            Meta = baseline.Meta with { Unknowns = ["identity.cpu_count 为空"] },
+        };
+        var actual = baseline with
+        {
+            Meta = baseline.Meta with { SnapshotId = "snap-p3", Stage = "P3" },
+        };
+
+        var report = RuleEvaluator.Evaluate(actual, blindBaseline, DefaultRules);
+
+        var verdict = Result(report, "r1.identity.cpu_count");
+        Assert.Equal(RuleStatus.Unverified, verdict.Status);
+        Assert.Contains("基线没有采到这项，无法比较", verdict.Message, StringComparison.Ordinal);
+        Assert.Equal(Verdict.Unverified, report.Overall);
+    }
+
+    [Fact]
+    public void Baseline_unknown_domain_makes_the_rule_unverified()
+    {
+        // 基线整域没采到（如 BMC 账号表 403）同样不能判 FAIL
+        var baseline = TestSnapshots.P0();
+        var blindBaseline = baseline with
+        {
+            Bmc = EmptyBmc(),
+            Meta = baseline.Meta with { Unknowns = ["bmc.users 不可读：HTTP 403"] },
+        };
+
+        var report = RuleEvaluator.Evaluate(baseline, blindBaseline, DefaultRules);
+
+        Assert.Equal(RuleStatus.Unverified, Result(report, "r3.bmc.users").Status);
+        Assert.NotEqual(Verdict.Fail, report.Overall);
+    }
+
+    [Fact]
+    public void Empty_rule_file_is_rejected()
+    {
+        // 空规则文件不能当成"没有规则 = 通过"
+        var ex = Assert.Throws<InvalidDataException>(() => RuleSet.Parse("""{"version":1,"rules":[]}"""));
+
+        Assert.Contains("没有任何规则", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void No_rules_at_all_is_unverified_not_pass()
+    {
+        var report = RuleEvaluator.Evaluate(TestSnapshots.P0(), TestSnapshots.P0(), new RuleSet([]));
+
+        Assert.Empty(report.Results);
+        Assert.Equal(Verdict.Unverified, report.Overall);
+    }
+
+    [Fact]
     public void Rule_file_is_loaded_from_the_build_output()
     {
         var rules = DefaultRules;

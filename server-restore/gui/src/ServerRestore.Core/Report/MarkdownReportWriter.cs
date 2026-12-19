@@ -135,12 +135,18 @@ public static class MarkdownReportWriter
             return;
         }
 
-        markdown.AppendLine("本表期望为规则类别要求；逐项期望/实际值以差异章与取证快照为准。");
+        markdown.AppendLine("本表「期望」取自规则文件的 class / expected，「说明」为规则作者写的约束说明；逐项实际值以差异章与取证快照为准。");
         markdown.AppendLine();
-        Table(markdown, 4, "规则", "期望", "实测", "结果");
+        Table(markdown, 5, "规则", "期望", "说明", "实测", "结果");
         foreach (var result in report.Results)
         {
-            Row(markdown, Cell(result.RuleId), Expectation(result.RuleId), Measured(result), Cell(result.Status));
+            Row(
+                markdown,
+                Cell(result.RuleId),
+                Expectation(result),
+                Cell(result.RuleMessage),
+                Measured(result),
+                Cell(result.Status));
         }
 
         markdown.AppendLine();
@@ -313,22 +319,33 @@ public static class MarkdownReportWriter
     }
 
     /// <summary>
-    /// 检查项表的"期望"列。<see cref="VerifyReport"/> 只带规则 id 与判定说明，不带规则路径/期望值，
-    /// 所以这里按规则 id 的类别前缀（r1/r2/r3/r4，与规则文件的 <c>class</c> 一致）给出类别要求；
-    /// 逐项期望与实际值写在"实测"列的判定说明里。
+    /// 检查项表的"期望"列：优先用规则自带的 <see cref="RuleVerdict.RuleClass"/>（有字面量
+    /// <see cref="RuleVerdict.RuleExpected"/> 时一并写出），只有拿不到 class 的旧调用（手工构造的结论）
+    /// 才退回按 id 前缀猜；逐项实际值写在"实测"列与差异章。
     /// </summary>
-    private static string Expectation(string ruleId)
+    private static string Expectation(RuleVerdict verdict)
+    {
+        var text = ClassText(verdict.RuleClass) ?? ClassText(ClassPrefix(verdict.RuleId)) ?? Dash;
+        return verdict.RuleExpected is { Length: > 0 } expected
+            ? Cell($"{text}（expected：{expected}）")
+            : Cell(text);
+    }
+
+    /// <summary>规则类别要求的中文说法；<see langword="null"/> 表示不认识该类别。</summary>
+    private static string? ClassText(string? ruleClass) => ruleClass?.ToUpperInvariant() switch
+    {
+        "R1" => "与基线一致（不应变化）",
+        "R2" => "归零（清空类）",
+        "R3" => "与基线一致",
+        "R4" => "允许差异（只记录）",
+        _ => null,
+    };
+
+    /// <summary>从规则 id 前缀（<c>r1.</c> / <c>r2.</c> …）取类别，仅作为老数据的兜底。</summary>
+    private static string? ClassPrefix(string ruleId)
     {
         var dot = ruleId.IndexOf('.', StringComparison.Ordinal);
-        var prefix = (dot < 0 ? ruleId : ruleId[..dot]).ToLowerInvariant();
-        return prefix switch
-        {
-            "r1" => "与基线一致（不应变化）",
-            "r2" => "归零（清空类）",
-            "r3" => "与基线一致",
-            "r4" => "允许差异（只记录）",
-            _ => Dash,
-        };
+        return dot < 0 ? ruleId : ruleId[..dot];
     }
 
     /// <summary>

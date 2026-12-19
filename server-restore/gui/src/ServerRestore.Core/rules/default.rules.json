@@ -102,6 +102,26 @@
       "message": "启动域模式必须与 P0 基线一致"
     },
     {
+      "id": "r3.bios.attributes",
+      "class": "R3",
+      "path": "bios.attributes",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Note",
+      "message": "BIOS 属性必须与 P0 基线逐项一致（属性值变了 R3 不通过）"
+    },
+    {
+      "id": "r3.boot.order",
+      "class": "R3",
+      "path": "boot.order",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Note",
+      "onMissing": "Note",
+      "message": "启动顺序应与 P0 基线一致（重排可能合法，只记备注不判失败）"
+    },
+    {
       "id": "r3.raid.controller_model",
       "class": "R3",
       "path": "raid.controllers[*].model",
@@ -110,6 +130,16 @@
       "onFail": "Fail",
       "onMissing": "Fail",
       "message": "RAID 卡型号必须与 P0 基线一致（基线有卡、当前没有，按失败处理）"
+    },
+    {
+      "id": "r3.raid.vds_level",
+      "class": "R3",
+      "path": "raid.controllers[*].vds[*].level",
+      "op": "Equals",
+      "expected": null,
+      "onFail": "Fail",
+      "onMissing": "Na",
+      "message": "RAID 逻辑盘级别（拓扑）必须与 P0 基线一致；两侧都没有逻辑盘时不适用"
     },
     {
       "id": "r3.bmc.users",

@@ -41,7 +41,7 @@ public class MarkdownReportWriterTests
 
         Assert.Contains("## 结论", markdown, StringComparison.Ordinal);
         Assert.Contains("Pass（通过）", markdown, StringComparison.Ordinal);
-        Assert.Contains("| 规则 | 期望 | 实测 | 结果 |", markdown, StringComparison.Ordinal);
+        Assert.Contains("| 规则 | 期望 | 说明 | 实测 | 结果 |", markdown, StringComparison.Ordinal);
         // 标题块必须带机型/SN/基线/执行时间，报告外发后可自证是哪台机器
         Assert.Contains("UniServer R4970 G7", markdown, StringComparison.Ordinal);
         Assert.Contains("210235A1XX", markdown, StringComparison.Ordinal);
@@ -151,7 +151,46 @@ public class MarkdownReportWriterTests
             P0());
 
         Assert.Contains("一致（实际值见「取证路径」快照 JSON）", markdown, StringComparison.Ordinal);
-        Assert.Contains("本表期望为规则类别要求", markdown, StringComparison.Ordinal);
+        Assert.Contains("本表「期望」取自规则文件的 class / expected", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Check_table_uses_rule_class_expected_and_message()
+    {
+        // 规则表已带 class / expected / message：期望列不能再按 id 前缀猜，规则作者的说明要能显示
+        var markdown = MarkdownReportWriter.Write(
+            Report(
+                Verdict.Pass,
+                [
+                    new RuleVerdict(
+                        "r3.bios.secure_boot",
+                        RuleStatus.Pass,
+                        null,
+                        RuleClass: "R3",
+                        RuleMessage: "安全启动必须与 P0 基线一致"),
+                    new RuleVerdict("r2.raid.no-vd", RuleStatus.Pass, null, RuleClass: "R2", RuleExpected: "0"),
+                ]),
+            Actual(),
+            P0());
+
+        Assert.Contains("安全启动必须与 P0 基线一致", markdown, StringComparison.Ordinal);
+        Assert.Contains("| 与基线一致 |", markdown, StringComparison.Ordinal);
+        // 规则给了字面量期望值时直接显示，而不是只写类别要求
+        Assert.Contains("expected：0", markdown, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Default_rules_show_up_in_the_report_with_their_messages()
+    {
+        // 端到端：规则文件里的说明要真的出现在报告里（RuleSet → RuleEvaluator → 报告）
+        var p0 = TestSnapshots.P0();
+        var report = RuleEvaluator.Evaluate(p0, p0, RuleSet.LoadDefault());
+
+        var markdown = MarkdownReportWriter.Write(report, p0, p0);
+
+        Assert.Contains("安全启动必须与 P0 基线一致", markdown, StringComparison.Ordinal);
+        Assert.Contains("BIOS 属性", markdown, StringComparison.Ordinal);
+        Assert.Contains("启动顺序", markdown, StringComparison.Ordinal);
     }
 
     [Fact]

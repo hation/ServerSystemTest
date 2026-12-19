@@ -30,8 +30,20 @@ public static class RuleStatus
     public const string Unverified = "Unverified";
 }
 
-/// <summary>一条规则的判定结果：规则 id、结论状态与给人看的说明。</summary>
-public sealed record RuleVerdict(string RuleId, string Status, string? Message);
+/// <summary>
+/// 一条规则的判定结果：规则 id、结论状态与给人看的说明。
+/// <para>
+/// <see cref="RuleClass"/> / <see cref="RuleExpected"/> / <see cref="RuleMessage"/> 是规则文件里作者写的
+/// 类别、期望值与说明，原样带出来供报告展示——报告层不该按 id 前缀去猜规则要求。
+/// </para>
+/// </summary>
+public sealed record RuleVerdict(
+    string RuleId,
+    string Status,
+    string? Message,
+    string? RuleClass = null,
+    string? RuleExpected = null,
+    string? RuleMessage = null);
 
 /// <summary>
 /// 一次校验的结果：四档结论、逐条规则的判定，以及与基线比对出的差异（无基线时为空）。

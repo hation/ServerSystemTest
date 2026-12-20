@@ -1,0 +1,108 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>清盘工具（server-wipe-pkg）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>清盘工具（server-wipe-pkg）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：服务器交付/归还/返修/重装前，清除系统分区与引导，把机器恢复到「<strong>不可启动的裸机状态</strong>」。支持 <strong>ARM64 / x86_64</strong>（Kylin / openEuler / CentOS 等），零依赖、无网络。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：一键把整机分区表/引导清掉，让机器从装机视角呈现为「未初始化的空盘」，便于安全再装机/再利用。</li>
+<li><strong>典型场景</strong>：回收前清盘；交付前重置；返修前擦除。</li>
+<li><strong>两种执行方式</strong>：<strong>系统内</strong>自毁式（<code>self-wipe.sh</code>）与 <strong>U 盘救援模式</strong>（<code>wipe-live.sh</code>）。</li>
+</ul>
+<blockquote><strong>边界（不做）</strong>：不做数据销毁认证（非 DoD/NIST purge）；不清 RAID/BIOS/BMC 配置与日志；不做分区级清理（粒度整盘）、不修盘、不备份。</blockquote>
+<p>---</p>
+<h2>2. 运行环境与获取方式</h2>
+<table><thead><tr><th>项</th><th>说明</th></tr></thead><tbody>
+<tr><td>系统</td><td>Linux（Kylin / openEuler / CentOS 等），ARM64 / x86_64</td></tr>
+<tr><td>依赖</td><td>系统自带 <code>lsblk / wipefs / dd / findmnt</code>，无网络、无第三方包</td></tr>
+<tr><td>获取</td><td>整目录拷贝到 <code>/root/</code>（<strong>不能放数据盘</strong>），<code>chmod +x *.sh</code>；发布包 <code>server-wipe-pkg\dist\server-wipe-pkg.zip</code></td></tr>
+<tr><td>版本位</td><td><code>server-wipe-pkg\VERSION</code></td></tr>
+</tbody></table>
+<p>---</p>
+<h2>3. 命令与参数总览</h2>
+<table><thead><tr><th>脚本</th><th>场景</th><th>参数</th></tr></thead><tbody>
+<tr><td><code>diag.sh</code></td><td>环境<strong>只读自检</strong>（先跑它）</td><td>无参数；退出码 <code>0</code>=可在系统内清 / <code>1</code>=走 U 盘救援 / <code>2</code>=当前就是救援环境</td></tr>
+<tr><td><code>self-wipe.sh</code></td><td>系统内自毁式清盘（清完<strong>强制重启</strong>）</td><td>无参（列盘→输入 <code>y</code>/<code>yes</code>→清盘→重启）、<code>--dry-run</code>、<code>--secure</code>（数据盘整盘覆写 0）、<code>--report &lt;路径&gt;</code>（额外写擦除证据报告）</td></tr>
+<tr><td><code>wipe-live.sh</code></td><td>U 盘救援模式清盘</td><td>无参、<code>--dry-run</code>、<code>--secure</code>、<code>--report &lt;路径&gt;</code></td></tr>
+<tr><td><code>legacy\wipe-all.sh</code></td><td>旧版（仅归档）</td><td><code>--no-efi</code> 等</td></tr>
+</tbody></table>
+<p>退出码：<code>0</code> / <code>1</code> / <code>2</code>。</p>
+<p>---</p>
+<h2>4. 快速上手（最短路径）</h2>
+<pre class="code"><code># 0) 先做只读自检，判断该用哪种方式
+sudo bash /root/server-wipe-pkg/diag.sh
+
+# A) 系统内清盘（自检建议系统内时）
+sudo bash /root/server-wipe-pkg/self-wipe.sh --dry-run     # 先预演
+sudo bash /root/server-wipe-pkg/self-wipe.sh               # 列盘 → 输入 y/yes → 清盘 → 重启
+
+# B) U 盘救援模式（自检建议救援，或系统已不可启动）
+bash /mnt/tool/server-wipe-pkg/wipe-live.sh
+
+# 需要擦除合规证据报告
+sudo bash /root/server-wipe-pkg/self-wipe.sh --report /tmp/wipe-report.md</code></pre>
+<blockquote>确认步骤<strong>只支持输入 <code>y</code> / <code>yes</code></strong> 即可执行（不区分大小写），不使用复杂确认词。</blockquote>
+<p>---</p>
+<h2>5. 工作流程</h2>
+<pre class="code"><code>        ┌─────────────┐
+        │  diag.sh    │ 只读自检（不写盘）
+        └──────┬──────┘
+   退出码 0   │   退出码 1/2
+   ┌─────────┴─────────┐
+   ▼                   ▼
+self-wipe.sh        wipe-live.sh
+(系统内)            (U 盘救援)
+   │                   │
+   └─────► 列盘 → 输入 y/yes → wipefs 清分区表/签名 → 强制重启</code></pre>
+<p>---</p>
+<h2>6. 输出产物</h2>
+<table><thead><tr><th>产物</th><th>说明</th></tr></thead><tbody>
+<tr><td>重启后现象</td><td>提示「无可启动设备 / PXE」即成功</td></tr>
+<tr><td><code>--report</code></td><td>擦除合规证据报告（Markdown），记录被擦对象与结果</td></tr>
+<tr><td>控制台输出</td><td><strong>原样打印 <code>wipefs</code> 真实错误信息</strong>（不隐藏报错）</td></tr>
+</tbody></table>
+<p>---</p>
+<h2>7. 边界与注意事项（安全为先）</h2>
+<ul>
+<li><strong>不清理系统盘</strong>：只清理经由安全判定为<strong>数据盘</strong>的整盘；带挂载点或活动 LVM/RAID/crypt 映射的盘<strong>直接跳过</strong>，避免写入运行中的系统盘。</li>
+<li><strong>不自动重启</strong>：<code>self-wipe.sh</code> 清盘完成后按流程重启（清盘即自毁）；任意磁盘清理失败<strong>立即停止</strong>，仅输出失败磁盘清单后退出。</li>
+<li><strong>默认只擦分区表/签名</strong>：不覆写数据块；“系统盘识别”完全不依赖 <code>/dev</code> 节点（用 <code>findmnt + /sys/dev/block</code>，根盘识别失败即中止）。</li>
+<li><strong><code>--secure</code> 仅单遍 0</strong>：SSD 不保证物理覆写，仍是「逻辑清除」。</li>
+<li><strong>不适用</strong>：Windows/WinPE、容器、BusyBox-only、iSCSI 远端盘等。</li>
+</ul>
+<p>---</p>
+<h2>8. 常见问题（FAQ）</h2>
+<p><strong>Q：执行到一半卡死、拿不到日志？</strong></p>
+<p>A：这是写入运行中的系统盘导致的典型现象。请先用 <code>diag.sh</code> 自检；本工具已对「带挂载点/活动映射」的盘跳过、对单条命令加超时。若已卡死，优先改用 <strong>U 盘救援模式</strong>（<code>wipe-live.sh</code>）。</p>
+<p><strong>Q：为什么有的盘没被清理？</strong></p>
+<p>A：该盘被判为「有挂载点或活动映射」而安全跳过（设计如此）。先卸载/停止相关 LVM/RAID 后再清。</p>
+<p><strong>Q：清完还能启动吗？</strong></p>
+<p>A：正常应无法启动（提示无可启动设备），即达到「不可启动裸机」目标。</p>
+<p><strong>Q：会不会误删我的数据？</strong></p>
+<p>A：工具<strong>不会</strong>触碰系统盘；但<strong>数据盘会被整盘清理</strong>（不可逆），执行前请务必确认目标盘。</p></div></body></html>

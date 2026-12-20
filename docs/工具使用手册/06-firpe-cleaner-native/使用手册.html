@@ -1,0 +1,116 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>FirPE 磁盘清理工具（firpe-cleaner-native）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>FirPE 磁盘清理工具（firpe-cleaner-native）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：在 <strong>FirPE WinPE</strong> 环境运行的原生 Win32 磁盘清理工具（<strong>纯 C / TCC 编译 / 单 exe</strong>），用 <code>diskpart clean</code> 清除磁盘分区结构（不可逆），并具备 Linkdata PS3Stor RAID 驱动自愈与 UEFI 无效启动项清理能力。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：在 WinPE 下<strong>无依赖、单文件</strong>地清理磁盘、修好认盘问题（RAID 驱动）、清理残留 UEFI 启动项。</li>
+<li><strong>典型场景</strong>：回收/重装前清盘；Linkdata PS3Stor 阵列在 WinPE 中认不到盘时的驱动自愈。</li>
+<li><strong>产物</strong>：<code>FirpeCleaner64.exe</code> / <code>FirpeCleaner32.exe</code>。</li>
+</ul>
+<blockquote><strong>边界</strong>：仅<strong>逻辑清除</strong>（fast clean，仅首尾各约 1MB），<strong>非数据销毁</strong>（旧数据物理仍在、可被恢复）；非目标硬件<strong>绝不注入驱动</strong>；UEFI 删除 <strong>fail-closed</strong>。</blockquote>
+<p>---</p>
+<h2>2. 运行环境与获取方式</h2>
+<table><thead><tr><th>项</th><th>说明</th></tr></thead><tbody>
+<tr><td>环境</td><td>FirPE WinPE（中文/英文），x86 / x64</td></tr>
+<tr><td>源码</td><td><code>firpe-cleaner-native\src\</code>（main.c / disks.c / diskpart.c / driver.c / uefi_clean.c / backup.c）</td></tr>
+<tr><td>构建</td><td><code>firpe-cleaner-native\build.ps1</code>（TCC 编译；编译器在 <code>native-tcc\tcc\</code>）</td></tr>
+<tr><td>获取</td><td>发布包 <code>dist\FirpeCleaner-Native-vXX.zip</code>（双 exe + README.txt + <code>drivers\</code>）</td></tr>
+<tr><td>版本位</td><td><code>firpe-cleaner-native\VERSION</code></td></tr>
+</tbody></table>
+<blockquote><strong>必须整目录放 U 盘</strong>（不能放 FirPE 的 RAM 盘 <code>X:</code>）；<code>drivers\</code> 目录<strong>不可删</strong>。</blockquote>
+<p>---</p>
+<h2>3. 界面总览（GUI）</h2>
+<ul>
+<li>启动即列出磁盘（容量/型号/序列号等）。</li>
+<li>两个操作按钮：</li>
+<li><strong>清除</strong>——对选中磁盘执行 <code>diskpart clean</code>（不可逆）；</li>
+<li><strong>清理残留启动项</strong>——清理无效 UEFI 启动项；含「<strong>强制删除</strong>」复选框（仅 GUI）。</li>
+<li><strong>清理中禁强制退出/拔盘</strong>。</li>
+</ul>
+<p>---</p>
+<h2>4. 命令行诊断模式（无人值守 / 排障）</h2>
+<table><thead><tr><th>参数</th><th>作用</th><th>输出文件</th></tr></thead><tbody>
+<tr><td><code>-list</code></td><td>磁盘枚举 dump（最多 64 盘）</td><td><code>disks.txt</code></td></tr>
+<tr><td><code>-lvtest</code></td><td>ListView dump</td><td><code>lvtest.txt</code></td></tr>
+<tr><td><code>-scripttest</code></td><td>脚本/解析自检</td><td><code>script-test.txt</code> + <code>parse-test.txt</code></td></tr>
+<tr><td><code>-parsefake</code></td><td>解析假数据自检</td><td><code>parse-fake-test.txt</code></td></tr>
+<tr><td><code>-driverselftest</code></td><td>驱动自愈自检</td><td><code>driver-test.txt</code></td></tr>
+<tr><td><code>-statustest</code></td><td>先跑只读 <code>diskpart list disk</code></td><td><code>statustest.txt</code></td></tr>
+<tr><td><code>-logtest</code></td><td>日志自检</td><td><code>log-test.txt</code></td></tr>
+<tr><td><code>-uefitest</code></td><td>UEFI 只读自检（<strong>绝不写固件变量</strong>）</td><td><code>uefi-test.txt</code></td></tr>
+<tr><td><code>-ueficlean</code></td><td><strong>真实清理无效 UEFI 启动项</strong>（危险，<strong>切勿在本机运行</strong>）</td><td>—</td></tr>
+<tr><td><code>-auto</code></td><td>跳过 UI 直接退出</td><td>—</td></tr>
+</tbody></table>
+<pre class="code"><code>FirpeCleaner64.exe -list
+FirpeCleaner64.exe -uefitest
+FirpeCleaner64.exe -auto</code></pre>
+<p>---</p>
+<h2>5. 工作流程</h2>
+<pre class="code"><code>       ┌──────────────────────────────┐
+       │ 启动（U 盘整目录，drivers\ 在） │
+       └──────────────┬───────────────┘
+                      ▼
+        ┌───────────────────────────┐
+        │ 枚举磁盘（可 -list 导出）    │
+        └────────────┬──────────────┘
+                     ▼
+   ┌─────────────────┴──────────────────┐
+   ▼                                    ▼
+[清除]（diskpart clean）         [清理残留启动项]（UEFI NVRAM，fail-closed）
+   │                                    │
+   └──────────┬─────────────────────────┘
+              ▼
+      写会话日志 cleanup-&lt;时间&gt;.log + 备份 U盘\FirPE\Backup\</code></pre>
+<p>---</p>
+<h2>6. 输出产物</h2>
+<table><thead><tr><th>产物</th><th>位置</th></tr></thead><tbody>
+<tr><td>会话日志 <code>cleanup-YYYYMMDD-HHMMSS.log</code></td><td><code>U盘\FirPE\Log\</code> → <code>%TEMP%\FirpeCleaner\</code> → exe 同目录（GBK 原文）</td></tr>
+<tr><td><code>startup.log</code></td><td>exe 同目录（含 <code>[D]</code> 诊断行）</td></tr>
+<tr><td>诊断输出文件</td><td><code>disks.txt</code> / <code>lvtest.txt</code> / <code>script-test.txt</code> / <code>parse-test.txt</code> / <code>parse-fake-test.txt</code> / <code>driver-test.txt</code> / <code>statustest.txt</code> / <code>log-test.txt</code> / <code>uefi-test.txt</code></td></tr>
+<tr><td>备份</td><td><code>U盘\FirPE\Backup\bak-YYYYMMDD-HHMMSS\</code> + <code>manifest.txt</code></td></tr>
+</tbody></table>
+<p>---</p>
+<h2>7. 边界与注意事项</h2>
+<ul>
+<li><strong>仅逻辑清除</strong>：<code>diskpart clean</code> 为 fast clean，<strong>不是数据安全销毁</strong>；需要物理覆写请用其它方案。</li>
+<li><strong>驱动自愈仅面向 Linkdata（VEN_1ff2）</strong>：非目标硬件绝不注入驱动。</li>
+<li><strong>UEFI 删除 fail-closed</strong>：只读写固件 NVRAM 变量；不确定时不删除。</li>
+<li><strong><code>-ueficlean</code> 危险</strong>：切勿在本机运行。</li>
+<li>清理中不要强制退出或拔盘。</li>
+</ul>
+<p>---</p>
+<h2>8. 常见问题（FAQ）</h2>
+<p><strong>Q：WinPE 里认不到盘（RAID）？</strong></p>
+<p>A：先用 <strong>驱动自愈</strong>（Linkdata PS3Stor 六级自愈注入）；可先 <code>-driverselftest</code> / <code>-list</code> 验证。</p>
+<p><strong>Q：清理后数据还能恢复吗？</strong></p>
+<p>A：能——fast clean 只清分区表结构，旧数据物理仍存在。<strong>不要把它当数据销毁</strong>。</p>
+<p><strong>Q：残留启动项会不会误删？</strong></p>
+<p>A：该项清理只处理<strong>无效</strong> UEFI 启动项且 fail-closed；不确定时不删。需要时用「强制删除」复选框。</p></div></body></html>

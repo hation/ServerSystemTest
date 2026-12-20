@@ -1,0 +1,99 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>服务器整机测试方法论包（server-test-kit）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>服务器整机测试方法论包（server-test-kit）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：把 <code>disk-tests</code>（硬盘测试）与 <code>memory-tests</code>（内存测试）两个项目的工程经验<strong>去业务化</strong>，打包成「<strong>服务器整机测试</strong>」的通用方法论与工程骨架（覆盖 CPU / 内存 / 磁盘 / 网络 / 电源 / 散热 / 整机稳定性 7 类部件）。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：为新项目提供<strong>可直接套用的测试文档体系 + 脚本骨架</strong>，避免每个项目都要从头搭一套。</li>
+<li><strong>典型场景</strong>：新机型测试立项、测试平台搭建、交付前验收方法论落地。</li>
+<li><strong>不含</strong>：两个源项目的私有数据与业务字段。判据数值为<strong>示例</strong>。</li>
+</ul>
+<blockquote><strong>边界</strong>：<strong>纯方法论/模板</strong>，不是可运行的独立 CLI 工具；判据数值<strong>套用前必须替换</strong>。</blockquote>
+<p>---</p>
+<h2>2. 目录结构与关键文件</h2>
+<table><thead><tr><th>路径</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>server-test-kit\README.md</code></td><td>总说明 +「新项目启动 10 步」</td></tr>
+<tr><td><code>server-test-kit\01_通用经验与架构.md</code> … <code>10_服务器整机测试专项规划.md</code></td><td>10 篇方法论文档</td></tr>
+<tr><td><code>server-test-kit\docs-template\01-测试方案.md</code></td><td>测试方案模板</td></tr>
+<tr><td><code>server-test-kit\docs-template\XX-使用手册.md</code></td><td>使用手册模板</td></tr>
+<tr><td><code>server-test-kit\docs-template\XX-部署清单.md</code></td><td>部署清单模板</td></tr>
+<tr><td><code>server-test-kit\templates\build.ps1</code></td><td>构建脚本模板</td></tr>
+<tr><td><code>server-test-kit\templates\lib_common.ps1</code></td><td>PowerShell 公共库模板</td></tr>
+<tr><td><code>server-test-kit\templates\process_batch.py</code> / <code>report_to_excel.py</code></td><td>批处理 / 报表模板</td></tr>
+<tr><td><code>server-test-kit\templates\db_common.py</code> / <code>db_export.py</code> / <code>db_import.py</code> / <code>db_merge.py</code> / <code>db_query.py</code></td><td>数据底座模板</td></tr>
+<tr><td><code>server-test-kit\templates\conf\app.conf</code></td><td>配置模板</td></tr>
+<tr><td><code>server-test-kit\templates\tests\test_args.ps1</code> / <code>test_db.py</code> / <code>test_parse.py</code></td><td>测试样例</td></tr>
+<tr><td><code>server-test-kit\templates\tests\fixtures\</code></td><td>示例夹具</td></tr>
+</tbody></table>
+<blockquote>整个目录<strong>直接拷用</strong>即可，无需安装/打包；无 VERSION 文件。</blockquote>
+<p>---</p>
+<h2>3. 使用方式（怎么套用）</h2>
+<pre class="code"><code>┌─────────────────────────┐
+│ 1. 拷贝 server-test-kit  │
+└───────────┬─────────────┘
+            ▼
+┌─────────────────────────────┐
+│ 2. 读 README「新项目启动 10 步」│
+└───────────┬─────────────────┘
+            ▼
+┌──────────────────────────────────────┐
+│ 3. 用 docs-template 产出三件套：        │
+│    测试方案 / 使用手册 / 部署清单        │
+└───────────┬──────────────────────────┘
+            ▼
+┌──────────────────────────────────────┐
+│ 4. 套用 templates（改项目名、替换判据值）│
+└──────────────────────────────────────┘</code></pre>
+<p>关键动作：把 <code>docs-template\01-测试方案.md</code>、<code>XX-使用手册.md</code>、<code>XX-部署清单.md</code> 按新项目改名填充；把 <code>templates\</code> 下脚本按新项目<strong>改名并替换示例判据</strong>。</p>
+<p>---</p>
+<h2>4. 覆盖的测试类别（7 类部件）</h2>
+<table><thead><tr><th>类别</th><th>说明</th></tr></thead><tbody>
+<tr><td>CPU</td><td>满载/稳定性/降频观测</td></tr>
+<tr><td>内存</td><td>容量/带宽/稳定性</td></tr>
+<tr><td>磁盘</td><td>顺序/随机、稳定性、健康</td></tr>
+<tr><td>网络</td><td>带宽/丢包/中断</td></tr>
+<tr><td>电源</td><td>上下电/掉电恢复</td></tr>
+<tr><td>散热</td><td>温度/风扇策略</td></tr>
+<tr><td>整机稳定性</td><td>长稳/混合负载</td></tr>
+</tbody></table>
+<p>---</p>
+<h2>5. 与其它工具的关系</h2>
+<ul>
+<li>与 <code>disk-tests</code> / <code>memory-tests</code> <strong>完全隔离</strong>，只抽取通用经验。</li>
+<li>与仓库内的<strong>离线压测包</strong>（<code>offline-stress-pkg</code>）互补：本包给「方法论与骨架」，压测包给「可执行压测」。</li>
+<li>工具名称与判据为<strong>选型示例</strong>，落地时替换为实际值。</li>
+</ul>
+<p>---</p>
+<h2>6. 维护约定与注意事项</h2>
+<ul>
+<li>判据数值均为【示例，按客户/机型定值】，<strong>套用前必须替换</strong>。</li>
+<li>不引入任何源项目私有数据。</li>
+<li>新增模板时同步更新 <code>README.md</code> 与对应专项文档。</li>
+</ul></div></body></html>

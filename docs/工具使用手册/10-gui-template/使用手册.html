@@ -1,0 +1,78 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>GUI 脚手架（gui-template）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>GUI 脚手架（gui-template）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：把 <strong>CLI/脚本包装成 WPF exe</strong> 的三层工程骨架 + 契约模板，新做 GUI 时<strong>从这里起步</strong>。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：统一「GUI ↔ PowerShell 脚本」的架构与契约，让新工具的 GUI 与脚本解耦、可测、可复用。</li>
+<li><strong>典型场景</strong>：给一个新的 PowerShell/CLI 工具做桌面界面。</li>
+</ul>
+<p>---</p>
+<h2>2. 目录结构与关键文件</h2>
+<table><thead><tr><th>路径</th><th>作用</th></tr></thead><tbody>
+<tr><td><code>gui-template\GuiTemplate.sln</code></td><td>解决方案</td></tr>
+<tr><td><code>gui-template\src\GuiTemplate\</code></td><td>WPF 层：<code>App.xaml</code>、<code>MainWindow.xaml</code>、<code>ConfirmDialog.xaml</code>、<code>Themes\</code>、<code>app.manifest</code></td></tr>
+<tr><td><code>gui-template\src\GuiTemplate.Core\</code></td><td>业务层：<code>ArgsBuilder.cs</code>、<code>ConfEditor.cs</code>、<code>ProcessRunner.cs</code></td></tr>
+<tr><td><code>gui-template\src\bin\demo_task.ps1</code></td><td><strong>GUI↔ps1 契约演示</strong>（头部注释即契约约定）</td></tr>
+<tr><td><code>gui-template\tests\GuiTemplate.Tests\</code></td><td><code>ArgsBuilderTests.cs</code>、<code>ConfEditorTests.cs</code></td></tr>
+</tbody></table>
+<blockquote>无 VERSION 文件；契约约定见 <code>src\bin\demo_task.ps1</code> 头部注释。</blockquote>
+<p>---</p>
+<h2>3. 三层架构与契约</h2>
+<pre class="code"><code>┌──────────────────────────┐   WPF 层（GuiTemplate）
+│ 界面 / 交互 / 主题 / 对话框 │
+└────────────┬─────────────┘
+             ▼
+┌──────────────────────────┐   业务层（GuiTemplate.Core）
+│ ArgsBuilder / ConfEditor   │
+│ ProcessRunner              │
+└────────────┬─────────────┘
+             ▼
+┌──────────────────────────┐   脚本层（demo_task.ps1 等）
+│ 纯 PowerShell，JSON 进出   │
+└──────────────────────────┘</code></pre>
+<p><strong>契约要点</strong>：GUI 只负责收集参数并构造命令行（<code>ArgsBuilder</code>），脚本以 <strong>JSON</strong> 返回结果；GUI <strong>不解析日志文本判定成败</strong>，以约定字段为准。</p>
+<p>---</p>
+<h2>4. 常用命令</h2>
+<pre class="code"><code>dotnet build gui-template\GuiTemplate.sln
+dotnet test  gui-template\tests\GuiTemplate.Tests\GuiTemplate.Tests.csproj</code></pre>
+<p>---</p>
+<h2>5. 与其它工具的关系</h2>
+<ul>
+<li>是四套 GUI 的<strong>工程范本</strong>；新 GUI 复制它为骨架，把 <code>demo_task.ps1</code> 换成真实脚本、把 <code>ArgsBuilder</code>/解析模型换成目标工具的参数。</li>
+<li>与 <code>shared</code> 配合：公共能力（凭据/连接面板/进程执行）优先上移到 <code>shared</code>，不要在模板里重造。</li>
+</ul>
+<p>---</p>
+<h2>6. 维护约定与注意事项</h2>
+<ul>
+<li>保持<strong>契约稳定</strong>：脚本参数名/类型/顺序/默认值不得随意改（会影响并行开发的 GUI）。</li>
+<li>三层职责清晰：<strong>UI 不做业务</strong>，<strong>Core 不碰界面</strong>，<strong>脚本不弹窗</strong>。</li>
+<li>新增能力优先考虑上移到 <code>shared</code>，避免各 GUI 各写一套。</li>
+</ul></div></body></html>

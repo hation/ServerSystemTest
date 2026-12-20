@@ -1,0 +1,165 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>离线压测包（offline-stress-pkg）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>离线压测包（offline-stress-pkg）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：在<strong>无外网</strong>的国产服务器（Kylin V10 SP3，x86_64 / ARM64）上离线安装 <code>stress</code>，一键完成 <strong>CPU / 内存 / 硬盘 / 系统盘</strong>整机压测、结果复盘与清盘。</blockquote>
+<blockquote>无界面：本手册用<strong>命令清单 + 示例 + 输出产物 + 流程图</strong>说明。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：出厂前给整机「烧机体检」——在无网环境下用 CPU/内存/盘满负载跑一段时间，产出<strong>可复盘的压测证据</strong>。</li>
+<li><strong>典型场景</strong>：产线/DOA 复现/长稳验收；ARM64 信创机型适配。</li>
+<li><strong>差异化</strong>：业界少有官方独立压测工具；本包同时内置 <strong>x86_64 与 aarch64</strong> 两套 RPM。</li>
+</ul>
+<blockquote><strong>边界</strong>：包目录<strong>不可拆</strong>（入口 <code>source</code> 同目录 <code>*-lib-*.sh</code>，缺一即退）；系统盘/U 盘<strong>永不参与</strong>；RAID 需另在 BIOS/HDM 删除。</blockquote>
+<p>---</p>
+<h2>2. 运行环境与获取方式</h2>
+<table><thead><tr><th>项</th><th>说明</th></tr></thead><tbody>
+<tr><td>系统</td><td>Kylin V10 SP3 2403（x86_64 / aarch64）</td></tr>
+<tr><td>获取</td><td>整目录拷贝 <code>offline-stress-pkg\</code>（或 zip，目标机需有 <code>unzip</code>）</td></tr>
+<tr><td>版本位</td><td><code>offline-stress-pkg\VERSION</code></td></tr>
+<tr><td>关键入口</td><td><code>install.sh</code>、<code>verify.sh</code>、<code>oneclick.sh</code>、<code>stress-test.sh</code>、<code>stress-report.sh</code>、<code>disk-mount.sh</code>、<code>disk-wipe.sh</code>、<code>wipe-all.sh</code></td></tr>
+</tbody></table>
+<blockquote>目录必须<strong>整体拷贝</strong>：入口脚本会 <code>source</code> 同目录 <code>*-lib-*.sh</code> 子模块，脚本按相对路径 <code>rpms/</code> 定位 RPM。</blockquote>
+<p>---</p>
+<h2>3. 安装与自检</h2>
+<pre class="code"><code>sudo bash install.sh      # 按 uname -m 自动选包；dmidecode/nvme-cli 缺失仅告警
+bash verify.sh            # 版本 + 10s 冒烟压测 + dmidecode/nvme-cli 可用性</code></pre>
+<p>---</p>
+<h2>4. 命令与参数总览</h2>
+<h3>4.1 <code>oneclick.sh</code>（一键主入口）</h3>
+<table><thead><tr><th>子命令</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>all</code></td><td>求稳强度整机压测（CPU+内存+每块数据盘+系统盘，参数自动推导保守）</td></tr>
+<tr><td><code>full</code></td><td>中高强度整机压测（朋友高强度方案，默认 CPU 45 / VM 12 / VM-bytes 24G）</td></tr>
+<tr><td><code>hdd</code></td><td>只测数据盘</td></tr>
+<tr><td><code>sysdisk</code></td><td>只测系统盘（固定 <code>/stresstest-hdd</code>）</td></tr>
+<tr><td><code>cpu</code></td><td>只测 CPU</td></tr>
+<tr><td><code>mem</code></td><td>只测内存</td></tr>
+<tr><td><code>clean</code></td><td>清空数据盘（交互 y/N）</td></tr>
+<tr><td><code>status</code></td><td>查看最近批次状态</td></tr>
+<tr><td><code>review</code></td><td>复盘 + 汇总 summary</td></tr>
+</tbody></table>
+<table><thead><tr><th>选项</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>--timeout &lt;时长&gt;</code></td><td>压测时长（默认 <code>10h</code>，数字+可选 d/h/m/s）</td></tr>
+<tr><td><code>--rebuild</code></td><td>重分区格式化数据盘（仅 all/hdd/full 生效；<strong>不可逆</strong>）</td></tr>
+<tr><td><code>--no-hdd</code></td><td>仅 all：排除所有硬盘，只测 CPU+内存（与 <code>--rebuild</code> 互斥）</td></tr>
+<tr><td><code>--high</code></td><td>等价 full（仅 all/full 生效；与 <code>--no-hdd</code> 互斥）</td></tr>
+<tr><td><code>--no-cleanup</code></td><td>批次结束不自动清空本批数据盘</td></tr>
+<tr><td><code>--quiet</code></td><td>不打印执行命令</td></tr>
+<tr><td><code>--help</code></td><td>帮助</td></tr>
+</tbody></table>
+<p>环境变量：<code>FULL_CPU</code> / <code>FULL_VM</code> / <code>FULL_VMBYTES</code>（覆盖 full 参数）、<code>STRESS_TEST_ROOT</code>（默认 <code>/root/stress-test</code>）。</p>
+<h3>4.2 <code>stress-test.sh</code>（压测主控）</h3>
+<table><thead><tr><th>子命令</th><th>含义</th></tr></thead><tbody>
+<tr><td>`start &lt;cpu\</td><td>mem\</td><td>hdd\</td><td>combo&gt;`</td><td>启动对应压测</td></tr>
+<tr><td><code>status</code> / <code>stop</code></td><td>查看状态 / 停止</td></tr>
+<tr><td><code>review [--dir &lt;目录&gt;]</code></td><td>复盘指定结果目录</td></tr>
+<tr><td><code>snapshot &lt;结果目录&gt;</code></td><td>抓取运行时快照</td></tr>
+</tbody></table>
+<p><code>start</code> 关键参数：<code>--model &lt;型号&gt;|auto</code>（仅标注/交叉校验，<strong>不改压测参数</strong>）、<code>--timeout</code>、<code>--cpu N</code>、<code>--vm N</code>、<code>--vm-bytes X</code>、<code>--hdd-bytes X</code>、<code>--dirs &quot;d1 d2&quot;</code>、<code>--sysdisk</code>、<code>--sysdisk-only</code>、<code>--peer-disks N</code>（0=纯 CPU+内存）。</p>
+<h3>4.3 其它脚本</h3>
+<table><thead><tr><th>脚本</th><th>用法</th></tr></thead><tbody>
+<tr><td><code>stress-report.sh</code></td><td><code>--dir &lt;结果根&gt;</code>（≥2 生成批次汇总）、<code>--out &lt;目录&gt;</code>、<code>--title &lt;批次名&gt;</code></td></tr>
+<tr><td><code>disk-mount.sh</code></td><td><code>list</code> / <code>mount [--disks sdb,sdc] [--yes] [--rebuild] [--dry-run]</code> / <code>umount [--all]</code> / <code>clean</code></td></tr>
+<tr><td><code>disk-wipe.sh</code></td><td>人工勾选清盘向导（<code>--force</code> / <code>--dry-run</code> / <code>--disks</code>）</td></tr>
+<tr><td><code>wipe-all.sh</code></td><td>救援模式一键清盘（<code>--dry-run</code> / <code>-y</code> / <code>--secure</code> / <code>--no-efi</code>）</td></tr>
+<tr><td><code>mount-iso.sh</code></td><td><code>build</code> / <code>mount</code> / <code>status</code> / <code>umount</code>（U 盘 + 本地 yum 源）</td></tr>
+<tr><td><code>usb-eject.sh</code></td><td>U 盘安全弹出（<code>--poweroff</code> / <code>--disk sdb</code>）</td></tr>
+<tr><td><code>check-nvme-health.sh</code></td><td>故障盘只读健康检查（可带盘名，缺省枚举全部物理盘）</td></tr>
+</tbody></table>
+<p>---</p>
+<h2>5. 快速上手（最短路径）</h2>
+<pre class="code"><code># 1) 安装 + 自检
+sudo bash install.sh
+bash verify.sh
+
+# 2) 一键整机压测（求稳强度，10 小时）
+sudo bash oneclick.sh all --timeout 10h
+
+# 3) 中高强度整机压测
+sudo bash oneclick.sh full --high --timeout 10h
+
+# 4) 只测数据盘（指定目录）
+bash stress-test.sh start hdd --dirs &quot;/mnt/HDD01 /mnt/HDD02&quot;
+
+# 5) 复盘并出报告
+sudo bash oneclick.sh review
+bash stress-report.sh --dir /root/stress-test --out ./压测报告-$(date +%Y%m%d)</code></pre>
+<p>---</p>
+<h2>6. 典型场景示例</h2>
+<h3>场景 A：产线整机烧机（求稳）</h3>
+<pre class="code"><code>sudo bash oneclick.sh all --timeout 12h
+# 结束后
+sudo bash oneclick.sh review      # 逐任务 review + 批次汇总</code></pre>
+<h3>场景 B：只测 CPU+内存（无盘/盘不在本机）</h3>
+<pre class="code"><code>sudo bash oneclick.sh all --no-hdd --timeout 8h</code></pre>
+<h3>场景 C：先挂盘再压盘</h3>
+<pre class="code"><code>bash disk-mount.sh list
+bash disk-mount.sh mount --disks sdb,sdc --yes
+bash oneclick.sh hdd --timeout 6h</code></pre>
+<h3>场景 D：回收前清盘</h3>
+<pre class="code"><code>bash disk-wipe.sh          # 交互勾选
+# 或救援模式（从 U 盘启动）
+bash wipe-all.sh --secure</code></pre>
+<p>---</p>
+<h2>7. 输出产物</h2>
+<pre class="code"><code># 批次目录 $STRESS_TEST_ROOT/oneclick-&lt;时间&gt;/
+commands.txt / commands.sh / env.txt
+summary.txt / failed-tasks.txt / cleanup-devices.txt
+&lt;任务&gt;.out
+
+# 每任务结果目录 &lt;YYYYMMDD-HHMMSS&gt;-&lt;type&gt;/
+status.txt            # 任务最终状态 OK/FAILED/ABORTED/STOPPED
+error.log / error-HDDxx.log / error-unattributed.log   # 按设备归因的内核错误
+run-config.txt / actual-params.txt / devices.txt / disk-map.txt
+runtime-snapshot.txt / runtime-final.txt
+monitor.csv / stress.log / stress.pids
+.dmesg.cursor / .dmesg.ts</code></pre>
+<p>报告（<code>stress-report.sh</code>）：</p>
+<ul>
+<li>单机：<code>服务器综合压力测试报告-&lt;机型&gt;-&lt;设备标识&gt;-&lt;YYYYMMDD&gt;.md</code></li>
+<li>批次：<code>批次汇总-&lt;N&gt;机-&lt;模式&gt;-&lt;时长&gt;-&lt;YYYYMMDD&gt;.md</code></li>
+</ul>
+<p>---</p>
+<h2>8. 边界与注意事项</h2>
+<ul>
+<li><strong>按实测规格动态生成参数</strong>：CPU/内存/盘参数按服务器实际规格推导，<strong>不硬编码</strong>，避免 OOM 或强度不足。</li>
+<li><strong>系统盘/U 盘永不参与</strong>：系统盘压测只压根文件系统（<code>/stresstest-hdd</code>），不覆盖 <code>/boot</code>、<code>/boot/efi</code>、swap。</li>
+<li><strong><code>--rebuild</code> 不可逆</strong>：会清空数据盘，务必确认。</li>
+<li><strong>RAID 删除另做</strong>：本包不删 RAID，需在 BIOS/HDM 处理。</li>
+<li>内存测不到位的已知边界：盘数 N≥14 时内存压不到位。</li>
+<li><code>wipe-all.sh 仅能从 U 盘救援模式运行</code>。</li>
+</ul>
+<p>---</p>
+<h2>9. 常见问题（FAQ）</h2>
+<p><strong>Q：<code>install.sh</code> 报依赖/架构错误？</strong></p>
+<p>A：确认 <code>uname -m</code> 与包内 RPM 架构匹配（包内同时带 x86_64/aarch64）；ARM64 机型应选 aarch64 包。</p>
+<p><strong>Q：压测「无报错但疑似没真压到盘」？</strong></p>
+<p>A：大内存下缓冲写会落 page cache。检查结果目录下的 <code>stress.*</code> 临时文件与 <code>disk-map.txt</code>，并确认目标目录是<strong>独立数据盘</strong>而非系统盘。</p>
+<p><strong>Q：怎么判断任务是否真的完成？</strong></p>
+<p>A：优先读 <code>status.txt</code>（OK/FAILED/ABORTED/STOPPED）+ <code>error*.log</code>（是否有 OOM/内核错误）+ <code>monitor.csv</code> 覆盖率；结论判定优先级：<strong>I/O 内核错误 &gt; 磁盘空间不足 &gt; error.log &gt; status.txt</strong>。</p></div></body></html>

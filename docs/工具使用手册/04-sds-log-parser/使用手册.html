@@ -1,0 +1,108 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>HDM SDS 日志体检工具（sds-log-parser）使用手册</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>HDM SDS 日志体检工具（sds-log-parser）使用手册</h1>
+<blockquote><strong>一句话定位</strong>：解析 H3C 服务器 HDM 导出的 <strong><code>.sds</code> 日志包</strong>，生成中文<strong>硬件健康体检报告</strong>与 AI 分析材料包；<strong>零第三方依赖</strong>（仅 Python 3.12 标准库）。</blockquote>
+<p>---</p>
+<h2>1. 设计目的与适用场景</h2>
+<ul>
+<li><strong>目的</strong>：把 HDM 导出的 SDS 日志（本质 tar 包）自动解析成「<strong>结论先行</strong>」的中文体检报告，替代人工翻日志。</li>
+<li><strong>典型场景</strong>：交付前硬件体检、故障后日志取证、批量机器健康巡检。</li>
+<li><strong>特点</strong>：运行时零依赖；对旧格式与新格式（R4970 G7 / HDM2.22）自动探测。</li>
+</ul>
+<blockquote><strong>边界</strong>：只做<strong>事后</strong>日志分析，不碰实时监控；<code>--ai</code> 章节为可选，未配置后端则跳过。</blockquote>
+<p>---</p>
+<h2>2. 运行环境与获取方式</h2>
+<table><thead><tr><th>项</th><th>说明</th></tr></thead><tbody>
+<tr><td>运行环境</td><td>Python 3.12（标准库即可，无第三方包）</td></tr>
+<tr><td>入口</td><td><code>sds-log-parser\sds_parser.py</code>（同目录保留各 <code>sds_*.py</code>）</td></tr>
+<tr><td>版本位</td><td><code>sds-log-parser\VERSION</code></td></tr>
+<tr><td>输入</td><td>HDM 导出的 <code>.sds</code> 日志包</td></tr>
+</tbody></table>
+<p>---</p>
+<h2>3. 命令与参数总览</h2>
+<table><thead><tr><th>参数</th><th>含义</th></tr></thead><tbody>
+<tr><td><code>&lt;SDS_PATH&gt;</code>（位置参数）</td><td>HDM 导出的 <code>.sds</code> 日志包路径（必填）</td></tr>
+<tr><td><code>-o, --output &lt;REPORT&gt;</code></td><td>输出报告路径（缺省 <code>&lt;basename&gt;-report.md</code>，与输入同目录）</td></tr>
+<tr><td><code>--ai</code></td><td>启用后端 AI 综合分析（需 <code>SDS_AI_BASE_URL</code> 等环境变量，未配置则跳过该章节）</td></tr>
+<tr><td><code>--no-cleanup</code></td><td>解包后保留临时目录（调试）</td></tr>
+<tr><td><code>--verbose</code></td><td>打印各模块解析详细统计</td></tr>
+<tr><td><code>--format {auto,old,new}</code></td><td>格式：<code>auto</code>（按特征键自动探测，默认）/ <code>old</code> / <code>new</code>（新格式）</td></tr>
+</tbody></table>
+<p>退出码：<code>0</code> 成功；<code>1</code> 非 tar 输入或参数错误。</p>
+<p>---</p>
+<h2>4. 快速上手（最短路径）</h2>
+<pre class="code"><code># 1) 最小用法：解析并生成体检报告
+python sds_parser.py HDM210235A566526AN0000M_20261123.sds
+
+# 2) 指定输出 + 看解析统计
+python sds_parser.py 23.sds -o 23-report.md --verbose
+
+# 3) 指定新格式（R4970 G7 / HDM2.22）
+python sds_parser.py R4970.sds --format new
+
+# 4) 启用后端 AI 综合（需先配置 SDS_AI_BASE_URL）
+python sds_parser.py xx.sds --ai</code></pre>
+<p>---</p>
+<h2>5. 工作流程</h2>
+<pre class="code"><code>        ┌──────────────┐
+.sds ─▶ │ 解包（tar）   │
+        └──────┬───────┘
+               ▼
+   ┌───────────────────────────────┐
+   │ 模块解析：事件 / 配件清单 /     │
+   │ 传感器 / 健康判定（+ 新格式）   │
+   └──────────────┬────────────────┘
+                  ▼
+        ┌───────────────────┐        ┌──────────────────────┐
+        │ &lt;basename&gt;-report │        │ &lt;basename&gt;-ai-facts   │
+        │ .md（体检报告）    │        │ .md（AI 材料包，默认落盘）│
+        └───────────────────┘        └──────────────────────┘</code></pre>
+<p>---</p>
+<h2>6. 输出产物</h2>
+<table><thead><tr><th>产物</th><th>说明</th></tr></thead><tbody>
+<tr><td><code>&lt;basename&gt;-report.md</code></td><td>中文体检报告（UTF-8，结论先行；固定章节）</td></tr>
+<tr><td><code>&lt;basename&gt;-ai-facts.md</code></td><td>AI 事实 + 任务指令材料包（<strong>每次运行默认落盘</strong>，不调 API）</td></tr>
+<tr><td>临时目录</td><td>解包目录（默认清理；<code>--no-cleanup</code> 保留）</td></tr>
+</tbody></table>
+<blockquote>AI 解读优先级：<strong>当前会话 AI（默认用材料包）&gt; <code>--ai</code> 后端 &gt; 离线规则结论兜底</strong>。</blockquote>
+<p>---</p>
+<h2>7. 边界与注意事项</h2>
+<ul>
+<li>输入必须是<strong>合法 tar</strong> 的 <code>.sds</code>，否则报错退出码 1。</li>
+<li>只做<strong>事后</strong>分析；不提供实时传感器/告警转发。</li>
+<li><code>--ai</code> 需后端环境变量；未配置则跳过该章节，报告其余部分不受影响。</li>
+</ul>
+<p>---</p>
+<h2>8. 常见问题（FAQ）</h2>
+<p><strong>Q：报「非 tar 输入」？</strong></p>
+<p>A：确认导入的是 HDM 导出的 <code>.sds</code> 原始包（未二次解压/改名成 zip）。</p>
+<p><strong>Q：报告里 AI 章节为空？</strong></p>
+<p>A：属正常（未配置 <code>--ai</code> 后端）。可用 <code>-ai-facts.md</code> 交给当前 AI 会话做解读。</p>
+<p><strong>Q：新机型解析不出字段？</strong></p>
+<p>A：用 <code>--format new</code> 显式指定；若仍异常，用 <code>--verbose</code> 看各模块统计定位缺失字段。</p></div></body></html>

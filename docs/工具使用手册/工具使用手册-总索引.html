@@ -1,0 +1,69 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/><title>服务器工具 · 图形化使用手册（总索引）</title><style>
+:root{--fg:#1f2937;--muted:#6b7280;--line:#e5e7eb;--accent:#1d4ed8;--bg:#ffffff;--code:#f6f8fa;}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);
+  font-family:-apple-system,"Segoe UI","Microsoft YaHei",Roboto,"Helvetica Neue",Arial,sans-serif;
+  line-height:1.7;font-size:15px;}
+.wrap{max-width:960px;margin:0 auto;padding:48px 28px 96px;}
+h1{font-size:28px;line-height:1.3;margin:0 0 18px;padding-bottom:14px;border-bottom:3px solid var(--accent);}
+h2{font-size:21px;margin:36px 0 12px;padding-left:10px;border-left:5px solid var(--accent);}
+h3{font-size:17px;margin:26px 0 8px;color:#111827;}
+h4{font-size:15px;margin:18px 0 6px;color:#374151;}
+p{margin:10px 0;}
+ul{margin:8px 0 8px 22px;padding:0;}
+li{margin:4px 0;}
+blockquote{margin:14px 0;padding:10px 16px;background:#eff6ff;border-left:4px solid var(--accent);
+  color:#1e3a8a;border-radius:0 6px 6px 0;}
+code{background:var(--code);padding:2px 6px;border-radius:4px;font-family:Consolas,"Courier New",monospace;font-size:13px;}
+pre.code{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;overflow:auto;}
+pre.code code{background:none;padding:0;}
+table{border-collapse:collapse;width:100%;margin:14px 0;font-size:14px;}
+th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top;}
+th{background:#f3f4f6;}
+tr:nth-child(even) td{background:#fafafa;}
+figure{margin:18px 0;text-align:center;}
+figure img{max-width:100%;border:1px solid var(--line);border-radius:8px;box-shadow:0 2px 10px rgba(0,0,0,.06);}
+figcaption{margin-top:8px;color:var(--muted);font-size:13px;}
+.warn{color:#b91c1c;}
+@media print{body{font-size:12px}.wrap{max-width:none;padding:0}h2{page-break-after:avoid}figure{page-break-inside:avoid}}
+</style></head><body><div class="wrap"><h1>服务器工具 · 图形化使用手册（总索引）</h1>
+<blockquote>本目录汇总自研服务器工具的<strong>图形化使用手册</strong>，每个工具一个文件夹，每个工具提供 <strong>网页（HTML）/ 文档（DOCX）/ 源码（Markdown）</strong> 三种格式。</blockquote>
+<blockquote>界面截图基于<strong>演示（mock）数据</strong>，用于说明页面与用法，不代表现场真实数值；{mock} 标注见各手册封面。</blockquote>
+<p>---</p>
+<h2>1. 如何查找</h2>
+<ul>
+<li>在下面总览表里找到要用的工具；</li>
+<li>进入对应<strong>文件夹</strong>；</li>
+<li>打开 <code>*.html</code>（推荐，浏览器直接看，图片已内嵌，无需网络）或 <code>*.docx</code>（需要 Word）。</li>
+</ul>
+<p>---</p>
+<h2>2. 工具总览（按生命周期）</h2>
+<table><thead><tr><th>#</th><th>工具</th><th>环节</th><th>一句话定位</th><th>手册文件夹</th><th>在线网页</th></tr></thead><tbody>
+<tr><td>1</td><td><strong>h3c-bios-config</strong> · FRU 工具</td><td>出厂/在网配置</td><td>连接 HDM 查看/修改 FRU 字段，自动备份回滚</td><td><code>01-h3c-bios-config\</code></td><td>[FRU 使用手册.html](01-h3c-bios-config/FRU使用手册.html)</td></tr>
+<tr><td>1</td><td><strong>h3c-bios-config</strong> · 配置工具</td><td>出厂/在网配置</td><td>Redfish 一键核对/写入 BIOS·BMC·网络·协议·账号</td><td><code>01-h3c-bios-config\</code></td><td>[配置工具使用手册.html](01-h3c-bios-config/配置工具使用手册.html)</td></tr>
+<tr><td>2</td><td><strong>aoto-dev-ops</strong></td><td>批量交付/装机</td><td>基于 HDM/Redfish 的批量无人装机 + BMC 账号运维</td><td><code>02-aoto-dev-ops\</code></td><td>[使用手册.html](02-aoto-dev-ops/使用手册.html)</td></tr>
+<tr><td>3</td><td><strong>offline-stress-pkg</strong></td><td>出厂质量·压测</td><td>无网国产服务器离线安装 stress，整机压测 + 复盘</td><td><code>03-offline-stress-pkg\</code></td><td>[使用手册.html](03-offline-stress-pkg/使用手册.html)</td></tr>
+<tr><td>4</td><td><strong>sds-log-parser</strong></td><td>硬件健康·体检</td><td>解析 HDM SDS 日志 → 中文硬件健康体检报告</td><td><code>04-sds-log-parser\</code></td><td>[使用手册.html](04-sds-log-parser/使用手册.html)</td></tr>
+<tr><td>5</td><td><strong>server-wipe-pkg</strong></td><td>交付/回收·清盘</td><td>系统内/救援模式整机清盘，恢复为不可启动裸机</td><td><code>05-server-wipe-pkg\</code></td><td>[使用手册.html](05-server-wipe-pkg/使用手册.html)</td></tr>
+<tr><td>6</td><td><strong>firpe-cleaner-native</strong></td><td>交付/回收·清盘</td><td>WinPE 下 diskpart 清盘 + RAID 驱动自愈 + UEFI 清理</td><td><code>06-firpe-cleaner-native\</code></td><td>[使用手册.html](06-firpe-cleaner-native/使用手册.html)</td></tr>
+<tr><td>7</td><td><strong>server-restore</strong></td><td>状态还原</td><td>把机器还原到装机前 P0 快照并出举证报告（M1 只读）</td><td><code>07-server-restore\</code></td><td>[使用手册.html](07-server-restore/使用手册.html)</td></tr>
+<tr><td>8</td><td><strong>server-test-kit</strong></td><td>方法论</td><td>服务器整机测试的通用方法论与工程骨架</td><td><code>08-server-test-kit\</code></td><td>[使用手册.html](08-server-test-kit/使用手册.html)</td></tr>
+<tr><td>9</td><td><strong>shared</strong></td><td>基建底座</td><td>各 GUI 的公共 Core/WPF + 品牌/发现/凭据底座</td><td><code>09-shared\</code></td><td>[使用手册.html](09-shared/使用手册.html)</td></tr>
+<tr><td>10</td><td><strong>gui-template</strong></td><td>基建脚手架</td><td>把 CLI/脚本包装成 WPF exe 的三层工程骨架 + 契约</td><td><code>10-gui-template\</code></td><td>[使用手册.html](10-gui-template/使用手册.html)</td></tr>
+<tr><td>11</td><td><strong>native-tcc</strong></td><td>基建编译链</td><td>内置 Tiny C Compiler，零依赖编译原生清理工具</td><td><code>11-native-tcc\</code></td><td>[使用手册.html](11-native-tcc/使用手册.html)</td></tr>
+<tr><td>12</td><td><strong>tools/dev + build</strong></td><td>开发基建</td><td>增量构建/测试/部署 + 共享层物化与防漂移校验</td><td><code>12-dev-build-tools\</code></td><td>[使用手册.html](12-dev-build-tools/使用手册.html)</td></tr>
+</tbody></table>
+<p>---</p>
+<h2>3. 格式说明</h2>
+<table><thead><tr><th>格式</th><th>文件</th><th>适用</th></tr></thead><tbody>
+<tr><td>网页</td><td><code>*.html</code></td><td>浏览器打开即可，<strong>图片已 base64 内嵌</strong>，可离线传播、可打印</td></tr>
+<tr><td>文档</td><td><code>*.docx</code></td><td>Word 打开，可编辑/批注</td></tr>
+<tr><td>源码</td><td><code>*.md</code></td><td>Markdown 源码，便于版本管理与二次编辑</td></tr>
+</tbody></table>
+<blockquote>每个图片都在对应文件夹的 <code>images\</code> 下。</blockquote>
+<p>---</p>
+<h2>4. 生命周期地图</h2>
+<pre class="code"><code>出厂/在网配置 ──▶ 批量交付/装机 ──▶ 出厂质量·压测 ──▶ 硬件健康·体检 ──▶ 回收/清盘 ──▶ 状态还原
+   FRU 工具            批量装机          离线压测包          SDS 体检          清盘/WinPE        状态还原
+   配置工具
+                 └────────────── 基建底座：shared / gui-template / native-tcc / tools-dev ──────────────┘</code></pre></div></body></html>

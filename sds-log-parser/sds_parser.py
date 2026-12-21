@@ -113,7 +113,7 @@ def _run(args) -> int:
 
         report_time = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
         report = render_report(inv, sensors, health, events, visible_lines,
-                               ai_markdown, report_time)
+                               ai_markdown, report_time, source_name=base)
         os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
         with open(output, 'w', encoding='utf-8') as f:
             f.write(report)

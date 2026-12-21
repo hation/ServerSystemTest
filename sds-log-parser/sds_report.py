@@ -17,6 +17,7 @@
 运行时零第三方依赖，仅用 Python 3.12 标准库。
 """
 
+import os
 import re
 from datetime import datetime
 
@@ -36,6 +37,10 @@ _CONCLUSION_LIMIT = 120
 
 # 事件严重度排名（规则结论关键词取最高严重度的证据描述）
 _SEVERITY_RANK = {'Critical': 4, 'Major': 3, 'Minor': 2, 'Info': 1}
+
+# 报告来源标识：版本唯一来源（同目录 VERSION，单行）；缺失/读取失败时回退默认版本
+_VERSION_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'VERSION')
+_DEFAULT_VERSION = '1.0.0'
 
 
 def _one_line(value) -> str:
@@ -429,12 +434,40 @@ def _render_ai_hint() -> str:
     return '\n'.join(lines)
 
 
+def _read_version() -> str:
+    """读取同目录 VERSION 文件（单行）作为报告版本号。
+
+    读取容错：文件缺失 / 编码异常 / 读取失败一律回退默认版本，绝不抛异常
+    中断报告渲染。
+    """
+    try:
+        with open(_VERSION_FILE, 'r', encoding='utf-8') as f:
+            for line in f:
+                text = line.strip()
+                if text:
+                    return text
+    except Exception:  # noqa: BLE001 —— 版本读取绝不影响报告渲染
+        pass
+    return _DEFAULT_VERSION
+
+
+def _render_source_line(report_time, source_name) -> str:
+    """报告末尾来源标识：生成工具 + 版本 / 生成时间 / 输入包名（无则"未知"）。"""
+    source = str(source_name).strip() if source_name is not None else ''
+    return (f'- 生成工具：sds-log-parser v{_read_version()}；'
+            f'生成时间：{report_time}；输入包：{source or "未知"}')
+
+
 def render_report(inv, sensors, health, events, visible_lines,
-                  ai_markdown: str | None = None, report_time: str | None = None) -> str:
+                  ai_markdown: str | None = None, report_time: str | None = None,
+                  source_name=None) -> str:
     """渲染完整 Markdown 体检报告。
 
     ai_markdown 为 None 时省略 `## 5. AI 综合分析` 章节（对应未配置/调用
     失败的后端自动模式）；非 None 时并入。report_time 缺省取当前时间。
+    source_name 为可选输入包名（默认 None），仅在报告末尾"## 附录"之后追加
+    一行来源标识（生成工具 + 版本 / 生成时间 / 输入包）；缺省时输入包记为
+    "未知"，且不影响既有章节与旧调用方。
     """
     report_time = report_time or datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     parts = [
@@ -461,6 +494,8 @@ def render_report(inv, sensors, health, events, visible_lines,
     else:
         parts.append(_render_ai_hint())
     parts.append(_render_appendix(inv, sensors, health, events, visible_lines))
+    parts.append('')
+    parts.append(_render_source_line(report_time, source_name))
     return '\n'.join(parts).rstrip() + '\n'
 
 

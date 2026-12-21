@@ -9,6 +9,7 @@
 # 用法（在当前 Kylin 里以 root 执行）：
 #   sudo bash self-wipe.sh --dry-run   # 只列盘，零写操作
 #   sudo bash self-wipe.sh             # 列盘 → 输入 y/yes → 清盘 → 强制重启
+#   sudo bash self-wipe.sh --report /tmp/wipe-report.md  # 额外写一份擦除合规证据报告（不影响清盘动作）
 #
 # 执行顺序（系统盘永远最后清）：
 #   卸载数据盘挂载点 → swapoff → 清数据盘（wipefs + 清 GPT + 清零前 64MiB，--secure 可整盘覆写）
@@ -29,6 +30,9 @@ VERSION="1.0.7"
 DRY_RUN=0
 SECURE=0
 ROOT_SRC=""
+REPORT_FILE=""
+DATA_PHASE_DONE=0
+SYS_PHASE_DONE=0
 ROOT_DISKS=()
 ALL_DISKS=()
 DATA_DISKS=()
@@ -50,14 +54,150 @@ usage() {
 EOF
 }
 
-for arg in "$@"; do
-    case "$arg" in
+# ---------- 合规证据报告（--report；不传则不写，零副作用） ----------
+
+# 报告只写一次：成功路径在重启前显式写（保证落盘）；其余退出路径由 EXIT trap 兜底
+REPORT_WRITTEN=0
+
+in_fails() {
+    case " ${FAILS[*]-} " in *" $1 "*) return 0 ;; esac
+    return 1
+}
+
+# 依据运行状态与退出码给出最终结论（不改动退出码，仅用于报告文字）
+report_outcome() {
+    local code="$1"
+    if [ "$DRY_RUN" = "1" ]; then
+        echo "计划报告（--dry-run，未执行任何写操作）"
+    elif [ "${#FAILS[@]}" -gt 0 ]; then
+        echo "存在失败盘，已停止（未自动重启）"
+    elif [ "$code" = "0" ]; then
+        echo "全部完成（全部目标盘已按上述方式处理）"
+    elif [ "$code" = "2" ]; then
+        echo "用户取消，未执行任何写操作"
+    else
+        echo "未完成（前置检查或环境不符，未执行完整清理）"
+    fi
+}
+
+# 统一生成 Markdown 报告，内容取自当前状态变量；写文件失败仅告警，不改变主流程/退出码
+write_report() {
+    local code="${1:-0}"
+    [ -n "$REPORT_FILE" ] || return 0
+    [ "$REPORT_WRITTEN" = "1" ] && return 0
+    REPORT_WRITTEN=1
+
+    local ts host mode mapping runmode d size result
+    ts=$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null) || ts="未知"
+    host=$(hostname 2>/dev/null) || host=""
+    [ -n "$host" ] || host="未知"
+
+    if [ "$SECURE" = "1" ]; then
+        mode="secure（数据盘整盘覆写 0；系统盘仅擦签名/分区表）"
+        mapping="Purge（NIST SP 800-88 Rev.2，整盘覆写 0）"
+        runmode="正式清理（--secure）"
+    else
+        mode="fast clean（wipefs -a + sgdisk --zap-all + 清零前 64MiB）"
+        mapping="Clear（NIST SP 800-88 Rev.2）"
+        runmode="正式清理"
+    fi
+    if [ "$DRY_RUN" = "1" ]; then
+        runmode="dry-run（只列盘，未执行任何写操作）"
+    fi
+
+    {
+        echo "# 擦除合规证据报告"
+        echo ""
+        echo "- 工具：self-wipe.sh v$VERSION"
+        echo "- 生成时间：$ts"
+        echo "- 主机名：$host"
+        echo "- 运行模式：$runmode"
+        echo "- 根文件系统：${ROOT_SRC:--}"
+        echo "- 擦除方式：$mode"
+        echo "- 合规映射：$mapping"
+        echo ""
+        echo "> 声明：本工具为工程实现，非经认证的介质净化；上表 Clear/Purge 仅为按 NIST SP 800-88 语义的**行为映射**，不构成 DoD/NIST 净化认证，亦不担保数据不可恢复。"
+        echo ""
+        if [ "$DRY_RUN" = "1" ]; then
+            echo "> 本次为 --dry-run 计划报告：**未执行任何写操作**。"
+            echo ""
+        fi
+        echo "## 数据盘（先清：wipefs + 清 GPT + 清零前 64MiB）"
+        if [ "${#DATA_DISKS[@]}" -eq 0 ]; then
+            echo ""
+            echo "（无数据盘）"
+        else
+            echo ""
+            echo "| 设备 | 容量 | 结果 |"
+            echo "| --- | --- | --- |"
+            for d in "${DATA_DISKS[@]}"; do
+                size=$(lsblk -d -n -o SIZE "$d" 2>/dev/null)
+                if [ "$DRY_RUN" = "1" ]; then
+                    result="计划清理（未执行）"
+                elif [ "$DATA_PHASE_DONE" = "1" ]; then
+                    if in_fails "$d"; then result="失败（未清空）"; else result="已清空"; fi
+                else
+                    result="未执行"
+                fi
+                echo "| $d | ${size:--} | $result |"
+            done
+        fi
+        echo ""
+        echo "## 系统盘（最后清：仅擦签名/分区表，不清数据块）"
+        if [ "${#SYS_DISKS[@]}" -eq 0 ]; then
+            echo ""
+            echo "（未识别到系统盘）"
+        else
+            echo ""
+            echo "| 设备 | 容量 | 结果 |"
+            echo "| --- | --- | --- |"
+            for d in "${SYS_DISKS[@]}"; do
+                size=$(lsblk -d -n -o SIZE "$d" 2>/dev/null)
+                if [ "$DRY_RUN" = "1" ]; then
+                    result="计划擦签名（未执行）"
+                elif [ "$SYS_PHASE_DONE" = "1" ]; then
+                    if in_fails "$d"; then result="失败"; else result="分区表/签名已擦除"; fi
+                else
+                    result="未执行"
+                fi
+                echo "| $d | ${size:--} | $result |"
+            done
+        fi
+        echo ""
+        echo "## 最终结论"
+        echo ""
+        echo "- 结果：$(report_outcome "$code")"
+        if [ "${#FAILS[@]}" -gt 0 ]; then
+            printf -- "- 失败盘清单：%s\n" "${FAILS[*]}"
+        fi
+        echo "- 退出码：$code"
+    } > "$REPORT_FILE" 2>/dev/null || {
+        echo "警告：无法写入报告文件 $REPORT_FILE（已忽略，不影响清盘流程）"
+        return 0
+    }
+    echo "报告已写入：$REPORT_FILE"
+    return 0
+}
+
+# EXIT 兜底：覆盖成功/失败/取消/dry-run 等所有退出路径（--report 未给则直接返回，不写文件）
+on_exit() {
+    write_report "${1:-0}"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
         --dry-run) DRY_RUN=1 ;;
         --secure) SECURE=1 ;;
+        --report) REPORT_FILE="${2:-}"; shift ;;
+        --report=*) REPORT_FILE="${1#--report=}" ;;
         -h|--help) usage; exit 0 ;;
-        *) echo "未知参数：$arg"; usage; exit 1 ;;
+        *) echo "未知参数：$1"; usage; exit 1 ;;
     esac
+    shift
 done
+
+# 参数解析完成后挂 EXIT trap（帮助/未知参数在解析阶段退出，不受影响）
+trap 'on_exit $?' EXIT
 
 [ "$(id -u)" -eq 0 ] || { echo "请用 root 运行：sudo bash self-wipe.sh"; exit 1; }
 
@@ -361,6 +501,7 @@ main() {
         fi
     done
     echo "  数据盘：完成 $ok 块，失败 $bad 块"
+    DATA_PHASE_DONE=1
     if [ "$bad" -gt 0 ]; then
         echo ""
         echo "存在未清理的数据盘：已停止，未清理系统盘、未重启。"
@@ -380,6 +521,7 @@ main() {
             FAILS+=("$d")
         fi
     done
+    SYS_PHASE_DONE=1
 
     if [ "$sys_fail" -ne 0 ]; then
         echo ""
@@ -391,6 +533,7 @@ main() {
         exit 1
     fi
 
+    write_report 0
     echo ""
     echo "全部清理完成，3 秒后强制重启…"
     sync

@@ -33,6 +33,9 @@ public sealed record ParsedCommand
 
     public bool SkipTls { get; init; }
 
+    /// <summary>报告脱敏：Markdown 报告里掩掉 SN / IP / 主机名 / BMC 用户名（report，及 verify 的 <c>--out</c>）。</summary>
+    public bool Mask { get; init; }
+
     public string Stage { get; init; } = CommandLine.DefaultStage;
 
     public string Serial { get; init; } = string.Empty;
@@ -81,9 +84,9 @@ public static class CommandLine
           probe   --host <ip> [--user <name>] [--password-file <path>] [--skip-tls]
           capture --host <ip> [--stage P0] [--store <dir>] [--out <dir>]
                   [--user <name>] [--password-file <path>] [--skip-tls]
-          verify  (--sn <SN> | --actual <file>) [--baseline <file>] [--store <dir>] [--out <report.md>]
+          verify  (--sn <SN> | --actual <file>) [--baseline <file>] [--store <dir>] [--out <report.md>] [--mask]
           report  (--sn <SN> | --actual <file>) [--baseline <file>] [--store <dir>]
-                  [--format md] [--out <report.md>]
+                  [--format md] [--out <report.md>] [--mask]
 
         参数：
           --host          BMC 地址，如 192.168.1.2 或 https://192.168.1.2（缺省按 https）
@@ -97,6 +100,8 @@ public static class CommandLine
           --actual        当前快照文件（优先于 --sn）
           --baseline      基线快照文件（缺省为同 SN 最新 P0；找不到就是"未验证"）
           --format        仅 report 使用，只接受 md
+          --mask          报告脱敏：Markdown 报告里掩掉 SN / IP / MAC / 主机名 / BMC 用户名
+                          （report，以及 verify 的 --out；默认关闭，不改动既有报告内容）
 
         退出码：
           0 成功 / 校验一致        1 参数或连接错误      2 校验 FAIL
@@ -142,6 +147,7 @@ public static class CommandLine
 
         var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var skipTls = false;
+        var mask = false;
         for (var index = 1; index < args.Length; index++)
         {
             var arg = args[index];
@@ -163,6 +169,12 @@ public static class CommandLine
             if (string.Equals(arg, "--skip-tls", StringComparison.OrdinalIgnoreCase))
             {
                 skipTls = true;
+                continue;
+            }
+
+            if (string.Equals(arg, "--mask", StringComparison.OrdinalIgnoreCase))
+            {
+                mask = true;
                 continue;
             }
 
@@ -201,6 +213,7 @@ public static class CommandLine
             User = Value(options, "--user") ?? Value(options, "-u") ?? DefaultUser,
             PasswordFile = Value(options, "--password-file"),
             SkipTls = skipTls,
+            Mask = mask,
             Stage = (Value(options, "--stage") ?? DefaultStage).ToUpperInvariant(),
             Serial = Value(options, "--sn") ?? string.Empty,
             Out = Value(options, "--out"),

@@ -219,7 +219,7 @@ public static class Program
 
         if (command.Out is { } reportPath)
         {
-            WriteMarkdown(reportPath, verification, stdout);
+            WriteMarkdown(reportPath, verification, command.Mask, stdout);
         }
 
         return ExitCodes.From(verification.Report.Overall);
@@ -238,12 +238,11 @@ public static class Program
 
         if (command.Out is { } reportPath)
         {
-            WriteMarkdown(reportPath, verification, stdout);
+            WriteMarkdown(reportPath, verification, command.Mask, stdout);
         }
         else
         {
-            stdout.Write(MarkdownReportWriter.Write(
-                verification.Report, verification.Actual, verification.Baseline));
+            stdout.Write(RenderMarkdown(verification, command.Mask));
         }
 
         WriteNotices(stderr, verification);
@@ -370,7 +369,7 @@ public static class Program
         }
     }
 
-    private static void WriteMarkdown(string path, Verification verification, TextWriter stdout)
+    private static void WriteMarkdown(string path, Verification verification, bool mask, TextWriter stdout)
     {
         var full = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(full);
@@ -379,9 +378,20 @@ public static class Program
             Directory.CreateDirectory(directory);
         }
 
-        var markdown = MarkdownReportWriter.Write(verification.Report, verification.Actual, verification.Baseline);
+        var markdown = RenderMarkdown(verification, mask);
         File.WriteAllText(full, markdown, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         stdout.WriteLine($"报告已写入：{full}");
+    }
+
+    /// <summary>
+    /// 报告正文：<paramref name="mask"/> 为真时对 Markdown 做一层脱敏（<see cref="ReportMasker"/>），
+    /// 默认（不给 <c>--mask</c>）与既有输出<b>逐字节一致</b>——脱敏只发生在报告正文，不改渲染逻辑。
+    /// </summary>
+    private static string RenderMarkdown(Verification verification, bool mask)
+    {
+        var markdown = MarkdownReportWriter.Write(
+            verification.Report, verification.Actual, verification.Baseline);
+        return mask ? ReportMasker.Mask(markdown) : markdown;
     }
 
     /// <summary>口令来源：<c>--password-file</c>（去掉行尾换行）或交互掩码输入；两者都失败返回 null（退 1）。</summary>

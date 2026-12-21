@@ -258,6 +258,75 @@ public sealed class CommandLineTests : IDisposable
         Assert.Contains("另有 1 份快照读取失败（已跳过）", stderr, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void Parses_report_with_mask_switch()
+    {
+        var parsed = CommandLine.Parse(["report", "--sn", "210235A1XX", "--mask"]);
+        Assert.True(parsed.IsValid);
+        Assert.True(parsed.Mask);
+
+        // 不给 --mask 时默认关，保证既有输出逐字节不变
+        Assert.False(CommandLine.Parse(["report", "--sn", "210235A1XX"]).Mask);
+    }
+
+    [Fact]
+    public async Task Report_without_mask_keeps_device_identifiers()
+    {
+        var store = new SnapshotStore(_dir);
+        store.Save(TestSnapshots.P0());
+        store.Save(MaskableActual());
+
+        var (code, stdout, _) = await RunAsync("report", "--sn", "210235A1XX", "--store", _dir);
+
+        Assert.Equal(ExitCodes.VerifyFailed, code);
+        Assert.Contains("210235A1XX", stdout, StringComparison.Ordinal);
+        Assert.Contains("192.168.1.99", stdout, StringComparison.Ordinal);
+        Assert.Contains("svcacct", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("***", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Report_with_mask_hides_device_identifiers()
+    {
+        var store = new SnapshotStore(_dir);
+        store.Save(TestSnapshots.P0());
+        store.Save(MaskableActual());
+
+        var plain = await RunAsync("report", "--sn", "210235A1XX", "--store", _dir);
+        var (code, stdout, _) = await RunAsync("report", "--sn", "210235A1XX", "--store", _dir, "--mask");
+
+        // 脱敏只改报告正文，不改校验结论（退出码不变）
+        Assert.Equal(plain.Code, code);
+        Assert.Equal(ExitCodes.VerifyFailed, code);
+
+        Assert.DoesNotContain("210235A1XX", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.168.1.99", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("192.168.1.10", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("svcacct", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("operator", stdout, StringComparison.Ordinal);
+        Assert.DoesNotContain("bmc-01.example.com", stdout, StringComparison.Ordinal);
+        Assert.Contains("***", stdout, StringComparison.Ordinal);
+        // 结构保留
+        Assert.StartsWith("# 服务器还原验收报告", stdout, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Verify_out_report_respects_mask_switch()
+    {
+        var store = new SnapshotStore(_dir);
+        store.Save(TestSnapshots.P0());
+        store.Save(MaskableActual());
+        var plain = Path.Combine(_dir, "plain.md");
+        var masked = Path.Combine(_dir, "masked.md");
+
+        await RunAsync("verify", "--sn", "210235A1XX", "--store", _dir, "--out", plain);
+        await RunAsync("verify", "--sn", "210235A1XX", "--store", _dir, "--out", masked, "--mask");
+
+        Assert.Contains("210235A1XX", File.ReadAllText(plain), StringComparison.Ordinal);
+        Assert.DoesNotContain("210235A1XX", File.ReadAllText(masked), StringComparison.Ordinal);
+        Assert.Contains("***", File.ReadAllText(masked), StringComparison.Ordinal);
+    }
+
     private static async Task<(int Code, string Stdout, string Stderr)> RunAsync(params string[] args)
     {
         var stdout = new StringWriter();
@@ -284,6 +353,30 @@ public sealed class CommandLineTests : IDisposable
     {
         Meta = snapshot.Meta with { Stage = stage, SnapshotId = $"{stage}-{snapshot.Identity.SerialNumber}" }
     };
+
+    /// <summary>
+    /// 一份"带着可脱敏设备标识"的当前快照：改名一个 BMC 账号（差异表出现用户名）、
+    /// 换 BMC IP（差异表出现地址），并塞一条含 FQDN 主机名的 unknown，用作 <c>--mask</c> 用例的数据源。
+    /// </summary>
+    private static Snapshot MaskableActual()
+    {
+        var p0 = TestSnapshots.P0();
+        return p0 with
+        {
+            Meta = p0.Meta with
+            {
+                Stage = "P1",
+                SnapshotId = "P1-210235A1XX-20260102T080000000",
+                CollectedAt = p0.Meta.CollectedAt.AddHours(1),
+                Unknowns = ["bmc.network 不可读：无法连接 bmc-01.example.com"],
+            },
+            Bmc = p0.Bmc with
+            {
+                Users = [new BmcUser("admin", "Administrator", true), new BmcUser("svcacct", "Operator", false)],
+                Network = new BmcNetwork("192.168.1.99", false),
+            },
+        };
+    }
 
     /// <summary>CPU 没采到（unknowns 提到 identity.cpus）→ 关键 R1 规则只能判 Unverified。</summary>
     private static Snapshot WithoutCpuKnowledge()

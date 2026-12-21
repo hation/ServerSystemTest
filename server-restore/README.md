@@ -30,8 +30,8 @@
 ## 2. 当前状态
 
 - **M1「能证明」已完成（只读）**：`probe` / `capture` / `verify` / `report` 四个 CLI 子命令 + GUI。
-  M1 只发 GET，不写 BIOS/RAID/BMC，不重启设备。
-- 测试：216 个用例全绿（`tools\dev\build.ps1 -Target restore -Test`）。
+  M1 只发 GET，不写 BIOS/RAID/BMC，不重启设备。报告支持 `--mask` 脱敏（掩 SN/IP/MAC/主机名/BMC 用户名）后再对外分享。
+- 测试：260 个用例全绿（`tools\dev\build.ps1 -Target restore -Test`）。
 - **M2 才做写设备**（RESET 清盘/删 VD + REPLAY 回灌 BIOS/RAID/BMC + 断点续跑）。
 - M1 明确不采 `os` 域：P0 采集发生在装机前，此时机器上没有系统可采。
 
@@ -66,7 +66,7 @@ server-restore/
    │  ├─ ServerRestore.Cli/    # CLI（net8.0）→ ServerRestore.Cli.exe
    │  └─ ServerRestoreGui/     # WPF（net8.0-windows）→ Server-Restore.exe
    └─ tests/
-      └─ ServerRestore.Tests/  # xUnit（216 用例，全离线）
+      └─ ServerRestore.Tests/  # xUnit（260 用例，全离线）
 ```
 
 共享层复用（不另行造轮子）：

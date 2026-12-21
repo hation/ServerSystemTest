@@ -89,12 +89,38 @@ dmesg_io_label() {
     printf ' (dev=%s SN=%s)' "$dev" "$sn"
 }
 
+# 单设备 /proc/diskstats 累计扇区：$1=设备名，输出 "读扇区 写扇区"（$3 为设备名，$6 读扇区、$10 写扇区）；
+# 设备不在表中（已消失/不存在）输出空串
+per_dev_sectors() {
+    LC_ALL=C awk -v d="$1" '$3 == d { print $6, $10 }' /proc/diskstats 2>/dev/null
+}
+
 cmd_monitor_loop() {
     local dir="$1"
     [ -n "$dir" ] || { echo "用法: stress-test.sh monitor-loop <结果目录>"; exit 1; }
     [ -d "$dir" ] || { echo "结果目录不存在：$dir"; exit 1; }
     local csv="$dir/monitor.csv" pids_file="$dir/stress.pids" interval="$MONITOR_INTERVAL"
-    echo "时间,load1,cpu_usage%,mem_total,mem_used,mem_avail,swap_used,disk_read_MBps,disk_write_MBps" > "$csv"
+    # 按设备过滤的目标盘（整盘）集合：取 devices.txt 每行按空白分列的 token，仅保留 /sys/block 下存在的
+    # 永久整盘设备名（自然排除分区，保留 sd*/nvme*n*/dm-* 等），去重后按出现顺序保存；无 devices.txt/为空则 devs 为空
+    local devs=() dline dtok
+    if [ -s "$dir/devices.txt" ]; then
+        while IFS= read -r dline; do
+            [ -n "$dline" ] || continue
+            for dtok in $dline; do
+                [ -d "/sys/block/$dtok" ] || continue
+                case " ${devs[*]} " in *" $dtok "*) continue ;; esac
+                devs+=("$dtok")
+            done
+        done < "$dir/devices.txt"
+    fi
+    # 表头：原 9 列位置/含义不变；有目标盘时仅在末尾追加 <dev>_read_MBps,<dev>_write_MBps（devs 为空则与旧表头完全一致）
+    local hdr="时间,load1,cpu_usage%,mem_total,mem_used,mem_avail,swap_used,disk_read_MBps,disk_write_MBps" dev
+    for dev in "${devs[@]}"; do
+        hdr="${hdr},${dev}_read_MBps,${dev}_write_MBps"
+    done
+    echo "$hdr" > "$csv"
+    # 每盘累计扇区基线（关联数组，仅保存 devs 内设备），用于逐盘吞吐差值
+    local -A last_r=() last_w=()
 
     # 首采样（/proc/stat 与 /proc/diskstats 基线）
     local stat1 disk1
@@ -148,7 +174,22 @@ cmd_monitor_loop() {
         # 磁盘 IO = 全部设备 sectors 差值 x 512 字节 / 间隔
         io=$(awk -v d1="$disk1" -v d2="$disk2" -v iv="$interval" 'BEGIN{split(d1,a," ");split(d2,b," ");r=(b[1]-a[1])*512/iv/1048576;w=(b[2]-a[2])*512/iv/1048576;if(r<0)r=0;if(w<0)w=0;printf "%.1f,%.1f",r,w}')
 
-        echo "$ts,$load1,$cpu,$mem,$io" >> "$csv"
+        # 每盘吞吐（仅 devs 内目标盘）：cur - 上次扇区差 × 512 / 间隔 → MBps，负值取 0，保留 1 位小数；
+        # 首次无基线（或设备当前不在 diskstats）记 0.0 并建立基线。原整机聚合列 $8/$9 不受影响
+        local dev_suffix="" cur cr cw rd wr
+        for dev in "${devs[@]}"; do
+            cur=$(per_dev_sectors "$dev")
+            if [ -z "${last_r[$dev]:-}" ] || [ -z "$cur" ]; then
+                dev_suffix="${dev_suffix},0.0,0.0"
+            else
+                cr=${cur%% *}; cw=${cur##* }
+                rd=$(awk -v c="$cr" -v p="${last_r[$dev]}" -v iv="$interval" 'BEGIN{d=(c-p)*512/iv/1048576;if(d<0)d=0;printf "%.1f",d}')
+                wr=$(awk -v c="$cw" -v p="${last_w[$dev]}" -v iv="$interval" 'BEGIN{d=(c-p)*512/iv/1048576;if(d<0)d=0;printf "%.1f",d}')
+                dev_suffix="${dev_suffix},${rd},${wr}"
+            fi
+            if [ -n "$cur" ]; then last_r[$dev]=${cur%% *}; last_w[$dev]=${cur##* }; fi
+        done
+        echo "$ts,$load1,$cpu,$mem,$io${dev_suffix}" >> "$csv"
         stat1="$stat2"
         disk1="$disk2"
 

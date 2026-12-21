@@ -355,6 +355,56 @@ rp_monitor_agg() {
     }' "$csv"
 }
 
+# 每盘吞吐表（按设备）：读 $1=任务目录，输出 TSV「设备<TAB>读均值<TAB>读峰值<TAB>写均值<TAB>写峰值」（MBps）。
+# 仅当 monitor.csv 表头第 10 列起存在 <dev>_read_MBps/<dev>_write_MBps 列时输出：逐设备统计全数据行均值与峰值；
+# 无 monitor.csv / 无这些列 → 输出空（静默返回，不报错、不影响报告生成与退出码，既有前 9 列聚合口径不变）
+rp_perdisk_table() {
+    local csv="$1/monitor.csv"
+    [ -f "$csv" ] || return 0
+    LC_ALL=C awk -F',' '
+        NR == 1 {
+            n = 0
+            for (i = 10; i <= NF; i++) {
+                h = $i
+                if (h ~ /_read_MBps$/) {
+                    sub(/_read_MBps$/, "", h)
+                    if (!(h in seen)) { seen[h] = 1; dev[++n] = h }
+                    ri[h] = i
+                } else if (h ~ /_write_MBps$/) {
+                    sub(/_write_MBps$/, "", h)
+                    if (!(h in seen)) { seen[h] = 1; dev[++n] = h }
+                    wi[h] = i
+                }
+            }
+            ndev = n
+            next
+        }
+        {
+            for (k = 1; k <= ndev; k++) {
+                dv = dev[k]
+                if (ri[dv]) { v = $(ri[dv]) + 0; rcnt[dv]++; rsum[dv] += v; if (rcnt[dv] == 1 || v > rmax[dv]) rmax[dv] = v }
+                if (wi[dv]) { v = $(wi[dv]) + 0; wcnt[dv]++; wsum[dv] += v; if (wcnt[dv] == 1 || v > wmax[dv]) wmax[dv] = v }
+            }
+        }
+        END {
+            for (k = 1; k <= ndev; k++) {
+                dv = dev[k]
+                rmean = (rcnt[dv] > 0) ? rsum[dv] / rcnt[dv] : 0
+                wmean = (wcnt[dv] > 0) ? wsum[dv] / wcnt[dv] : 0
+                printf "%s\t%.1f\t%.1f\t%.1f\t%.1f\n", dv, rmean, rmax[dv] + 0, wmean, wmax[dv] + 0
+            }
+        }' "$csv"
+}
+
+# 单任务目录的每盘吞吐 Markdown 行：$1=任务目录 $2=任务展示名
+rp_perdisk_rows() {
+    local d="$1" name="$2" dv rm rx wm wx
+    rp_perdisk_table "$d" | while IFS=$'\t' read -r dv rm rx wm wx; do
+        [ -n "$dv" ] || continue
+        printf '| %s | %s | %s | %s | %s | %s |\n' "$name" "$dv" "$rm" "$rx" "$wm" "$wx"
+    done
+}
+
 # 设备标识：优先 hostname；否则「系统盘+数据盘组合」摘要（sys-sde446G-4data）
 rp_device_id() {
     local root="$1" info host sys sysname sysz cap ndata dev
@@ -1181,8 +1231,8 @@ rp_summary_risks() {
     done
     printf '| 中 | 内存余量偏紧 | 各机可用内存最低 %sG（详见单机报告） | 如需更大安全边界可下调 FULL_VMBYTES 1G，或减少 1 路并发盘 |\n' \
         "$(rp_range_col 16)"
-    printf '| 中 | 单盘速率无法归属 | monitor.csv 磁盘指标取整机 /proc/diskstats 汇总 | 采集增加按设备过滤，输出每盘吞吐 |\n'
-    printf '| 低 | 设备唯一标识缺失 | 未采集主机名/整机 SN，只能按盘位组合指代 | info-before.txt 增加 hostname 与 dmidecode -t 1 序列号 |\n'
+    printf '| 已改进 | 单盘速率可归属 | monitor.csv 已按 devices.txt 目标盘在末尾追加每盘吞吐列（整机聚合列保留、前 9 列不变） | 已实现，采集输出 <dev>_read_MBps/<dev>_write_MBps |\n'
+    printf '| 已改进 | 设备标识已明确 | info-before.txt 已采集 hostname 与 dmidecode -t 1 整机序列号，设备标识优先用主机名 | 已实现，无需再按盘位组合指代 |\n'
     printf '| 低 | cwd 归属校验偏弱 | 与同快照派生集合自比，恒 PASS | 改为与 hdd_dirs/计划目录比对 |\n'
     printf '| 已关闭 | 复盘误判 hdd 任务异常 | hog 子进程被计入进程总数 | v1.5.3 已修（按 hog 数判定），重跑复盘全部 PASS |\n'
     echo
@@ -1412,12 +1462,31 @@ rp_write_report_part2() {
     echo
     printf -- '- 原始数据：%s%s/%s（%smonitor.csv%s、%sruntime-snapshot.txt%s、%sstatus.txt%s、%ssummary.txt%s、%srun-config.txt%s、%sactual-params.txt%s、%sinfo-before.txt%s）\n' \
         "$bt" "$R_ROOT" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt"
-    printf -- '- **单盘速率无法归属**：%smonitor.csv%s 的磁盘读写取整机 %s/proc/diskstats%s 汇总，不能拆单盘吞吐；如需单盘指标需增加按设备过滤的采集。\n' \
-        "$bt" "$bt" "$bt" "$bt"
-    printf -- '- **设备标识依赖 hostname**：本次未采集主机名/整机 SN，设备标识退化为「系统盘 + 数据盘组合」摘要；建议 %sinfo-before.txt%s 增加 %shostname%s 与 %sdmidecode -t 1%s。\n' \
+    printf -- '- **单盘速率**：%smonitor.csv%s 原有磁盘读写取整机 %s/proc/diskstats%s 汇总；现已按 %sdevices.txt%s 目标盘在末尾追加每盘 %s<dev>_read_MBps%s / %s<dev>_write_MBps%s 列（前 9 列含义不变）。\n' \
+        "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt" "$bt"
+    printf -- '- **设备标识**：%sinfo-before.txt%s 已采集 %shostname%s 与 %sdmidecode -t 1%s 整机序列号，设备标识优先用主机名。\n' \
         "$bt" "$bt" "$bt" "$bt" "$bt" "$bt"
     printf -- '- **cwd 归属校验偏弱**（既有缺陷）：%s每个 hdd cwd 在 dirs 集合内%s 与同快照派生集合自比，恒为 PASS，目前靠「hog 数 vs cwd 集合数」间接把关。\n' \
         "$bt" "$bt"
+    echo
+    echo "## 七、每盘吞吐（按设备）"
+    echo
+    # 依赖 monitor.csv 追加的每盘列（<dev>_read_MBps/<dev>_write_MBps）；逐任务目录、逐设备统计全数据行均值/峰值
+    local pd_all="" pd_rows
+    for ((i = 1; i <= R_T_N; i++)); do
+        pd_rows="$(rp_perdisk_rows "${R_T_DIR[$i]}" "${R_T_NAME[$i]}")"
+        # 命令替换会吃掉每行末尾换行，逐任务补回换行，避免相邻任务表格行拼到同一行
+        [ -n "$pd_rows" ] && pd_all="${pd_all}${pd_rows}"$'\n'
+    done
+    if [ -n "$pd_all" ]; then
+        printf '%smonitor.csv%s 按 %sdevices.txt%s 目标盘追加的每盘吞吐列（全数据行，首采样为 0.0）：\n' "$bt" "$bt" "$bt" "$bt"
+        echo
+        echo "| 任务 | 设备 | 读 均值（MBps） | 读 峰值（MBps） | 写 均值（MBps） | 写 峰值（MBps） |"
+        echo "|---|---|---|---|---|---|"
+        printf '%s\n' "$pd_all"
+    else
+        echo "（本次未采集每盘吞吐列，磁盘指标为整机 /proc/diskstats 汇总）"
+    fi
 }
 
 

@@ -603,6 +603,12 @@ cmd_start() {
     write_disk_map "$dir/disk-map.txt"
 
     {
+        echo "==== hostname ===="
+        hostname 2>&1
+        echo "==== dmidecode -t 1 ===="
+        if ! "$DMI_BIN" -t 1 2>&1; then
+            echo "dmidecode 不可用（$DMI_BIN），无法采集整机序列号"
+        fi
         echo "==== lscpu ===="
         lscpu 2>&1
         echo "==== free -h ===="

@@ -405,6 +405,8 @@ tail -f /root/stress-test/<时间戳>-<类型>/monitor.csv
 
 内存各字段单位为 kB；磁盘 IO 为全设备读写速率（MB/s）；纯文本 CSV，拷回后可直接用 Excel 打开。
 
+当任务存在 `devices.txt` 目标盘（hdd/combo）时，会在上述 9 列之后**按设备追加** `<dev>_read_MBps,<dev>_write_MBps`（逐盘读写速率，MB/s）；**前 9 列顺序与含义不变**，无 `devices.txt` 时不追加、表头与上面完全一致。只有 `devices.txt` 中在 `/sys/block` 下存在的整盘设备名（自动排除分区）才生成对应列。
+
 ### 4.3 手动停止
 
 ```bash
@@ -800,8 +802,8 @@ bash stress-report.sh --dir /mnt/usb/A1,/mnt/usb/B1
 
 ### 13.8 局限说明（必须在报告里如实保留）
 
-- **单盘速率无法归属**：`monitor.csv` 的磁盘读写取整机 `/proc/diskstats` 汇总，只能给整机吞吐，不能拆单盘；需要单盘指标要另加按设备过滤的采集；
-- **设备标识依赖 hostname**：当前 `info-before.txt` 不采集主机名/整机 SN，多机只能按「系统盘 + 数据盘组合」指代；建议补 `hostname` 与 `dmidecode -t 1`；
+- **单盘速率可归属**：`monitor.csv` 在原 9 列（整机 `/proc/diskstats` 汇总）之后，按 `devices.txt` 目标盘**按设备追加** `<dev>_read_MBps,<dev>_write_MBps`；报告「七、每盘吞吐（按设备）」小节按设备列出读/写均值与峰值（前 9 列顺序与含义不变）；
+- **设备标识已明确**：`info-before.txt` 已采集 `hostname` 与 `dmidecode -t 1` 整机序列号，设备标识优先用主机名（主机名采集不到时才退化为「系统盘 + 数据盘组合」指代）；
 - **cwd 归属校验偏弱**：`每个 hdd cwd 在 dirs 集合内` 与同快照派生集合自比恒为 PASS，目前靠「hog 数 vs cwd 集合数」间接把关；
 - 报告是**证据归纳**，不替代硬件巡检与业务验证；判定规则阈值（95%/75%/80%/500 MB/s/5%）是验收门槛，换项目口径需同步改脚本与本节表格。
 

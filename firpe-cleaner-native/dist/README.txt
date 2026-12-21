@@ -606,3 +606,5 @@ v43 changes (boot entry picker dialog bottom margin):
 - The dialog window is slightly taller to make room for the margin.
 - Layout/geometry only - no functional change: the list contents,
   checkbox selection, delete and restore behaviour are identical to v42.
+
+版本唯一来源：../VERSION

@@ -5,12 +5,14 @@ tools\dev\deploy.ps1 —— 安全部署到运行目录（占用检测 + 备份 
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target fru
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target config -Force
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target aoto -ZipPath .\aoto-dev-ops\dist\aoto-dev-ops-gui.zip
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target barcode -DryRun
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target restore -DryRun
 
 参数：
-  -Target   fru / config / aoto / restore / all（默认 all，逗号分隔）
-            all = fru + config + aoto；restore 只在显式指定时部署（需先跑 server-restore\gui\pack-gui.ps1），
-            避免缺 restore 包时把既有三件套的部署一起挡掉
+  -Target   fru / config / aoto / barcode / restore / all（默认 all，逗号分隔）
+            all = fru + config + aoto；barcode 与 restore 只在显式指定时部署
+            （barcode 需先跑 barcode-scan\gui\pack-gui.ps1，restore 需先跑 server-restore\gui\pack-gui.ps1），
+            避免缺包时把既有三件套的部署一起挡掉
   -ZipPath  可选；指定后只部署该 zip（要求只有一个 target），默认用各工具 dist\ 下的使用版 zip
   -Force    强杀正在运行的对应进程（含残留的常驻 Session worker）后再部署
   -DryRun   只做前置检查、占用检测与常驻 worker 探测，打印将要执行的动作后退出：
@@ -64,6 +66,14 @@ $tools = [ordered]@{
         Zip      = 'aoto-dev-ops\dist\aoto-dev-ops-gui.zip'
         Version  = 'aoto-dev-ops\VERSION'
     }
+    barcode = [pscustomobject]@{
+        Key      = 'barcode'
+        Process  = 'Barcode-Scan-Gui'
+        Exe      = 'Barcode-Scan-Gui.exe'
+        Dest     = 'C:\barcode-scan-gui'
+        Zip      = 'barcode-scan\dist\barcode-scan-gui.zip'
+        Version  = 'barcode-scan\VERSION'
+    }
     restore = [pscustomobject]@{
         Key      = 'restore'
         Process  = 'Server-Restore'
@@ -76,14 +86,14 @@ $tools = [ordered]@{
 
 function Resolve-Targets {
     param([string[]]$Raw)
-    $valid = @('fru', 'config', 'aoto', 'restore', 'all')
+    $valid = @('fru', 'config', 'aoto', 'barcode', 'restore', 'all')
     $list = @()
     foreach ($item in $Raw) {
         foreach ($part in ($item -split ',')) {
             $p = $part.Trim().ToLowerInvariant()
             if (-not $p) { continue }
             if ($valid -notcontains $p) {
-                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/restore/all）" -f $part) -ForegroundColor Red
+                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/barcode/restore/all）" -f $part) -ForegroundColor Red
                 exit 1
             }
             if ($p -eq 'all') { $list += @('fru', 'config', 'aoto') } else { $list += $p }

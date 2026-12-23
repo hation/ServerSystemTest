@@ -2,13 +2,14 @@
 
 ## 1. 仓库结构
 
-三个 WPF 工具 + 两个共享库 + 各自测试工程：
+四个 WPF 工具 + 两个共享库 + 各自测试工程（`barcode-scan` 自带 Core，不使用 `shared\gui`）：
 
 | 模块 | GUI 工程 | 共享/Core | 测试工程 | 打包脚本 | 产物 |
 | --- | --- | --- | --- | --- | --- |
 | FRU | `h3c-bios-config\gui\src\H3CFruGui\H3CFruGui.csproj` | `h3c-bios-config\gui\src\H3CFruGui.Core` | `h3c-bios-config\gui\tests\H3CFruGui.Tests` | `h3c-bios-config\gui\pack-gui.ps1` | `h3c-bios-config\dist\h3c-fru-gui.zip` |
 | BIOS Config | `h3c-bios-config\gui\src\H3CConfigGui\H3CConfigGui.csproj` | `h3c-bios-config\gui\src\H3CConfigGui.Core` | `h3c-bios-config\gui\tests\H3CConfigGui.Tests` | `h3c-bios-config\gui\pack-config-gui.ps1` | `h3c-bios-config\dist\h3c-config-gui.zip` |
 | 批量装机 | `aoto-dev-ops\gui\src\AotoDevOpsGui\AotoDevOpsGui.csproj` | `aoto-dev-ops\gui\src\AotoDevOpsGui.Core` | `aoto-dev-ops\gui\tests\AotoDevOpsGui.Tests` | `aoto-dev-ops\gui\pack-gui.ps1` | `aoto-dev-ops\dist\aoto-dev-ops-gui.zip` |
+| 手机拍码汇总 | `barcode-scan\gui\src\BarcodeScanGui\BarcodeScanGui.csproj` | `barcode-scan\gui\src\BarcodeScanGui.Core` | `barcode-scan\gui\tests\BarcodeScanGui.Tests` | `barcode-scan\gui\pack-gui.ps1` | `barcode-scan\dist\barcode-scan-gui.zip` |
 
 共享层：
 
@@ -16,9 +17,9 @@
 - `shared\gui\ServerTools.Gui.Wpf\ServerTools.Gui.Wpf.csproj`（net8.0-windows）
 - 测试：`shared\gui\ServerTools.Gui.Core.Tests\ServerTools.Gui.Core.Tests.csproj`
 
-运行目录 / 进程名：`C:\h3c-fru-gui`（`H3C-FRU-Gui`）、`C:\h3c-config-gui`（`H3C-Config-Gui`）、`C:\aoto-dev-ops-gui`（`Aoto-DevOps-Gui`）。
+运行目录 / 进程名：`C:\h3c-fru-gui`（`H3C-FRU-Gui`）、`C:\h3c-config-gui`（`H3C-Config-Gui`）、`C:\aoto-dev-ops-gui`（`Aoto-DevOps-Gui`）、`C:\barcode-scan-gui`（`Barcode-Scan-Gui`，手机拍码汇总）。
 
-VERSION：`h3c-bios-config\gui\VERSION`（FRU 与 Config 共用）、`aoto-dev-ops\VERSION`。
+VERSION：`h3c-bios-config\gui\VERSION`（FRU 与 Config 共用）、`aoto-dev-ops\VERSION`、`barcode-scan\VERSION`。
 
 开发期脚本：`tools\dev\build.ps1`、`tools\dev\deploy.ps1`（见 `tools\dev\README.md`）。
 
@@ -38,14 +39,17 @@ dotnet test aoto-dev-ops\gui\tests\AotoDevOpsGui.Tests\AotoDevOpsGui.Tests.cspro
 # 增量构建/测试（开发期首选）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target fru -Test
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target shared -Test -Filter "FullyQualifiedName~FileCredentialStore"
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target barcode -Test
 
 # 部署（先 close 进程或用 -Force）
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target fru
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\deploy.ps1 -Target barcode
 
 # 打包（仅验收前）
 powershell -NoProfile -ExecutionPolicy Bypass -File h3c-bios-config\gui\pack-gui.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File h3c-bios-config\gui\pack-config-gui.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File aoto-dev-ops\gui\pack-gui.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File barcode-scan\gui\pack-gui.ps1
 ```
 
 ## 4. 硬性规则
@@ -65,6 +69,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File aoto-dev-ops\gui\pack-gui.ps
 | 仅 FRU | `build.ps1 -Target fru -Test` |
 | 仅 BIOS Config | `build.ps1 -Target config -Test` |
 | 仅批量装机 | `build.ps1 -Target aoto -Test` |
+| 仅手机拍码汇总 | `build.ps1 -Target barcode -Test` |
 | 脚本（`*.ps1`） | 对应工具测试 + 手动跑一次受影响脚本 |
 | UI 验收 | `h3c-bios-config\docs\使用手册-命令版.md` 对应章节；批量装机见 `aoto-dev-ops\docs\operation-manual.md` |
 

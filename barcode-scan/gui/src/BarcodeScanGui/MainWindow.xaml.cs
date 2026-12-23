@@ -1,11 +1,15 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
-using System.IO;
 using System.Windows;
 using System.Windows.Threading;
+using BarcodeScanGui.Core.Excel;
+using BarcodeScanGui.Core.Export;
 using BarcodeScanGui.Core.Models;
 using BarcodeScanGui.Core.Presentation;
+using BarcodeScanGui.Core.Scanning;
+using BarcodeScanGui.Core.Security;
+using BarcodeScanGui.Core.Storage;
 using BarcodeScanGui.Services;
 using BarcodeScanGui.ViewModels;
 
@@ -16,11 +20,16 @@ public partial class MainWindow : HandyControl.Controls.Window
     private readonly ObservableCollection<ScanResultRow> _rows = new();
     private readonly Dictionary<string, ScanResult> _results = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _timer;
+    private readonly DispatcherTimer _autoExportTimer;
+    private readonly AutoExportGate _exportGate = new();
 
     private ScanSession? _session;
     private DateTime _batchStartedAt = DateTime.Now;
     private int _seq;
+    private int _lastUploadCount;
+    private DedupMode _dedupMode = DedupMode.Deduplicate;
     private bool _linkGuard;
+    private bool _firewallGuard;
     private bool _closingConfirmed;
     private bool _windowClosed;
     private bool _starting;
@@ -35,6 +44,9 @@ public partial class MainWindow : HandyControl.Controls.Window
             UpdateStats();
             UpdateStatusLamp();
         };
+
+        _autoExportTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _autoExportTimer.Tick += OnAutoExportTick;
 
         ResultGrid.ItemsSource = _rows;
         _rows.CollectionChanged += (_, _) => UpdateEmptyHint();
@@ -51,7 +63,11 @@ public partial class MainWindow : HandyControl.Controls.Window
         DedupCombo.ItemsSource = new[] { "去重合并", "逐条保留" };
         DedupCombo.SelectedIndex = 0;
 
+        // 默认勾选「保存原图」；此时会话尚未创建，勾选事件不会真的切换。
+        SaveOriginalsCheck.IsChecked = true;
+
         _timer.Start();
+        _autoExportTimer.Start();
         await StartSessionAsync();
     }
 
@@ -87,13 +103,25 @@ public partial class MainWindow : HandyControl.Controls.Window
             _seq = 0;
             _rows.Clear();
             _results.Clear();
+            _exportGate.ResetBatch();
+            _lastUploadCount = 0;
+
+            // 新会话默认保存原图；沿用界面上的开关状态（相同则不重启服务）。
+            await session.SetSaveOriginalsAsync(SaveOriginalsCheck.IsChecked == true);
 
             PopulateAddresses(session);
             RefreshLink();
             SetControlsEnabled(true);
             UpdateStats();
             UpdateStatusLamp();
-            SetStatus("服务已启动：手机扫码后一次可多选 20 张上传，点「完成」后自动汇总。");
+
+            var firewall = await ApplyFirewallAsync(session.Port, enable: true);
+            if (!firewall.Success)
+            {
+                ShowHint(firewall.Message + "；若手机打不开页面，请在 Windows 防火墙手动放行本程序或该端口。");
+            }
+
+            SetStatus("服务已启动：手机扫码后一次可多选 20 张上传，点「完成」或 60 秒无新上传会自动导出 Excel。");
         }
         catch (Exception ex)
         {
@@ -120,7 +148,39 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private void OnSessionBatchDone(object? sender, EventArgs e)
     {
-        Post(() => SetStatus("手机已点「完成」；等待剩余图片识别结束后再导出（导出由后续任务接线）。"));
+        Post(() => { _ = HandleBatchDoneAsync(); });
+    }
+
+    private async Task HandleBatchDoneAsync()
+    {
+        SetStatus("手机已点「完成」，正在等待在途上传与识别结束后导出 Excel…");
+        await ExportAsync(auto: false);
+    }
+
+    private async void OnAutoExportTick(object? sender, EventArgs e)
+    {
+        var session = _session;
+        if (session is null)
+        {
+            return;
+        }
+
+        // 上传计数增长即视为有新上传：重置 60 秒静默窗口（1 秒采样足够，不会漏掉窗口）。
+        var uploaded = session.UploadedCount;
+        if (uploaded != _lastUploadCount)
+        {
+            _lastUploadCount = uploaded;
+            _exportGate.NotifyUpload(DateTime.Now);
+        }
+
+        _exportGate.Enabled = AutoExportCheck.IsChecked == true;
+        if (!_exportGate.ShouldAutoExport(DateTime.Now))
+        {
+            return;
+        }
+
+        SetStatus("已 60 秒无新上传，正在自动导出 Excel…");
+        await ExportAsync(auto: true);
     }
 
     private void Post(Action action)
@@ -236,7 +296,200 @@ public partial class MainWindow : HandyControl.Controls.Window
         NewBatchBtn.IsEnabled = enabled;
         ReidentifyBtn.IsEnabled = enabled;
         OpenOutputBtn.IsEnabled = enabled;
+        ExportBtn.IsEnabled = enabled;
+        SaveOriginalsCheck.IsEnabled = enabled;
         AddressCombo.IsEnabled = enabled;
+    }
+
+    private async void Export_Click(object sender, RoutedEventArgs e) => await ExportAsync(auto: false);
+
+    /// <summary>
+    /// 导出入口（手动 / 完成 / 60 秒静默）：先拿闸门保证并发只导一次，再等上传与识别全部结束，最后原子落盘。
+    /// 单次失败只提示并保留闸门可重试，不影响后续自动导出触发。
+    /// </summary>
+    private async Task<bool> ExportAsync(bool auto)
+    {
+        var session = _session;
+        if (session is null)
+        {
+            SetStatus("上传服务未启动，暂时无法导出。");
+            return false;
+        }
+
+        if (!_exportGate.TryBeginExport())
+        {
+            if (!auto)
+            {
+                SetStatus("正在导出上一份 Excel，请稍候再点。");
+            }
+
+            return false;
+        }
+
+        ExportBtn.IsEnabled = false;
+        var success = false;
+
+        try
+        {
+            if (!auto)
+            {
+                SetStatus("正在等待在途上传与识别全部结束后导出…");
+            }
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await ExportSettle.WaitAsync(
+                session.WaitIdleAsync,
+                () => session.UploadedCount,
+                () => session.InFlightCount,
+                ExportSettle.DefaultSettleWindow,
+                cts.Token);
+
+            var results = _results.Values.ToList();
+            var mode = _dedupMode;
+            var batchDirectory = session.BatchDirectory;
+
+            var (path, error) = await Task.Run(() => WriteExcel(batchDirectory, results, mode));
+
+            if (path is null)
+            {
+                SetStatus("导出失败：" + (error ?? "未知原因") + "；结果表已保留，可重试导出。");
+                ShowHint("导出 Excel 失败：" + (error ?? "未知原因"));
+            }
+            else
+            {
+                success = true;
+                NetworkHint.Visibility = Visibility.Collapsed;
+                SetStatus($"已导出 Excel（{results.Count} 张图片的结果）：{path}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            SetStatus("导出台账超时：仍有图片在上传或识别，请稍后重试导出。");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("导出失败：" + ex.Message);
+        }
+        finally
+        {
+            _exportGate.EndExport(success, DateTime.Now);
+            ExportBtn.IsEnabled = _session is not null;
+            UpdateStatusLamp();
+        }
+
+        return success;
+    }
+
+    private static (string? Path, string? Error) WriteExcel(
+        string batchDirectory,
+        IReadOnlyList<ScanResult> results,
+        DedupMode mode)
+    {
+        var path = ExcelExporter.Export(batchDirectory, results, mode, out var error);
+        return (path, error);
+    }
+
+    private async Task<FirewallRuleResult> ApplyFirewallAsync(int port, bool enable)
+    {
+        if (port <= 0)
+        {
+            return new FirewallRuleResult(false, false, "上传服务端口未就绪，暂不能设置防火墙规则。");
+        }
+
+        FirewallCheck.IsEnabled = false;
+
+        FirewallRuleResult result;
+        try
+        {
+            result = await Task.Run(() => enable
+                ? FirewallRules.EnsureInboundRule(port)
+                : FirewallRules.RemoveRule(port));
+        }
+        catch (Exception ex)
+        {
+            result = new FirewallRuleResult(false, false, "防火墙规则处理异常：" + ex.Message);
+        }
+
+        // 回填开关状态：成功即为目标状态，失败回退到相反状态，避免界面与实际规则不一致。
+        _firewallGuard = true;
+        try
+        {
+            FirewallCheck.IsChecked = result.Success ? enable : !enable;
+            FirewallCheck.IsEnabled = _session is not null;
+        }
+        finally
+        {
+            _firewallGuard = false;
+        }
+
+        return result;
+    }
+
+    private async void FirewallCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_firewallGuard)
+        {
+            return;
+        }
+
+        var session = _session;
+        if (session is null || session.Port <= 0)
+        {
+            return;
+        }
+
+        var enable = FirewallCheck.IsChecked == true;
+        var result = await ApplyFirewallAsync(session.Port, enable);
+
+        if (result.Success)
+        {
+            NetworkHint.Visibility = Visibility.Collapsed;
+            SetStatus(result.Message);
+        }
+        else
+        {
+            ShowHint(result.Message);
+            SetStatus("防火墙规则处理失败，可继续使用；若手机打不开页面请手动放行本程序。");
+        }
+    }
+
+    private async void SaveOriginals_Changed(object sender, RoutedEventArgs e)
+    {
+        var session = _session;
+        if (session is null)
+        {
+            return;
+        }
+
+        var save = SaveOriginalsCheck.IsChecked == true;
+        SaveOriginalsCheck.IsEnabled = false;
+        try
+        {
+            await session.SetSaveOriginalsAsync(save);
+            SetStatus(save
+                ? $"已开启保存原图：新上传的照片归档到 {session.ImagesDirectory}"
+                : "已关闭保存原图：新上传的照片只用于识别，识别完成后立即删除。");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("切换保存原图失败：" + ex.Message);
+        }
+        finally
+        {
+            SaveOriginalsCheck.IsEnabled = _session is not null;
+        }
+    }
+
+    private void DedupCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
+    {
+        _dedupMode = DedupCombo.SelectedIndex == 1 ? DedupMode.KeepAll : DedupMode.Deduplicate;
+
+        var session = _session;
+        if (session is not null && session.UploadedCount > 0)
+        {
+            SetStatus("去重模式已切换为「" + (_dedupMode == DedupMode.KeepAll ? "逐条保留" : "去重合并")
+                + "」，导出 Excel 时按新模式生成列。");
+        }
     }
 
     private void CopyLink_Click(object sender, RoutedEventArgs e)
@@ -309,41 +562,42 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
-    private void NewBatch_Click(object sender, RoutedEventArgs e)
+    private async void NewBatch_Click(object sender, RoutedEventArgs e)
     {
-        var session = _session;
-        if (session is null)
+        if (_session is null)
         {
             return;
         }
+
+        NewBatchBtn.IsEnabled = false;
+        var saveOriginals = SaveOriginalsCheck.IsChecked == true;
 
         try
         {
-            session.ResetBatch();
-        }
-        catch (Exception ex)
-        {
-            SetStatus("开新批次失败：" + ex.Message);
-            return;
-        }
+            // 先停旧会话（等队列与 worker 收尾），再起新会话：端口与 token 重新生成。
+            await DisposeSessionAsync();
 
-        _rows.Clear();
-        _results.Clear();
-        _seq = 0;
-        _batchStartedAt = DateTime.Now;
-        UpdateEmptyHint();
-        UpdateStats();
-        SetStatus("已开新批次，等待手机上传。");
+            _rows.Clear();
+            _results.Clear();
+            _seq = 0;
+            _batchStartedAt = DateTime.Now;
+            _exportGate.ResetBatch();
+            _lastUploadCount = 0;
+            UpdateEmptyHint();
+            UpdateStats();
+
+            SaveOriginalsCheck.IsChecked = saveOriginals;
+            await StartSessionAsync();
+            SetStatus("已开新批次（新链接与二维码），等待手机上传。");
+        }
+        finally
+        {
+            NewBatchBtn.IsEnabled = _session is not null;
+        }
     }
 
     private async void Reidentify_Click(object sender, RoutedEventArgs e)
     {
-        var session = _session;
-        if (session is null)
-        {
-            return;
-        }
-
         var names = ResultGrid.SelectedItems
             .OfType<ScanResultRow>()
             .Select(r => r.SourceImage)
@@ -354,6 +608,23 @@ public partial class MainWindow : HandyControl.Controls.Window
         if (names.Count == 0)
         {
             SetStatus("请先在结果表选中要重新识别的行（按住 Ctrl 可多选），再点「重新识别」。");
+            return;
+        }
+
+        await ReidentifyImagesAsync(names);
+    }
+
+    private async Task ReidentifyImagesAsync(IReadOnlyList<string> names)
+    {
+        var session = _session;
+        if (session is null)
+        {
+            return;
+        }
+
+        if (!session.SaveOriginals)
+        {
+            SetStatus("已关闭「保存原图」，历史图片识别后已删除，无法重新识别；请让手机重新上传。");
             return;
         }
 
@@ -373,6 +644,103 @@ public partial class MainWindow : HandyControl.Controls.Window
         UpdateStats();
         await session.ReidentifyAsync(names);
         SetStatus($"已重新识别 {names.Count} 张图片，识别完成后结果表会自动追加。");
+    }
+
+    private void DeleteRow_Click(object sender, RoutedEventArgs e)
+    {
+        var selected = ResultGrid.SelectedItems.OfType<ScanResultRow>().ToList();
+        if (selected.Count == 0)
+        {
+            SetStatus("请先选中要删除的行（按住 Ctrl 可多选）。");
+            return;
+        }
+
+        var imagesToDrop = new List<string>();
+        foreach (var row in selected)
+        {
+            if (string.IsNullOrEmpty(row.Text))
+            {
+                // 未识别/解码失败的占位行：整张图片的结果一起删掉。
+                imagesToDrop.Add(row.SourceImage);
+            }
+            else
+            {
+                RemoveHit(row);
+            }
+
+            _rows.Remove(row);
+        }
+
+        foreach (var name in imagesToDrop)
+        {
+            if (_results.TryGetValue(name, out var result) && result.Hits.Count == 0)
+            {
+                _results.Remove(name);
+            }
+        }
+
+        UpdateEmptyHint();
+        UpdateStats();
+        SetStatus($"已删除 {selected.Count} 行，导出的 Excel 不再包含这些内容。");
+    }
+
+    private void RemoveHit(ScanResultRow row)
+    {
+        if (!_results.TryGetValue(row.SourceImage, out var result))
+        {
+            return;
+        }
+
+        var hits = result.Hits
+            .Where(h => !(h.IndexInImage == row.IndexInImage
+                && string.Equals(h.Text, row.Text, StringComparison.Ordinal)))
+            .ToList();
+
+        if (hits.Count == 0)
+        {
+            _results.Remove(row.SourceImage);
+        }
+        else
+        {
+            _results[row.SourceImage] = result with { Hits = hits };
+        }
+    }
+
+    private async void ReidentifyRow_Click(object sender, RoutedEventArgs e)
+    {
+        var names = ResultGrid.SelectedItems
+            .OfType<ScanResultRow>()
+            .Select(r => r.SourceImage)
+            .Where(n => !string.IsNullOrWhiteSpace(n))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (names.Count == 0)
+        {
+            SetStatus("请先选中要重新识别的行。");
+            return;
+        }
+
+        await ReidentifyImagesAsync(names);
+    }
+
+    private void CopyCode_Click(object sender, RoutedEventArgs e)
+    {
+        if (ResultGrid.SelectedItem is not ScanResultRow row || string.IsNullOrEmpty(row.Text))
+        {
+            SetStatus("请先选中含码内容的行再复制。");
+            return;
+        }
+
+        try
+        {
+            Clipboard.SetText(row.Text);
+            SetStatus("已复制码内容：" + row.Text);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("复制失败：" + ex.Message);
+        }
     }
 
     private void OpenOutput_Click(object sender, RoutedEventArgs e)
@@ -432,6 +800,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             _closingConfirmed = true;
             _windowClosed = true;
             _timer.Stop();
+            _autoExportTimer.Stop();
 
             if (_session is not null)
             {
@@ -453,33 +822,10 @@ public partial class MainWindow : HandyControl.Controls.Window
     {
         _windowClosed = true;
         _timer.Stop();
+        _autoExportTimer.Stop();
         base.OnClosed(e);
     }
 
-    /// <summary>输出根目录：程序目录下 <c>output</c> 可写优先，否则回退「我的文档\BarcodeScan」。</summary>
-    private static string ResolveOutputRoot()
-    {
-        var executableRoot = Path.Combine(AppContext.BaseDirectory, "output");
-        var documentsRoot = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),
-            "BarcodeScan");
-
-        foreach (var candidate in new[] { executableRoot, documentsRoot })
-        {
-            try
-            {
-                Directory.CreateDirectory(candidate);
-                var probe = Path.Combine(candidate, ".write-test");
-                File.WriteAllText(probe, "ok");
-                File.Delete(probe);
-                return candidate;
-            }
-            catch (Exception)
-            {
-                // 不可写就试下一个
-            }
-        }
-
-        return documentsRoot;
-    }
+    /// <summary>输出根目录：程序目录下 <c>output</c> 可写优先，否则回退 <c>%USERPROFILE%\Documents\BarcodeScan</c>。</summary>
+    private static string ResolveOutputRoot() => BatchPaths.ResolveOutputRoot();
 }

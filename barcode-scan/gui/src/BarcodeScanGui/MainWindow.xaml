@@ -103,6 +103,13 @@
                 EnableRowVirtualization="True"
                 VirtualizingPanel.IsVirtualizing="True"
                 VirtualizingPanel.VirtualizationMode="Recycling">
+        <DataGrid.ContextMenu>
+          <ContextMenu>
+            <MenuItem Header="删除该行" Click="DeleteRow_Click"/>
+            <MenuItem Header="重新识别该图片" Click="ReidentifyRow_Click"/>
+            <MenuItem Header="复制码内容" Click="CopyCode_Click"/>
+          </ContextMenu>
+        </DataGrid.ContextMenu>
         <DataGrid.Columns>
           <DataGridTextColumn Header="序号" Binding="{Binding Seq}" Width="60"/>
           <DataGridTextColumn Header="码内容" Binding="{Binding Text}" Width="*"/>
@@ -125,17 +132,21 @@
       <WrapPanel Margin="{StaticResource Spacing.XS}">
         <TextBlock Text="去重模式：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
                    Margin="{StaticResource Spacing.S}"/>
-        <hc:ComboBox x:Name="DedupCombo" Width="140" Height="34" SelectedIndex="0" Margin="{StaticResource Spacing.XS}"/>
+        <hc:ComboBox x:Name="DedupCombo" Width="140" Height="34" SelectedIndex="0"
+                     SelectionChanged="DedupCombo_SelectionChanged" Margin="{StaticResource Spacing.XS}"/>
 
         <TextBlock Text="上传画质：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
                    Margin="{StaticResource Spacing.S}"/>
         <hc:ComboBox x:Name="QualityCombo" Width="150" Height="34" DisplayMemberPath="Label"
                      SelectionChanged="QualityCombo_SelectionChanged" Margin="{StaticResource Spacing.XS}"/>
 
-        <CheckBox x:Name="SaveOriginalsCheck" Content="保存原图" IsChecked="True"
-                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+        <CheckBox x:Name="SaveOriginalsCheck" Content="保存原图" IsEnabled="False"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                  Checked="SaveOriginals_Changed" Unchecked="SaveOriginals_Changed"
+                  ToolTip="关闭后照片只用于识别，识别完成立即删除，不占磁盘"/>
         <CheckBox x:Name="AutoExportCheck" Content="完成后自动导出" IsChecked="True"
-                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                  ToolTip="打开后：60 秒无新上传自动导出 Excel；手机点「完成」一律立即导出"/>
 
         <Button x:Name="NewBatchBtn" Content="新批次" Style="{StaticResource ButtonDefault}"
                 Width="92" Height="34" Click="NewBatch_Click" Margin="{StaticResource Spacing.S}"
@@ -145,14 +156,15 @@
                 IsEnabled="False"/>
         <Button x:Name="ExportBtn" Content="导出 Excel" Style="{StaticResource ButtonPrimary}"
                 Foreground="{StaticResource ButtonTextBrush}"
-                Width="110" Height="34" Margin="{StaticResource Spacing.S}"
-                IsEnabled="False" ToolTip="导出功能由后续任务接线"/>
+                Width="110" Height="34" Click="Export_Click" Margin="{StaticResource Spacing.S}"
+                IsEnabled="False" ToolTip="把结果表导出为 Excel（同批次重复导出会覆盖同名文件）"/>
         <Button x:Name="OpenOutputBtn" Content="打开输出目录" Style="{StaticResource ButtonDefault}"
                 Width="120" Height="34" Click="OpenOutput_Click" Margin="{StaticResource Spacing.S}"
                 IsEnabled="False"/>
         <CheckBox x:Name="FirewallCheck" Content="Windows 防火墙放行" IsEnabled="False"
                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
-                  ToolTip="防火墙规则由后续任务接线"/>
+                  Checked="FirewallCheck_Changed" Unchecked="FirewallCheck_Changed"
+                  ToolTip="勾选：为当前端口添加入站放行规则；取消勾选：移除该规则"/>
         <Button x:Name="ThemeBtn" Content="切换深色/浅色" Style="{StaticResource ButtonDefault}"
                 Width="130" Height="34" Click="Theme_Click" Margin="{StaticResource Spacing.S}"/>
       </WrapPanel>

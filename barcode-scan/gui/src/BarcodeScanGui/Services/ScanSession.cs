@@ -10,6 +10,7 @@ using BarcodeScanGui.Core.Pipeline;
 using BarcodeScanGui.Core.Presentation;
 using BarcodeScanGui.Core.Scanning;
 using BarcodeScanGui.Core.Server;
+using BarcodeScanGui.Core.Storage;
 using BarcodeScanGui.Imaging;
 
 namespace BarcodeScanGui.Services;
@@ -31,12 +32,19 @@ public sealed class ScanSession : IAsyncDisposable
         public Batch(string directory)
         {
             Directory = directory;
-            ImagesDirectory = Path.Combine(directory, "images");
+            ImagesDirectory = Path.Combine(directory, BatchPaths.ImagesFolderName);
+            TempDirectory = Path.Combine(
+                Path.GetTempPath(),
+                BatchPaths.FallbackRootFolderName,
+                Path.GetFileName(directory));
         }
 
         public string Directory { get; }
 
         public string ImagesDirectory { get; }
+
+        /// <summary>关闭「保存原图」时的临时落盘目录（识别完即删）。</summary>
+        public string TempDirectory { get; }
 
         public object Sync { get; } = new();
 
@@ -63,6 +71,7 @@ public sealed class ScanSession : IAsyncDisposable
     private NetworkCandidate? _selected;
     private int _startPort = DefaultStartPort;
     private int _maxEdge;
+    private volatile bool _saveOriginals = true;
     private int _disposed;
 
     private ScanSession(
@@ -115,6 +124,12 @@ public sealed class ScanSession : IAsyncDisposable
     public string BatchDirectory => _batch.Directory;
 
     public string ImagesDirectory => _batch.ImagesDirectory;
+
+    /// <summary>当前上传落盘目录：开启「保存原图」为批次 <c>images\</c>，关闭时为 <c>%TEMP%\BarcodeScan\&lt;批次&gt;</c>。</summary>
+    public string UploadDirectory => UploadDirectoryFor(_batch);
+
+    /// <summary>是否保存原图（关闭时照片只用于识别，识别完成后立即删除）。</summary>
+    public bool SaveOriginals => _saveOriginals;
 
     public int UploadedCount
     {
@@ -210,6 +225,23 @@ public sealed class ScanSession : IAsyncDisposable
         RaiseLinkChanged();
     }
 
+    /// <summary>
+    /// 切换「保存原图」。关闭时新上传落盘到 <c>%TEMP%</c> 且识别完即删；切换需要在后台把上传服务重新绑定到新目录，
+    /// 因此返回的 Task 必须被界面 await。
+    /// </summary>
+    public async Task SetSaveOriginalsAsync(bool saveOriginals)
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        if (_saveOriginals == saveOriginals)
+        {
+            return;
+        }
+
+        _saveOriginals = saveOriginals;
+        await RestartServerAsync(_batch).ConfigureAwait(true);
+    }
+
     public bool SelectAddress(string address)
     {
         var candidate = _candidates.FirstOrDefault(c =>
@@ -271,6 +303,11 @@ public sealed class ScanSession : IAsyncDisposable
             var path = Path.Combine(batch.ImagesDirectory, name);
             if (!File.Exists(path))
             {
+                path = Path.Combine(batch.TempDirectory, name);
+            }
+
+            if (!File.Exists(path))
+            {
                 continue;
             }
 
@@ -315,6 +352,7 @@ public sealed class ScanSession : IAsyncDisposable
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         _pipeline.CancelPending();
+        CleanupTempDirectory(_batch);
         var batch = CreateBatch(_outputRoot);
         _batch = batch;
         PublishActivity();
@@ -357,31 +395,11 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         await _pipeline.DisposeAsync().ConfigureAwait(false);
+        CleanupTempDirectory(_batch);
     }
 
-    private static Batch CreateBatch(string outputRoot)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(outputRoot);
-        Directory.CreateDirectory(outputRoot);
-
-        for (var attempt = 1; attempt <= 100; attempt++)
-        {
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
-            var name = attempt == 1 ? stamp : string.Format(CultureInfo.InvariantCulture, "{0}-{1}", stamp, attempt);
-            var directory = Path.Combine(outputRoot, name);
-
-            if (Directory.Exists(directory))
-            {
-                continue;
-            }
-
-            Directory.CreateDirectory(directory);
-            Directory.CreateDirectory(Path.Combine(directory, "images"));
-            return new Batch(directory);
-        }
-
-        throw new IOException("无法创建批次目录，请检查输出目录是否可写：" + outputRoot);
-    }
+    private static Batch CreateBatch(string outputRoot) =>
+        new(BatchPaths.CreateBatchDirectory(outputRoot, DateTime.Now));
 
     private async Task StartServerAsync(Batch batch, int startPort, int attempts)
     {
@@ -392,7 +410,7 @@ public sealed class ScanSession : IAsyncDisposable
                 _token,
                 startPort,
                 attempts,
-                batch.ImagesDirectory,
+                UploadDirectoryFor(batch),
                 UploadPage.Create(_token, null),
                 MaxBodyBytes);
 
@@ -451,7 +469,7 @@ public sealed class ScanSession : IAsyncDisposable
                 _token,
                 _startPort,
                 PortAttempts,
-                batch.ImagesDirectory,
+                UploadDirectoryFor(batch),
                 UploadPage.Create(_token, null),
                 MaxBodyBytes);
 
@@ -547,7 +565,7 @@ public sealed class ScanSession : IAsyncDisposable
         var batch = _batch;
 
         // 新批次切换后，旧批次仍在途的识别结果按文件是否存在丢弃，避免串批。
-        if (!File.Exists(Path.Combine(batch.ImagesDirectory, result.ImageName)))
+        if (!FileExistsInBatch(batch, result.ImageName))
         {
             return;
         }
@@ -564,6 +582,12 @@ public sealed class ScanSession : IAsyncDisposable
 
         _onResult(result);
         PublishActivity();
+
+        // 关闭「保存原图」时，图片只用于识别，识别完即删（只删本批次临时目录里的文件）。
+        if (!_saveOriginals)
+        {
+            TryDeleteTempImage(batch, result.ImageName);
+        }
     }
 
     private Task<DecodeOutcome> DecodeAsync(UploadJob job, CancellationToken cancellationToken)
@@ -616,6 +640,43 @@ public sealed class ScanSession : IAsyncDisposable
         catch (Exception)
         {
             // 同上，订阅方异常不得影响服务线程。
+        }
+    }
+
+    private string UploadDirectoryFor(Batch batch) => _saveOriginals ? batch.ImagesDirectory : batch.TempDirectory;
+
+    private static bool FileExistsInBatch(Batch batch, string imageName) =>
+        File.Exists(Path.Combine(batch.ImagesDirectory, imageName))
+        || File.Exists(Path.Combine(batch.TempDirectory, imageName));
+
+    private static void TryDeleteTempImage(Batch batch, string imageName)
+    {
+        try
+        {
+            var path = Path.Combine(batch.TempDirectory, imageName);
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch (Exception)
+        {
+            // 删除临时原图失败（如刚被重新识别读取）不影响结果与导出。
+        }
+    }
+
+    private static void CleanupTempDirectory(Batch batch)
+    {
+        try
+        {
+            if (Directory.Exists(batch.TempDirectory))
+            {
+                Directory.Delete(batch.TempDirectory, recursive: true);
+            }
+        }
+        catch (Exception)
+        {
+            // 仍有 worker 在读文件时删不掉，留到下次启动系统清理即可。
         }
     }
 

@@ -1,0 +1,673 @@
+using System.Globalization;
+using System.IO;
+using System.Net.NetworkInformation;
+using System.Net.Sockets;
+using BarcodeScanGui.Assets;
+using BarcodeScanGui.Core.Http;
+using BarcodeScanGui.Core.Models;
+using BarcodeScanGui.Core.Network;
+using BarcodeScanGui.Core.Pipeline;
+using BarcodeScanGui.Core.Presentation;
+using BarcodeScanGui.Core.Scanning;
+using BarcodeScanGui.Core.Server;
+using BarcodeScanGui.Imaging;
+
+namespace BarcodeScanGui.Services;
+
+/// <summary>
+/// 一次扫描会话：选端口、起上传服务、跑识别管线、按批次归档结果。
+/// <para>线程约定：<see cref="StartAsync"/> 之外的公共成员只允许在界面线程调用；
+/// <c>onResult</c> / <c>onStatus</c> 由服务或 worker 线程触发，调用方必须自行切回 <c>Dispatcher</c>。</para>
+/// </summary>
+public sealed class ScanSession : IAsyncDisposable
+{
+    private const int DefaultStartPort = 8765;
+    private const int PortAttempts = 11;
+    private const long MaxBodyBytes = 20L * 1024 * 1024;
+    private const int DisposeWaitMilliseconds = 3000;
+
+    private sealed class Batch
+    {
+        public Batch(string directory)
+        {
+            Directory = directory;
+            ImagesDirectory = Path.Combine(directory, "images");
+        }
+
+        public string Directory { get; }
+
+        public string ImagesDirectory { get; }
+
+        public object Sync { get; } = new();
+
+        public List<ScanResult> Results { get; } = new();
+
+        public int UploadedCount { get; set; }
+
+        public int NextUploadOrder { get; set; }
+
+        public bool Done { get; set; }
+    }
+
+    private readonly string _outputRoot;
+    private readonly string _token;
+    private readonly Action<ScanResult> _onResult;
+    private readonly Action<string> _onStatus;
+    private readonly ScanPipeline _pipeline;
+    private readonly SemaphoreSlim _serverGate = new(1, 1);
+
+    private volatile Batch _batch;
+    private volatile IReadOnlyList<NetworkCandidate> _candidates;
+    private volatile UploadServer? _server;
+    private volatile UploadServerOptions _options = null!;
+    private NetworkCandidate? _selected;
+    private int _startPort = DefaultStartPort;
+    private int _maxEdge;
+    private int _disposed;
+
+    private ScanSession(
+        string outputRoot,
+        string token,
+        Batch batch,
+        IReadOnlyList<NetworkCandidate> candidates,
+        Action<ScanResult> onResult,
+        Action<string> onStatus)
+    {
+        _outputRoot = outputRoot;
+        _token = token;
+        _batch = batch;
+        _candidates = candidates;
+        _selected = candidates.Count > 0 ? candidates[0] : null;
+        _onResult = onResult;
+        _onStatus = onStatus;
+        _pipeline = new ScanPipeline(
+            ScanPipeline.DefaultWorkerCount(Environment.ProcessorCount),
+            DecodeAsync,
+            OnPipelineResult);
+    }
+
+    /// <summary>访问链接变化（切换网卡 / 画质 / 端口或批次重启）时触发；可能在非界面线程。</summary>
+    public event EventHandler? LinkChanged;
+
+    /// <summary>手机点「完成」时触发；可能在服务线程。</summary>
+    public event EventHandler? BatchDone;
+
+    public int Port => _server?.Port ?? 0;
+
+    public string Token => _token;
+
+    public string Url
+    {
+        get
+        {
+            var port = Port;
+            if (_selected is null || port <= 0)
+            {
+                return string.Empty;
+            }
+
+            return ScanUiLogic.BuildUploadUrl(_selected.Address, port, _token, _maxEdge);
+        }
+    }
+
+    public int MaxEdge => _maxEdge;
+
+    public string BatchDirectory => _batch.Directory;
+
+    public string ImagesDirectory => _batch.ImagesDirectory;
+
+    public int UploadedCount
+    {
+        get
+        {
+            var batch = _batch;
+            lock (batch.Sync)
+            {
+                return batch.UploadedCount;
+            }
+        }
+    }
+
+    public int InFlightCount => _pipeline.PendingCount;
+
+    public int CompletedCount
+    {
+        get
+        {
+            var batch = _batch;
+            lock (batch.Sync)
+            {
+                return batch.Results.Count;
+            }
+        }
+    }
+
+    public bool IsDone
+    {
+        get
+        {
+            var batch = _batch;
+            lock (batch.Sync)
+            {
+                return batch.Done;
+            }
+        }
+    }
+
+    public IReadOnlyList<NetworkCandidate> Candidates => _candidates;
+
+    public NetworkCandidate? SelectedAddress => _selected;
+
+    /// <summary>当前服务参数（Task 11 用 <see cref="UploadServerOptions"/> 做防火墙端口规则）。</summary>
+    public UploadServerOptions Options => _options;
+
+    public static async Task<ScanSession> StartAsync(
+        string outputRoot,
+        Action<ScanResult> onResult,
+        Action<string> onStatus)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputRoot);
+        ArgumentNullException.ThrowIfNull(onResult);
+        ArgumentNullException.ThrowIfNull(onStatus);
+
+        var candidates = EnumerateCandidates();
+        if (candidates.Count == 0)
+        {
+            throw new InvalidOperationException("未检测到局域网地址，请连接 Wi-Fi 或手机热点后点「重新检测网络」。");
+        }
+
+        var session = new ScanSession(
+            outputRoot,
+            UploadToken.Create(),
+            CreateBatch(outputRoot),
+            candidates,
+            onResult,
+            onStatus);
+
+        try
+        {
+            await session.StartServerAsync(session._batch, DefaultStartPort, PortAttempts).ConfigureAwait(false);
+        }
+        catch
+        {
+            await session._pipeline.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
+        session.PublishActivity();
+        return session;
+    }
+
+    public void SetMaxEdge(int maxEdge)
+    {
+        var normalized = ScanUiLogic.NormalizeMaxEdge(maxEdge);
+        if (normalized == _maxEdge)
+        {
+            return;
+        }
+
+        _maxEdge = normalized;
+        RaiseLinkChanged();
+    }
+
+    public bool SelectAddress(string address)
+    {
+        var candidate = _candidates.FirstOrDefault(c =>
+            string.Equals(c.Address, address, StringComparison.OrdinalIgnoreCase));
+
+        if (candidate is null || _selected?.Address == candidate.Address)
+        {
+            return candidate is not null;
+        }
+
+        _selected = candidate;
+        RaiseLinkChanged();
+        return true;
+    }
+
+    /// <summary>重新枚举网卡并保留当前选择（网卡还在时）；没有可用地址返回 <c>false</c>。</summary>
+    public bool RefreshNetwork()
+    {
+        var latest = EnumerateCandidates();
+        if (latest.Count == 0)
+        {
+            return false;
+        }
+
+        _candidates = latest;
+        _selected = latest.FirstOrDefault(c =>
+                string.Equals(c.Address, _selected?.Address, StringComparison.OrdinalIgnoreCase))
+            ?? latest[0];
+        RaiseLinkChanged();
+        return true;
+    }
+
+    public IReadOnlyList<ScanResult> SnapshotResults()
+    {
+        var batch = _batch;
+        lock (batch.Sync)
+        {
+            return batch.Results.ToArray();
+        }
+    }
+
+    public Task WaitIdleAsync(CancellationToken ct) => _pipeline.WaitIdleAsync(ct);
+
+    /// <summary>把本批次指定图片重新入队识别（结果表由界面按图片名替换旧行）。</summary>
+    public Task ReidentifyAsync(IReadOnlyList<string> imageNames)
+    {
+        ArgumentNullException.ThrowIfNull(imageNames);
+
+        var batch = _batch;
+        var enqueued = 0;
+
+        foreach (var name in imageNames)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            var path = Path.Combine(batch.ImagesDirectory, name);
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            int order;
+            lock (batch.Sync)
+            {
+                var existing = batch.Results.FirstOrDefault(r =>
+                    string.Equals(r.ImageName, name, StringComparison.OrdinalIgnoreCase));
+                if (existing is not null)
+                {
+                    order = existing.UploadOrder;
+                    batch.Results.Remove(existing);
+                }
+                else
+                {
+                    order = ++batch.NextUploadOrder;
+                }
+            }
+
+            try
+            {
+                _pipeline.Enqueue(new UploadJob(path, name, order));
+                enqueued++;
+            }
+            catch (ObjectDisposedException)
+            {
+                break;
+            }
+        }
+
+        if (enqueued > 0)
+        {
+            PublishActivity();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    /// <summary>开新批次：清队列、清结果、换输出目录，并在后台把上传服务重新绑定到新目录。</summary>
+    public void ResetBatch()
+    {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+
+        _pipeline.CancelPending();
+        var batch = CreateBatch(_outputRoot);
+        _batch = batch;
+        PublishActivity();
+        _ = RestartServerAsync(batch);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
+
+        UploadServer? server;
+        await _serverGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            server = _server;
+            _server = null;
+        }
+        finally
+        {
+            _serverGate.Release();
+        }
+
+        if (server is not null)
+        {
+            await server.DisposeAsync().ConfigureAwait(false);
+        }
+
+        _pipeline.CancelPending();
+        using var cts = new CancellationTokenSource(DisposeWaitMilliseconds);
+        try
+        {
+            await _pipeline.WaitIdleAsync(cts.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // 3 秒内没识别完也继续释放：worker 跑完当前一张即退出。
+        }
+
+        await _pipeline.DisposeAsync().ConfigureAwait(false);
+    }
+
+    private static Batch CreateBatch(string outputRoot)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(outputRoot);
+        Directory.CreateDirectory(outputRoot);
+
+        for (var attempt = 1; attempt <= 100; attempt++)
+        {
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+            var name = attempt == 1 ? stamp : string.Format(CultureInfo.InvariantCulture, "{0}-{1}", stamp, attempt);
+            var directory = Path.Combine(outputRoot, name);
+
+            if (Directory.Exists(directory))
+            {
+                continue;
+            }
+
+            Directory.CreateDirectory(directory);
+            Directory.CreateDirectory(Path.Combine(directory, "images"));
+            return new Batch(directory);
+        }
+
+        throw new IOException("无法创建批次目录，请检查输出目录是否可写：" + outputRoot);
+    }
+
+    private async Task StartServerAsync(Batch batch, int startPort, int attempts)
+    {
+        await _serverGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var options = new UploadServerOptions(
+                _token,
+                startPort,
+                attempts,
+                batch.ImagesDirectory,
+                UploadPage.Create(_token, null),
+                MaxBodyBytes);
+
+            var server = new UploadServer(
+                options,
+                job => OnUploaded(batch, job),
+                () => OnDone(batch));
+
+            try
+            {
+                await server.StartAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                await server.DisposeAsync().ConfigureAwait(false);
+                throw new InvalidOperationException(
+                    string.Format(
+                        CultureInfo.InvariantCulture,
+                        "上传服务启动失败（端口 {0}~{1} 均被占用？）：{2}。请关闭占用端口的程序或重启电脑后重试。",
+                        startPort,
+                        startPort + attempts - 1,
+                        ex.Message),
+                    ex);
+            }
+
+            _server = server;
+            _options = options;
+        }
+        finally
+        {
+            _serverGate.Release();
+        }
+    }
+
+    private async Task RestartServerAsync(Batch batch)
+    {
+        UploadServer? old = null;
+        UploadServer? created = null;
+
+        await _serverGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (Volatile.Read(ref _disposed) != 0)
+            {
+                return;
+            }
+
+            old = _server;
+            _server = null;
+            if (old is not null)
+            {
+                await old.StopAsync().ConfigureAwait(false);
+            }
+
+            var options = new UploadServerOptions(
+                _token,
+                _startPort,
+                PortAttempts,
+                batch.ImagesDirectory,
+                UploadPage.Create(_token, null),
+                MaxBodyBytes);
+
+            created = new UploadServer(
+                options,
+                job => OnUploaded(batch, job),
+                () => OnDone(batch));
+
+            await created.StartAsync().ConfigureAwait(false);
+            _server = created;
+            created = null;
+            _options = options;
+            RaiseLinkChanged();
+        }
+        catch (Exception ex)
+        {
+            if (Volatile.Read(ref _disposed) == 0)
+            {
+                _onStatus("切换批次后上传服务重启失败：" + ex.Message + "；请点「新批次」重试（会再次重启服务），或重启程序。");
+                RaiseLinkChanged();
+            }
+        }
+        finally
+        {
+            if (created is not null)
+            {
+                await created.DisposeAsync().ConfigureAwait(false);
+            }
+
+            if (old is not null)
+            {
+                await old.DisposeAsync().ConfigureAwait(false);
+            }
+
+            _serverGate.Release();
+        }
+    }
+
+    private void OnUploaded(Batch batch, UploadJob job)
+    {
+        if (batch != _batch)
+        {
+            return;
+        }
+
+        lock (batch.Sync)
+        {
+            batch.UploadedCount++;
+            batch.Done = false;
+            if (job.UploadOrder > batch.NextUploadOrder)
+            {
+                batch.NextUploadOrder = job.UploadOrder;
+            }
+        }
+
+        try
+        {
+            _pipeline.Enqueue(job);
+        }
+        catch (ObjectDisposedException)
+        {
+            return;
+        }
+
+        PublishActivity();
+    }
+
+    private void OnDone(Batch batch)
+    {
+        if (batch != _batch)
+        {
+            return;
+        }
+
+        lock (batch.Sync)
+        {
+            batch.Done = true;
+        }
+
+        PublishActivity();
+        try
+        {
+            BatchDone?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // 订阅方异常不得影响上传服务的完成请求。
+        }
+    }
+
+    private void OnPipelineResult(ScanResult result)
+    {
+        var batch = _batch;
+
+        // 新批次切换后，旧批次仍在途的识别结果按文件是否存在丢弃，避免串批。
+        if (!File.Exists(Path.Combine(batch.ImagesDirectory, result.ImageName)))
+        {
+            return;
+        }
+
+        lock (batch.Sync)
+        {
+            batch.Results.Add(result);
+        }
+
+        if (batch != _batch)
+        {
+            return;
+        }
+
+        _onResult(result);
+        PublishActivity();
+    }
+
+    private Task<DecodeOutcome> DecodeAsync(UploadJob job, CancellationToken cancellationToken)
+    {
+        var buffer = ImagePixelLoader.Load(job.FilePath);
+        if (buffer is null)
+        {
+            return Task.FromResult(new DecodeOutcome(
+                ScanStatus.UnsupportedFormat,
+                Array.Empty<BarcodeHit>(),
+                0,
+                false));
+        }
+
+        // 解码异常不吞掉：交给 ScanPipeline 映射成 DecodeError 并带上错误信息。
+        return Task.FromResult(BarcodeDecoder.Decode(buffer.Bgra32, buffer.Width, buffer.Height, buffer.Stride));
+    }
+
+    private void PublishActivity()
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            return;
+        }
+
+        var batch = _batch;
+        bool done;
+        lock (batch.Sync)
+        {
+            done = batch.Done;
+        }
+
+        var text = ScanUiLogic.DescribeActivity(_pipeline.PendingCount, UploadedCount > 0, done);
+        try
+        {
+            _onStatus(text);
+        }
+        catch (Exception)
+        {
+            // 界面调度异常（如窗口关闭）不得影响服务线程。
+        }
+    }
+
+    private void RaiseLinkChanged()
+    {
+        try
+        {
+            LinkChanged?.Invoke(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // 同上，订阅方异常不得影响服务线程。
+        }
+    }
+
+    private static IReadOnlyList<NetworkCandidate> EnumerateCandidates()
+    {
+        var snapshots = new List<NetworkSnapshot>();
+
+        foreach (var nic in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (nic.OperationalStatus != OperationalStatus.Up)
+            {
+                continue;
+            }
+
+            List<string> addresses;
+            try
+            {
+                addresses = nic.GetIPProperties().UnicastAddresses
+                    .Where(a => a.Address.AddressFamily == AddressFamily.InterNetwork)
+                    .Select(a => a.Address.ToString())
+                    .ToList();
+            }
+            catch (NetworkInformationException)
+            {
+                continue;
+            }
+
+            if (addresses.Count == 0)
+            {
+                continue;
+            }
+
+            snapshots.Add(new NetworkSnapshot(nic.Name, nic.Description, MapKind(nic), addresses));
+        }
+
+        return NetworkAddresses.Rank(snapshots);
+    }
+
+    private static InterfaceKind MapKind(NetworkInterface nic) => nic.NetworkInterfaceType switch
+    {
+        NetworkInterfaceType.Wireless80211 => InterfaceKind.Wireless,
+        NetworkInterfaceType.Ethernet
+            or NetworkInterfaceType.GigabitEthernet
+            or NetworkInterfaceType.FastEthernetFx
+            or NetworkInterfaceType.FastEthernetT => InterfaceKind.Wired,
+        NetworkInterfaceType.Loopback => InterfaceKind.Loopback,
+        NetworkInterfaceType.Tunnel => InterfaceKind.Virtual,
+        _ => LooksVirtual(nic) ? InterfaceKind.Virtual : InterfaceKind.Other,
+    };
+
+    private static bool LooksVirtual(NetworkInterface nic) =>
+        nic.Name.Contains("vEthernet", StringComparison.OrdinalIgnoreCase)
+        || nic.Name.Contains("virtual", StringComparison.OrdinalIgnoreCase)
+        || nic.Description.Contains("virtual", StringComparison.OrdinalIgnoreCase);
+}

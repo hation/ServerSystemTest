@@ -4,28 +4,165 @@
            xmlns:hc="https://handyorg.github.io/handycontrol"
            Title="手机拍码批量汇总"
            Width="1180" Height="800"
+           MinWidth="960" MinHeight="640"
+           WindowStartupLocation="CenterScreen"
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"
            Loaded="OnLoaded">
-  <Grid>
+  <Grid Margin="{StaticResource Spacing.L}">
     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
 
-    <!-- ============ 主内容（占位，Task 10 重写） ============ -->
-    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                  Background="{DynamicResource BackgroundBrush}">
-      <hc:Card Margin="{StaticResource Spacing.M}" Header="工程骨架">
-        <TextBlock Text="手机拍码批量汇总 —— 工程骨架"
-                   Margin="{StaticResource Spacing.M}"
-                   Foreground="{DynamicResource SecondaryTextBrush}"/>
-      </hc:Card>
-    </ScrollViewer>
+    <!-- ============ 访问地址 + 二维码 ============ -->
+    <hc:Card Grid.Row="0" Header="手机访问" Margin="{StaticResource Spacing.XS}">
+      <Grid>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="Auto"/>
+          <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- 二维码必须白底，深色主题下也不反色，保证手机相机可扫 -->
+        <Border Width="240" Height="240" Background="White"
+                CornerRadius="{StaticResource CornerRadius.Standard}"
+                VerticalAlignment="Top" Margin="{StaticResource Spacing.S}">
+          <Image x:Name="QrImage" Width="224" Height="224" Stretch="Fill" SnapsToDevicePixels="True"/>
+        </Border>
+
+        <StackPanel Grid.Column="1" Margin="{StaticResource Spacing.M}">
+          <TextBlock Text="1. 手机与电脑连同一网络（电脑开热点时，手机连该热点）"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+          <TextBlock Text="2. 用手机相机或浏览器扫描左侧二维码；也可复制下方链接在手机浏览器打开"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.XS}"/>
+
+          <DockPanel Margin="{StaticResource Spacing.XS}">
+            <Button DockPanel.Dock="Right" Content="复制链接" Style="{StaticResource ButtonDefault}"
+                    Width="96" Height="34" Click="CopyLink_Click" Margin="{StaticResource Spacing.S}"/>
+            <hc:TextBox x:Name="AddressBox" IsReadOnly="True" TextWrapping="NoWrap"
+                        VerticalContentAlignment="Center" Height="34"/>
+          </DockPanel>
+
+          <WrapPanel Margin="{StaticResource Spacing.XS}">
+            <TextBlock Text="网卡：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
+                       Margin="{StaticResource Spacing.S}"/>
+            <hc:ComboBox x:Name="AddressCombo" Width="300" Height="34" DisplayMemberPath="Display"
+                         SelectionChanged="AddressCombo_SelectionChanged" Margin="{StaticResource Spacing.XS}"/>
+            <Button x:Name="RefreshNetworkBtn" Content="重新检测网络" Style="{StaticResource ButtonDefault}"
+                    Width="120" Height="34" Click="RefreshNetwork_Click" Margin="{StaticResource Spacing.S}"/>
+          </WrapPanel>
+
+          <StackPanel Orientation="Horizontal" Margin="{StaticResource Spacing.XS}">
+            <Ellipse x:Name="StatusDot" Width="10" Height="10" VerticalAlignment="Center"
+                     Margin="{StaticResource Spacing.S}" Fill="{DynamicResource PrimaryBrush}"/>
+            <TextBlock x:Name="StatusText" Text="等待手机连接" VerticalAlignment="Center"
+                       FontSize="{StaticResource FontSize.Subtitle}"/>
+          </StackPanel>
+
+          <TextBlock x:Name="NetworkHint" TextWrapping="Wrap" Visibility="Collapsed"
+                     Foreground="{DynamicResource DangerBrush}" Margin="{StaticResource Spacing.XS}"/>
+        </StackPanel>
+      </Grid>
+    </hc:Card>
+
+    <!-- ============ 统计条 ============ -->
+    <hc:Card Grid.Row="1" Header="统计" Margin="{StaticResource Spacing.XS}">
+      <UniformGrid Columns="5" Margin="{StaticResource Spacing.XS}">
+        <StackPanel>
+          <TextBlock Text="已收图片" Foreground="{DynamicResource SecondaryTextBrush}"/>
+          <TextBlock x:Name="StatUploaded" Text="0" FontSize="{StaticResource FontSize.Subtitle}"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="已识别" Foreground="{DynamicResource SecondaryTextBrush}"/>
+          <TextBlock x:Name="StatRecognized" Text="0" FontSize="{StaticResource FontSize.Subtitle}"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="未识别" Foreground="{DynamicResource SecondaryTextBrush}"/>
+          <TextBlock x:Name="StatFailed" Text="0" FontSize="{StaticResource FontSize.Subtitle}"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="码数" Foreground="{DynamicResource SecondaryTextBrush}"/>
+          <TextBlock x:Name="StatCodes" Text="0" FontSize="{StaticResource FontSize.Subtitle}"/>
+        </StackPanel>
+        <StackPanel>
+          <TextBlock Text="用时" Foreground="{DynamicResource SecondaryTextBrush}"/>
+          <TextBlock x:Name="StatElapsed" Text="00:00" FontSize="{StaticResource FontSize.Subtitle}"/>
+        </StackPanel>
+      </UniformGrid>
+    </hc:Card>
+
+    <!-- ============ 结果表（增量追加 + 行虚拟化） ============ -->
+    <Grid Grid.Row="2" Margin="{StaticResource Spacing.XS}">
+      <DataGrid x:Name="ResultGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                CanUserAddRows="False" CanUserDeleteRows="False"
+                HeadersVisibility="Column" GridLinesVisibility="None"
+                AlternationCount="2" SelectionMode="Extended"
+                EnableRowVirtualization="True"
+                VirtualizingPanel.IsVirtualizing="True"
+                VirtualizingPanel.VirtualizationMode="Recycling">
+        <DataGrid.Columns>
+          <DataGridTextColumn Header="序号" Binding="{Binding Seq}" Width="60"/>
+          <DataGridTextColumn Header="码内容" Binding="{Binding Text}" Width="*"/>
+          <DataGridTextColumn Header="码类型" Binding="{Binding Format}" Width="120"/>
+          <DataGridTextColumn Header="来源图片" Binding="{Binding SourceImage}" Width="170"/>
+          <DataGridTextColumn Header="图内序号" Binding="{Binding IndexInImage}" Width="80"/>
+          <DataGridTextColumn Header="状态" Binding="{Binding Status}" Width="100"/>
+        </DataGrid.Columns>
+      </DataGrid>
+
+      <TextBlock x:Name="EmptyHint" Text="用手机扫描上方二维码开始上传"
+                 FontSize="{StaticResource FontSize.Subtitle}"
+                 Foreground="{DynamicResource SecondaryTextBrush}"
+                 HorizontalAlignment="Center" VerticalAlignment="Center"
+                 IsHitTestVisible="False"/>
+    </Grid>
+
+    <!-- ============ 底部操作栏 ============ -->
+    <hc:Card Grid.Row="3" Header="操作" Margin="{StaticResource Spacing.XS}">
+      <WrapPanel Margin="{StaticResource Spacing.XS}">
+        <TextBlock Text="去重模式：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
+                   Margin="{StaticResource Spacing.S}"/>
+        <hc:ComboBox x:Name="DedupCombo" Width="140" Height="34" SelectedIndex="0" Margin="{StaticResource Spacing.XS}"/>
+
+        <TextBlock Text="上传画质：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
+                   Margin="{StaticResource Spacing.S}"/>
+        <hc:ComboBox x:Name="QualityCombo" Width="150" Height="34" DisplayMemberPath="Label"
+                     SelectionChanged="QualityCombo_SelectionChanged" Margin="{StaticResource Spacing.XS}"/>
+
+        <CheckBox x:Name="SaveOriginalsCheck" Content="保存原图" IsChecked="True"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+        <CheckBox x:Name="AutoExportCheck" Content="完成后自动导出" IsChecked="True"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"/>
+
+        <Button x:Name="NewBatchBtn" Content="新批次" Style="{StaticResource ButtonDefault}"
+                Width="92" Height="34" Click="NewBatch_Click" Margin="{StaticResource Spacing.S}"
+                IsEnabled="False"/>
+        <Button x:Name="ReidentifyBtn" Content="重新识别" Style="{StaticResource ButtonDefault}"
+                Width="100" Height="34" Click="Reidentify_Click" Margin="{StaticResource Spacing.S}"
+                IsEnabled="False"/>
+        <Button x:Name="ExportBtn" Content="导出 Excel" Style="{StaticResource ButtonPrimary}"
+                Foreground="{StaticResource ButtonTextBrush}"
+                Width="110" Height="34" Margin="{StaticResource Spacing.S}"
+                IsEnabled="False" ToolTip="导出功能由后续任务接线"/>
+        <Button x:Name="OpenOutputBtn" Content="打开输出目录" Style="{StaticResource ButtonDefault}"
+                Width="120" Height="34" Click="OpenOutput_Click" Margin="{StaticResource Spacing.S}"
+                IsEnabled="False"/>
+        <CheckBox x:Name="FirewallCheck" Content="Windows 防火墙放行" IsEnabled="False"
+                  VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                  ToolTip="防火墙规则由后续任务接线"/>
+        <Button x:Name="ThemeBtn" Content="切换深色/浅色" Style="{StaticResource ButtonDefault}"
+                Width="130" Height="34" Click="Theme_Click" Margin="{StaticResource Spacing.S}"/>
+      </WrapPanel>
+    </hc:Card>
 
     <!-- ============ 状态栏 ============ -->
-    <Border Grid.Row="1" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.S}">
-      <TextBlock x:Name="StageText" Text="待命" VerticalAlignment="Center"/>
+    <Border Grid.Row="4" Background="{DynamicResource SecondaryRegionBrush}"
+            Padding="{StaticResource Spacing.S}" Margin="{StaticResource Spacing.XS}">
+      <TextBlock x:Name="StageText" Text="待命" VerticalAlignment="Center"
+                 Foreground="{DynamicResource SecondaryTextBrush}"/>
     </Border>
   </Grid>
 </hc:Window>

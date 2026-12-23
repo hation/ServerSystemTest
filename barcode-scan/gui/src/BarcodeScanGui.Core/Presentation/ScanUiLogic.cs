@@ -1,0 +1,163 @@
+using System.Globalization;
+using BarcodeScanGui.Core.Models;
+using BarcodeScanGui.Core.Network;
+using BarcodeScanGui.Core.Scanning;
+
+namespace BarcodeScanGui.Core.Presentation;
+
+/// <summary>上传画质档位（界面下拉项）：<see cref="MaxEdge"/> 为 0 表示原图不缩放。</summary>
+public sealed record QualityProfile(string Label, int MaxEdge);
+
+/// <summary>结果表一行（界面增量追加用；导出仍走 <c>ResultAggregator</c>）。</summary>
+public sealed record ScanResultRow(
+    int Seq,
+    string Text,
+    string Format,
+    string SourceImage,
+    int IndexInImage,
+    string Status);
+
+/// <summary>统计条数据。</summary>
+public sealed record ScanStatistics(int UploadedImages, int RecognizedImages, int FailedImages, int CodeCount);
+
+/// <summary>
+/// 界面纯逻辑：链接拼装、画质档位归一、结果行展开、状态文案与统计汇总。
+/// 放在 Core（不引用 WPF），由 net8.0 测试工程直接覆盖。
+/// </summary>
+public static class ScanUiLogic
+{
+    public static IReadOnlyList<QualityProfile> QualityProfiles { get; } = new[]
+    {
+        new QualityProfile("原图（不缩放）", 0),
+        new QualityProfile("4000 像素", 4000),
+        new QualityProfile("3000 像素", 3000),
+    };
+
+    /// <summary>只接受页面支持的 4000/3000；其它值（含负数、0）一律按原图处理。</summary>
+    public static int NormalizeMaxEdge(int maxEdge) => maxEdge is 3000 or 4000 ? maxEdge : 0;
+
+    /// <summary>手机访问链接：<c>http://&lt;ip&gt;:&lt;port&gt;/?t=&lt;token&gt;&amp;maxEdge=&lt;edge&gt;</c>。</summary>
+    public static string BuildUploadUrl(string address, int port, string token, int maxEdge)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(address);
+        ArgumentException.ThrowIfNullOrWhiteSpace(token);
+
+        if (port is < 1 or > 65535)
+        {
+            throw new ArgumentOutOfRangeException(nameof(port), port, "端口必须在 1~65535 之间");
+        }
+
+        var edge = NormalizeMaxEdge(maxEdge);
+        var host = address.Trim();
+        return string.Format(
+            CultureInfo.InvariantCulture,
+            "http://{0}:{1}/?t={2}&maxEdge={3}",
+            host,
+            port,
+            Uri.EscapeDataString(token),
+            edge);
+    }
+
+    /// <summary>网卡下拉显示文案：<c>地址（网卡名）</c>。</summary>
+    public static string DescribeCandidate(NetworkCandidate candidate)
+    {
+        ArgumentNullException.ThrowIfNull(candidate);
+
+        var name = string.IsNullOrWhiteSpace(candidate.InterfaceName)
+            ? candidate.Description
+            : candidate.InterfaceName;
+        return string.IsNullOrWhiteSpace(name)
+            ? candidate.Address
+            : string.Format(CultureInfo.InvariantCulture, "{0}（{1}）", candidate.Address, name);
+    }
+
+    /// <summary>单张图片的识别状态文案（结果表「状态」列）。</summary>
+    public static string DescribeResultStatus(ScanStatus status) => status switch
+    {
+        ScanStatus.Ok => "已识别",
+        ScanStatus.NoBarcode => "未识别",
+        ScanStatus.UnsupportedFormat => "格式不支持",
+        _ => "识别失败",
+    };
+
+    /// <summary>状态灯文案。已点「完成」且无在途识别时为「已完成」。</summary>
+    public static string DescribeActivity(int inFlight, bool receivedAnything, bool done)
+    {
+        if (done && inFlight <= 0)
+        {
+            return "已完成";
+        }
+
+        if (inFlight > 0)
+        {
+            return "识别中";
+        }
+
+        return receivedAnything ? "等待上传更多或点完成" : "等待手机连接";
+    }
+
+    /// <summary>用时文案：不足 1 小时为 <c>mm:ss</c>，否则 <c>hh:mm:ss</c>。</summary>
+    public static string FormatElapsed(TimeSpan elapsed)
+    {
+        if (elapsed < TimeSpan.Zero)
+        {
+            elapsed = TimeSpan.Zero;
+        }
+
+        var totalHours = (int)elapsed.TotalHours;
+        return totalHours > 0
+            ? string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}:{2:00}", totalHours, elapsed.Minutes, elapsed.Seconds)
+            : string.Format(CultureInfo.InvariantCulture, "{0:00}:{1:00}", elapsed.Minutes, elapsed.Seconds);
+    }
+
+    /// <summary>把一张图片的识别结果展开成结果表行：有码按码一行，无码/失败一行状态占位。</summary>
+    public static IReadOnlyList<ScanResultRow> BuildResultRows(ScanResult result, int startSeq)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+
+        var status = DescribeResultStatus(result.Status);
+        var rows = new List<ScanResultRow>();
+        if (result.Status == ScanStatus.Ok && result.Hits is { Count: > 0 })
+        {
+            foreach (var hit in result.Hits)
+            {
+                rows.Add(new ScanResultRow(++startSeq, hit.Text, hit.Format, result.ImageName, hit.IndexInImage, status));
+            }
+        }
+        else
+        {
+            rows.Add(new ScanResultRow(++startSeq, string.Empty, string.Empty, result.ImageName, 0, status));
+        }
+
+        return rows;
+    }
+
+    /// <summary>统计条汇总：已收图片取上传计数与结果数的较大值（重新识别不重复计图）。</summary>
+    public static ScanStatistics Summarize(IReadOnlyList<ScanResult>? results, int uploadedImages)
+    {
+        var uploaded = Math.Max(0, uploadedImages);
+        var recognized = 0;
+        var failed = 0;
+        var codes = 0;
+
+        if (results is not null)
+        {
+            uploaded = Math.Max(uploaded, results.Count);
+            foreach (var result in results)
+            {
+                if (result.Status == ScanStatus.Ok)
+                {
+                    recognized++;
+                }
+                else
+                {
+                    failed++;
+                }
+
+                codes += result.Hits?.Count ?? 0;
+            }
+        }
+
+        return new ScanStatistics(uploaded, recognized, failed, codes);
+    }
+}

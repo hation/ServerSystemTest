@@ -7,7 +7,7 @@ tools\dev\build.ps1 —— 开发期增量构建/测试（只跑受影响的工�
   powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target shared -Test -Filter "FullyQualifiedName~FileCredentialStore"
 
 参数：
-  -Target    fru / config / aoto / restore / shared / all，可逗号分隔，默认 all
+  -Target    fru / config / aoto / restore / barcode / shared / all，可逗号分隔，默认 all
   -Test      构建完成后运行对应测试工程
   -Filter    透传给 dotnet test --filter
   -NoRestore 默认开启（--no-restore）；若工程 obj 下没有 project.assets.json 则自动补一次还原。
@@ -40,6 +40,7 @@ $buildMap = [ordered]@{
         'server-restore\gui\src\ServerRestore.Cli\ServerRestore.Cli.csproj',
         'server-restore\gui\src\ServerRestoreGui\ServerRestoreGui.csproj'
     )
+    barcode = @('barcode-scan\gui\src\BarcodeScanGui\BarcodeScanGui.csproj')
 }
 $testMap = [ordered]@{
     shared = @(
@@ -51,25 +52,26 @@ $testMap = [ordered]@{
     config = @('h3c-bios-config\gui\tests\H3CConfigGui.Tests\H3CConfigGui.Tests.csproj')
     aoto = @('aoto-dev-ops\gui\tests\AotoDevOpsGui.Tests\AotoDevOpsGui.Tests.csproj')
     restore = @('server-restore\gui\tests\ServerRestore.Tests\ServerRestore.Tests.csproj')
+    barcode = @('barcode-scan\gui\tests\BarcodeScanGui.Tests\BarcodeScanGui.Tests.csproj')
 }
 
 function Resolve-Targets {
     param([string[]]$Raw)
-    $valid = @('fru', 'config', 'aoto', 'restore', 'shared', 'all')
+    $valid = @('fru', 'config', 'aoto', 'restore', 'barcode', 'shared', 'all')
     $list = @()
     foreach ($item in $Raw) {
         foreach ($part in ($item -split ',')) {
             $p = $part.Trim().ToLowerInvariant()
             if (-not $p) { continue }
             if ($valid -notcontains $p) {
-                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/restore/shared/all）" -f $part) -ForegroundColor Red
+                Write-Host ("未知 -Target：{0}（可选 fru/config/aoto/restore/barcode/shared/all）" -f $part) -ForegroundColor Red
                 exit 1
             }
-            if ($p -eq 'all') { $list += @('shared', 'fru', 'config', 'aoto', 'restore') } else { $list += $p }
+            if ($p -eq 'all') { $list += @('shared', 'fru', 'config', 'aoto', 'restore', 'barcode') } else { $list += $p }
         }
     }
     $uniq = @($list | Select-Object -Unique)
-    if ($uniq.Count -eq 0) { $uniq = @('shared', 'fru', 'config', 'aoto', 'restore') }
+    if ($uniq.Count -eq 0) { $uniq = @('shared', 'fru', 'config', 'aoto', 'restore', 'barcode') }
     return $uniq
 }
 

@@ -1,0 +1,31 @@
+<hc:Window x:Class="BarcodeScanGui.MainWindow"
+           xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+           xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+           xmlns:hc="https://handyorg.github.io/handycontrol"
+           Title="手机拍码批量汇总"
+           Width="1180" Height="800"
+           FontSize="{StaticResource FontSize.Body}"
+           Background="{DynamicResource BackgroundBrush}"
+           Loaded="OnLoaded">
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+
+    <!-- ============ 主内容（占位，Task 10 重写） ============ -->
+    <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                  Background="{DynamicResource BackgroundBrush}">
+      <hc:Card Margin="{StaticResource Spacing.M}" Header="工程骨架">
+        <TextBlock Text="手机拍码批量汇总 —— 工程骨架"
+                   Margin="{StaticResource Spacing.M}"
+                   Foreground="{DynamicResource SecondaryTextBrush}"/>
+      </hc:Card>
+    </ScrollViewer>
+
+    <!-- ============ 状态栏 ============ -->
+    <Border Grid.Row="1" Background="{DynamicResource SecondaryRegionBrush}" Padding="{StaticResource Spacing.S}">
+      <TextBlock x:Name="StageText" Text="待命" VerticalAlignment="Center"/>
+    </Border>
+  </Grid>
+</hc:Window>

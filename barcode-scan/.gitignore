@@ -1,0 +1,8 @@
+# 构建产物
+bin/
+obj/
+
+# 运行期数据 / 样例 / 打包产物
+output/
+samples/
+dist/

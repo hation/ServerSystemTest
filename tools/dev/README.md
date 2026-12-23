@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target 
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\dev\build.ps1 -Target all
 ```
 
-- `-Target`：`fru` / `config` / `aoto` / `restore` / `shared` / `all`，可逗号分隔，默认 `all`
+- `-Target`：`fru` / `config` / `aoto` / `restore` / `barcode` / `shared` / `all`，可逗号分隔，默认 `all`
 - `-Test`：按 target 跑对应测试工程（`shared` → Core.Tests + FRU/Config 测试）
 - `-NoRestore`：默认开启；工程 `obj\project.assets.json` 缺失时自动补一次还原。强制还原用 `-NoRestore:$false`
 

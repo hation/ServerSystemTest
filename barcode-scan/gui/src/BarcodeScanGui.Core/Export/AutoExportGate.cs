@@ -5,6 +5,8 @@ namespace BarcodeScanGui.Core.Export;
 /// <summary>
 /// 自动导出闸门（纯逻辑，可注入时间）：60 秒静默窗口、同一批次只自动导一次、导出中不允许并发触发，
 /// 单次失败不永久停摆（失败后重置静默窗口，等下一次静默或新上传再试）。
+/// <para>批次代号：<see cref="ResetBatch"/> 递增代号，导出开始时记录当时的代号，结束时携带。
+/// 旧批次仍在跑的导出其代号已过期，收尾时不得改动新批次状态（否则新批次的自动导出会被永久抑制）。</para>
 /// </summary>
 public sealed class AutoExportGate
 {
@@ -15,6 +17,7 @@ public sealed class AutoExportGate
     private bool _exported;
     private bool _inProgress;
     private bool _enabled = true;
+    private int _batchGeneration;
 
     public AutoExportGate(TimeSpan? idleDelay = null)
     {
@@ -82,6 +85,18 @@ public sealed class AutoExportGate
         }
     }
 
+    /// <summary>当前批次代号（每次 <see cref="ResetBatch"/> 递增）；导出结束时要带回开始时的代号。</summary>
+    public int BatchGeneration
+    {
+        get
+        {
+            lock (_sync)
+            {
+                return _batchGeneration;
+            }
+        }
+    }
+
     /// <summary>收到一次上传：重置静默窗口。</summary>
     public void NotifyUpload(DateTime now)
     {
@@ -91,11 +106,12 @@ public sealed class AutoExportGate
         }
     }
 
-    /// <summary>开新批次：清空全部状态（包括已导出标记）。</summary>
+    /// <summary>开新批次：递增代号并清空全部状态（包括已导出标记），旧批次的导出收尾随即失效。</summary>
     public void ResetBatch()
     {
         lock (_sync)
         {
+            _batchGeneration++;
             _lastUploadAt = null;
             _exported = false;
             _inProgress = false;
@@ -115,11 +131,12 @@ public sealed class AutoExportGate
         }
     }
 
-    /// <summary>并发保护：手动导出与自动导出都先拿闸门，拿到才真正导。</summary>
-    public bool TryBeginExport()
+    /// <summary>并发保护：手动导出与自动导出都先拿闸门，拿到才真正导；<paramref name="batchGeneration"/> 为本次导出所属批次。</summary>
+    public bool TryBeginExport(out int batchGeneration)
     {
         lock (_sync)
         {
+            batchGeneration = _batchGeneration;
             if (_inProgress)
             {
                 return false;
@@ -132,11 +149,17 @@ public sealed class AutoExportGate
 
     /// <summary>
     /// 导出结束：成功则本批次标记为已导出；失败只重置静默窗口（不永久停摆，也不每秒重试）。
+    /// 携带的 <paramref name="batchGeneration"/> 已过期（期间开过新批次）时不做任何改动。
     /// </summary>
-    public void EndExport(bool success, DateTime now)
+    public void EndExport(bool success, DateTime now, int batchGeneration)
     {
         lock (_sync)
         {
+            if (batchGeneration != _batchGeneration)
+            {
+                return;
+            }
+
             _inProgress = false;
             if (success)
             {
@@ -149,11 +172,16 @@ public sealed class AutoExportGate
         }
     }
 
-    /// <summary>异常路径释放闸门（不改变已导出标记）。</summary>
-    public void CancelExport()
+    /// <summary>异常路径释放闸门（不改变已导出标记）；代号过期时不做任何改动。</summary>
+    public void CancelExport(int batchGeneration)
     {
         lock (_sync)
         {
+            if (batchGeneration != _batchGeneration)
+            {
+                return;
+            }
+
             _inProgress = false;
         }
     }

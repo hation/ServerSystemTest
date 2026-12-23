@@ -145,6 +145,9 @@ public sealed class ScanSession : IAsyncDisposable
 
     public int InFlightCount => _pipeline.PendingCount;
 
+    /// <summary>在途 HTTP 上传请求数（导出前判断「慢速上传是否仍在传输」，避免漏图）。</summary>
+    public int ActiveRequestCount => _server?.ActiveRequestCount ?? 0;
+
     public int CompletedCount
     {
         get
@@ -228,18 +231,40 @@ public sealed class ScanSession : IAsyncDisposable
     /// <summary>
     /// 切换「保存原图」。关闭时新上传落盘到 <c>%TEMP%</c> 且识别完即删；切换需要在后台把上传服务重新绑定到新目录，
     /// 因此返回的 Task 必须被界面 await。
+    /// <para>返回 <c>false</c> 表示上传服务重启失败（端口未绑定）：此时开关已被回退，界面必须跟着回退并提示。</para>
     /// </summary>
-    public async Task SetSaveOriginalsAsync(bool saveOriginals)
+    public async Task<bool> SetSaveOriginalsAsync(bool saveOriginals)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
         if (_saveOriginals == saveOriginals)
         {
-            return;
+            // 值没变，但要如实反映上传服务是否还在（重启失败过时端口为 0）。
+            return Port > 0;
         }
 
+        var previous = _saveOriginals;
         _saveOriginals = saveOriginals;
-        await RestartServerAsync(_batch).ConfigureAwait(true);
+        if (await RestartServerAsync(_batch).ConfigureAwait(true))
+        {
+            return true;
+        }
+
+        // 重启失败：回退开关，保证 SaveOriginals 与实际落盘目录/服务状态一致。
+        _saveOriginals = previous;
+        return false;
+    }
+
+    /// <summary>指定图片的原始文件是否还在（<c>images\</c> 或关闭保存原图时的临时目录任一存在）。</summary>
+    public bool ContainsImage(string imageName)
+    {
+        if (string.IsNullOrWhiteSpace(imageName))
+        {
+            return false;
+        }
+
+        var batch = _batch;
+        return FileExistsInBatch(batch, imageName);
     }
 
     public bool SelectAddress(string address)
@@ -509,7 +534,7 @@ public sealed class ScanSession : IAsyncDisposable
         {
             if (Volatile.Read(ref _disposed) == 0)
             {
-                _onStatus("切换批次后上传服务重启失败：" + ex.Message + "；请点「新批次」重试（会再次重启服务），或重启程序。");
+                _onStatus("上传服务重启失败：" + ex.Message + "；请点「新批次」重试（会再次重启服务），或重启程序。");
                 RaiseLinkChanged();
             }
         }

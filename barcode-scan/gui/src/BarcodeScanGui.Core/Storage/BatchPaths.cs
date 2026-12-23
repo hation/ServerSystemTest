@@ -5,7 +5,7 @@ namespace BarcodeScanGui.Core.Storage;
 
 /// <summary>
 /// 批次输出目录的解析与命名：<c>&lt;程序目录&gt;\output\&lt;yyyyMMdd-HHmmss&gt;\</c>，不可写时回退
-/// <c>%USERPROFILE%\Documents\BarcodeScan</c>。目录内含 <c>images\</c> 与 Excel。
+/// 「我的文档\BarcodeScan」（跟随系统文档目录，兼容 OneDrive 重定向与本地化目录名）。目录内含 <c>images\</c> 与 Excel。
 /// </summary>
 public static class BatchPaths
 {
@@ -25,11 +25,20 @@ public static class BatchPaths
     public static IReadOnlyList<string> DefaultCandidates() => new[]
     {
         Path.Combine(AppContext.BaseDirectory, OutputFolderName),
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            "Documents",
-            FallbackRootFolderName),
+        Path.Combine(FallbackDocuments(), FallbackRootFolderName),
     };
+
+    /// <summary>系统「文档」目录：优先外壳解析（能跟随 OneDrive 重定向与本地化名称），取不到时退回用户目录下 Documents。</summary>
+    private static string FallbackDocuments()
+    {
+        var documents = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrWhiteSpace(documents))
+        {
+            return documents;
+        }
+
+        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Documents");
+    }
 
     /// <summary>实际输出根目录：逐级试探候选目录的写权限，全部不可写时返回最后一个候选（由上层报错）。</summary>
     public static string ResolveOutputRoot() => ResolveOutputRoot(DefaultCandidates());

@@ -17,6 +17,7 @@ public class ExportSettleTests
             },
             () => 3,
             () => 0,
+            () => 0,
             TimeSpan.FromMilliseconds(10),
             CancellationToken.None);
 
@@ -42,6 +43,7 @@ public class ExportSettleTests
                 return Task.CompletedTask;
             },
             () => uploaded,
+            () => 0,
             () => 0,
             TimeSpan.FromMilliseconds(100),
             CancellationToken.None);
@@ -69,6 +71,7 @@ public class ExportSettleTests
                 inFlightReads++;
                 return inFlightReads < 3 ? 1 : 0;
             },
+            () => 0,
             TimeSpan.FromMilliseconds(5),
             CancellationToken.None);
 
@@ -76,10 +79,33 @@ public class ExportSettleTests
     }
 
     [Fact]
+    public async Task WaitAsync_ActiveRequestStillTransferring_KeepsWaiting()
+    {
+        var activeReads = 0;
+        var idleCalls = 0;
+
+        await ExportSettle.WaitAsync(
+            _ =>
+            {
+                idleCalls++;
+                return Task.CompletedTask;
+            },
+            () => 1,
+            () => 0,
+            () => Interlocked.Increment(ref activeReads) <= 3 ? 1 : 0,
+            TimeSpan.FromMilliseconds(5),
+            CancellationToken.None);
+
+        // 慢速上传（已落盘计数一直不变）仍处于在途时不能放行。
+        Assert.True(idleCalls >= 2, "在途 HTTP 请求未结束时必须继续等");
+    }
+
+    [Fact]
     public async Task WaitAsync_ZeroWindow_StillChecksOnce()
     {
         await ExportSettle.WaitAsync(
             _ => Task.CompletedTask,
+            () => 0,
             () => 0,
             () => 0,
             TimeSpan.Zero,
@@ -96,6 +122,7 @@ public class ExportSettleTests
             _ => Task.CompletedTask,
             () => 0,
             () => 0,
+            () => 0,
             TimeSpan.Zero,
             cts.Token));
     }
@@ -107,6 +134,15 @@ public class ExportSettleTests
             null!,
             () => 0,
             () => 0,
+            () => 0,
+            TimeSpan.Zero,
+            CancellationToken.None));
+
+        await Assert.ThrowsAsync<ArgumentNullException>(() => ExportSettle.WaitAsync(
+            _ => Task.CompletedTask,
+            () => 0,
+            () => 0,
+            null!,
             TimeSpan.Zero,
             CancellationToken.None));
     }

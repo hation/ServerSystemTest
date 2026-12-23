@@ -35,6 +35,11 @@ public partial class MainWindow : HandyControl.Controls.Window
     private DedupMode _dedupMode = DedupMode.Deduplicate;
     private bool _linkGuard;
     private bool _firewallGuard;
+    private bool _saveOriginalsGuard;
+
+    // 用户是否主动改过防火墙开关（null 表示还没动过，默认放行）；_firewallPort 记录当前已放行的端口。
+    private bool? _firewallChoice;
+    private int _firewallPort;
     private bool _closingConfirmed;
     private bool _windowClosed;
     private bool _starting;
@@ -71,14 +76,14 @@ public partial class MainWindow : HandyControl.Controls.Window
         DedupCombo.SelectedIndex = 0;
 
         // 默认勾选「保存原图」；此时会话尚未创建，勾选事件不会真的切换。
-        SaveOriginalsCheck.IsChecked = true;
+        SetSaveOriginalsChecked(true);
 
         _timer.Start();
         _autoExportTimer.Start();
         await StartSessionAsync();
     }
 
-    private async Task StartSessionAsync()
+    private async Task StartSessionAsync(int staleFirewallPort = 0)
     {
         if (_starting || _session is not null)
         {
@@ -114,7 +119,12 @@ public partial class MainWindow : HandyControl.Controls.Window
             _lastUploadCount = 0;
 
             // 新会话默认保存原图；沿用界面上的开关状态（相同则不重启服务）。
-            await session.SetSaveOriginalsAsync(SaveOriginalsCheck.IsChecked == true);
+            if (!await session.SetSaveOriginalsAsync(SaveOriginalsCheck.IsChecked == true))
+            {
+                // 服务重启失败：会话已把开关回退，界面同步回退并提示。
+                SetSaveOriginalsChecked(session.SaveOriginals);
+                ShowHint("切换保存原图失败：端口未绑定，上传服务已停止；点「新批次」可重建上传服务。");
+            }
 
             PopulateAddresses(session);
             RefreshLink();
@@ -122,7 +132,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             UpdateStats();
             UpdateStatusLamp();
 
-            var firewall = await ApplyFirewallAsync(session.Port, enable: true);
+            var firewall = await SyncFirewallAsync(staleFirewallPort);
             if (!firewall.Success)
             {
                 ShowHint(firewall.Message + "；若手机打不开页面，请在 Windows 防火墙手动放行本程序或该端口。");
@@ -366,8 +376,8 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
-        var images = _session?.ImagesDirectory;
-        _pendingReidentify.RemoveWhere(name => images is null || !File.Exists(Path.Combine(images, name)));
+        var session = _session;
+        _pendingReidentify.RemoveWhere(name => session is null || !session.ContainsImage(name));
         UpdateReidentifyAvailability();
     }
 
@@ -386,7 +396,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             return false;
         }
 
-        if (!_exportGate.TryBeginExport())
+        if (!_exportGate.TryBeginExport(out var exportGeneration))
         {
             if (!auto)
             {
@@ -411,6 +421,7 @@ public partial class MainWindow : HandyControl.Controls.Window
                 session.WaitIdleAsync,
                 () => session.UploadedCount,
                 () => session.InFlightCount,
+                () => session.ActiveRequestCount,
                 ExportSettle.DefaultSettleWindow,
                 cts.Token);
 
@@ -442,7 +453,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
         finally
         {
-            _exportGate.EndExport(success, DateTime.Now);
+            _exportGate.EndExport(success, DateTime.Now, exportGeneration);
             ExportBtn.IsEnabled = _session is not null;
             UpdateStatusLamp();
         }
@@ -513,6 +524,9 @@ public partial class MainWindow : HandyControl.Controls.Window
 
         if (result.Success)
         {
+            // 记住用户的主动选择：新批次/端口变化后沿用，不静默复原成勾选。
+            _firewallChoice = enable;
+            _firewallPort = enable ? session.Port : 0;
             NetworkHint.Visibility = Visibility.Collapsed;
             SetStatus(result.Message);
         }
@@ -523,8 +537,56 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
+    /// <summary>端口变化后同步防火墙：先清掉旧端口规则，再按用户意愿（首次默认放行）给当前端口设置。</summary>
+    private async Task<FirewallRuleResult> SyncFirewallAsync(int staleFirewallPort)
+    {
+        var session = _session;
+        if (session is null)
+        {
+            return new FirewallRuleResult(false, false, "上传服务未启动，暂不能设置防火墙规则。");
+        }
+
+        var port = session.Port;
+        if (staleFirewallPort > 0 && staleFirewallPort != port)
+        {
+            // 旧端口不再使用：删掉规则避免残留放行（失败也不影响新端口放行）。
+            try
+            {
+                await Task.Run(() => FirewallRules.RemoveRule(staleFirewallPort));
+            }
+            catch (Exception)
+            {
+                // 清理旧规则失败不影响使用。
+            }
+        }
+
+        var enable = _firewallChoice ?? true;
+        var result = await ApplyFirewallAsync(port, enable);
+        _firewallPort = result.Success && enable ? port : 0;
+        return result;
+    }
+
+    /// <summary>程序化回填「保存原图」勾选时必须屏蔽事件，否则「切换失败 → 回退 → 再触发」会反复重启上传服务。</summary>
+    private void SetSaveOriginalsChecked(bool value)
+    {
+        _saveOriginalsGuard = true;
+        try
+        {
+            SaveOriginalsCheck.IsChecked = value;
+        }
+        finally
+        {
+            _saveOriginalsGuard = false;
+        }
+    }
+
     private async void SaveOriginals_Changed(object sender, RoutedEventArgs e)
     {
+        if (_saveOriginalsGuard)
+        {
+            return;
+        }
+
         var session = _session;
         if (session is null)
         {
@@ -532,16 +594,36 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
 
         var save = SaveOriginalsCheck.IsChecked == true;
+        var portBefore = session.Port;
         SaveOriginalsCheck.IsEnabled = false;
         try
         {
-            await session.SetSaveOriginalsAsync(save);
+            if (!await session.SetSaveOriginalsAsync(save))
+            {
+                // 服务重启失败：开关已回退（与 SaveOriginals / 落盘目录保持一致），界面跟着回退并提示。
+                SetSaveOriginalsChecked(!save);
+                ShowHint("切换失败：端口未绑定，上传服务已停止。可点「新批次」重建上传服务。");
+                SetStatus("切换保存原图失败：端口未绑定，上传服务已停止。");
+
+                // 旧端口的放行规则已不再需要：尽力清掉（失败不影响提示）。
+                _ = await SyncFirewallAsync(portBefore);
+                return;
+            }
+
             SetStatus(save
                 ? $"已开启保存原图：新上传的照片归档到 {session.ImagesDirectory}"
                 : "已关闭保存原图：新上传的照片只用于识别，识别完成后立即删除。");
+
+            // 重启可能换了端口：旧端口规则要清掉，新端口按用户意愿重新设置。
+            var firewall = await SyncFirewallAsync(portBefore);
+            if (!firewall.Success)
+            {
+                ShowHint(firewall.Message);
+            }
         }
         catch (Exception ex)
         {
+            SetSaveOriginalsChecked(!save);
             SetStatus("切换保存原图失败：" + ex.Message);
         }
         finally
@@ -644,6 +726,7 @@ public partial class MainWindow : HandyControl.Controls.Window
 
         NewBatchBtn.IsEnabled = false;
         var saveOriginals = SaveOriginalsCheck.IsChecked == true;
+        var staleFirewallPort = _firewallPort;
 
         try
         {
@@ -659,8 +742,10 @@ public partial class MainWindow : HandyControl.Controls.Window
             UpdateEmptyHint();
             UpdateStats();
 
-            SaveOriginalsCheck.IsChecked = saveOriginals;
-            await StartSessionAsync();
+            SetSaveOriginalsChecked(saveOriginals);
+
+            // 旧端口的防火墙规则随新会话一起清理；用户主动取消过放行则保持取消。
+            await StartSessionAsync(staleFirewallPort);
             SetStatus("已开新批次（新链接与二维码），等待手机上传。");
         }
         finally
@@ -701,9 +786,11 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
-        if (!session.SaveOriginals)
+        // 原图可能还在 images\（开启保存原图）或临时目录（关闭但尚未清理）：任一存在即可重新识别。
+        var available = names.Where(session.ContainsImage).ToList();
+        if (available.Count == 0)
         {
-            SetStatus("已关闭「保存原图」，历史图片识别后已删除，无法重新识别；请让手机重新上传。");
+            SetStatus("找不到可用的原图（关闭「保存原图」时识别完成后会删除原图），请让手机重新上传后再试。");
             return;
         }
 
@@ -712,7 +799,7 @@ public partial class MainWindow : HandyControl.Controls.Window
 
         try
         {
-            foreach (var name in names)
+            foreach (var name in available)
             {
                 _results.Remove(name);
                 RemoveRowsOfImage(name);
@@ -722,17 +809,13 @@ public partial class MainWindow : HandyControl.Controls.Window
             UpdateEmptyHint();
             UpdateStats();
 
-            foreach (var name in names)
+            foreach (var name in available)
             {
-                // 只对仍在磁盘上的图片计入「在途」，避免文件已被清理时按钮永久禁用。
-                if (File.Exists(Path.Combine(session.ImagesDirectory, name)))
-                {
-                    _pendingReidentify.Add(name);
-                }
+                _pendingReidentify.Add(name);
             }
 
-            await session.ReidentifyAsync(names);
-            SetStatus($"已重新识别 {names.Count} 张图片，识别完成后结果表会按上传顺序更新。");
+            await session.ReidentifyAsync(available);
+            SetStatus($"已重新识别 {available.Count} 张图片，识别完成后结果表会按上传顺序更新。");
         }
         finally
         {

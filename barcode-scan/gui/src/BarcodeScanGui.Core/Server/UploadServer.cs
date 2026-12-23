@@ -44,6 +44,7 @@ public sealed class UploadServer : IAsyncDisposable
     private int _port;
     private int _autoSequence;
     private long _receivedBytes;
+    private int _activeRequests;
     private volatile bool _stopping;
     private bool _disposed;
 
@@ -59,6 +60,12 @@ public sealed class UploadServer : IAsyncDisposable
 
     /// <summary>已成功落盘的字节总数（界面统计用）。</summary>
     public long ReceivedBytes => Interlocked.Read(ref _receivedBytes);
+
+    /// <summary>
+    /// 在途请求数：报文头解析成功后 +1、请求结束 -1（含异常/取消/超时路径）。
+    /// 导出前用它确认「慢速上传仍在传输」时不要放行，避免漏图；浏览器空闲连接不计入。
+    /// </summary>
+    public int ActiveRequestCount => Volatile.Read(ref _activeRequests);
 
     public Task StartAsync()
     {
@@ -282,6 +289,7 @@ public sealed class UploadServer : IAsyncDisposable
 
             var cancellationToken = timeout.Token;
             NetworkStream? stream = null;
+            var counted = false;
 
             try
             {
@@ -301,6 +309,10 @@ public sealed class UploadServer : IAsyncDisposable
                     return;
                 }
 
+                // 只统计「真实请求」：报文头解析出来后才算在途（进入 +1）。
+                // 浏览器预连接/空闲连接不计数，否则导出前的静默等待会被空连接拖到超时。
+                Interlocked.Increment(ref _activeRequests);
+                counted = true;
                 await DispatchAsync(stream, head.Request, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -311,6 +323,13 @@ public sealed class UploadServer : IAsyncDisposable
             {
                 // 单请求异常不向上抛（否则会影响 accept 循环），但尽力回写 500 让客户端可判读。
                 await TryWriteInternalErrorAsync(stream).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (counted)
+                {
+                    Interlocked.Decrement(ref _activeRequests);
+                }
             }
         }
     }

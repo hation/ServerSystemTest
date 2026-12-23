@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
+using BarcodeScanGui.Core.Export;
 using BarcodeScanGui.Core.Pipeline;
 using BarcodeScanGui.Core.Server;
 
@@ -290,6 +291,90 @@ public class UploadServerTests
 
         Assert.NotNull(statusLine);
         Assert.Contains("431", statusLine);
+    }
+
+    [Fact]
+    public async Task ExportSettle_WaitsForStillTransferringUpload()
+    {
+        await using var harness = await StartAsync();
+        var settleWindow = TimeSpan.FromMilliseconds(100);
+        var payload = Enumerable.Repeat((byte)0x33, 8192).ToArray();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, harness.Server.Port);
+        await using var stream = client.GetStream();
+
+        // 报文头 + 一小段 body：模拟 20MB 照片在 Wi-Fi 上还没传完（已落盘计数当然一直不变）。
+        var head = "POST /upload?t=" + Token + "&name=SLOW_0001.JPG&seq=1 HTTP/1.1\r\n"
+            + "Host: 127.0.0.1\r\n"
+            + "Content-Length: " + payload.Length + "\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+        await stream.WriteAsync(payload.AsMemory(0, 256));
+
+        await WaitUntilAsync(() => harness.Server.ActiveRequestCount == 1, TimeSpan.FromSeconds(5));
+
+        var settle = ExportSettle.WaitAsync(
+            _ => Task.CompletedTask,
+            () => harness.Uploaded.Count,
+            () => 0,
+            () => harness.Server.ActiveRequestCount,
+            settleWindow,
+            CancellationToken.None);
+
+        // 上传没结束前不允许放行（静默窗口已过去 3 倍仍必须等待）。
+        await Task.Delay(settleWindow * 3);
+        Assert.False(settle.IsCompleted);
+
+        await stream.WriteAsync(payload.AsMemory(256));
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var statusLine = await reader.ReadLineAsync();
+        Assert.NotNull(statusLine);
+        Assert.Contains("200", statusLine);
+
+        await settle.WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Equal(0, harness.Server.ActiveRequestCount);
+        Assert.Single(harness.Uploaded);
+        Assert.True(File.Exists(Path.Combine(harness.ImagesDirectory, "SLOW_0001.jpg")));
+    }
+
+    [Fact]
+    public async Task ActiveRequestCount_AbortedUpload_DropsBackToZero()
+    {
+        await using var harness = await StartAsync();
+
+        var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, harness.Server.Port);
+        var stream = client.GetStream();
+
+        var head = "POST /upload?t=" + Token + "&name=ABORT_0001.JPG&seq=1 HTTP/1.1\r\n"
+            + "Host: 127.0.0.1\r\n"
+            + "Content-Length: 4096\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head));
+        await stream.WriteAsync(new byte[128]);
+        await WaitUntilAsync(() => harness.Server.ActiveRequestCount == 1, TimeSpan.FromSeconds(5));
+
+        // 客户端断线：请求走异常路径结束，计数必须回落（否则导出前的静默等待会永远等下去）。
+        client.Dispose();
+
+        await WaitUntilAsync(() => harness.Server.ActiveRequestCount == 0, TimeSpan.FromSeconds(10));
+        Assert.Empty(harness.Uploaded);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition())
+            {
+                return;
+            }
+
+            await Task.Delay(20);
+        }
+
+        Assert.True(condition(), "等待服务端状态超时");
     }
 
     private static async Task<HttpStatusCode> UploadOneAsync(Harness harness, int index)

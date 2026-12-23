@@ -11,6 +11,7 @@ public static class FileNameNormalizer
     private static readonly char[] PathSeparators = { '\\', '/' };
     private static readonly char[] IllegalChars = { '<', '>', ':', '"', '|', '?', '*' };
     private static readonly char[] BodyTrimChars = { ' ', '\t', '.', '_' };
+    private static readonly string[] ReservedBareNames = { "CON", "PRN", "AUX", "NUL" };
 
     public static string Normalize(string rawName)
     {
@@ -44,7 +45,12 @@ public static class FileNameNormalizer
             body = TrimBody(body[..MaxBodyLength]);
         }
 
-        return body.Length == 0 ? FallbackName : body + Extension;
+        if (body.Length == 0)
+        {
+            return FallbackName;
+        }
+
+        return (IsReservedName(body) ? "_" + body : body) + Extension;
     }
 
     public static string MakeUnique(string normalized, IEnumerable<string> existingNames)
@@ -103,4 +109,21 @@ public static class FileNameNormalizer
     }
 
     private static string TrimBody(string value) => value.Trim(BodyTrimChars);
+
+    private static bool IsReservedName(string body)
+    {
+        if (ReservedBareNames.Any(name => string.Equals(body, name, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        if (body.Length != 4 || body[3] < '1' || body[3] > '9')
+        {
+            return false;
+        }
+
+        var prefix = body[..3];
+        return string.Equals(prefix, "COM", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(prefix, "LPT", StringComparison.OrdinalIgnoreCase);
+    }
 }

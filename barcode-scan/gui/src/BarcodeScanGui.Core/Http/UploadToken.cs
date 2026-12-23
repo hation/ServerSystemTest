@@ -25,7 +25,7 @@ public static class UploadToken
 
     public static bool FixedTimeEquals(string expected, string? actual)
     {
-        if (actual is null || expected.Length != actual.Length)
+        if (string.IsNullOrEmpty(expected) || actual is null || expected.Length != actual.Length)
         {
             return false;
         }

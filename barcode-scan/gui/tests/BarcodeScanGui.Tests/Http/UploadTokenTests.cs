@@ -79,6 +79,20 @@ public class UploadTokenTests
     }
 
     [Fact]
+    public void FixedTimeEquals_NullExpected_False()
+    {
+        Assert.False(UploadToken.FixedTimeEquals(null!, "abcdefghijkl"));
+        Assert.False(UploadToken.FixedTimeEquals(null!, null));
+    }
+
+    [Fact]
+    public void FixedTimeEquals_EmptyExpected_False()
+    {
+        Assert.False(UploadToken.FixedTimeEquals(string.Empty, string.Empty));
+        Assert.False(UploadToken.FixedTimeEquals(string.Empty, "abcdefghijkl"));
+    }
+
+    [Fact]
     public void FixedTimeEquals_EmptyActual_False()
     {
         Assert.False(UploadToken.FixedTimeEquals("abcdefghijkl", string.Empty));

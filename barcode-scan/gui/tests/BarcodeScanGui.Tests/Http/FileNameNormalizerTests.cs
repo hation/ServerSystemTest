@@ -92,6 +92,14 @@ public class FileNameNormalizerTests
     }
 
     [Fact]
+    public void Normalize_WindowsReservedDeviceNames_PrefixedWithUnderscore()
+    {
+        Assert.Equal("_con.jpg", FileNameNormalizer.Normalize("con"));
+        Assert.Equal("_NUL.jpg", FileNameNormalizer.Normalize("NUL.jpg"));
+        Assert.Equal("_com3.jpg", FileNameNormalizer.Normalize("com3"));
+    }
+
+    [Fact]
     public void MakeUnique_NoCollision_ReturnsSameName()
     {
         Assert.Equal("a.jpg", FileNameNormalizer.MakeUnique("a.jpg", Array.Empty<string>()));

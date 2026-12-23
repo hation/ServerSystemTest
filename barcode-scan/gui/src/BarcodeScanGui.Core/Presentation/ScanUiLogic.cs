@@ -8,14 +8,18 @@ namespace BarcodeScanGui.Core.Presentation;
 /// <summary>上传画质档位（界面下拉项）：<see cref="MaxEdge"/> 为 0 表示原图不缩放。</summary>
 public sealed record QualityProfile(string Label, int MaxEdge);
 
-/// <summary>结果表一行（界面增量追加用；导出仍走 <c>ResultAggregator</c>）。</summary>
+/// <summary>
+/// 结果表一行（界面增量追加用；导出仍走 <c>ResultAggregator</c>）。
+/// <see cref="UploadOrder"/> 是显示排序键（上传顺序），<see cref="Seq"/> 是显示序号（1..n）。
+/// </summary>
 public sealed record ScanResultRow(
     int Seq,
     string Text,
     string Format,
     string SourceImage,
     int IndexInImage,
-    string Status);
+    string Status,
+    int UploadOrder = 0);
 
 /// <summary>统计条数据。</summary>
 public sealed record ScanStatistics(int UploadedImages, int RecognizedImages, int FailedImages, int CodeCount);
@@ -26,6 +30,15 @@ public sealed record ScanStatistics(int UploadedImages, int RecognizedImages, in
 /// </summary>
 public static class ScanUiLogic
 {
+    /// <summary>未识别/解码失败行在「码内容」列的占位文案（与导出一致）。</summary>
+    public const string PlaceholderText = "—";
+
+    /// <summary>上传服务不可用（端口未绑定成功）时的状态灯文案。</summary>
+    public const string ServiceUnavailableText = "服务不可用，请点新批次重试";
+
+    /// <summary>会话尚未创建时的状态灯文案。</summary>
+    public const string ServiceStoppedText = "服务未启动";
+
     public static IReadOnlyList<QualityProfile> QualityProfiles { get; } = new[]
     {
         new QualityProfile("原图（不缩放）", 0),
@@ -96,6 +109,12 @@ public static class ScanUiLogic
         return receivedAnything ? "等待上传更多或点完成" : "等待手机连接";
     }
 
+    /// <summary>状态灯文案：端口未绑定成功（服务不可用）优先提示恢复动作，否则按上传/识别状态推导。</summary>
+    public static string DescribeServiceState(int port, int inFlight, bool receivedAnything, bool done) =>
+        port <= 0
+            ? ServiceUnavailableText
+            : DescribeActivity(inFlight, receivedAnything, done);
+
     /// <summary>用时文案：不足 1 小时为 <c>mm:ss</c>，否则 <c>hh:mm:ss</c>。</summary>
     public static string FormatElapsed(TimeSpan elapsed)
     {
@@ -121,15 +140,54 @@ public static class ScanUiLogic
         {
             foreach (var hit in result.Hits)
             {
-                rows.Add(new ScanResultRow(++startSeq, hit.Text, hit.Format, result.ImageName, hit.IndexInImage, status));
+                rows.Add(new ScanResultRow(
+                    ++startSeq,
+                    hit.Text,
+                    hit.Format,
+                    result.ImageName,
+                    hit.IndexInImage,
+                    status,
+                    result.UploadOrder));
             }
         }
         else
         {
-            rows.Add(new ScanResultRow(++startSeq, string.Empty, string.Empty, result.ImageName, 0, status));
+            rows.Add(new ScanResultRow(
+                ++startSeq,
+                PlaceholderText,
+                string.Empty,
+                result.ImageName,
+                0,
+                status,
+                result.UploadOrder));
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// 结果表插入位置：按 <see cref="ScanResultRow.UploadOrder"/> 升序、同序按
+    /// <see cref="ScanResultRow.IndexInImage"/> 升序（与导出的行顺序一致）。
+    /// </summary>
+    public static int FindInsertIndex(IReadOnlyList<ScanResultRow> rows, int uploadOrder, int indexInImage)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (row.UploadOrder > uploadOrder)
+            {
+                return i;
+            }
+
+            if (row.UploadOrder == uploadOrder && row.IndexInImage > indexInImage)
+            {
+                return i;
+            }
+        }
+
+        return rows.Count;
     }
 
     /// <summary>统计条汇总：已收图片取上传计数与结果数的较大值（重新识别不重复计图）。</summary>

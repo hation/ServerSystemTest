@@ -1,7 +1,9 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 using BarcodeScanGui.Core.Excel;
 using BarcodeScanGui.Core.Export;
@@ -17,15 +19,18 @@ namespace BarcodeScanGui;
 
 public partial class MainWindow : HandyControl.Controls.Window
 {
+    /// <summary>二维码显示边长（DIP）；高 DPI 时按倍率渲染物理像素，避免发虚。</summary>
+    private const int QrPixelSize = 224;
+
     private readonly ObservableCollection<ScanResultRow> _rows = new();
     private readonly Dictionary<string, ScanResult> _results = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _pendingReidentify = new(StringComparer.OrdinalIgnoreCase);
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _autoExportTimer;
     private readonly AutoExportGate _exportGate = new();
 
     private ScanSession? _session;
     private DateTime _batchStartedAt = DateTime.Now;
-    private int _seq;
     private int _lastUploadCount;
     private DedupMode _dedupMode = DedupMode.Deduplicate;
     private bool _linkGuard;
@@ -33,6 +38,7 @@ public partial class MainWindow : HandyControl.Controls.Window
     private bool _closingConfirmed;
     private bool _windowClosed;
     private bool _starting;
+    private bool _reidentifyBusy;
 
     public MainWindow()
     {
@@ -41,6 +47,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) =>
         {
+            PrunePendingReidentify();
             UpdateStats();
             UpdateStatusLamp();
         };
@@ -73,7 +80,7 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private async Task StartSessionAsync()
     {
-        if (_starting)
+        if (_starting || _session is not null)
         {
             return;
         }
@@ -100,9 +107,9 @@ public partial class MainWindow : HandyControl.Controls.Window
             session.BatchDone += OnSessionBatchDone;
 
             _batchStartedAt = DateTime.Now;
-            _seq = 0;
             _rows.Clear();
             _results.Clear();
+            _pendingReidentify.Clear();
             _exportGate.ResetBatch();
             _lastUploadCount = 0;
 
@@ -227,21 +234,53 @@ public partial class MainWindow : HandyControl.Controls.Window
 
         var url = session.Url;
         AddressBox.Text = url;
-        QrImage.Source = string.IsNullOrEmpty(url) ? null : QrCodeRenderer.Render(url, 224);
+        QrImage.Source = string.IsNullOrEmpty(url)
+            ? null
+            : QrCodeRenderer.Render(url, QrPixelSize, VisualTreeHelper.GetDpi(this).DpiScaleX);
     }
 
     private void AppendResult(ScanResult result)
     {
+        // 结果按图片名去重：同一张图重新识别时替换旧结果与旧行，而不是追加。
         _results[result.ImageName] = result;
+        RemoveRowsOfImage(result.ImageName);
 
-        foreach (var row in ScanUiLogic.BuildResultRows(result, _seq))
+        foreach (var row in ScanUiLogic.BuildResultRows(result, 0))
         {
-            _rows.Add(row);
-            _seq = row.Seq;
+            var index = ScanUiLogic.FindInsertIndex(_rows, row.UploadOrder, row.IndexInImage);
+            _rows.Insert(index, row);
         }
 
+        // 结果表按「上传顺序 + 图内序号」排列，序号列固定等于显示次序（与导出行序一致）。
+        RenumberRows();
+
+        _pendingReidentify.Remove(result.ImageName);
+        UpdateReidentifyAvailability();
         UpdateEmptyHint();
         UpdateStats();
+    }
+
+    private void RemoveRowsOfImage(string imageName)
+    {
+        for (var i = _rows.Count - 1; i >= 0; i--)
+        {
+            if (string.Equals(_rows[i].SourceImage, imageName, StringComparison.OrdinalIgnoreCase))
+            {
+                _rows.RemoveAt(i);
+            }
+        }
+    }
+
+    private void RenumberRows()
+    {
+        for (var i = 0; i < _rows.Count; i++)
+        {
+            var expected = i + 1;
+            if (_rows[i].Seq != expected)
+            {
+                _rows[i] = _rows[i] with { Seq = expected };
+            }
+        }
     }
 
     private void UpdateStats()
@@ -260,19 +299,23 @@ public partial class MainWindow : HandyControl.Controls.Window
         var session = _session;
         if (session is null)
         {
-            StatusText.Text = "服务未启动";
+            StatusText.Text = ScanUiLogic.ServiceStoppedText;
             ApplyStatusBrush("DangerBrush");
             return;
         }
 
-        StatusText.Text = ScanUiLogic.DescribeActivity(
+        var port = session.Port;
+        StatusText.Text = ScanUiLogic.DescribeServiceState(
+            port,
             session.InFlightCount,
             session.UploadedCount > 0,
             session.IsDone);
 
-        ApplyStatusBrush(session.IsDone
-            ? "SuccessBrush"
-            : session.InFlightCount > 0 ? "WarningBrush" : "PrimaryBrush");
+        ApplyStatusBrush(port <= 0
+            ? "DangerBrush"
+            : session.IsDone
+                ? "SuccessBrush"
+                : session.InFlightCount > 0 ? "WarningBrush" : "PrimaryBrush");
     }
 
     private void ApplyStatusBrush(string resourceKey) =>
@@ -294,11 +337,38 @@ public partial class MainWindow : HandyControl.Controls.Window
     private void SetControlsEnabled(bool enabled)
     {
         NewBatchBtn.IsEnabled = enabled;
-        ReidentifyBtn.IsEnabled = enabled;
         OpenOutputBtn.IsEnabled = enabled;
         ExportBtn.IsEnabled = enabled;
         SaveOriginalsCheck.IsEnabled = enabled;
         AddressCombo.IsEnabled = enabled;
+
+        if (enabled)
+        {
+            UpdateReidentifyAvailability();
+        }
+        else
+        {
+            ReidentifyBtn.IsEnabled = false;
+        }
+    }
+
+    /// <summary>重新识别在途（已入队但结果未回）或正在入队时禁用按钮，避免连点重复入队。</summary>
+    private void UpdateReidentifyAvailability() =>
+        ReidentifyBtn.IsEnabled = _session is not null
+            && !_reidentifyBusy
+            && _pendingReidentify.Count == 0;
+
+    /// <summary>在途重识别的源图被清理后不会再有结果回调，及时解除禁用，避免按钮永久禁用。</summary>
+    private void PrunePendingReidentify()
+    {
+        if (_pendingReidentify.Count == 0)
+        {
+            return;
+        }
+
+        var images = _session?.ImagesDirectory;
+        _pendingReidentify.RemoveWhere(name => images is null || !File.Exists(Path.Combine(images, name)));
+        UpdateReidentifyAvailability();
     }
 
     private async void Export_Click(object sender, RoutedEventArgs e) => await ExportAsync(auto: false);
@@ -529,7 +599,10 @@ public partial class MainWindow : HandyControl.Controls.Window
         NetworkHint.Visibility = Visibility.Collapsed;
         PopulateAddresses(session);
         RefreshLink();
-        SetStatus("已重新检测网络并更新访问地址。");
+        UpdateStatusLamp();
+        SetStatus(session.Port > 0
+            ? "已重新检测网络并更新访问地址。"
+            : ScanUiLogic.ServiceUnavailableText + "（点「新批次」会重建上传服务）。");
     }
 
     private void AddressCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
@@ -579,7 +652,7 @@ public partial class MainWindow : HandyControl.Controls.Window
 
             _rows.Clear();
             _results.Clear();
-            _seq = 0;
+            _pendingReidentify.Clear();
             _batchStartedAt = DateTime.Now;
             _exportGate.ResetBatch();
             _lastUploadCount = 0;
@@ -622,28 +695,50 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
+        if (_reidentifyBusy || _pendingReidentify.Count > 0)
+        {
+            SetStatus("上一批重新识别还没出结果，请稍候再操作。");
+            return;
+        }
+
         if (!session.SaveOriginals)
         {
             SetStatus("已关闭「保存原图」，历史图片识别后已删除，无法重新识别；请让手机重新上传。");
             return;
         }
 
-        foreach (var name in names)
+        _reidentifyBusy = true;
+        UpdateReidentifyAvailability();
+
+        try
         {
-            _results.Remove(name);
-            for (var i = _rows.Count - 1; i >= 0; i--)
+            foreach (var name in names)
             {
-                if (string.Equals(_rows[i].SourceImage, name, StringComparison.OrdinalIgnoreCase))
+                _results.Remove(name);
+                RemoveRowsOfImage(name);
+            }
+
+            RenumberRows();
+            UpdateEmptyHint();
+            UpdateStats();
+
+            foreach (var name in names)
+            {
+                // 只对仍在磁盘上的图片计入「在途」，避免文件已被清理时按钮永久禁用。
+                if (File.Exists(Path.Combine(session.ImagesDirectory, name)))
                 {
-                    _rows.RemoveAt(i);
+                    _pendingReidentify.Add(name);
                 }
             }
-        }
 
-        UpdateEmptyHint();
-        UpdateStats();
-        await session.ReidentifyAsync(names);
-        SetStatus($"已重新识别 {names.Count} 张图片，识别完成后结果表会自动追加。");
+            await session.ReidentifyAsync(names);
+            SetStatus($"已重新识别 {names.Count} 张图片，识别完成后结果表会按上传顺序更新。");
+        }
+        finally
+        {
+            _reidentifyBusy = false;
+            UpdateReidentifyAvailability();
+        }
     }
 
     private void DeleteRow_Click(object sender, RoutedEventArgs e)
@@ -658,7 +753,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         var imagesToDrop = new List<string>();
         foreach (var row in selected)
         {
-            if (string.IsNullOrEmpty(row.Text))
+            if (string.Equals(row.Text, ScanUiLogic.PlaceholderText, StringComparison.Ordinal))
             {
                 // 未识别/解码失败的占位行：整张图片的结果一起删掉。
                 imagesToDrop.Add(row.SourceImage);
@@ -679,6 +774,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             }
         }
 
+        RenumberRows();
         UpdateEmptyHint();
         UpdateStats();
         SetStatus($"已删除 {selected.Count} 行，导出的 Excel 不再包含这些内容。");
@@ -726,7 +822,9 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private void CopyCode_Click(object sender, RoutedEventArgs e)
     {
-        if (ResultGrid.SelectedItem is not ScanResultRow row || string.IsNullOrEmpty(row.Text))
+        if (ResultGrid.SelectedItem is not ScanResultRow row
+            || string.IsNullOrEmpty(row.Text)
+            || string.Equals(row.Text, ScanUiLogic.PlaceholderText, StringComparison.Ordinal))
         {
             SetStatus("请先选中含码内容的行再复制。");
             return;
@@ -767,6 +865,27 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private async void Theme_Click(object sender, RoutedEventArgs e)
     {
+        var session = _session;
+        if (session is not null)
+        {
+            var batchDirectory = session.BatchDirectory;
+            var answer = HandyControl.Controls.MessageBox.Show(
+                "更换主题会结束当前批次并清空结果，未导出的结果将丢失（旧批次文件在：" + batchDirectory
+                    + "），是否继续？",
+                "更换主题",
+                MessageBoxButton.YesNo,
+                MessageBoxImage.Warning);
+
+            if (answer != MessageBoxResult.Yes)
+            {
+                SetStatus("已取消更换主题，当前批次与结果保留。");
+                return;
+            }
+
+            LogBatchDirectory(batchDirectory);
+            SetStatus("正在结束当前批次并更换主题；旧批次文件：" + batchDirectory);
+        }
+
         // 换肤会重建主窗口：先释放本窗口的上传服务与 worker，避免新窗口抢不到端口。
         await DisposeSessionAsync();
 
@@ -776,10 +895,32 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
+    /// <summary>换肤前把旧批次目录记到 <c>%AppData%\BarcodeScanGui\batch.log</c>，方便找回结果文件。</summary>
+    private static void LogBatchDirectory(string batchDirectory)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "BarcodeScanGui");
+
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "batch.log"),
+                $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] 更换主题前结束批次：{batchDirectory}{Environment.NewLine}");
+        }
+        catch (Exception)
+        {
+            // 记日志失败不影响换肤。
+        }
+    }
+
     private async Task DisposeSessionAsync()
     {
         var session = _session;
         _session = null;
+        _pendingReidentify.Clear();
+        UpdateReidentifyAvailability();
 
         if (session is null)
         {
@@ -814,8 +955,15 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private async Task CloseAfterDisposeAsync()
     {
-        await DisposeSessionAsync();
-        Close();
+        try
+        {
+            await DisposeSessionAsync();
+        }
+        finally
+        {
+            // 释放失败也必须关窗，否则窗口关不掉且端口一直被占用到进程退出。
+            Close();
+        }
     }
 
     protected override void OnClosed(EventArgs e)

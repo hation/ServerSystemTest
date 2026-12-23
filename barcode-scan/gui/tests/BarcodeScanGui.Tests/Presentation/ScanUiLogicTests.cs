@@ -119,6 +119,7 @@ public class ScanUiLogicTests
         Assert.Equal("SN-001", rows[0].Text);
         Assert.Equal("DATA_MATRIX", rows[1].Format);
         Assert.All(rows, r => Assert.Equal("image001.jpg", r.SourceImage));
+        Assert.All(rows, r => Assert.Equal(1, r.UploadOrder));
         Assert.Equal(new[] { 1, 2 }, rows.Select(r => r.IndexInImage));
     }
 
@@ -131,9 +132,76 @@ public class ScanUiLogicTests
 
         var row = Assert.Single(rows);
         Assert.Equal(1, row.Seq);
-        Assert.Equal(string.Empty, row.Text);
+        Assert.Equal("—", row.Text);
+        Assert.Equal(ScanUiLogic.PlaceholderText, row.Text);
         Assert.Equal("未识别", row.Status);
         Assert.Equal("image002.jpg", row.SourceImage);
+        Assert.Equal(2, row.UploadOrder);
+    }
+
+    [Fact]
+    public void BuildResultRows_DecodeFailureAlsoUsesPlaceholderText()
+    {
+        var result = new ScanResult("image003.jpg", 3, ScanStatus.DecodeError, Array.Empty<BarcodeHit>(), "boom", 0);
+
+        var rows = ScanUiLogic.BuildResultRows(result, 0);
+
+        var row = Assert.Single(rows);
+        Assert.Equal("—", row.Text);
+        Assert.Equal("识别失败", row.Status);
+    }
+
+    [Fact]
+    public void FindInsertIndex_OrdersByUploadOrderThenIndexInImage()
+    {
+        var rows = new List<ScanResultRow>
+        {
+            Row(1, 1),
+            Row(1, 2),
+            Row(2, 1),
+        };
+
+        Assert.Equal(0, ScanUiLogic.FindInsertIndex(rows, 1, 0));
+        Assert.Equal(1, ScanUiLogic.FindInsertIndex(rows, 1, 1));
+        Assert.Equal(2, ScanUiLogic.FindInsertIndex(rows, 1, 3));
+        Assert.Equal(2, ScanUiLogic.FindInsertIndex(rows, 2, 0));
+        Assert.Equal(3, ScanUiLogic.FindInsertIndex(rows, 2, 2));
+        Assert.Equal(3, ScanUiLogic.FindInsertIndex(rows, 3, 0));
+    }
+
+    [Fact]
+    public void FindInsertIndex_EmptyTableInsertsAtZero()
+    {
+        Assert.Equal(0, ScanUiLogic.FindInsertIndex(Array.Empty<ScanResultRow>(), 5, 1));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void DescribeServiceState_PortNotBoundAsksForNewBatch(int port)
+    {
+        Assert.Equal("服务不可用，请点新批次重试", ScanUiLogic.DescribeServiceState(port, 0, false, false));
+        Assert.Equal(ScanUiLogic.ServiceUnavailableText, ScanUiLogic.DescribeServiceState(port, 2, true, true));
+    }
+
+    [Theory]
+    [InlineData(0, false, false, 8765, "等待手机连接")]
+    [InlineData(2, true, false, 8765, "识别中")]
+    [InlineData(0, true, true, 8765, "已完成")]
+    public void DescribeServiceState_DelegatesToActivityWhenPortBound(
+        int inFlight,
+        bool received,
+        bool done,
+        int port,
+        string expected)
+    {
+        Assert.Equal(expected, ScanUiLogic.DescribeServiceState(port, inFlight, received, done));
+    }
+
+    [Fact]
+    public void ServiceStoppedText_IsChineseHint()
+    {
+        Assert.Equal("服务未启动", ScanUiLogic.ServiceStoppedText);
     }
 
     [Fact]
@@ -168,4 +236,7 @@ public class ScanUiLogicTests
         Assert.Equal(0, stats.FailedImages);
         Assert.Equal(0, stats.CodeCount);
     }
+
+    private static ScanResultRow Row(int uploadOrder, int indexInImage) =>
+        new(0, "code", "QR_CODE", $"img{uploadOrder}.jpg", indexInImage, "已识别", uploadOrder);
 }

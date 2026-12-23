@@ -351,12 +351,30 @@ public sealed class ScanSession : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
 
+        var previous = _batch;
         _pipeline.CancelPending();
-        CleanupTempDirectory(_batch);
+        CleanupTempDirectory(previous);
+
         var batch = CreateBatch(_outputRoot);
         _batch = batch;
         PublishActivity();
-        _ = RestartServerAsync(batch);
+        _ = ResetBatchServerAsync(previous, batch);
+    }
+
+    /// <summary>新批次的服务重启：失败时删掉还没收到任何图片的新批次目录，并把批次切回上一批。</summary>
+    private async Task ResetBatchServerAsync(Batch previous, Batch batch)
+    {
+        var started = await RestartServerAsync(batch).ConfigureAwait(false);
+
+        if (started || Volatile.Read(ref _disposed) != 0 || batch != _batch)
+        {
+            return;
+        }
+
+        TryDeleteEmptyBatch(batch);
+        _batch = previous;
+        PublishActivity();
+        RaiseLinkChanged();
     }
 
     public async ValueTask DisposeAsync()
@@ -445,17 +463,19 @@ public sealed class ScanSession : IAsyncDisposable
         }
     }
 
-    private async Task RestartServerAsync(Batch batch)
+    /// <returns>重启成功（端口已重新绑定）返回 <c>true</c>；失败返回 <c>false</c>，此时 <see cref="Port"/> 为 0。</returns>
+    private async Task<bool> RestartServerAsync(Batch batch)
     {
         UploadServer? old = null;
         UploadServer? created = null;
+        var started = false;
 
         await _serverGate.WaitAsync().ConfigureAwait(false);
         try
         {
             if (Volatile.Read(ref _disposed) != 0)
             {
-                return;
+                return false;
             }
 
             old = _server;
@@ -482,6 +502,7 @@ public sealed class ScanSession : IAsyncDisposable
             _server = created;
             created = null;
             _options = options;
+            started = true;
             RaiseLinkChanged();
         }
         catch (Exception ex)
@@ -506,6 +527,8 @@ public sealed class ScanSession : IAsyncDisposable
 
             _serverGate.Release();
         }
+
+        return started;
     }
 
     private void OnUploaded(Batch batch, UploadJob job)
@@ -572,7 +595,17 @@ public sealed class ScanSession : IAsyncDisposable
 
         lock (batch.Sync)
         {
-            batch.Results.Add(result);
+            // 同一张图片重复识别（重新识别）时替换旧结果，而不是追加，避免统计与导出重复。
+            var index = batch.Results.FindIndex(r =>
+                string.Equals(r.ImageName, result.ImageName, StringComparison.OrdinalIgnoreCase));
+            if (index >= 0)
+            {
+                batch.Results[index] = result;
+            }
+            else
+            {
+                batch.Results.Add(result);
+            }
         }
 
         if (batch != _batch)
@@ -620,7 +653,8 @@ public sealed class ScanSession : IAsyncDisposable
             done = batch.Done;
         }
 
-        var text = ScanUiLogic.DescribeActivity(_pipeline.PendingCount, UploadedCount > 0, done);
+        var port = _server?.Port ?? 0;
+        var text = ScanUiLogic.DescribeServiceState(port, _pipeline.PendingCount, UploadedCount > 0, done);
         try
         {
             _onStatus(text);
@@ -679,6 +713,43 @@ public sealed class ScanSession : IAsyncDisposable
             // 仍有 worker 在读文件时删不掉，留到下次启动系统清理即可。
         }
     }
+
+    /// <summary>批次还没收到任何图片（也没有识别结果）时，删掉刚建出来的空目录（含 images 子目录）。</summary>
+    private static void TryDeleteEmptyBatch(Batch batch)
+    {
+        lock (batch.Sync)
+        {
+            if (batch.UploadedCount > 0 || batch.Results.Count > 0)
+            {
+                return;
+            }
+        }
+
+        try
+        {
+            if (HasEntries(batch.ImagesDirectory))
+            {
+                return;
+            }
+
+            if (Directory.Exists(batch.ImagesDirectory))
+            {
+                Directory.Delete(batch.ImagesDirectory, recursive: false);
+            }
+
+            if (!HasEntries(batch.Directory))
+            {
+                Directory.Delete(batch.Directory, recursive: true);
+            }
+        }
+        catch (Exception)
+        {
+            // 目录被资源管理器等占用时删不掉，保留也不影响后续批次（批次名会自动加序号）。
+        }
+    }
+
+    private static bool HasEntries(string directory) =>
+        Directory.Exists(directory) && Directory.EnumerateFileSystemEntries(directory).Any();
 
     private static IReadOnlyList<NetworkCandidate> EnumerateCandidates()
     {

@@ -12,8 +12,13 @@ namespace BarcodeScanGui.Services;
 public static class QrCodeRenderer
 {
     private const int MinimumPixelSize = 64;
+    private const double DefaultDpi = 96;
 
-    public static BitmapSource Render(string content, int pixelSize)
+    /// <summary>
+    /// 按 <paramref name="dpiScale"/> 渲染物理像素：150%/200% 缩放时位图仍是 1 设备像素对应 1 物理像素，
+    /// 显示尺寸保持 <paramref name="pixelSize"/> DIP，避免二维码发虚扫不出。
+    /// </summary>
+    public static BitmapSource Render(string content, int pixelSize, double dpiScale = 1.0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(content);
 
@@ -22,10 +27,13 @@ public static class QrCodeRenderer
             throw new ArgumentOutOfRangeException(nameof(pixelSize), pixelSize, "二维码边长至少 64 像素");
         }
 
+        var scale = dpiScale > 0 ? dpiScale : 1.0;
+        var devicePixels = Math.Max(MinimumPixelSize, (int)Math.Round(pixelSize * scale));
+
         var options = new QrCodeEncodingOptions
         {
-            Width = pixelSize,
-            Height = pixelSize,
+            Width = devicePixels,
+            Height = devicePixels,
             Margin = 1,
             CharacterSet = "UTF-8",
         };
@@ -48,8 +56,8 @@ public static class QrCodeRenderer
         var bitmap = BitmapSource.Create(
             data.Width,
             data.Height,
-            96,
-            96,
+            DefaultDpi * scale,
+            DefaultDpi * scale,
             PixelFormats.Bgra32,
             null,
             pixels,

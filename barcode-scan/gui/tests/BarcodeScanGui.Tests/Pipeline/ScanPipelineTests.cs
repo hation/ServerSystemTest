@@ -1,0 +1,389 @@
+using System.Collections.Concurrent;
+using BarcodeScanGui.Core.Models;
+using BarcodeScanGui.Core.Pipeline;
+using BarcodeScanGui.Core.Scanning;
+using ZXing;
+using ZXing.QrCode;
+
+namespace BarcodeScanGui.Tests.Pipeline;
+
+public class ScanPipelineTests
+{
+    private const string FakeText = "PIPE-QR-0001";
+    private const int QrSide = 300;
+    private const long FakeElapsedMs = 42;
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [Fact]
+    public async Task Scan_FourJobs_ReportsFourResultsAndLeavesPendingZero()
+    {
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                await Task.Delay(50, ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue);
+
+        try
+        {
+            for (var order = 1; order <= 4; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(4, results.Count);
+
+            var byOrder = results.ToDictionary(result => result.UploadOrder);
+            Assert.Equal(new[] { 1, 2, 3, 4 }, byOrder.Keys.OrderBy(order => order).ToArray());
+
+            foreach (var order in new[] { 1, 2, 3, 4 })
+            {
+                var result = byOrder[order];
+                Assert.Equal($"img{order}.jpg", result.ImageName);
+                Assert.Equal(ScanStatus.Ok, result.Status);
+                Assert.Null(result.ErrorMessage);
+                Assert.Equal(FakeElapsedMs, result.ElapsedMs);
+                Assert.Single(result.Hits);
+                Assert.Equal($"TASK-{order}", result.Hits[0].Text);
+            }
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Scan_GatedJobs_ReportsCompletionOrderCarryingUploadOrder()
+    {
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 3; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var started = new SemaphoreSlim(0);
+        var reportedSignal = new SemaphoreSlim(0);
+        var reported = new List<int>();
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gates[job.UploadOrder].Task.WaitAsync(ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            result =>
+            {
+                lock (reported)
+                {
+                    reported.Add(result.UploadOrder);
+                }
+
+                reportedSignal.Release();
+            });
+
+        try
+        {
+            for (var order = 1; order <= 3; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            Assert.Equal(3, pipeline.PendingCount);
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.Equal(3, pipeline.PendingCount);
+
+            gates[2].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            Assert.Equal(new[] { 2 }, Snapshot(reported));
+
+            gates[1].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            Assert.Equal(new[] { 2, 1 }, Snapshot(reported));
+
+            Assert.True(await started.WaitAsync(Timeout));
+
+            gates[3].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            Assert.Equal(new[] { 2, 1, 3 }, Snapshot(reported));
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(new[] { 2, 1, 3 }, Snapshot(reported));
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Scan_DecodeThrows_ReportsDecodeErrorAndKeepsOtherJobsOk()
+    {
+        const string boom = "模拟解码失败";
+        var results = new List<ScanResult>();
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                await Task.Yield();
+                if (job.UploadOrder == 2)
+                {
+                    throw new InvalidOperationException(boom);
+                }
+
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            result =>
+            {
+                lock (results)
+                {
+                    results.Add(result);
+                }
+            });
+
+        try
+        {
+            for (var order = 1; order <= 4; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            Assert.Equal(4, results.Count);
+            Assert.Equal(0, pipeline.PendingCount);
+
+            var failed = Assert.Single(results, result => result.UploadOrder == 2);
+            Assert.Equal("img2.jpg", failed.ImageName);
+            Assert.Equal(ScanStatus.DecodeError, failed.Status);
+            Assert.Equal(boom, failed.ErrorMessage);
+            Assert.Empty(failed.Hits);
+
+            var succeeded = results.Where(result => result.UploadOrder != 2).ToList();
+            Assert.Equal(new[] { 1, 3, 4 }, succeeded.Select(result => result.UploadOrder).OrderBy(order => order).ToArray());
+            Assert.All(succeeded, result =>
+            {
+                Assert.Equal(ScanStatus.Ok, result.Status);
+                Assert.Null(result.ErrorMessage);
+                Assert.Single(result.Hits);
+            });
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CancelPending_DropsQueuedJobsAndKeepsRunningJobCounting()
+    {
+        var started = new SemaphoreSlim(0);
+        var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var results = new List<ScanResult>();
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                started.Release();
+                await release.Task.WaitAsync(ct);
+                return OkOutcome("RUNNING");
+            },
+            result =>
+            {
+                lock (results)
+                {
+                    results.Add(result);
+                }
+            });
+
+        try
+        {
+            for (var order = 1; order <= 3; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.Equal(3, pipeline.PendingCount);
+
+            pipeline.CancelPending();
+            Assert.Equal(1, pipeline.PendingCount);
+
+            release.SetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            Assert.Equal(0, pipeline.PendingCount);
+            var single = Assert.Single(results);
+            Assert.Equal(1, single.UploadOrder);
+            Assert.Equal(ScanStatus.Ok, single.Status);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task WaitIdleAsync_TokenCanceled_ThrowsOperationCanceledException()
+    {
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var results = new List<ScanResult>();
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                await gate.Task.WaitAsync(ct);
+                return OkOutcome("LATE");
+            },
+            result =>
+            {
+                lock (results)
+                {
+                    results.Add(result);
+                }
+            });
+
+        try
+        {
+            pipeline.Enqueue(Job(1));
+            Assert.Equal(1, pipeline.PendingCount);
+
+            using var cts = new CancellationTokenSource();
+            cts.CancelAfter(TimeSpan.FromMilliseconds(50));
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pipeline.WaitIdleAsync(cts.Token));
+        }
+        finally
+        {
+            gate.SetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            await pipeline.DisposeAsync();
+        }
+
+        Assert.Equal(0, pipeline.PendingCount);
+        Assert.Single(results);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_DrainsQueuedJobsBeforeWorkersExit()
+    {
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                await Task.Delay(20, ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue);
+
+        for (var order = 1; order <= 3; order++)
+        {
+            pipeline.Enqueue(Job(order));
+        }
+
+        await pipeline.DisposeAsync();
+
+        Assert.Equal(3, results.Count);
+        Assert.Equal(new[] { 1, 2, 3 }, results.Select(result => result.UploadOrder).OrderBy(order => order).ToArray());
+        Assert.All(results, result => Assert.Equal(ScanStatus.Ok, result.Status));
+        Assert.Equal(0, pipeline.PendingCount);
+    }
+
+    [Fact]
+    public async Task Scan_RealDecoder_MapsHitsIntoOkResult()
+    {
+        var pixels = EncodeQr(FakeText);
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            2,
+            (job, ct) => Task.FromResult(BarcodeDecoder.Decode(pixels, QrSide, QrSide, QrSide * 4)),
+            results.Enqueue);
+
+        try
+        {
+            pipeline.Enqueue(Job(1));
+            pipeline.Enqueue(Job(2));
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(new[] { 1, 2 }, results.Select(result => result.UploadOrder).OrderBy(order => order).ToArray());
+            Assert.All(results, result =>
+            {
+                Assert.Equal(ScanStatus.Ok, result.Status);
+                Assert.Null(result.ErrorMessage);
+                Assert.True(result.ElapsedMs >= 0);
+                Assert.Single(result.Hits);
+                Assert.Equal(FakeText, result.Hits[0].Text);
+                Assert.Equal("QR_CODE", result.Hits[0].Format);
+            });
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 2)]
+    [InlineData(2, 2)]
+    [InlineData(4, 2)]
+    [InlineData(6, 3)]
+    [InlineData(8, 4)]
+    [InlineData(12, 6)]
+    [InlineData(64, 6)]
+    public void DefaultWorkerCount_ClampsBetweenTwoAndSix(int processorCount, int expected)
+    {
+        Assert.Equal(expected, ScanPipeline.DefaultWorkerCount(processorCount));
+    }
+
+    private static UploadJob Job(int order) =>
+        new UploadJob($@"C:\fake\images\img{order}.jpg", $"img{order}.jpg", order);
+
+    private static DecodeOutcome OkOutcome(string text) =>
+        new DecodeOutcome(
+            ScanStatus.Ok,
+            new[] { new BarcodeHit(text, "QR_CODE", 1, 10, 20, 100, 100) },
+            FakeElapsedMs,
+            false);
+
+    private static int[] Snapshot(List<int> list)
+    {
+        lock (list)
+        {
+            return list.ToArray();
+        }
+    }
+
+    private static byte[] EncodeQr(string text)
+    {
+        var writer = new BarcodeWriterPixelData
+        {
+            Format = BarcodeFormat.QR_CODE,
+            Options = new QrCodeEncodingOptions
+            {
+                Width = QrSide,
+                Height = QrSide,
+                Margin = 4,
+                CharacterSet = "UTF-8",
+            },
+        };
+
+        var pixelData = writer.Write(text);
+
+        Assert.Equal(QrSide, pixelData.Width);
+        Assert.Equal(QrSide, pixelData.Height);
+        Assert.Equal(QrSide * QrSide * 4, pixelData.Pixels.Length);
+        return pixelData.Pixels;
+    }
+}

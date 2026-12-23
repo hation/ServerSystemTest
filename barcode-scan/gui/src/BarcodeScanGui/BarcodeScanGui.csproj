@@ -6,7 +6,7 @@
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <AssemblyName>BarcodeScanGui</AssemblyName>
+    <AssemblyName>Barcode-Scan-Gui</AssemblyName>
     <RootNamespace>BarcodeScanGui</RootNamespace>
     <!-- 自定义入口（Program.cs 先设 DPI 感知 + 软件渲染）；manifest 仅 Release 生效：
          Debug 免提权便于自动化验证，Release 提权(requireAdministrator) + PerMonitorV2 -->

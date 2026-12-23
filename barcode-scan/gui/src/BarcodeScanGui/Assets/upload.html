@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="format-detection" content="telephone=no">
+<title>手机传图 · 扫码助手</title>
+<style>
+:root {
+  --bg: #f3f5f8;
+  --card: #ffffff;
+  --text: #1f2933;
+  --muted: #5f6b7a;
+  --line: #e2e7ee;
+  --primary: #2f6bff;
+  --ok: #15803d;
+  --bad: #c02626;
+  --warn: #b45309;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  padding: 16px 16px 40px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 16px;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: rgba(0, 0, 0, 0);
+}
+.wrap { max-width: 560px; margin: 0 auto; }
+header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  margin: 0 0 12px;
+}
+h1 { font-size: 22px; margin: 0; }
+.conn { margin: 0; font-size: 14px; color: var(--muted); }
+.conn.ok { color: var(--ok); }
+.conn.bad { color: var(--bad); }
+.card {
+  background: var(--card);
+  border-radius: 14px;
+  padding: 14px;
+  margin: 0 0 12px;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .06);
+}
+.btn {
+  display: block;
+  width: 100%;
+  margin: 0 0 10px;
+  padding: 17px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #eef2f7;
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
+  cursor: pointer;
+  user-select: none;
+}
+.btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.btn-done {
+  margin: 12px 0 8px;
+  padding: 19px 12px;
+  border: 1px solid var(--ok);
+  border-radius: 14px;
+  background: var(--ok);
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+}
+.btn[disabled] { opacity: .6; }
+input[type=file] { display: none; }
+.field {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 8px;
+}
+.field label { font-size: 15px; color: var(--muted); }
+select {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--text);
+  font-size: 16px;
+}
+.hint { margin: 8px 0 0; font-size: 13px; line-height: 1.6; color: var(--muted); }
+.hint.warn { color: var(--warn); }
+.hint.ok-text { color: var(--ok); }
+.hint.bad-text { color: var(--bad); }
+.progress-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 8px;
+  font-size: 16px;
+}
+.failed-count { color: var(--bad); font-size: 14px; }
+.bar {
+  height: 8px;
+  margin: 0 0 12px;
+  border-radius: 4px;
+  background: #e6ebf2;
+  overflow: hidden;
+}
+.bar span { display: block; width: 0; height: 100%; background: var(--primary); transition: width .2s ease; }
+.list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfe;
+}
+.row-fail { border-color: #f2c4c4; background: #fff5f5; }
+.thumb {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 8px;
+  background: #e6ebf2;
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+}
+.thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.meta { flex: 1 1 auto; min-width: 0; }
+.name { font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.state { margin-top: 2px; font-size: 13px; color: var(--muted); }
+.state.ok { color: var(--ok); }
+.state.bad { color: var(--bad); }
+.retry {
+  flex: 0 0 auto;
+  padding: 8px 12px;
+  border: 1px solid var(--bad);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--bad);
+  font-size: 14px;
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>手机传图</h1>
+    <p id="conn" class="conn">正在连接电脑…</p>
+  </header>
+
+  <section class="card">
+    <label class="btn btn-primary" for="camera">拍照上传</label>
+    <label class="btn" for="album">从相册选择（可多选）</label>
+    <input id="camera" type="file" accept="image/*" capture="environment">
+    <input id="album" type="file" accept="image/*" multiple>
+    <div class="field">
+      <label for="quality">上传画质</label>
+      <select id="quality">
+        <option value="">原图（不缩放）</option>
+        <option value="4000">4000 像素（最长边上限）</option>
+        <option value="3000">3000 像素（最长边上限）</option>
+      </select>
+    </div>
+    <p id="hint" class="hint">照片会先在手机上转成 JPEG 再上传，最长边超过所选上限时才等比缩小。</p>
+  </section>
+
+  <section class="card">
+    <div class="progress-row">
+      <strong id="progress">已完成 0 / 0</strong>
+      <span id="failed" class="failed-count" hidden></span>
+    </div>
+    <div class="bar"><span id="bar"></span></div>
+    <ul id="list" class="list"></ul>
+  </section>
+
+  <button id="done" class="btn btn-done" type="button">完成</button>
+  <p id="done-msg" class="hint" hidden></p>
+</div>
+<script>
+(function () {
+  'use strict';
+
+  var BAKED_TOKEN = "{{token}}";
+  var BAKED_MAX_EDGE = "{{maxEdge}}";
+  var CONCURRENCY = 3;
+  var JPEG_QUALITY = 0.95;
+  var MAX_ATTEMPTS = 2;
+
+  var qualityEl = document.getElementById('quality');
+  var hintEl = document.getElementById('hint');
+  var listEl = document.getElementById('list');
+  var connEl = document.getElementById('conn');
+  var progressEl = document.getElementById('progress');
+  var barEl = document.getElementById('bar');
+  var failedEl = document.getElementById('failed');
+  var doneBtn = document.getElementById('done');
+  var doneMsg = document.getElementById('done-msg');
+
+  var items = [];
+  var active = 0;
+  var decodeWarned = false;
+
+  function queryValue(name) {
+    var match = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
+    if (!match) { return ''; }
+    try {
+      return decodeURIComponent(match[1].replace(/\+/g, ' '));
+    } catch (e) {
+      return match[1];
+    }
+  }
+
+  var token = queryValue('t') || BAKED_TOKEN;
+  var requestedEdge = queryValue('maxEdge') || BAKED_MAX_EDGE;
+  if (requestedEdge === '4000' || requestedEdge === '3000') {
+    qualityEl.value = requestedEdge;
+  }
+
+  if (!token) {
+    hintEl.className = 'hint warn';
+    hintEl.textContent = '链接缺少访问令牌，请重新扫描电脑上显示的二维码打开本页。';
+  }
+
+  function maxEdge() {
+    var value = parseInt(qualityEl.value, 10);
+    return isNaN(value) || value <= 0 ? 0 : value;
+  }
+
+  function errorText(status) {
+    return status === 'wait' ? '等待上传'
+      : status === 'up' ? '上传中…'
+        : status === 'ok' ? '已上传'
+          : '上传失败';
+  }
+
+  function statusText(item) {
+    var text = errorText(item.status);
+    if (item.status === 'ok' && item.note === 'raw') {
+      text += '（原文件直传）';
+    }
+    return text;
+  }
+
+  function buildRow(item) {
+    var row = document.createElement('li');
+    row.className = 'row' + (item.status === 'fail' ? ' row-fail' : '');
+
+    var thumb = document.createElement('div');
+    thumb.className = 'thumb';
+    if (item.thumbUrl) {
+      var img = document.createElement('img');
+      img.alt = '';
+      img.onerror = function () { img.style.visibility = 'hidden'; };
+      img.src = item.thumbUrl;
+      thumb.appendChild(img);
+    } else {
+      thumb.textContent = String(item.id);
+    }
+
+    var meta = document.createElement('div');
+    meta.className = 'meta';
+    var name = document.createElement('div');
+    name.className = 'name';
+    name.textContent = item.file.name || ('第 ' + item.id + ' 张');
+    var state = document.createElement('div');
+    state.className = 'state'
+      + (item.status === 'ok' ? ' ok' : '')
+      + (item.status === 'fail' ? ' bad' : '');
+    state.textContent = item.status === 'fail' && item.error
+      ? '上传失败：' + item.error
+      : statusText(item);
+    meta.appendChild(name);
+    meta.appendChild(state);
+    row.appendChild(thumb);
+    row.appendChild(meta);
+
+    if (item.status === 'fail') {
+      var retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'retry';
+      retry.textContent = '重试';
+      retry.addEventListener('click', function () { retryItem(item); });
+      row.appendChild(retry);
+    }
+
+    return row;
+  }
+
+  function renderList() {
+    var fragment = document.createDocumentFragment();
+    for (var i = 0; i < items.length; i++) {
+      fragment.appendChild(buildRow(items[i]));
+    }
+    listEl.innerHTML = '';
+    listEl.appendChild(fragment);
+  }
+
+  function renderTotals() {
+    var ok = 0;
+    var failed = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].status === 'ok') { ok++; }
+      if (items[i].status === 'fail') { failed++; }
+    }
+    progressEl.textContent = '已完成 ' + ok + ' / ' + items.length;
+    barEl.style.width = (items.length === 0 ? 0 : Math.round(ok * 100 / items.length)) + '%';
+    if (failed > 0) {
+      failedEl.hidden = false;
+      failedEl.textContent = '失败 ' + failed + ' 张';
+    } else {
+      failedEl.hidden = true;
+    }
+  }
+
+  function renderAll() {
+    renderList();
+    renderTotals();
+  }
+
+  function addFiles(files) {
+    if (!files || files.length === 0) { return; }
+    for (var i = 0; i < files.length; i++) {
+      var file = files[i];
+      if (!file) { continue; }
+      items.push({
+        id: items.length + 1,
+        file: file,
+        status: 'wait',
+        failures: 0,
+        note: '',
+        error: '',
+        thumbUrl: ''
+      });
+    }
+    renderAll();
+    pump();
+  }
+
+  function pump() {
+    while (active < CONCURRENCY) {
+      var next = null;
+      for (var i = 0; i < items.length; i++) {
+        if (items[i].status === 'wait') { next = items[i]; break; }
+      }
+      if (!next) { return; }
+      start(next);
+    }
+  }
+
+  function start(item) {
+    active++;
+    item.status = 'up';
+    item.error = '';
+    renderAll();
+    run(item).then(
+      function () { finish(item, true); },
+      function (err) { finish(item, false, err); }
+    );
+  }
+
+  function finish(item, ok, err) {
+    active--;
+    if (ok) {
+      item.status = 'ok';
+    } else {
+      item.failures++;
+      item.error = err && err.message ? err.message : '未知错误';
+      item.status = item.failures >= MAX_ATTEMPTS ? 'fail' : 'wait';
+    }
+    renderAll();
+    pump();
+  }
+
+  function retryItem(item) {
+    item.status = 'wait';
+    item.failures = 0;
+    item.error = '';
+    renderAll();
+    pump();
+  }
+
+  function run(item) {
+    return prepare(item).then(
+      function (payload) { return post(item, payload); },
+      function () {
+        // 手机浏览器解不出这张图（多为个别机型的 HEIC）：提示后按原文件直传，电脑端会标记「格式不支持」。
+        warnDecodeOnce();
+        item.note = 'raw';
+        return post(item, { blob: item.file, name: item.file.name || ('photo-' + item.id + '.jpg') });
+      }
+    );
+  }
+
+  function decode(file) {
+    if (typeof createImageBitmap === 'function') {
+      return createImageBitmap(file);
+    }
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('浏览器无法解码该图片')); };
+      img.src = url;
+    });
+  }
+
+  function prepare(item) {
+    return decode(item.file).then(function (source) {
+      var width = source.naturalWidth || source.width;
+      var height = source.naturalHeight || source.height;
+      if (!width || !height) { throw new Error('图片尺寸无效'); }
+
+      var limit = maxEdge();
+      var scale = 1;
+      if (limit > 0) {
+        var longest = Math.max(width, height);
+        if (longest > limit) { scale = limit / longest; }
+      }
+      var targetWidth = Math.max(1, Math.round(width * scale));
+      var targetHeight = Math.max(1, Math.round(height * scale));
+
+      var canvas = document.createElement('canvas');
+      canvas.width = targetWidth;
+      canvas.height = targetHeight;
+      var context = canvas.getContext('2d');
+      context.drawImage(source, 0, 0, targetWidth, targetHeight);
+      if (typeof source.close === 'function') { source.close(); }
+
+      if (!item.thumbUrl) {
+        try { item.thumbUrl = makeThumb(canvas, targetWidth, targetHeight); } catch (e) { item.thumbUrl = ''; }
+      }
+
+      return new Promise(function (resolve, reject) {
+        canvas.toBlob(function (blob) {
+          canvas.width = 0;
+          canvas.height = 0;
+          if (!blob) {
+            reject(new Error('转码失败'));
+            return;
+          }
+          resolve({ blob: blob, name: jpegName(item.file.name) });
+        }, 'image/jpeg', JPEG_QUALITY);
+      });
+    });
+  }
+
+  function jpegName(name) {
+    if (!name) { return 'photo.jpg'; }
+    var base = name.replace(/\.[^.]*$/, '');
+    if (!base) { base = name; }
+    return base + '.jpg';
+  }
+
+  function makeThumb(source, width, height) {
+    var size = 96;
+    var thumb = document.createElement('canvas');
+    thumb.width = size;
+    thumb.height = size;
+    var context = thumb.getContext('2d');
+    var side = Math.min(width, height);
+    context.drawImage(source, (width - side) / 2, (height - side) / 2, side, side, 0, 0, size, size);
+    var url = thumb.toDataURL('image/jpeg', 0.6);
+    thumb.width = 0;
+    thumb.height = 0;
+    return url;
+  }
+
+  function post(item, payload) {
+    var name = payload.name || ('photo-' + item.id + '.jpg');
+    var query = 't=' + encodeURIComponent(token)
+      + '&name=' + encodeURIComponent(name)
+      + '&seq=' + item.id;
+    return fetch('/upload?' + query, { method: 'POST', body: payload.blob })
+      .then(function (response) {
+        if (!response.ok) { throw new Error('HTTP ' + response.status); }
+        return response;
+      });
+  }
+
+  function warnDecodeOnce() {
+    if (decodeWarned) { return; }
+    decodeWarned = true;
+    hintEl.className = 'hint warn';
+    hintEl.textContent = '有照片无法在手机上解码，已改为原文件直传。若电脑提示「格式不支持」，请在手机相机设置里改用 JPEG 格式拍摄。';
+  }
+
+  function setConnection(connected) {
+    connEl.textContent = connected
+      ? '已连接电脑'
+      : '与电脑断开，请确认手机和电脑连在同一个 Wi-Fi（或电脑热点）';
+    connEl.className = 'conn ' + (connected ? 'ok' : 'bad');
+  }
+
+  function ping() {
+    fetch('/ping?t=' + encodeURIComponent(token)).then(
+      function (response) { setConnection(response.ok); },
+      function () { setConnection(false); }
+    );
+  }
+
+  document.getElementById('camera').addEventListener('change', function (event) {
+    addFiles(event.target.files);
+    event.target.value = '';
+  });
+
+  document.getElementById('album').addEventListener('change', function (event) {
+    addFiles(event.target.files);
+    event.target.value = '';
+  });
+
+  doneBtn.addEventListener('click', function () {
+    doneBtn.disabled = true;
+    fetch('/done?t=' + encodeURIComponent(token), { method: 'POST' }).then(
+      function (response) {
+        if (!response.ok) { throw new Error('HTTP ' + response.status); }
+        doneMsg.hidden = false;
+        doneMsg.className = 'hint ok-text';
+        doneMsg.textContent = '已通知电脑端完成，正在整理并生成 Excel，请回到电脑查看结果。';
+      },
+      function () {
+        doneMsg.hidden = false;
+        doneMsg.className = 'hint bad-text';
+        doneMsg.textContent = '通知电脑端失败，请检查网络后重试。';
+      }
+    ).then(function () {
+      setTimeout(function () { doneBtn.disabled = false; }, 1500);
+    });
+  });
+
+  ping();
+  setInterval(ping, 5000);
+})();
+</script>
+</body>
+</html>

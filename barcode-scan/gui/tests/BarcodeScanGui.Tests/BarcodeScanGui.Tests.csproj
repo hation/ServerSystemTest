@@ -21,4 +21,9 @@
     <Using Include="Xunit" />
   </ItemGroup>
 
+  <!-- 与 GUI 工程同一份上传页：测试工程 net8.0 不引用 WPF，通过嵌入资源复核 HTML 契约 -->
+  <ItemGroup>
+    <EmbeddedResource Include="..\..\src\BarcodeScanGui\Assets\upload.html" LogicalName="BarcodeScanGui.Assets.upload.html" />
+  </ItemGroup>
+
 </Project>

@@ -29,4 +29,8 @@
     <ProjectReference Include="..\BarcodeScanGui.Core\BarcodeScanGui.Core.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Assets\upload.html" LogicalName="BarcodeScanGui.Assets.upload.html" />
+  </ItemGroup>
+
 </Project>

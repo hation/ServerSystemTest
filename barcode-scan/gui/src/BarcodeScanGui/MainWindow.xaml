@@ -3,9 +3,9 @@
            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
            xmlns:hc="https://handyorg.github.io/handycontrol"
            Title="手机拍码批量汇总"
-           Width="1180" Height="800"
-           MinWidth="960" MinHeight="640"
-           WindowStartupLocation="CenterScreen"
+           Width="1180" Height="760"
+           MinWidth="900" MinHeight="560"
+           WindowStartupLocation="Manual"
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"
            Loaded="OnLoaded">

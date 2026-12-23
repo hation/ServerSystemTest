@@ -56,6 +56,7 @@ public partial class MainWindow : HandyControl.Controls.Window
     public MainWindow()
     {
         InitializeComponent();
+        FitToWorkArea();
 
         _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _timer.Tick += (_, _) =>
@@ -71,6 +72,29 @@ public partial class MainWindow : HandyControl.Controls.Window
         ResultGrid.ItemsSource = _rows;
         _rows.CollectionChanged += (_, _) => UpdateEmptyHint();
         UpdateEmptyHint();
+    }
+
+    /// <summary>把小屏/高缩放下的窗口限制在可用工作区内，保证标题栏与关闭按钮可见。</summary>
+    private void FitToWorkArea()
+    {
+        var area = SystemParameters.WorkArea;
+        var maxWidth = Math.Max(720, area.Width - 24);
+        var maxHeight = Math.Max(480, area.Height - 24);
+
+        if (MinWidth > maxWidth)
+        {
+            MinWidth = maxWidth;
+        }
+
+        if (MinHeight > maxHeight)
+        {
+            MinHeight = maxHeight;
+        }
+
+        Width = Math.Min(Width, maxWidth);
+        Height = Math.Min(Height, maxHeight);
+        Left = area.Left + ((area.Width - Width) / 2);
+        Top = area.Top + ((area.Height - Height) / 2);
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)

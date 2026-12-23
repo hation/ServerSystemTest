@@ -48,6 +48,17 @@ public static class UploadPageTemplate
                 case '\n':
                     builder.Append("\\n");
                     break;
+                // 防止值里出现 </script> 提前闭合内联脚本。
+                case '<':
+                    builder.Append("\\u003c");
+                    break;
+                // U+2028/U+2029 在 JS 字符串字面量中非法，必须转义成 \u2028/\u2029。
+                case '\u2028':
+                    builder.Append("\\u2028");
+                    break;
+                case '\u2029':
+                    builder.Append("\\u2029");
+                    break;
                 default:
                     builder.Append(ch);
                     break;

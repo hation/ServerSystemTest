@@ -60,6 +60,53 @@ public class UploadPageTests
     }
 
     [Fact]
+    public void EmbeddedPage_DecodesHeicWithChainedFallback()
+    {
+        var page = ReadPage();
+
+        // createImageBitmap 带 EXIF 方向，失败退 <img> + objectURL，两条成功路径都要过 canvas 转 JPEG。
+        Assert.Contains("imageOrientation: 'from-image'", page);
+        Assert.Contains("decodeViaBitmap", page);
+        Assert.Contains("decodeViaImage", page);
+        Assert.Contains("URL.createObjectURL", page);
+        Assert.Contains("此格式手机无法转换", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_CapsCanvasAreaAndRejectsBlankBlob()
+    {
+        var page = ReadPage();
+
+        Assert.Contains("MAX_CANVAS_PIXELS = 16000000", page);
+        Assert.Contains("Math.sqrt(MAX_CANVAS_PIXELS / pixels)", page);
+        Assert.Contains("过高像素已降采样", page);
+        Assert.Contains("MIN_BLOB_BYTES = 20480", page);
+        Assert.Contains("LARGE_FILE_BYTES = 1048576", page);
+        Assert.Contains("转码结果异常", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_BlocksDoneWhileImagesPending()
+    {
+        var page = ReadPage();
+
+        Assert.Contains("还有 ' + pending + ' 张未完成", page);
+        Assert.Contains("pendingCount", page);
+        Assert.Contains("doneSent", page);
+        Assert.Contains("if (doneBtn.disabled) { return; }", page);
+        Assert.Contains("updateDoneButton", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_ClearsNotesOnRetry()
+    {
+        var page = ReadPage();
+
+        Assert.Contains("原文件直传", page);
+        Assert.Contains("item.note = ''", page);
+    }
+
+    [Fact]
     public void Render_ReplacesTokenAndMaxEdge()
     {
         const string template = "var token = \"{{token}}\";\nvar edge = \"{{maxEdge}}\";";
@@ -88,6 +135,20 @@ public class UploadPageTests
         var rendered = UploadPageTemplate.Render(template, "a\"b\\c\r\nd");
 
         Assert.Equal("var token = \"a\\\"b\\\\c\\r\\nd\";", rendered);
+    }
+
+    [Fact]
+    public void Render_EscapesScriptClosingTagAndLineSeparators()
+    {
+        const string template = "var token = \"{{token}}\";";
+
+        var rendered = UploadPageTemplate.Render(template, "</script>\u2028x\u2029y");
+
+        Assert.DoesNotContain("<", rendered);
+        Assert.Contains("\\u003c/script>", rendered);
+        Assert.Contains("\\u2028", rendered);
+        Assert.Contains("\\u2029", rendered);
+        Assert.DoesNotContain("\u2028", rendered);
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text;
 using BarcodeScanGui.Core.Pipeline;
 using BarcodeScanGui.Core.Server;
 
@@ -176,6 +177,130 @@ public class UploadServerTests
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Equal("{\"ok\":true}", body);
+    }
+
+    [Fact]
+    public async Task Ping_WithWrongToken_Returns403()
+    {
+        await using var harness = await StartAsync();
+
+        using var response = await harness.Client.GetAsync("/ping?t=wrongtoken123");
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Done_WithWrongToken_Returns403AndNoCallback()
+    {
+        await using var harness = await StartAsync();
+
+        using var response = await PostAsync(harness, "/done?t=wrongtoken123", Array.Empty<byte>());
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal(0, harness.DoneCount);
+    }
+
+    [Fact]
+    public async Task Upload_ChunkedWithoutContentLength_Returns400AndSavesNothing()
+    {
+        await using var harness = await StartAsync();
+
+        var content = new ByteArrayContent(new byte[100]);
+        content.Headers.ContentLength = null;
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            "/upload?t=" + Token + "&name=IMG_0100.JPG")
+        {
+            Content = content,
+        };
+        request.Headers.TransferEncodingChunked = true;
+
+        using var response = await harness.Client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(Directory.GetFiles(harness.ImagesDirectory));
+        Assert.Empty(harness.Uploaded);
+    }
+
+    [Fact]
+    public async Task Upload_ZeroLengthBody_Returns400AndSavesNothing()
+    {
+        await using var harness = await StartAsync();
+
+        using var response = await PostAsync(
+            harness,
+            "/upload?t=" + Token + "&name=IMG_0101.JPG",
+            Array.Empty<byte>());
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Empty(Directory.GetFiles(harness.ImagesDirectory));
+        Assert.Empty(harness.Uploaded);
+    }
+
+    [Fact]
+    public async Task Upload_TwentyConcurrentSameName_AllFilesUniqueAndIntact()
+    {
+        await using var harness = await StartAsync();
+
+        var tasks = Enumerable.Range(0, 20).Select(index => UploadOneAsync(harness, index)).ToArray();
+        var statuses = await Task.WhenAll(tasks);
+
+        Assert.All(statuses, status => Assert.Equal(HttpStatusCode.OK, status));
+
+        var files = Directory.GetFiles(harness.ImagesDirectory);
+        var names = files.Select(Path.GetFileName).ToArray();
+
+        Assert.Equal(20, files.Length);
+        Assert.Equal(20, names.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.Contains("IMG_0200.jpg", names);
+        Assert.Equal(20, harness.Uploaded.Count);
+        Assert.Equal(
+            Enumerable.Range(1, 20).ToArray(),
+            harness.Uploaded.Select(job => job.UploadOrder).OrderBy(order => order).ToArray());
+
+        // 无覆盖：每个文件内容都等于它自己那次上传的字节（用不同填充值区分 20 次上传）。
+        for (var index = 0; index < 20; index++)
+        {
+            var expected = Enumerable.Repeat((byte)(index + 1), 64).ToArray();
+            Assert.Contains(files, file => File.ReadAllBytes(file).SequenceEqual(expected));
+        }
+    }
+
+    [Fact]
+    public async Task OversizedRequestHead_Returns431()
+    {
+        await using var harness = await StartAsync();
+
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, harness.Server.Port);
+        await using var stream = client.GetStream();
+
+        var builder = new StringBuilder("GET /ping?t=" + Token + " HTTP/1.1\r\n");
+        // 约 18KB 头部（> 服务端 16KB 上限），控制在单次 socket 发送窗口内，避免客户端写失败。
+        for (var i = 0; i < 360; i++)
+        {
+            builder.Append("X-Pad-").Append(i).Append(": ").Append(new string('a', 40)).Append("\r\n");
+        }
+
+        builder.Append("\r\n");
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(builder.ToString()));
+
+        using var reader = new StreamReader(stream, Encoding.ASCII);
+        var statusLine = await reader.ReadLineAsync();
+
+        Assert.NotNull(statusLine);
+        Assert.Contains("431", statusLine);
+    }
+
+    private static async Task<HttpStatusCode> UploadOneAsync(Harness harness, int index)
+    {
+        var payload = Enumerable.Repeat((byte)(index + 1), 64).ToArray();
+        using var response = await PostAsync(
+            harness,
+            "/upload?t=" + Token + "&name=IMG_0200.JPG&seq=" + (index + 1),
+            payload);
+
+        return response.StatusCode;
     }
 
     private static Task<HttpResponseMessage> PostAsync(Harness harness, string path, byte[] payload) =>

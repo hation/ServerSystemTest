@@ -18,6 +18,8 @@ public sealed class UploadServer : IAsyncDisposable
 {
     private const int MaxHeaderBytes = 16 * 1024;
     private const long MaxBufferedBodyBytes = 64L * 1024 * 1024;
+    private const int MaxDrainBytes = 2 * 1024 * 1024;
+    private const int StopGraceSeconds = 5;
     private const string OkJson = "{\"ok\":true}";
     private const string HtmlContentType = "text/html; charset=utf-8";
     private const string TextContentType = "text/plain; charset=utf-8";
@@ -32,12 +34,17 @@ public sealed class UploadServer : IAsyncDisposable
     // 单一临界区保证 MakeUnique 与落盘之间不会有第二个线程抢同一路径。
     private readonly object _fileLock = new();
 
+    // 在途连接任务，StopAsync/DisposeAsync 时统一取消并等待。
+    private readonly object _connectionLock = new();
+    private readonly List<Task> _connectionTasks = new();
+
     private TcpListener? _listener;
     private CancellationTokenSource? _cancellation;
     private Task? _acceptLoop;
     private int _port;
     private int _autoSequence;
     private long _receivedBytes;
+    private volatile bool _stopping;
     private bool _disposed;
 
     public UploadServer(UploadServerOptions options, Action<UploadJob> onUploaded, Action onDone)
@@ -67,6 +74,7 @@ public sealed class UploadServer : IAsyncDisposable
         var address = ParseBindAddress(_options.BindAddress);
         var listener = Bind(address);
 
+        _stopping = false;
         _listener = listener;
         Interlocked.Exchange(ref _port, ((IPEndPoint)listener.LocalEndpoint).Port);
 
@@ -86,10 +94,12 @@ public sealed class UploadServer : IAsyncDisposable
         _listener = null;
         _cancellation = null;
         _acceptLoop = null;
+        _stopping = true;
 
         if (listener is null)
         {
             cancellation?.Dispose();
+            await AwaitConnectionsAsync().ConfigureAwait(false);
             Interlocked.Exchange(ref _port, 0);
             return;
         }
@@ -113,6 +123,7 @@ public sealed class UploadServer : IAsyncDisposable
         finally
         {
             cancellation?.Dispose();
+            await AwaitConnectionsAsync().ConfigureAwait(false);
             Interlocked.Exchange(ref _port, 0);
         }
     }
@@ -126,6 +137,30 @@ public sealed class UploadServer : IAsyncDisposable
 
         _disposed = true;
         await StopAsync().ConfigureAwait(false);
+    }
+
+    private async Task AwaitConnectionsAsync()
+    {
+        Task[] pending;
+        lock (_connectionLock)
+        {
+            pending = _connectionTasks.ToArray();
+            _connectionTasks.Clear();
+        }
+
+        if (pending.Length == 0)
+        {
+            return;
+        }
+
+        // 有界等待：连接侧 token 已被取消，正常会立刻结束；卡住的也不无限等。
+        try
+        {
+            await Task.WhenAll(pending).WaitAsync(TimeSpan.FromSeconds(StopGraceSeconds)).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+        }
     }
 
     private static IPAddress ParseBindAddress(string? bindAddress)
@@ -213,34 +248,88 @@ public sealed class UploadServer : IAsyncDisposable
             }
             catch (SocketException)
             {
-                return;
-            }
-
-            _ = Task.Run(() => HandleClientAsync(client, cancellationToken), CancellationToken.None);
-        }
-    }
-
-    private async Task HandleClientAsync(TcpClient client, CancellationToken cancellationToken)
-    {
-        using (client)
-        {
-            try
-            {
-                client.NoDelay = true;
-                using var stream = client.GetStream();
-
-                var head = await ReadRequestHeadAsync(stream, cancellationToken).ConfigureAwait(false);
-                if (head is null)
+                // 只有"本服务主动停止"才算正常退出；其它 SocketException（瞬时故障）继续服务，
+                // 加一点退避避免错误态下热循环。
+                if (_stopping || cancellationToken.IsCancellationRequested)
                 {
                     return;
                 }
 
-                await DispatchAsync(stream, head, cancellationToken).ConfigureAwait(false);
+                await Task.Delay(50, CancellationToken.None).ConfigureAwait(false);
+                continue;
+            }
+
+            var task = Task.Run(() => HandleClientAsync(client, cancellationToken), CancellationToken.None);
+            lock (_connectionLock)
+            {
+                _connectionTasks.RemoveAll(t => t.IsCompleted);
+                _connectionTasks.Add(task);
+            }
+        }
+    }
+
+    private async Task HandleClientAsync(TcpClient client, CancellationToken serviceToken)
+    {
+        using (client)
+        using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(serviceToken))
+        {
+            var timeoutSeconds = _options.RequestTimeoutSeconds;
+            if (timeoutSeconds > 0)
+            {
+                // 相对 60s 的读超时：客户端半开、只连不发也不会把连接任务挂住。
+                timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+            }
+
+            var cancellationToken = timeout.Token;
+            NetworkStream? stream = null;
+
+            try
+            {
+                client.NoDelay = true;
+                stream = client.GetStream();
+
+                var head = await ReadRequestHeadAsync(stream, cancellationToken).ConfigureAwait(false);
+                if (head.Status == 431)
+                {
+                    await WriteAsync(stream, 431, TextContentType, "Request Header Fields Too Large", cancellationToken)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (head.Request is null)
+                {
+                    return;
+                }
+
+                await DispatchAsync(stream, head.Request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 服务停止或请求超时：正常收尾，不写响应。
             }
             catch (Exception)
             {
-                // 单个请求的异常（客户端中断、落盘失败等）不外抛，避免影响 accept 循环与进程稳定性。
+                // 单请求异常不向上抛（否则会影响 accept 循环），但尽力回写 500 让客户端可判读。
+                await TryWriteInternalErrorAsync(stream).ConfigureAwait(false);
             }
+        }
+    }
+
+    private static async Task TryWriteInternalErrorAsync(Stream? stream)
+    {
+        if (stream is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            await WriteAsync(stream, 500, TextContentType, "Internal Server Error", cts.Token).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 连接已断/写不出去时只能放弃。
         }
     }
 
@@ -338,9 +427,26 @@ public sealed class UploadServer : IAsyncDisposable
         IReadOnlyDictionary<string, string> query,
         CancellationToken cancellationToken)
     {
-        if (head.ContentLength < 0)
+        // chunked 请求体不做解析：无法预判大小、也无法在超限时"立即拒绝"，直接拒绝不落盘。
+        if (head.IsChunked)
+        {
+            await WriteAsync(stream, 400, TextContentType, "不支持 Transfer-Encoding: chunked，请使用 Content-Length", cancellationToken)
+                .ConfigureAwait(false);
+            await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (head.HasContentLength && head.ContentLength < 0)
         {
             await WriteAsync(stream, 400, TextContentType, "Content-Length 无效", cancellationToken).ConfigureAwait(false);
+            await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        if (!head.HasContentLength || head.ContentLength == 0)
+        {
+            await WriteAsync(stream, 400, TextContentType, "Content-Length 缺失或为 0", cancellationToken).ConfigureAwait(false);
+            await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -348,6 +454,7 @@ public sealed class UploadServer : IAsyncDisposable
         if (head.ContentLength > _options.MaxBodyBytes || head.ContentLength > MaxBufferedBodyBytes)
         {
             await WriteAsync(stream, 413, TextContentType, "文件过大", cancellationToken).ConfigureAwait(false);
+            await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -388,6 +495,31 @@ public sealed class UploadServer : IAsyncDisposable
             .Where(name => name is not null)
             .Select(name => name!);
 
+    /// <summary>拒绝请求体（413/400）后尽力吸收客户端已在发送的数据，避免其读到连接重置。</summary>
+    private static async Task DrainRequestBodyAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var budget = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, budget.Token);
+            var buffer = new byte[8192];
+            long total = 0;
+            while (total < MaxDrainBytes)
+            {
+                var read = await stream.ReadAsync(buffer.AsMemory(), linked.Token).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    return;
+                }
+
+                total += read;
+            }
+        }
+        catch (Exception)
+        {
+        }
+    }
+
     private static async Task<byte[]> ReadBodyAsync(
         Stream stream,
         byte[] preRead,
@@ -410,7 +542,7 @@ public sealed class UploadServer : IAsyncDisposable
         return body;
     }
 
-    private static async Task<RequestHead?> ReadRequestHeadAsync(Stream stream, CancellationToken cancellationToken)
+    private static async Task<HeadReadResult> ReadRequestHeadAsync(Stream stream, CancellationToken cancellationToken)
     {
         var buffer = new byte[8192];
         using var collected = new MemoryStream();
@@ -420,13 +552,14 @@ public sealed class UploadServer : IAsyncDisposable
             var read = await stream.ReadAsync(buffer.AsMemory(), cancellationToken).ConfigureAwait(false);
             if (read == 0)
             {
-                return null;
+                return HeadReadResult.None;
             }
 
             collected.Write(buffer, 0, read);
             if (collected.Length > MaxHeaderBytes)
             {
-                return null;
+                // 头部超限显式回 431，不再静默断开。
+                return HeadReadResult.TooLarge;
             }
 
             var all = collected.ToArray();
@@ -441,7 +574,7 @@ public sealed class UploadServer : IAsyncDisposable
             var leftover = new byte[leftoverLength];
             Array.Copy(all, index + HeaderTerminator.Length, leftover, 0, leftoverLength);
 
-            return ParseHead(headText, leftover);
+            return new HeadReadResult(ParseHead(headText, leftover), 0);
         }
     }
 
@@ -487,15 +620,19 @@ public sealed class UploadServer : IAsyncDisposable
             headers[key] = value;
         }
 
+        var hasContentLength = headers.TryGetValue("Content-Length", out var rawLength);
         long contentLength = 0;
-        if (headers.TryGetValue("Content-Length", out var rawLength))
+        if (hasContentLength)
         {
             contentLength = long.TryParse(rawLength, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
                 ? parsed
                 : -1;
         }
 
-        return new RequestHead(requestLine, contentLength, preReadBody);
+        var isChunked = headers.TryGetValue("Transfer-Encoding", out var transferEncoding)
+            && transferEncoding.Contains("chunked", StringComparison.OrdinalIgnoreCase);
+
+        return new RequestHead(requestLine, contentLength, hasContentLength, isChunked, preReadBody);
     }
 
     private static async Task WriteAsync(
@@ -527,8 +664,23 @@ public sealed class UploadServer : IAsyncDisposable
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error",
         _ => "Error",
     };
 
-    private sealed record RequestHead(HttpRequestLine Line, long ContentLength, byte[] PreReadBody);
+    private sealed record RequestHead(
+        HttpRequestLine Line,
+        long ContentLength,
+        bool HasContentLength,
+        bool IsChunked,
+        byte[] PreReadBody);
+
+    /// <summary>头部读取结果：Status=0 表示正常（Request 可能为 null 表示客户端提前断开），431 表示头部超限。</summary>
+    private readonly record struct HeadReadResult(RequestHead? Request, int Status)
+    {
+        public static readonly HeadReadResult None = new(null, 0);
+
+        public static readonly HeadReadResult TooLarge = new(null, 431);
+    }
 }

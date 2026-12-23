@@ -199,6 +199,12 @@ select {
   var CONCURRENCY = 3;
   var JPEG_QUALITY = 0.95;
   var MAX_ATTEMPTS = 2;
+  // iOS/Android 单画布面积超过约 16.7MP 会转出空白 JPEG：硬性限制在 16MP 以内，即使选「原图」也要缩。
+  var MAX_CANVAS_PIXELS = 16000000;
+  // 原图 > 1MB 却只转出 < 20KB 的 JPEG，几乎必然是空白画布。
+  var MIN_BLOB_BYTES = 20480;
+  var LARGE_FILE_BYTES = 1048576;
+  var DONE_LABEL = '完成';
 
   var qualityEl = document.getElementById('quality');
   var hintEl = document.getElementById('hint');
@@ -213,6 +219,7 @@ select {
   var items = [];
   var active = 0;
   var decodeWarned = false;
+  var doneSent = false;
 
   function queryValue(name) {
     var match = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
@@ -251,6 +258,8 @@ select {
     var text = errorText(item.status);
     if (item.status === 'ok' && item.note === 'raw') {
       text += '（原文件直传）';
+    } else if (item.status === 'ok' && item.note === 'down') {
+      text += '（过高像素已降采样）';
     }
     return text;
   }
@@ -329,6 +338,32 @@ select {
   function renderAll() {
     renderList();
     renderTotals();
+    updateDoneButton();
+  }
+
+  function pendingCount() {
+    var pending = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].status !== 'ok') { pending++; }
+    }
+    return pending;
+  }
+
+  // 还有照片在上传或有失败/待传项时不允许点「完成」，否则会漏图。
+  function updateDoneButton() {
+    if (doneSent) {
+      doneBtn.disabled = true;
+      doneBtn.textContent = '已通知电脑端完成';
+      return;
+    }
+    var pending = pendingCount();
+    if (pending > 0 || active > 0) {
+      doneBtn.disabled = true;
+      doneBtn.textContent = '还有 ' + pending + ' 张未完成';
+    } else {
+      doneBtn.disabled = false;
+      doneBtn.textContent = DONE_LABEL;
+    }
   }
 
   function addFiles(files) {
@@ -365,6 +400,7 @@ select {
     active++;
     item.status = 'up';
     item.error = '';
+    item.note = '';
     renderAll();
     run(item).then(
       function () { finish(item, true); },
@@ -389,6 +425,7 @@ select {
     item.status = 'wait';
     item.failures = 0;
     item.error = '';
+    item.note = '';
     renderAll();
     pump();
   }
@@ -397,32 +434,58 @@ select {
     return prepare(item).then(
       function (payload) { return post(item, payload); },
       function () {
-        // 手机浏览器解不出这张图（多为个别机型的 HEIC）：提示后按原文件直传，电脑端会标记「格式不支持」。
-        warnDecodeOnce();
+        // 手机浏览器两种解码路径都失败时，才退化为原文件直传；电脑端对 HEIC 会标记「格式不支持」。
+        warnRawOnce();
         item.note = 'raw';
         return post(item, { blob: item.file, name: item.file.name || ('photo-' + item.id + '.jpg') });
       }
     );
   }
 
-  function decode(file) {
-    if (typeof createImageBitmap === 'function') {
-      return createImageBitmap(file);
+  // 链式解码：createImageBitmap（带 EXIF 方向）→ <img src=objectURL> + canvas 重编码 → 两者都失败才原文件直传。
+  // iOS/Android 都实现了 createImageBitmap，HEIC 解码 reject 若直接放弃，桌面端只会拿到「格式不支持」。
+  function decodeImage(file) {
+    return decodeViaBitmap(file).catch(function () {
+      return decodeViaImage(file);
+    });
+  }
+
+  function decodeViaBitmap(file) {
+    if (typeof createImageBitmap !== 'function') {
+      return Promise.reject(new Error('浏览器不支持 createImageBitmap'));
     }
+    try {
+      return createImageBitmap(file, { imageOrientation: 'from-image' }).catch(function () {
+        // 老版本浏览器不认识 imageOrientation 选项，退化为无参调用（可能不应用 EXIF 方向）。
+        return createImageBitmap(file);
+      });
+    } catch (e) {
+      return Promise.reject(e);
+    }
+  }
+
+  function decodeViaImage(file) {
     return new Promise(function (resolve, reject) {
       var url = URL.createObjectURL(file);
       var img = new Image();
       img.onload = function () { URL.revokeObjectURL(url); resolve(img); };
-      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('浏览器无法解码该图片')); };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('此格式手机无法转换')); };
       img.src = url;
     });
   }
 
+  function release(source) {
+    if (typeof source.close === 'function') { source.close(); }
+  }
+
   function prepare(item) {
-    return decode(item.file).then(function (source) {
+    return decodeImage(item.file).then(function (source) {
       var width = source.naturalWidth || source.width;
       var height = source.naturalHeight || source.height;
-      if (!width || !height) { throw new Error('图片尺寸无效'); }
+      if (!width || !height) {
+        release(source);
+        throw new Error('图片尺寸无效');
+      }
 
       var limit = maxEdge();
       var scale = 1;
@@ -430,26 +493,40 @@ select {
         var longest = Math.max(width, height);
         if (longest > limit) { scale = limit / longest; }
       }
-      var targetWidth = Math.max(1, Math.round(width * scale));
-      var targetHeight = Math.max(1, Math.round(height * scale));
+
+      // 画布面积保护：超过上限时必须降采样（即使选「原图」），否则 iOS 会产出空白 JPEG。
+      var capped = false;
+      var pixels = width * scale * (height * scale);
+      if (pixels > MAX_CANVAS_PIXELS) {
+        scale *= Math.sqrt(MAX_CANVAS_PIXELS / pixels);
+        capped = true;
+      }
+
+      var targetWidth = Math.max(1, Math.floor(width * scale));
+      var targetHeight = Math.max(1, Math.floor(height * scale));
 
       var canvas = document.createElement('canvas');
       canvas.width = targetWidth;
       canvas.height = targetHeight;
       var context = canvas.getContext('2d');
       context.drawImage(source, 0, 0, targetWidth, targetHeight);
-      if (typeof source.close === 'function') { source.close(); }
+      release(source);
 
       if (!item.thumbUrl) {
         try { item.thumbUrl = makeThumb(canvas, targetWidth, targetHeight); } catch (e) { item.thumbUrl = ''; }
       }
+      if (capped) { item.note = 'down'; }
 
       return new Promise(function (resolve, reject) {
         canvas.toBlob(function (blob) {
           canvas.width = 0;
           canvas.height = 0;
           if (!blob) {
-            reject(new Error('转码失败'));
+            reject(new Error('转码失败，请重试'));
+            return;
+          }
+          if (blob.size < MIN_BLOB_BYTES && item.file.size > LARGE_FILE_BYTES) {
+            reject(new Error('转码结果异常（画布可能超出手机上限），请重试'));
             return;
           }
           resolve({ blob: blob, name: jpegName(item.file.name) });
@@ -491,11 +568,11 @@ select {
       });
   }
 
-  function warnDecodeOnce() {
+  function warnRawOnce() {
     if (decodeWarned) { return; }
     decodeWarned = true;
     hintEl.className = 'hint warn';
-    hintEl.textContent = '有照片无法在手机上解码，已改为原文件直传。若电脑提示「格式不支持」，请在手机相机设置里改用 JPEG 格式拍摄。';
+    hintEl.textContent = '此格式手机无法转换，已直传原文件；电脑端可能显示「格式不支持」。建议在手机相机设置里改用 JPEG 格式拍摄。';
   }
 
   function setConnection(connected) {
@@ -523,10 +600,13 @@ select {
   });
 
   doneBtn.addEventListener('click', function () {
+    if (doneBtn.disabled) { return; }
     doneBtn.disabled = true;
     fetch('/done?t=' + encodeURIComponent(token), { method: 'POST' }).then(
       function (response) {
         if (!response.ok) { throw new Error('HTTP ' + response.status); }
+        doneSent = true;
+        updateDoneButton();
         doneMsg.hidden = false;
         doneMsg.className = 'hint ok-text';
         doneMsg.textContent = '已通知电脑端完成，正在整理并生成 Excel，请回到电脑查看结果。';
@@ -536,11 +616,16 @@ select {
         doneMsg.className = 'hint bad-text';
         doneMsg.textContent = '通知电脑端失败，请检查网络后重试。';
       }
-    ).then(function () {
-      setTimeout(function () { doneBtn.disabled = false; }, 1500);
+    ).catch(function () {
+      doneMsg.hidden = false;
+      doneMsg.className = 'hint bad-text';
+      doneMsg.textContent = '通知电脑端失败，请检查网络后重试。';
+    }).then(function () {
+      updateDoneButton();
     });
   });
 
+  updateDoneButton();
   ping();
   setInterval(ping, 5000);
 })();

@@ -13,6 +13,9 @@ public static class BarcodeDecoder
     private const int DedupCellSize = 8;
     private const int MinimumTileSize = 24;
     private const int BytesPerPixel = 4;
+    private const int GridFallbackTriggerHits = 4;
+    private const double GridOverlapRatio = 0.15;
+    private const int DedupTolerancePx = 16;
 
     private static readonly List<BarcodeFormat> SupportedFormats = new List<BarcodeFormat>
     {
@@ -55,12 +58,12 @@ public static class BarcodeDecoder
                 Collect(TryDecodeQrMultiple(bitmap, hints), 0, 0, width, height, hits, seen);
             }
 
-            if (hits.Count <= 1)
+            if (hits.Count < GridFallbackTriggerHits)
             {
                 ScanGrid(packed, width, height, 2, 2, hints, hits, seen);
             }
 
-            if (hits.Count <= 1)
+            if (hits.Count < GridFallbackTriggerHits)
             {
                 ScanGrid(packed, width, height, 3, 3, hints, hits, seen);
             }
@@ -182,28 +185,12 @@ public static class BarcodeDecoder
         List<BarcodeHit> hits,
         HashSet<string> seen)
     {
-        for (var row = 0; row < rows; row++)
+        foreach (var vertical in ComputeTiles(height, rows))
         {
-            var top = (int)((long)row * height / rows);
-            var bottom = (int)((long)(row + 1) * height / rows);
-            var tileHeight = bottom - top;
-            if (tileHeight < MinimumTileSize)
+            foreach (var horizontal in ComputeTiles(width, columns))
             {
-                continue;
-            }
-
-            for (var column = 0; column < columns; column++)
-            {
-                var left = (int)((long)column * width / columns);
-                var right = (int)((long)(column + 1) * width / columns);
-                var tileWidth = right - left;
-                if (tileWidth < MinimumTileSize)
-                {
-                    continue;
-                }
-
-                var tile = CropBgra(packed, width, left, top, tileWidth, tileHeight);
-                var luminance = new RGBLuminanceSource(tile, tileWidth, tileHeight, RGBLuminanceSource.BitmapFormat.BGRA32);
+                var tile = CropBgra(packed, width, horizontal.Start, vertical.Start, horizontal.Length, vertical.Length);
+                var luminance = new RGBLuminanceSource(tile, horizontal.Length, vertical.Length, RGBLuminanceSource.BitmapFormat.BGRA32);
                 var bitmap = new BinaryBitmap(new HybridBinarizer(luminance));
 
                 var result = TryDecodeSingle(bitmap, hints);
@@ -212,8 +199,42 @@ public static class BarcodeDecoder
                     continue;
                 }
 
-                Collect(new[] { result }, left, top, width, height, hits, seen);
+                Collect(new[] { result }, horizontal.Start, vertical.Start, width, height, hits, seen);
             }
+        }
+    }
+
+    private static IEnumerable<(int Start, int Length)> ComputeTiles(int extent, int parts)
+    {
+        if (parts <= 0)
+        {
+            yield break;
+        }
+
+        var length = extent / parts;
+        if (length < MinimumTileSize)
+        {
+            yield break;
+        }
+
+        var step = (int)Math.Floor(length * (1.0 - GridOverlapRatio));
+        if (step < 1)
+        {
+            step = 1;
+        }
+
+        var last = extent - length;
+        var start = 0;
+        while (true)
+        {
+            if (start >= last)
+            {
+                yield return (last, length);
+                yield break;
+            }
+
+            yield return (start, length);
+            start += step;
         }
     }
 
@@ -247,11 +268,42 @@ public static class BarcodeDecoder
                 continue;
             }
 
-            if (seen.Add(BuildDedupKey(hit)))
+            if (IsDuplicate(hit, hits, seen))
             {
-                hits.Add(hit);
+                continue;
+            }
+
+            seen.Add(BuildDedupKey(hit));
+            hits.Add(hit);
+        }
+    }
+
+    private static bool IsDuplicate(BarcodeHit hit, List<BarcodeHit> hits, HashSet<string> seen)
+    {
+        if (seen.Contains(BuildDedupKey(hit)))
+        {
+            return true;
+        }
+
+        var centerX = hit.X + hit.Width / 2.0;
+        var centerY = hit.Y + hit.Height / 2.0;
+
+        foreach (var existing in hits)
+        {
+            if (!string.Equals(existing.Text, hit.Text, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var existingX = existing.X + existing.Width / 2.0;
+            var existingY = existing.Y + existing.Height / 2.0;
+            if (Math.Abs(existingX - centerX) <= DedupTolerancePx && Math.Abs(existingY - centerY) <= DedupTolerancePx)
+            {
+                return true;
             }
         }
+
+        return false;
     }
 
     private static BarcodeHit? ToHit(Result result, int offsetX, int offsetY, int imageWidth, int imageHeight)

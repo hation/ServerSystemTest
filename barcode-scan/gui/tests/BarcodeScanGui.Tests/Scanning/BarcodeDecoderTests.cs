@@ -7,6 +7,7 @@ namespace BarcodeScanGui.Tests.Scanning;
 public class BarcodeDecoderTests
 {
     private const int QrSide = 300;
+    private const int CanvasQrSide = 240;
     private const string LeftText = "LEFT-TASK-00001";
     private const string RightText = "RIGHT-TASK-0002";
 
@@ -23,7 +24,6 @@ public class BarcodeDecoderTests
         Assert.Equal("QR_CODE", outcome.Hits[0].Format);
         Assert.Equal(1, outcome.Hits[0].IndexInImage);
         Assert.False(outcome.Slow);
-        Assert.True(outcome.ElapsedMs >= 0);
     }
 
     [Fact]
@@ -114,6 +114,40 @@ public class BarcodeDecoderTests
         Assert.Equal(LeftText, outcome.Hits[0].Text);
     }
 
+    [Fact]
+    public void Decode_TwoQrFarApartOnLargeCanvas_GridFallbackFindsBothInOrder()
+    {
+        const int canvasWidth = 1200;
+        const int canvasHeight = 900;
+
+        var pixels = WhitePixels(canvasWidth, canvasHeight);
+        PlaceOnCanvas(pixels, canvasWidth, EncodeQr(LeftText, CanvasQrSide, CanvasQrSide), CanvasQrSide, 60, 60);
+        PlaceOnCanvas(pixels, canvasWidth, EncodeQr(RightText, CanvasQrSide, CanvasQrSide), CanvasQrSide, 880, 560);
+
+        var outcome = BarcodeDecoder.Decode(pixels, canvasWidth, canvasHeight, canvasWidth * 4);
+
+        Assert.Equal(ScanStatus.Ok, outcome.Status);
+        Assert.Equal(2, outcome.Hits.Count);
+        Assert.Equal(LeftText, outcome.Hits[0].Text);
+        Assert.Equal(RightText, outcome.Hits[1].Text);
+        Assert.Equal(1, outcome.Hits[0].IndexInImage);
+        Assert.Equal(2, outcome.Hits[1].IndexInImage);
+        Assert.True(outcome.Hits[0].Y < outcome.Hits[1].Y);
+        Assert.True(outcome.Hits[0].X < outcome.Hits[1].X);
+    }
+
+    [Fact]
+    public void Decode_FastSmallImage_SlowFlagIsFalse()
+    {
+        var pixels = EncodeQr(LeftText, QrSide, QrSide);
+
+        var outcome = BarcodeDecoder.Decode(pixels, QrSide, QrSide, QrSide * 4);
+
+        Assert.True(outcome.ElapsedMs < 15000);
+        Assert.False(outcome.Slow);
+        Assert.Equal(ScanStatus.Ok, outcome.Status);
+    }
+
     private static byte[] EncodeQr(string text, int width, int height)
     {
         var writer = new BarcodeWriterPixelData
@@ -154,5 +188,14 @@ public class BarcodeDecoderTests
         var pixels = new byte[width * height * 4];
         Array.Fill(pixels, (byte)0xFF);
         return pixels;
+    }
+
+    private static void PlaceOnCanvas(byte[] canvas, int canvasWidth, byte[] qr, int qrSide, int left, int top)
+    {
+        var rowBytes = qrSide * 4;
+        for (var row = 0; row < qrSide; row++)
+        {
+            Buffer.BlockCopy(qr, row * rowBytes, canvas, ((top + row) * canvasWidth + left) * 4, rowBytes);
+        }
     }
 }

@@ -137,7 +137,7 @@
 
         <TextBlock Text="上传画质：" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}"
                    Margin="{StaticResource Spacing.S}"/>
-        <hc:ComboBox x:Name="QualityCombo" Width="150" Height="34" DisplayMemberPath="Label"
+        <hc:ComboBox x:Name="QualityCombo" Width="300" Height="34" DisplayMemberPath="Label"
                      SelectionChanged="QualityCombo_SelectionChanged" Margin="{StaticResource Spacing.XS}"/>
 
         <CheckBox x:Name="SaveOriginalsCheck" Content="保存原图" IsEnabled="False"
@@ -164,7 +164,7 @@
         <CheckBox x:Name="FirewallCheck" Content="Windows 防火墙放行" IsEnabled="False"
                   VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
                   Checked="FirewallCheck_Changed" Unchecked="FirewallCheck_Changed"
-                  ToolTip="勾选：为当前端口添加入站放行规则；取消勾选：移除该规则"/>
+                  ToolTip="勾选：为当前端口添加仅限域/专用网络、本地子网可访问的入站放行规则；取消勾选：移除该规则（关窗时自动移除）"/>
         <Button x:Name="ThemeBtn" Content="切换深色/浅色" Style="{StaticResource ButtonDefault}"
                 Width="130" Height="34" Click="Theme_Click" Margin="{StaticResource Spacing.S}"/>
       </WrapPanel>

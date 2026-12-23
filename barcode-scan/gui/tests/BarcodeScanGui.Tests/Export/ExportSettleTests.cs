@@ -103,13 +103,40 @@ public class ExportSettleTests
     [Fact]
     public async Task WaitAsync_ZeroWindow_StillChecksOnce()
     {
+        var idleCalls = 0;
+        var uploadedReads = 0;
+        var inFlightReads = 0;
+        var activeReads = 0;
+
         await ExportSettle.WaitAsync(
-            _ => Task.CompletedTask,
-            () => 0,
-            () => 0,
-            () => 0,
+            _ =>
+            {
+                idleCalls++;
+                return Task.CompletedTask;
+            },
+            () =>
+            {
+                uploadedReads++;
+                return 2;
+            },
+            () =>
+            {
+                inFlightReads++;
+                return 0;
+            },
+            () =>
+            {
+                activeReads++;
+                return 0;
+            },
             TimeSpan.Zero,
             CancellationToken.None);
+
+        // 零静默窗口也不能跳过采样：窗口前后各读一次上传计数与在途请求，识别空闲只等一次。
+        Assert.Equal(1, idleCalls);
+        Assert.Equal(2, uploadedReads);
+        Assert.Equal(2, activeReads);
+        Assert.Equal(1, inFlightReads);
     }
 
     [Fact]

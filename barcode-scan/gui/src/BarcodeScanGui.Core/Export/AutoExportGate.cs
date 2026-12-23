@@ -3,8 +3,8 @@ using System.Globalization;
 namespace BarcodeScanGui.Core.Export;
 
 /// <summary>
-/// 自动导出闸门（纯逻辑，可注入时间）：60 秒静默窗口、同一批次只自动导一次、导出中不允许并发触发，
-/// 单次失败不永久停摆（失败后重置静默窗口，等下一次静默或新上传再试）。
+/// 自动导出闸门（纯逻辑，可注入时间）：60 秒静默窗口、同一批次内每轮新上传都能再自动导一次、
+/// 导出中不允许并发触发，单次失败不永久停摆（失败后重置静默窗口，等下一次静默或新上传再试）。
 /// <para>批次代号：<see cref="ResetBatch"/> 递增代号，导出开始时记录当时的代号，结束时携带。
 /// 旧批次仍在跑的导出其代号已过期，收尾时不得改动新批次状态（否则新批次的自动导出会被永久抑制）。</para>
 /// </summary>
@@ -18,6 +18,9 @@ public sealed class AutoExportGate
     private bool _inProgress;
     private bool _enabled = true;
     private int _batchGeneration;
+
+    // 本次导出开始后是否又收到新上传：有的话这次导出的结果不完整，不能标记「已导出」。
+    private bool _uploadDuringExport;
 
     public AutoExportGate(TimeSpan? idleDelay = null)
     {
@@ -97,12 +100,17 @@ public sealed class AutoExportGate
         }
     }
 
-    /// <summary>收到一次上传：重置静默窗口。</summary>
+    /// <summary>收到一次新上传：重置静默窗口，并撤销「已导出」——同一批次第二拨上传后仍要再自动导出一次。</summary>
     public void NotifyUpload(DateTime now)
     {
         lock (_sync)
         {
             _lastUploadAt = now;
+            _exported = false;
+            if (_inProgress)
+            {
+                _uploadDuringExport = true;
+            }
         }
     }
 
@@ -115,6 +123,7 @@ public sealed class AutoExportGate
             _lastUploadAt = null;
             _exported = false;
             _inProgress = false;
+            _uploadDuringExport = false;
         }
     }
 
@@ -143,12 +152,14 @@ public sealed class AutoExportGate
             }
 
             _inProgress = true;
+            _uploadDuringExport = false;
             return true;
         }
     }
 
     /// <summary>
-    /// 导出结束：成功则本批次标记为已导出；失败只重置静默窗口（不永久停摆，也不每秒重试）。
+    /// 导出结束：成功且导出期间没有新上传才标记本批次「已导出」（有新上传则等下一轮静默再导）；
+    /// 失败只重置静默窗口（不永久停摆，也不每秒重试）。
     /// 携带的 <paramref name="batchGeneration"/> 已过期（期间开过新批次）时不做任何改动。
     /// </summary>
     public void EndExport(bool success, DateTime now, int batchGeneration)
@@ -163,12 +174,14 @@ public sealed class AutoExportGate
             _inProgress = false;
             if (success)
             {
-                _exported = true;
+                _exported = !_uploadDuringExport;
             }
             else if (_lastUploadAt is not null)
             {
                 _lastUploadAt = now;
             }
+
+            _uploadDuringExport = false;
         }
     }
 
@@ -183,6 +196,7 @@ public sealed class AutoExportGate
             }
 
             _inProgress = false;
+            _uploadDuringExport = false;
         }
     }
 }

@@ -39,15 +39,35 @@ public static class ScanUiLogic
     /// <summary>会话尚未创建时的状态灯文案。</summary>
     public const string ServiceStoppedText = "服务未启动";
 
+    /// <summary>8765~8775 端口全部被占用时的恢复提示（与上传服务的自动选端口区间一致）。</summary>
+    public const string PortOccupiedText = "8765~8775 端口均被占用，请关闭占用程序后点新批次重试";
+
+    /// <summary>默认上传画质：保持原分辨率，仅最长边超过 4000px 时由手机端等比缩小。</summary>
+    public const int DefaultMaxEdge = 4000;
+
     public static IReadOnlyList<QualityProfile> QualityProfiles { get; } = new[]
     {
+        new QualityProfile("原图优先（超过 4000px 自动缩小）（默认）", DefaultMaxEdge),
         new QualityProfile("原图（不缩放）", 0),
-        new QualityProfile("4000 像素", 4000),
-        new QualityProfile("3000 像素", 3000),
+        new QualityProfile("最长边 3000", 3000),
     };
 
     /// <summary>只接受页面支持的 4000/3000；其它值（含负数、0）一律按原图处理。</summary>
     public static int NormalizeMaxEdge(int maxEdge) => maxEdge is 3000 or 4000 ? maxEdge : 0;
+
+    /// <summary>上传服务启动失败提示：端口区间被占用统一换成可执行的恢复动作，其它错误（如未检测到局域网）原样返回。</summary>
+    public static string DescribeStartFailure(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return PortOccupiedText;
+        }
+
+        return message.Contains("端口", StringComparison.Ordinal)
+            && message.Contains("占用", StringComparison.Ordinal)
+                ? PortOccupiedText
+                : message;
+    }
 
     /// <summary>手机访问链接：<c>http://&lt;ip&gt;:&lt;port&gt;/?t=&lt;token&gt;&amp;maxEdge=&lt;edge&gt;</c>。</summary>
     public static string BuildUploadUrl(string address, int port, string token, int maxEdge)

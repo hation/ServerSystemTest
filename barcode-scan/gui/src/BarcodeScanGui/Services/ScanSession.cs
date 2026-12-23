@@ -26,12 +26,18 @@ public sealed class ScanSession : IAsyncDisposable
     private const int PortAttempts = 11;
     private const long MaxBodyBytes = 20L * 1024 * 1024;
     private const int DisposeWaitMilliseconds = 3000;
+    private const string LogFolderName = "BarcodeScanGui";
+    private const string SessionLogFileName = "session.log";
+
+    // 进程启动后只清理一次 %TEMP% 下旧进程遗留的批次临时目录。
+    private static int _tempCleanupDone;
 
     private sealed class Batch
     {
         public Batch(string directory)
         {
             Directory = directory;
+            Id = Path.GetFileName(directory);
             ImagesDirectory = Path.Combine(directory, BatchPaths.ImagesFolderName);
             TempDirectory = Path.Combine(
                 Path.GetTempPath(),
@@ -40,6 +46,9 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         public string Directory { get; }
+
+        /// <summary>批次标识（批次目录名，同一输出根下唯一）：用于丢弃旧批次的在途识别结果。</summary>
+        public string Id { get; }
 
         public string ImagesDirectory { get; }
 
@@ -188,6 +197,12 @@ public sealed class ScanSession : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(onResult);
         ArgumentNullException.ThrowIfNull(onStatus);
 
+        if (Interlocked.Exchange(ref _tempCleanupDone, 1) == 0)
+        {
+            // 进程启动：清掉 %TEMP%\BarcodeScan 下旧进程遗留的批次临时目录（能删的删，失败忽略）。
+            BatchPaths.CleanupStaleTempDirectories();
+        }
+
         var candidates = EnumerateCandidates();
         if (candidates.Count == 0)
         {
@@ -209,6 +224,8 @@ public sealed class ScanSession : IAsyncDisposable
         catch
         {
             await session._pipeline.DisposeAsync().ConfigureAwait(false);
+            // 服务没起来：删掉刚建出来的空批次目录（含 images\），避免留下一堆空目录。
+            TryDeleteEmptyBatch(session._batch);
             throw;
         }
 
@@ -354,7 +371,7 @@ public sealed class ScanSession : IAsyncDisposable
 
             try
             {
-                _pipeline.Enqueue(new UploadJob(path, name, order));
+                _pipeline.Enqueue(new UploadJob(path, name, order, batch.Id));
                 enqueued++;
             }
             catch (ObjectDisposedException)
@@ -427,18 +444,57 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         _pipeline.CancelPending();
-        using var cts = new CancellationTokenSource(DisposeWaitMilliseconds);
-        try
+        var abandoned = 0;
+        using (var cts = new CancellationTokenSource(DisposeWaitMilliseconds))
         {
-            await _pipeline.WaitIdleAsync(cts.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            // 3 秒内没识别完也继续释放：worker 跑完当前一张即退出。
+            try
+            {
+                await _pipeline.WaitIdleAsync(cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // 3 秒内没识别完就放弃等待在途解码：取消排队、不阻塞退出（关窗立刻生效）。
+                _pipeline.CancelPending();
+                abandoned = _pipeline.PendingCount;
+            }
         }
 
-        await _pipeline.DisposeAsync().ConfigureAwait(false);
+        if (abandoned > 0)
+        {
+            AppendSessionLog(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "放弃 {0} 张在途识别（关窗/停止等待 {1} 毫秒超时），直接释放上传服务与识别管道。",
+                    abandoned,
+                    DisposeWaitMilliseconds));
+        }
+
+        await _pipeline.DisposeAsync(abandonInFlight: abandoned > 0).ConfigureAwait(false);
         CleanupTempDirectory(_batch);
+    }
+
+    /// <summary>追加一条会话日志到 <c>%AppData%\BarcodeScanGui\session.log</c>（沿用 <c>App</c> 的 LogDir 约定）。</summary>
+    private static void AppendSessionLog(string message)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                LogFolderName);
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, SessionLogFileName),
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}",
+                    DateTime.Now,
+                    message,
+                    Environment.NewLine));
+        }
+        catch (Exception)
+        {
+            // 日志写失败不影响关窗。
+        }
     }
 
     private static Batch CreateBatch(string outputRoot) =>
@@ -575,7 +631,8 @@ public sealed class ScanSession : IAsyncDisposable
 
         try
         {
-            _pipeline.Enqueue(job);
+            // 上传回调按「当前批次」补 BatchId：旧批次在途结果不会写进新批次里的同名文件。
+            _pipeline.Enqueue(job with { BatchId = batch.Id });
         }
         catch (ObjectDisposedException)
         {
@@ -611,6 +668,20 @@ public sealed class ScanSession : IAsyncDisposable
     private void OnPipelineResult(ScanResult result)
     {
         var batch = _batch;
+
+        // 防串批：旧批次仍在途的识别结果（BatchId 不同）直接丢弃。
+        // 只按「当前批次目录里是否有同名文件」判断会被新批次同名上传（IMG_xxx.jpg / image.jpg）骗过。
+        if (!string.Equals(result.BatchId, batch.Id, StringComparison.Ordinal))
+        {
+            AppendSessionLog(
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "丢弃旧批次识别结果 {0}（结果批次 {1}，当前批次 {2}），未写入结果表。",
+                    result.ImageName,
+                    string.IsNullOrEmpty(result.BatchId) ? "<空>" : result.BatchId,
+                    batch.Id));
+            return;
+        }
 
         // 新批次切换后，旧批次仍在途的识别结果按文件是否存在丢弃，避免串批。
         if (!FileExistsInBatch(batch, result.ImageName))

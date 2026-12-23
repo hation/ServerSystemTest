@@ -153,6 +153,15 @@ select {
   color: var(--bad);
   font-size: 14px;
 }
+.remove {
+  flex: 0 0 auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--muted);
+  font-size: 13px;
+}
 </style>
 </head>
 <body>
@@ -289,8 +298,9 @@ select {
     state.className = 'state'
       + (item.status === 'ok' ? ' ok' : '')
       + (item.status === 'fail' ? ' bad' : '');
-    state.textContent = item.status === 'fail' && item.error
-      ? '上传失败：' + item.error
+    // 完成后失败项按「已跳过」展示，不再晒 HTTP 错误，避免用户以为还要处理。
+    state.textContent = item.status === 'fail'
+      ? (doneSent ? '已跳过' : (item.error ? '上传失败：' + item.error : statusText(item)))
       : statusText(item);
     meta.appendChild(name);
     meta.appendChild(state);
@@ -304,6 +314,13 @@ select {
       retry.textContent = '重试';
       retry.addEventListener('click', function () { retryItem(item); });
       row.appendChild(retry);
+
+      var remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'remove';
+      remove.textContent = '移除失败项';
+      remove.addEventListener('click', function () { removeItem(item); });
+      row.appendChild(remove);
     }
 
     return row;
@@ -329,7 +346,7 @@ select {
     barEl.style.width = (items.length === 0 ? 0 : Math.round(ok * 100 / items.length)) + '%';
     if (failed > 0) {
       failedEl.hidden = false;
-      failedEl.textContent = '失败 ' + failed + ' 张';
+      failedEl.textContent = (doneSent ? '已跳过 ' : '失败 ') + failed + ' 张';
     } else {
       failedEl.hidden = true;
     }
@@ -341,15 +358,24 @@ select {
     updateDoneButton();
   }
 
+  function failedCount() {
+    var failed = 0;
+    for (var i = 0; i < items.length; i++) {
+      if (items[i].status === 'fail') { failed++; }
+    }
+    return failed;
+  }
+
+  // 只统计待传/上传中的项：失败项（413 超限、重试耗尽）已是终态，不能再把「完成」永久锁死。
   function pendingCount() {
     var pending = 0;
     for (var i = 0; i < items.length; i++) {
-      if (items[i].status !== 'ok') { pending++; }
+      if (items[i].status === 'wait' || items[i].status === 'up') { pending++; }
     }
     return pending;
   }
 
-  // 还有照片在上传或有失败/待传项时不允许点「完成」，否则会漏图。
+  // 有照片在上传或还有待传项时不允许点「完成」，否则会漏图；只剩失败项时允许收尾（跳过 N 张）。
   function updateDoneButton() {
     if (doneSent) {
       doneBtn.disabled = true;
@@ -360,10 +386,11 @@ select {
     if (pending > 0 || active > 0) {
       doneBtn.disabled = true;
       doneBtn.textContent = '还有 ' + pending + ' 张未完成';
-    } else {
-      doneBtn.disabled = false;
-      doneBtn.textContent = DONE_LABEL;
+      return;
     }
+    var failed = failedCount();
+    doneBtn.disabled = false;
+    doneBtn.textContent = failed > 0 ? DONE_LABEL + '（跳过 ' + failed + ' 张失败）' : DONE_LABEL;
   }
 
   function addFiles(files) {
@@ -428,6 +455,14 @@ select {
     item.note = '';
     renderAll();
     pump();
+  }
+
+  // 把永久失败项从待传列表移出（不动手机上的原文件），计数随列表更新。
+  function removeItem(item) {
+    var index = items.indexOf(item);
+    if (index < 0) { return; }
+    items.splice(index, 1);
+    renderAll();
   }
 
   function run(item) {
@@ -602,14 +637,21 @@ select {
   doneBtn.addEventListener('click', function () {
     if (doneBtn.disabled) { return; }
     doneBtn.disabled = true;
+    var failedBeforeDone = failedCount();
+    if (failedBeforeDone > 0) {
+      doneMsg.hidden = false;
+      doneMsg.className = 'hint warn';
+      doneMsg.textContent = '有 ' + failedBeforeDone + ' 张上传失败，已跳过。';
+    }
     fetch('/done?t=' + encodeURIComponent(token), { method: 'POST' }).then(
       function (response) {
         if (!response.ok) { throw new Error('HTTP ' + response.status); }
         doneSent = true;
-        updateDoneButton();
+        renderAll();
         doneMsg.hidden = false;
         doneMsg.className = 'hint ok-text';
-        doneMsg.textContent = '已通知电脑端完成，正在整理并生成 Excel，请回到电脑查看结果。';
+        doneMsg.textContent = '已通知电脑端完成，正在整理并生成 Excel，请回到电脑查看结果。'
+          + (failedBeforeDone > 0 ? '（已跳过 ' + failedBeforeDone + ' 张上传失败的照片）' : '');
       },
       function () {
         doneMsg.hidden = false;

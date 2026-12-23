@@ -113,6 +113,40 @@ public class BatchPathsTests
         });
     }
 
+    [Fact]
+    public void CleanupStaleTempDirectories_DeletesOnlyOldLeftovers()
+    {
+        WithTempRoot(root =>
+        {
+            var tempRoot = Path.Combine(root, "BarcodeScan");
+            Directory.CreateDirectory(tempRoot);
+            var stale = Path.Combine(tempRoot, "20260101-090000");
+            var fresh = Path.Combine(tempRoot, "20261223-140509");
+            Directory.CreateDirectory(stale);
+            Directory.CreateDirectory(Path.Combine(stale, "images"));
+            File.WriteAllText(Path.Combine(stale, "images", "left.jpg"), "x");
+            Directory.CreateDirectory(fresh);
+            Directory.SetLastWriteTime(stale, DateTime.Now.AddDays(-7));
+
+            var deleted = BatchPaths.CleanupStaleTempDirectories(TimeSpan.FromHours(1), tempRoot);
+
+            Assert.Equal(1, deleted);
+            Assert.False(Directory.Exists(stale));
+            Assert.True(Directory.Exists(fresh));
+        });
+    }
+
+    [Fact]
+    public void CleanupStaleTempDirectories_MissingRoot_ReturnsZero()
+    {
+        WithTempRoot(root =>
+        {
+            var missing = Path.Combine(root, "no-barcode-scan");
+
+            Assert.Equal(0, BatchPaths.CleanupStaleTempDirectories(TimeSpan.FromHours(1), missing));
+        });
+    }
+
     private static void WithTempRoot(Action<string> action)
     {
         var root = Path.Combine(Path.GetTempPath(), "barcode-scan-paths-" + Guid.NewGuid().ToString("N"));

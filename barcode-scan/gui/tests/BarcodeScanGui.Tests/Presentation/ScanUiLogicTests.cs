@@ -47,10 +47,40 @@ public class ScanUiLogicTests
     }
 
     [Fact]
-    public void QualityProfiles_HaveOriginalAndTwoDownscaleSteps()
+    public void QualityProfiles_DefaultKeepsOriginalUpTo4000ThenTwoFallbacks()
     {
-        Assert.Equal(new[] { 0, 4000, 3000 }, ScanUiLogic.QualityProfiles.Select(p => p.MaxEdge));
+        // 规格：默认保持原分辨率，仅最长边 > 4000px 才缩；另留「原图（不缩放）」「最长边 3000」。
+        Assert.Equal(new[] { 4000, 0, 3000 }, ScanUiLogic.QualityProfiles.Select(p => p.MaxEdge));
+        Assert.Equal(
+            new[] { "原图优先（超过 4000px 自动缩小）（默认）", "原图（不缩放）", "最长边 3000" },
+            ScanUiLogic.QualityProfiles.Select(p => p.Label));
+        Assert.Equal(4000, ScanUiLogic.DefaultMaxEdge);
+        Assert.Equal(4000, ScanUiLogic.QualityProfiles[0].MaxEdge);
         Assert.All(ScanUiLogic.QualityProfiles, p => Assert.False(string.IsNullOrWhiteSpace(p.Label)));
+    }
+
+    [Fact]
+    public void PortOccupiedText_AsksToCloseTheOccupyingProgramThenRetry()
+    {
+        Assert.Equal("8765~8775 端口均被占用，请关闭占用程序后点新批次重试", ScanUiLogic.PortOccupiedText);
+    }
+
+    [Theory]
+    [InlineData("上传服务启动失败（端口 8765~8775 均被占用？）")]
+    [InlineData("端口被占用")]
+    [InlineData("")]
+    [InlineData(null)]
+    public void DescribeStartFailure_MapsPortExhaustionToActionableHint(string? message)
+    {
+        Assert.Equal(ScanUiLogic.PortOccupiedText, ScanUiLogic.DescribeStartFailure(message));
+    }
+
+    [Fact]
+    public void DescribeStartFailure_KeepsOtherErrorsUntouched()
+    {
+        const string noNetwork = "未检测到局域网地址，请连接 Wi-Fi 后重试。";
+
+        Assert.Equal(noNetwork, ScanUiLogic.DescribeStartFailure(noNetwork));
     }
 
     [Fact]
@@ -109,7 +139,7 @@ public class ScanUiLogicTests
             new BarcodeHit("SN-001", "QR_CODE", 1, 0, 0, 10, 10),
             new BarcodeHit("SN-002", "DATA_MATRIX", 2, 0, 0, 10, 10),
         };
-        var result = new ScanResult("image001.jpg", 1, ScanStatus.Ok, hits, null, 120);
+        var result = new ScanResult("image001.jpg", 1, ScanStatus.Ok, hits, null, 120, "20261223-140509");
 
         var rows = ScanUiLogic.BuildResultRows(result, 7);
 
@@ -126,7 +156,7 @@ public class ScanUiLogicTests
     [Fact]
     public void BuildResultRows_NoBarcodeProducesSinglePlaceholderRow()
     {
-        var result = new ScanResult("image002.jpg", 2, ScanStatus.NoBarcode, Array.Empty<BarcodeHit>(), null, 50);
+        var result = new ScanResult("image002.jpg", 2, ScanStatus.NoBarcode, Array.Empty<BarcodeHit>(), null, 50, "20261223-140509");
 
         var rows = ScanUiLogic.BuildResultRows(result, 0);
 
@@ -142,7 +172,7 @@ public class ScanUiLogicTests
     [Fact]
     public void BuildResultRows_DecodeFailureAlsoUsesPlaceholderText()
     {
-        var result = new ScanResult("image003.jpg", 3, ScanStatus.DecodeError, Array.Empty<BarcodeHit>(), "boom", 0);
+        var result = new ScanResult("image003.jpg", 3, ScanStatus.DecodeError, Array.Empty<BarcodeHit>(), "boom", 0, "20261223-140509");
 
         var rows = ScanUiLogic.BuildResultRows(result, 0);
 

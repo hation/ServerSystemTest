@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using BarcodeScanGui.Core.Models;
 using BarcodeScanGui.Core.Pipeline;
 using BarcodeScanGui.Core.Scanning;
@@ -334,6 +335,76 @@ public class ScanPipelineTests
         }
     }
 
+    [Fact]
+    public async Task Scan_PropagatesJobBatchIdIntoResult()
+    {
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                await Task.Yield();
+                return OkOutcome("BATCH");
+            },
+            results.Enqueue);
+
+        try
+        {
+            pipeline.Enqueue(Job(1, "20261223-140509"));
+            pipeline.Enqueue(Job(2, "20261223-150000"));
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(2, results.Count);
+            var byOrder = results.ToDictionary(result => result.UploadOrder);
+            Assert.Equal("20261223-140509", byOrder[1].BatchId);
+            Assert.Equal("20261223-150000", byOrder[2].BatchId);
+        }
+        finally
+        {
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task DisposeAsync_AbandonInFlight_ReturnsWithoutWaitingAndDropsLateResult()
+    {
+        var started = new SemaphoreSlim(0);
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gate.Task.WaitAsync(ct);
+                return OkOutcome("LATE");
+            },
+            results.Enqueue);
+
+        pipeline.Enqueue(Job(1, "20261223-140509"));
+        pipeline.Enqueue(Job(2, "20261223-140509"));
+        Assert.True(await started.WaitAsync(Timeout));
+        Assert.Equal(2, pipeline.PendingCount);
+
+        var stopwatch = Stopwatch.StartNew();
+        await pipeline.DisposeAsync(abandonInFlight: true);
+        stopwatch.Stop();
+
+        // 放弃等待：立即返回，不再等那张在途解码；排队项已被取消，只剩在途的 1 张。
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(1), $"释放耗时 {stopwatch.Elapsed}");
+        Assert.Equal(1, pipeline.PendingCount);
+        Assert.Empty(results);
+
+        gate.SetResult(true);
+        await pipeline.WaitIdleAsync(CancellationToken.None);
+
+        // 迟到的识别结果不再回调（避免关窗后把结果写进已切换的批次）。
+        Assert.Equal(0, pipeline.PendingCount);
+        Assert.Empty(results);
+    }
+
     [Theory]
     [InlineData(1, 2)]
     [InlineData(2, 2)]
@@ -347,8 +418,8 @@ public class ScanPipelineTests
         Assert.Equal(expected, ScanPipeline.DefaultWorkerCount(processorCount));
     }
 
-    private static UploadJob Job(int order) =>
-        new UploadJob($@"C:\fake\images\img{order}.jpg", $"img{order}.jpg", order);
+    private static UploadJob Job(int order, string batchId = "") =>
+        new UploadJob($@"C:\fake\images\img{order}.jpg", $"img{order}.jpg", order, batchId);
 
     private static DecodeOutcome OkOutcome(string text) =>
         new DecodeOutcome(

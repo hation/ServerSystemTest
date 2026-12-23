@@ -98,6 +98,29 @@ public class UploadPageTests
     }
 
     [Fact]
+    public void EmbeddedPage_AllowsDoneWhenOnlyFailuresRemain()
+    {
+        var page = ReadPage();
+
+        // 永久失败项属终态：不能把「完成」永久锁死，只剩失败项时应可点。
+        Assert.Contains("items[i].status === 'wait' || items[i].status === 'up'", page);
+        Assert.Contains("有 ' + failedBeforeDone + ' 张上传失败，已跳过", page);
+        Assert.Contains("DONE_LABEL + '（跳过 ' + failed + ' 张失败）'", page);
+        Assert.Contains("已跳过", page);
+        Assert.Contains("'已跳过 ' : '失败 '", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_OffersRemoveFailedItemsButton()
+    {
+        var page = ReadPage();
+
+        Assert.Contains("移除失败项", page);
+        Assert.Contains("items.splice(index, 1)", page);
+        Assert.Contains("retryItem", page);
+    }
+
+    [Fact]
     public void EmbeddedPage_ClearsNotesOnRetry()
     {
         var page = ReadPage();

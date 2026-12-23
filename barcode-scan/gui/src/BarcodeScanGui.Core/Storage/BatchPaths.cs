@@ -118,6 +118,45 @@ public static class BatchPaths
         throw new IOException("无法创建批次目录，请检查输出目录是否可写：" + root);
     }
 
+    /// <summary>TEMP 下本工具的批次临时根目录：<c>%TEMP%\BarcodeScan</c>。</summary>
+    public static string TempRoot() => Path.Combine(Path.GetTempPath(), FallbackRootFolderName);
+
+    /// <summary>
+    /// 进程启动时清理 <c>%TEMP%\BarcodeScan</c> 下旧进程遗留的批次临时目录：
+    /// 只删最后写入时间早于 <paramref name="minimumAge"/> 的目录（避免误删同时运行的另一个实例），删不掉的忽略。
+    /// </summary>
+    /// <returns>成功删除的目录个数。</returns>
+    public static int CleanupStaleTempDirectories(TimeSpan? minimumAge = null, string? root = null)
+    {
+        var directory = root ?? TempRoot();
+        if (!Directory.Exists(directory))
+        {
+            return 0;
+        }
+
+        var age = minimumAge ?? TimeSpan.FromDays(1);
+        var deleted = 0;
+        foreach (var child in Directory.EnumerateDirectories(directory))
+        {
+            try
+            {
+                if (DateTime.Now - Directory.GetLastWriteTime(child) < age)
+                {
+                    continue;
+                }
+
+                Directory.Delete(child, recursive: true);
+                deleted++;
+            }
+            catch (Exception)
+            {
+                // 被占用/无权限的目录留给下次启动或系统清理。
+            }
+        }
+
+        return deleted;
+    }
+
     /// <summary>批次目录名（纯函数）：首次 <c>yyyyMMdd-HHmmss</c>，重名 <c>yyyyMMdd-HHmmss-2</c>…</summary>
     public static string BatchDirectoryName(DateTime now, int attempt)
     {

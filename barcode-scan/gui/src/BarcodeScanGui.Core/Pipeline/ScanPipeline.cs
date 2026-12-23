@@ -14,6 +14,7 @@ public sealed class ScanPipeline : IAsyncDisposable
     private TaskCompletionSource? _idleSignal;
     private int _pending;
     private int _disposed;
+    private int _abandon;
 
     public ScanPipeline(
         int workerCount,
@@ -112,14 +113,39 @@ public sealed class ScanPipeline : IAsyncDisposable
         signal?.TrySetResult();
     }
 
-    public async ValueTask DisposeAsync()
+    /// <summary>正常释放：丢弃排队任务，等在途解码跑完（回调照常上报）。</summary>
+    public ValueTask DisposeAsync() => DisposeCoreAsync(abandonInFlight: false);
+
+    /// <summary>
+    /// 释放管道。<paramref name="abandonInFlight"/> 为 <c>true</c> 时放弃等待在途解码：
+    /// 取消排队任务后立即返回，正在跑的那几张跑完也不再回调（用于关窗/停止时超时兜底）。
+    /// </summary>
+    public async ValueTask DisposeAsync(bool abandonInFlight)
+    {
+        await DisposeCoreAsync(abandonInFlight).ConfigureAwait(false);
+    }
+
+    private async ValueTask DisposeCoreAsync(bool abandonInFlight)
     {
         if (Interlocked.Exchange(ref _disposed, 1) == 1)
         {
             return;
         }
 
+        if (abandonInFlight)
+        {
+            Volatile.Write(ref _abandon, 1);
+            CancelPending();
+        }
+
         _channel.Writer.TryComplete();
+
+        if (Volatile.Read(ref _abandon) != 0)
+        {
+            // 放弃等待：worker 跑完当前一张后读到「管道已结束」自行退出，其迟到结果不再上报。
+            return;
+        }
+
         await Task.WhenAll(_workers).ConfigureAwait(false);
     }
 
@@ -129,13 +155,16 @@ public sealed class ScanPipeline : IAsyncDisposable
         {
             var result = await DecodeAsync(job).ConfigureAwait(false);
 
-            try
+            if (Volatile.Read(ref _abandon) == 0)
             {
-                _onResult(result);
-            }
-            catch (Exception)
-            {
-                // 回调由调用方提供，其异常不得终止 worker。
+                try
+                {
+                    _onResult(result);
+                }
+                catch (Exception)
+                {
+                    // 回调由调用方提供，其异常不得终止 worker。
+                }
             }
 
             OnJobReported();
@@ -153,7 +182,8 @@ public sealed class ScanPipeline : IAsyncDisposable
                 outcome.Status,
                 outcome.Hits,
                 null,
-                outcome.ElapsedMs);
+                outcome.ElapsedMs,
+                job.BatchId);
         }
         catch (Exception ex)
         {
@@ -163,7 +193,8 @@ public sealed class ScanPipeline : IAsyncDisposable
                 ScanStatus.DecodeError,
                 Array.Empty<BarcodeHit>(),
                 ex.Message,
-                0);
+                0,
+                job.BatchId);
         }
     }
 

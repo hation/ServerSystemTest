@@ -59,6 +59,47 @@ public class AutoExportGateTests
     }
 
     [Fact]
+    public void NotifyUpload_AfterSuccessfulExport_RearmsNextSilentWindow()
+    {
+        var gate = new AutoExportGate();
+        gate.NotifyUpload(T0);
+        Assert.True(gate.TryBeginExport(out var firstGeneration));
+        gate.EndExport(true, T0.AddSeconds(60), firstGeneration);
+
+        Assert.True(gate.Exported);
+        Assert.False(gate.ShouldAutoExport(T0.AddSeconds(120)));
+
+        // 同批次第二拨上传：撤销「已导出」，从这次上传重新计 60 秒。
+        gate.NotifyUpload(T0.AddSeconds(130));
+        Assert.False(gate.Exported);
+        Assert.False(gate.ShouldAutoExport(T0.AddSeconds(189)));
+        Assert.True(gate.ShouldAutoExport(T0.AddSeconds(190)));
+
+        Assert.True(gate.TryBeginExport(out var secondGeneration));
+        Assert.False(gate.ShouldAutoExport(T0.AddSeconds(300)));
+        gate.EndExport(true, T0.AddSeconds(191), secondGeneration);
+
+        Assert.True(gate.Exported);
+        Assert.False(gate.ShouldAutoExport(T0.AddSeconds(600)));
+    }
+
+    [Fact]
+    public void NotifyUpload_DuringExport_KeepsSecondWavePendingNextExport()
+    {
+        var gate = new AutoExportGate();
+        gate.NotifyUpload(T0);
+        Assert.True(gate.TryBeginExport(out var generation));
+
+        // 第一轮导出还在跑时又来新上传：这批新图没进本次 Excel，不能算已导出。
+        gate.NotifyUpload(T0.AddSeconds(10));
+        gate.EndExport(true, T0.AddSeconds(61), generation);
+
+        Assert.False(gate.Exported);
+        Assert.False(gate.ShouldAutoExport(T0.AddSeconds(69)));
+        Assert.True(gate.ShouldAutoExport(T0.AddSeconds(70)));
+    }
+
+    [Fact]
     public void EndExport_Success_MarksBatchAsExportedOnlyOnce()
     {
         var gate = new AutoExportGate();

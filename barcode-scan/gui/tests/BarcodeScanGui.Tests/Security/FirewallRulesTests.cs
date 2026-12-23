@@ -46,6 +46,18 @@ public class FirewallRulesTests
     }
 
     [Fact]
+    public void BuildAddArguments_LimitsScopeToDomainAndPrivateSubnet()
+    {
+        var arguments = FirewallRules.BuildAddArguments(8765);
+
+        // 手机仍能在同一局域网访问；公用网络（咖啡厅 Wi-Fi 等）默认不放行。
+        Assert.Contains("profile=domain,private", arguments);
+        Assert.Contains("remoteip=localsubnet", arguments);
+        Assert.DoesNotContain("profile=any", arguments);
+        Assert.DoesNotContain("remoteip=any", arguments);
+    }
+
+    [Fact]
     public void BuildShowAndDeleteArguments_TargetSameRuleName()
     {
         Assert.Equal(
@@ -198,5 +210,110 @@ public class FirewallRulesTests
     public void IsValidPort_AcceptsInclusiveRange(int port, bool expected)
     {
         Assert.Equal(expected, FirewallRules.IsValidPort(port));
+    }
+
+    [Fact]
+    public void RemoveRules_CleansEveryPortWithoutDuplicates()
+    {
+        var deleted = new List<int>();
+        var runner = new FakeRunner
+        {
+            Handler = arguments =>
+            {
+                if (arguments.Contains("show rule", StringComparison.Ordinal))
+                {
+                    return Present();
+                }
+
+                if (arguments.Contains(FirewallRules.RuleName(8765), StringComparison.Ordinal))
+                {
+                    deleted.Add(8765);
+                }
+                else if (arguments.Contains(FirewallRules.RuleName(8775), StringComparison.Ordinal))
+                {
+                    deleted.Add(8775);
+                }
+
+                return new NetshResult(0, "Ok.");
+            },
+        };
+
+        var result = FirewallRules.RemoveRules(new[] { 8765, 8775, 8765, 0 }, runner);
+
+        Assert.True(result.Success);
+        Assert.True(result.Changed);
+        Assert.Equal(new[] { 8765, 8775 }, deleted);
+        Assert.Equal("已移除防火墙规则：BarcodeScan-8765、BarcodeScan-8775。", result.Message);
+        Assert.DoesNotContain(runner.Commands, a => a.Contains(FirewallRules.RuleName(0), StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RemoveRules_NoRuleExists_ReportsNothingToClean()
+    {
+        var runner = new FakeRunner { Handler = _ => Missing() };
+
+        var result = FirewallRules.RemoveRules(new[] { 8765, 8775 }, runner);
+
+        Assert.True(result.Success);
+        Assert.False(result.Changed);
+        Assert.Equal("防火墙规则不存在，无需清理。", result.Message);
+        Assert.DoesNotContain(runner.Commands, a => a.Contains("delete rule", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void RemoveRules_EmptyOrInvalidPorts_RunsNoCommands()
+    {
+        var runner = new FakeRunner();
+
+        var empty = FirewallRules.RemoveRules(Array.Empty<int>(), runner);
+        var invalid = FirewallRules.RemoveRules(new[] { 0, -1 }, runner);
+
+        Assert.True(empty.Success);
+        Assert.False(empty.Changed);
+        Assert.Equal("没有需要清理的防火墙规则。", empty.Message);
+        Assert.Equal("没有需要清理的防火墙规则。", invalid.Message);
+        Assert.Empty(runner.Commands);
+    }
+
+    [Fact]
+    public void RemoveRules_OneDeleteFails_ReportsFailureWithDetail()
+    {
+        var runner = new FakeRunner
+        {
+            Handler = arguments =>
+            {
+                if (arguments.Contains("show rule", StringComparison.Ordinal))
+                {
+                    return Present();
+                }
+
+                return arguments.Contains("BarcodeScan-8775", StringComparison.Ordinal)
+                    ? new NetshResult(1, "Access is denied.")
+                    : new NetshResult(0, "Ok.");
+            },
+        };
+
+        var result = FirewallRules.RemoveRules(new[] { 8765, 8775 }, runner);
+
+        Assert.False(result.Success);
+        Assert.True(result.Changed);
+        Assert.Contains("Access is denied.", result.Message);
+        Assert.Contains("BarcodeScan-8765", result.Message);
+    }
+
+    [Fact]
+    public void FirewallPreference_RemembersUserChoiceForLaterWindows()
+    {
+        // 进程级偏好：首次默认放行；用户主动取消后保持取消，换肤重建窗口不会被「默认放行」覆盖。
+        try
+        {
+            Assert.True(FirewallPreference.Enabled);
+            FirewallPreference.Enabled = false;
+            Assert.False(FirewallPreference.Enabled);
+        }
+        finally
+        {
+            FirewallPreference.Enabled = true;
+        }
     }
 }

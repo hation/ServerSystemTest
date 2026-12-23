@@ -37,9 +37,17 @@ public partial class MainWindow : HandyControl.Controls.Window
     private bool _firewallGuard;
     private bool _saveOriginalsGuard;
 
-    // 用户是否主动改过防火墙开关（null 表示还没动过，默认放行）；_firewallPort 记录当前已放行的端口。
-    private bool? _firewallChoice;
-    private int _firewallPort;
+    // 本窗口给哪些端口加过放行规则：释放会话/换端口时逐个移除，避免规则累积与残留放行。
+    // 用户意愿放进程级 FirewallPreference：换肤重建窗口后沿用，不再被「首次默认放行」静默覆盖。
+    private readonly HashSet<int> _allowedPorts = new();
+
+    // 正在进行的导出：导出期间禁用会清结果/销毁会话的控件，关窗时先等它结束（有上限）。
+    private Task<bool>? _exportTask;
+    private bool _exporting;
+
+    // 关窗/换肤：先声明「正在停止服务…」再限时等在途导出，然后释放端口与 worker。
+    private const string StopNoticeText = "正在停止服务…";
+    private static readonly TimeSpan ExportWaitBeforeStop = TimeSpan.FromSeconds(10);
     private bool _closingConfirmed;
     private bool _windowClosed;
     private bool _starting;
@@ -78,12 +86,15 @@ public partial class MainWindow : HandyControl.Controls.Window
         // 默认勾选「保存原图」；此时会话尚未创建，勾选事件不会真的切换。
         SetSaveOriginalsChecked(true);
 
+        // 防火墙放行沿用进程级偏好：换肤重建的窗口也保持用户上次的选择，不回到「默认放行」。
+        SetFirewallCheckChecked(FirewallPreference.Enabled);
+
         _timer.Start();
         _autoExportTimer.Start();
         await StartSessionAsync();
     }
 
-    private async Task StartSessionAsync(int staleFirewallPort = 0)
+    private async Task StartSessionAsync()
     {
         if (_starting || _session is not null)
         {
@@ -111,6 +122,9 @@ public partial class MainWindow : HandyControl.Controls.Window
             session.LinkChanged += OnSessionLinkChanged;
             session.BatchDone += OnSessionBatchDone;
 
+            // 会话的画质档位跟界面当前选择对齐（默认 4000：仅最长边超过 4000px 才缩小）。
+            session.SetMaxEdge(SelectedMaxEdge());
+
             _batchStartedAt = DateTime.Now;
             _rows.Clear();
             _results.Clear();
@@ -132,7 +146,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             UpdateStats();
             UpdateStatusLamp();
 
-            var firewall = await SyncFirewallAsync(staleFirewallPort);
+            var firewall = await SyncFirewallAsync();
             if (!firewall.Success)
             {
                 ShowHint(firewall.Message + "；若手机打不开页面，请在 Windows 防火墙手动放行本程序或该端口。");
@@ -143,8 +157,9 @@ public partial class MainWindow : HandyControl.Controls.Window
         catch (Exception ex)
         {
             SetControlsEnabled(false);
-            ShowHint(ex.Message);
-            SetStatus("上传服务未启动，请按上方提示处理后点「重新检测网络」重试。");
+            var failure = ScanUiLogic.DescribeStartFailure(ex.Message);
+            ShowHint(failure);
+            SetStatus(failure);
         }
         finally
         {
@@ -381,18 +396,32 @@ public partial class MainWindow : HandyControl.Controls.Window
         UpdateReidentifyAvailability();
     }
 
-    private async void Export_Click(object sender, RoutedEventArgs e) => await ExportAsync(auto: false);
+    private async void Export_Click(object sender, RoutedEventArgs e)
+    {
+        // 导出期间按钮已禁用；这里再挡一次连点/键盘触发，避免重复进入导出流程。
+        if (_exporting)
+        {
+            return;
+        }
+
+        await ExportAsync(auto: false);
+    }
 
     /// <summary>
     /// 导出入口（手动 / 完成 / 60 秒静默）：先拿闸门保证并发只导一次，再等上传与识别全部结束，最后原子落盘。
     /// 单次失败只提示并保留闸门可重试，不影响后续自动导出触发。
+    /// 导出期间 <see cref="_exportTask"/> 记录在途任务，关窗要先等它（有上限）再释放会话。
     /// </summary>
     private async Task<bool> ExportAsync(bool auto)
     {
         var session = _session;
         if (session is null)
         {
-            SetStatus("上传服务未启动，暂时无法导出。");
+            if (!auto)
+            {
+                SetStatus("上传服务未启动，暂时无法导出。");
+            }
+
             return false;
         }
 
@@ -406,14 +435,32 @@ public partial class MainWindow : HandyControl.Controls.Window
             return false;
         }
 
-        ExportBtn.IsEnabled = false;
+        var task = RunExportAsync(session, auto, exportGeneration);
+        _exportTask = task;
+        try
+        {
+            return await task;
+        }
+        finally
+        {
+            _exportTask = null;
+        }
+    }
+
+    /// <summary>
+    /// 真正导出：先上界面锁（导出期间不允许「新批次」「保存原图」「去重模式」「换主题」改动状态），
+    /// 再等静默窗口结束，最后把当前结果快照写成 Excel，避免清空结果或销毁会话后写出空表格。
+    /// </summary>
+    private async Task<bool> RunExportAsync(ScanSession session, bool auto, int exportGeneration)
+    {
+        SetExportingUi(true);
         var success = false;
 
         try
         {
             if (!auto)
             {
-                SetStatus("正在等待在途上传与识别全部结束后导出…");
+                SetStatus("正在导出 Excel…（等待在途上传与识别结束）");
             }
 
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -454,11 +501,51 @@ public partial class MainWindow : HandyControl.Controls.Window
         finally
         {
             _exportGate.EndExport(success, DateTime.Now, exportGeneration);
-            ExportBtn.IsEnabled = _session is not null;
+            SetExportingUi(false);
             UpdateStatusLamp();
         }
 
         return success;
+    }
+
+    /// <summary>
+    /// 导出期间的界面锁：禁用会清空结果/销毁会话/改导出参数的控件，并在状态栏提示「正在导出…」；
+    /// 导出结束（成功或失败）后按会话状态恢复。
+    /// </summary>
+    private void SetExportingUi(bool exporting)
+    {
+        _exporting = exporting;
+
+        if (exporting)
+        {
+            NewBatchBtn.IsEnabled = false;
+            SaveOriginalsCheck.IsEnabled = false;
+            DedupCombo.IsEnabled = false;
+            ThemeBtn.IsEnabled = false;
+            ExportBtn.IsEnabled = false;
+            SetStatus("正在导出 Excel…（等待在途上传与识别结束）");
+            return;
+        }
+
+        DedupCombo.IsEnabled = true;
+        ThemeBtn.IsEnabled = true;
+        SetControlsEnabled(_session is not null);
+    }
+
+    /// <summary>关窗/换肤前等在途导出结束（最多 <paramref name="timeout"/>，超时则直接继续停止服务）。</summary>
+    private async Task WaitExportAsync(TimeSpan timeout)
+    {
+        var pending = _exportTask;
+        if (pending is null)
+        {
+            return;
+        }
+
+        var completed = await Task.WhenAny(pending, Task.Delay(timeout));
+        if (completed != pending)
+        {
+            SetStatus("导出仍在进行，已到等待上限，直接停止服务；未写完的文件可能不完整。");
+        }
     }
 
     private static (string? Path, string? Error) WriteExcel(
@@ -503,6 +590,19 @@ public partial class MainWindow : HandyControl.Controls.Window
             _firewallGuard = false;
         }
 
+        // 只有真正成功才更新“本窗口加过规则”的端口集合；移除失败时保留，下次释放再试。
+        if (result.Success)
+        {
+            if (enable)
+            {
+                _allowedPorts.Add(port);
+            }
+            else
+            {
+                _allowedPorts.Remove(port);
+            }
+        }
+
         return result;
     }
 
@@ -524,9 +624,8 @@ public partial class MainWindow : HandyControl.Controls.Window
 
         if (result.Success)
         {
-            // 记住用户的主动选择：新批次/端口变化后沿用，不静默复原成勾选。
-            _firewallChoice = enable;
-            _firewallPort = enable ? session.Port : 0;
+            // 记住用户的主动选择（进程级）：新批次/端口变化/换肤重建窗口后都沿用，不静默复原成勾选。
+            FirewallPreference.Enabled = enable;
             NetworkHint.Visibility = Visibility.Collapsed;
             SetStatus(result.Message);
         }
@@ -537,8 +636,11 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
-    /// <summary>端口变化后同步防火墙：先清掉旧端口规则，再按用户意愿（首次默认放行）给当前端口设置。</summary>
-    private async Task<FirewallRuleResult> SyncFirewallAsync(int staleFirewallPort)
+    /// <summary>
+    /// 起服务/换端口后同步防火墙：先清掉本工具给旧端口加的规则，再按进程级偏好给当前端口设置。
+    /// 偏好来自 <see cref="FirewallPreference"/>（用户主动取消过就一直保持取消，不会被「默认放行」覆盖）。
+    /// </summary>
+    private async Task<FirewallRuleResult> SyncFirewallAsync()
     {
         var session = _session;
         if (session is null)
@@ -547,24 +649,69 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
 
         var port = session.Port;
-        if (staleFirewallPort > 0 && staleFirewallPort != port)
+
+        // 端口已变化：旧端口规则不再需要，逐个移除避免规则累积（失败保留在集合里，下次再试）。
+        foreach (var stale in _allowedPorts.Where(p => p != port).ToList())
         {
-            // 旧端口不再使用：删掉规则避免残留放行（失败也不影响新端口放行）。
             try
             {
-                await Task.Run(() => FirewallRules.RemoveRule(staleFirewallPort));
+                var removed = await Task.Run(() => FirewallRules.RemoveRule(stale));
+                if (removed.Success)
+                {
+                    _allowedPorts.Remove(stale);
+                }
             }
             catch (Exception)
             {
-                // 清理旧规则失败不影响使用。
+                // 清理旧规则失败不影响新端口放行。
             }
         }
 
-        var enable = _firewallChoice ?? true;
-        var result = await ApplyFirewallAsync(port, enable);
-        _firewallPort = result.Success && enable ? port : 0;
-        return result;
+        return await ApplyFirewallAsync(port, FirewallPreference.Enabled);
     }
+
+    /// <summary>释放会话时移除本工具自建的规则（<c>BarcodeScan-&lt;端口&gt;</c>），避免关窗/换肤后残留放行。</summary>
+    private async Task RemoveFirewallRulesAsync()
+    {
+        if (_allowedPorts.Count == 0)
+        {
+            return;
+        }
+
+        var ports = _allowedPorts.ToList();
+        try
+        {
+            var result = await Task.Run(() => FirewallRules.RemoveRules(ports));
+            if (result.Success)
+            {
+                _allowedPorts.Clear();
+            }
+        }
+        catch (Exception)
+        {
+            // 移除失败就留在集合里，下次释放会话/换端口时再试。
+        }
+    }
+
+    /// <summary>程序化回填防火墙勾选时必须屏蔽事件，否则会当成用户主动选择而改写进程级偏好。</summary>
+    private void SetFirewallCheckChecked(bool value)
+    {
+        _firewallGuard = true;
+        try
+        {
+            FirewallCheck.IsChecked = value;
+        }
+        finally
+        {
+            _firewallGuard = false;
+        }
+    }
+
+    /// <summary>界面当前画质档位的实际最长边上限（默认 4000）。</summary>
+    private int SelectedMaxEdge() =>
+        QualityCombo.SelectedItem is QualityOption option
+            ? ScanUiLogic.NormalizeMaxEdge(option.MaxEdge)
+            : ScanUiLogic.DefaultMaxEdge;
 
     /// <summary>程序化回填「保存原图」勾选时必须屏蔽事件，否则「切换失败 → 回退 → 再触发」会反复重启上传服务。</summary>
     private void SetSaveOriginalsChecked(bool value)
@@ -594,7 +741,6 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
 
         var save = SaveOriginalsCheck.IsChecked == true;
-        var portBefore = session.Port;
         SaveOriginalsCheck.IsEnabled = false;
         try
         {
@@ -606,7 +752,7 @@ public partial class MainWindow : HandyControl.Controls.Window
                 SetStatus("切换保存原图失败：端口未绑定，上传服务已停止。");
 
                 // 旧端口的放行规则已不再需要：尽力清掉（失败不影响提示）。
-                _ = await SyncFirewallAsync(portBefore);
+                _ = await SyncFirewallAsync();
                 return;
             }
 
@@ -615,7 +761,7 @@ public partial class MainWindow : HandyControl.Controls.Window
                 : "已关闭保存原图：新上传的照片只用于识别，识别完成后立即删除。");
 
             // 重启可能换了端口：旧端口规则要清掉，新端口按用户意愿重新设置。
-            var firewall = await SyncFirewallAsync(portBefore);
+            var firewall = await SyncFirewallAsync();
             if (!firewall.Success)
             {
                 ShowHint(firewall.Message);
@@ -724,9 +870,15 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
+        // 导出进行中会清空 _results / 销毁会话，此时开新批次会写出空表：按钮已禁用，这里再挡一次。
+        if (_exporting)
+        {
+            SetStatus("正在导出 Excel…，请等导出结束后再开新批次。");
+            return;
+        }
+
         NewBatchBtn.IsEnabled = false;
         var saveOriginals = SaveOriginalsCheck.IsChecked == true;
-        var staleFirewallPort = _firewallPort;
 
         try
         {
@@ -744,8 +896,8 @@ public partial class MainWindow : HandyControl.Controls.Window
 
             SetSaveOriginalsChecked(saveOriginals);
 
-            // 旧端口的防火墙规则随新会话一起清理；用户主动取消过放行则保持取消。
-            await StartSessionAsync(staleFirewallPort);
+            // 旧端口的防火墙规则在释放会话时已清掉；用户主动取消过放行则保持取消。
+            await StartSessionAsync();
             SetStatus("已开新批次（新链接与二维码），等待手机上传。");
         }
         finally
@@ -948,6 +1100,13 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private async void Theme_Click(object sender, RoutedEventArgs e)
     {
+        // 导出进行中禁止换肤：换肤会销毁会话并清空结果，正在写的 Excel 会变成空表或半成品。
+        if (_exporting || _exportTask is not null)
+        {
+            SetStatus("正在导出 Excel…，请等导出结束后再更换主题。");
+            return;
+        }
+
         var session = _session;
         if (session is not null)
         {
@@ -966,10 +1125,13 @@ public partial class MainWindow : HandyControl.Controls.Window
             }
 
             LogBatchDirectory(batchDirectory);
-            SetStatus("正在结束当前批次并更换主题；旧批次文件：" + batchDirectory);
+            SetStatus(StopNoticeText + "（更换主题）；旧批次文件：" + batchDirectory);
+            Title = "手机拍码批量汇总（正在停止服务…）";
         }
 
-        // 换肤会重建主窗口：先释放本窗口的上传服务与 worker，避免新窗口抢不到端口。
+        // 换肤会重建主窗口：先等在途导出、再释放本窗口的上传服务与 worker，避免新窗口抢不到端口。
+        await WaitExportAsync(ExportWaitBeforeStop);
+        SetStatus(StopNoticeText);
         await DisposeSessionAsync();
 
         if (Application.Current is App app)
@@ -1005,28 +1167,32 @@ public partial class MainWindow : HandyControl.Controls.Window
         _pendingReidentify.Clear();
         UpdateReidentifyAvailability();
 
-        if (session is null)
+        if (session is not null)
         {
-            return;
+            session.LinkChanged -= OnSessionLinkChanged;
+            session.BatchDone -= OnSessionBatchDone;
+            await session.DisposeAsync();
         }
 
-        session.LinkChanged -= OnSessionLinkChanged;
-        session.BatchDone -= OnSessionBatchDone;
-        await session.DisposeAsync();
+        // 会话结束：移除本工具自建的放行规则（含旧端口），避免关窗/换肤/新批次后规则累积与残留放行。
+        await RemoveFirewallRulesAsync();
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
         // 端口与 worker 必须 await 释放完成后再真正关窗（首轮 Cancel，释放后再 Close）。
         // 启动过程中关窗：置 _windowClosed，StartSessionAsync 会自行释放刚建好的会话。
+        // 关窗一开始就把标题与状态栏切成「正在停止服务…」，让用户看到进度而不是像卡死。
         if (!_closingConfirmed)
         {
             _closingConfirmed = true;
             _windowClosed = true;
             _timer.Stop();
             _autoExportTimer.Stop();
+            Title = "手机拍码批量汇总（正在停止服务…）";
+            SetStatus(StopNoticeText);
 
-            if (_session is not null)
+            if (_session is not null || _exportTask is not null || _allowedPorts.Count > 0)
             {
                 e.Cancel = true;
                 _ = CloseAfterDisposeAsync();
@@ -1040,6 +1206,8 @@ public partial class MainWindow : HandyControl.Controls.Window
     {
         try
         {
+            // 先等在途导出写完（最多 10 秒，超时直接继续），再释放会话，避免关窗写出空表/半成品。
+            await WaitExportAsync(ExportWaitBeforeStop);
             await DisposeSessionAsync();
         }
         finally

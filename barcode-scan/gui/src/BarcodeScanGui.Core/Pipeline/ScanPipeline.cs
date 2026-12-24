@@ -6,20 +6,35 @@ namespace BarcodeScanGui.Core.Pipeline;
 
 public sealed class ScanPipeline : IAsyncDisposable
 {
+    /// <summary>在途像素预算默认值（64MP）：多张高分辨率图同时解码时按 <c>宽×高</c> 加权排队，避免内存峰值随并发线性增长。</summary>
+    public const long DefaultPixelBudget = 64_000_000;
+
+    private const int MaxWorkerCount = 8;
+
     private readonly Channel<UploadJob> _channel;
     private readonly Func<UploadJob, CancellationToken, Task<DecodeOutcome>> _decode;
     private readonly Action<ScanResult> _onResult;
     private readonly Task[] _workers;
     private readonly object _pendingLock = new();
+    private readonly SemaphoreSlim? _budgetAvailable;
+    private readonly long _pixelBudgetCapacity;
+    private readonly Func<UploadJob, long>? _pixelCost;
+    private readonly CancellationTokenSource _budgetCancel = new();
+    private readonly object _budgetLock = new();
     private TaskCompletionSource? _idleSignal;
+    private long _inFlightPixels;
     private int _pending;
     private int _disposed;
     private int _abandon;
 
+    /// <param name="pixelBudget">在途像素预算（单位：像素），默认 <see cref="DefaultPixelBudget"/>。</param>
+    /// <param name="pixelCost">每张图的像素数（<c>宽×高</c>）；为 <c>null</c> 时不做预算限制（旧行为）。</param>
     public ScanPipeline(
         int workerCount,
         Func<UploadJob, CancellationToken, Task<DecodeOutcome>> decode,
-        Action<ScanResult> onResult)
+        Action<ScanResult> onResult,
+        long pixelBudget = DefaultPixelBudget,
+        Func<UploadJob, long>? pixelCost = null)
     {
         if (workerCount < 1)
         {
@@ -31,6 +46,15 @@ public sealed class ScanPipeline : IAsyncDisposable
 
         _decode = decode;
         _onResult = onResult;
+        _pixelCost = pixelCost;
+        if (pixelCost is not null)
+        {
+            // 单张图超过预算时按整份预算独占（否则永远等不到足够的许可而死锁）。
+            // 注意：SemaphoreSlim 不支持"按权重获取"，这里用「锁内记账 + 信号量唤醒」实现加权预算。
+            _pixelBudgetCapacity = Math.Max(1, pixelBudget);
+            _budgetAvailable = new SemaphoreSlim(0, int.MaxValue);
+        }
+
         _channel = Channel.CreateUnbounded<UploadJob>(new UnboundedChannelOptions
         {
             SingleReader = false,
@@ -44,9 +68,12 @@ public sealed class ScanPipeline : IAsyncDisposable
         }
     }
 
-    public static int DefaultWorkerCount(int processorCount) => Math.Clamp(processorCount / 2, 2, 6);
+    public static int DefaultWorkerCount(int processorCount) => Math.Clamp(processorCount, 2, MaxWorkerCount);
 
     public int PendingCount => Volatile.Read(ref _pending);
+
+    /// <summary>当前在途解码占用的像素数（未启用预算时恒为 0）。</summary>
+    public long InFlightPixels => Interlocked.Read(ref _inFlightPixels);
 
     public void Enqueue(UploadJob job)
     {
@@ -136,6 +163,8 @@ public sealed class ScanPipeline : IAsyncDisposable
         {
             Volatile.Write(ref _abandon, 1);
             CancelPending();
+            // 放弃在途：唤醒还在等像素预算的 worker，让它们直接退出。
+            _budgetCancel.Cancel();
         }
 
         _channel.Writer.TryComplete();
@@ -153,22 +182,82 @@ public sealed class ScanPipeline : IAsyncDisposable
     {
         await foreach (var job in _channel.Reader.ReadAllAsync().ConfigureAwait(false))
         {
-            var result = await DecodeAsync(job).ConfigureAwait(false);
-
-            if (Volatile.Read(ref _abandon) == 0)
+            var allocated = 0L;
+            try
             {
-                try
+                allocated = await AcquirePixelBudgetAsync(job).ConfigureAwait(false);
+                var result = await DecodeAsync(job).ConfigureAwait(false);
+
+                if (Volatile.Read(ref _abandon) == 0)
                 {
-                    _onResult(result);
+                    try
+                    {
+                        _onResult(result);
+                    }
+                    catch (Exception)
+                    {
+                        // 回调由调用方提供，其异常不得终止 worker。
+                    }
                 }
-                catch (Exception)
-                {
-                    // 回调由调用方提供，其异常不得终止 worker。
-                }
+            }
+            catch (OperationCanceledException) when (_budgetCancel.IsCancellationRequested)
+            {
+                // 关窗兜底时 worker 立即退出；该任务已出队，必须计入已完成，否则 WaitIdleAsync 永远等不到。
+                OnJobReported();
+                break;
+            }
+            finally
+            {
+                // 异常路径（解码抛错、取消）也必须归还预算，否则后续大图会永久排队。
+                ReleasePixelBudget(allocated);
             }
 
             OnJobReported();
         }
+    }
+
+    private async Task<long> AcquirePixelBudgetAsync(UploadJob job)
+    {
+        var gate = _budgetAvailable;
+        var cost = _pixelCost;
+        if (gate is null || cost is null)
+        {
+            return 0;
+        }
+
+        var requested = cost(job);
+        if (requested <= 0)
+        {
+            return 0;
+        }
+
+        // 单张超过预算时按整份预算独占，避免永远凑不齐许可。
+        var weight = Math.Min(requested, _pixelBudgetCapacity);
+        while (true)
+        {
+            lock (_budgetLock)
+            {
+                if (Interlocked.Read(ref _inFlightPixels) + weight <= _pixelBudgetCapacity)
+                {
+                    Interlocked.Add(ref _inFlightPixels, weight);
+                    return weight;
+                }
+            }
+
+            await gate.WaitAsync(_budgetCancel.Token).ConfigureAwait(false);
+        }
+    }
+
+    private void ReleasePixelBudget(long allocated)
+    {
+        if (allocated <= 0 || _budgetAvailable is null)
+        {
+            return;
+        }
+
+        Interlocked.Add(ref _inFlightPixels, -allocated);
+        // 唤醒所有等待者重新竞争（可能过唤醒，但每个等待者都会回到锁内重新判断）。
+        _budgetAvailable.Release();
     }
 
     private async Task<ScanResult> DecodeAsync(UploadJob job)

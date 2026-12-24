@@ -408,14 +408,219 @@ public class ScanPipelineTests
     [Theory]
     [InlineData(1, 2)]
     [InlineData(2, 2)]
-    [InlineData(4, 2)]
-    [InlineData(6, 3)]
-    [InlineData(8, 4)]
-    [InlineData(12, 6)]
-    [InlineData(64, 6)]
-    public void DefaultWorkerCount_ClampsBetweenTwoAndSix(int processorCount, int expected)
+    [InlineData(4, 4)]
+    [InlineData(6, 6)]
+    [InlineData(8, 8)]
+    [InlineData(12, 8)]
+    [InlineData(64, 8)]
+    public void DefaultWorkerCount_ClampsBetweenTwoAndEight(int processorCount, int expected)
     {
         Assert.Equal(expected, ScanPipeline.DefaultWorkerCount(processorCount));
+    }
+
+    [Fact]
+    public async Task Scan_PixelBudget_LimitsInFlightLargeImagesAndReportsInOrder()
+    {
+        const long budget = ScanPipeline.DefaultPixelBudget; // 64MP
+        const long cost = 32_000_000;                        // 每张 32MP：预算只容得下 2 张
+
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 3; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var started = new SemaphoreSlim(0);
+        var reportedSignal = new SemaphoreSlim(0);
+        var startedOrders = new ConcurrentQueue<int>();
+        var reported = new List<int>();
+        var concurrent = 0;
+        var maxConcurrent = 0;
+        var sync = new object();
+
+        var pipeline = new ScanPipeline(
+            3,
+            async (job, ct) =>
+            {
+                lock (sync)
+                {
+                    concurrent++;
+                    maxConcurrent = Math.Max(maxConcurrent, concurrent);
+                }
+
+                startedOrders.Enqueue(job.UploadOrder);
+                started.Release();
+                try
+                {
+                    await gates[job.UploadOrder].Task.WaitAsync(ct);
+                    return OkOutcome($"TASK-{job.UploadOrder}");
+                }
+                finally
+                {
+                    lock (sync)
+                    {
+                        concurrent--;
+                    }
+                }
+            },
+            result =>
+            {
+                lock (reported)
+                {
+                    reported.Add(result.UploadOrder);
+                }
+
+                reportedSignal.Release();
+            },
+            budget,
+            _ => cost);
+
+        try
+        {
+            for (var order = 1; order <= 3; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            Assert.Equal(3, pipeline.PendingCount);
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(await started.WaitAsync(Timeout));
+
+            // 第 3 张的 w*h 申请不到预算，只能排队等在途的任意一张跑完。
+            Assert.False(await started.WaitAsync(TimeSpan.FromMilliseconds(300)));
+            Assert.Equal(2, maxConcurrent);
+            Assert.Equal(2 * cost, pipeline.InFlightPixels);
+            Assert.Equal(3, pipeline.PendingCount);
+
+            Assert.True(startedOrders.TryDequeue(out var first));
+            Assert.True(startedOrders.TryDequeue(out var second));
+
+            gates[first].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            Assert.Equal(new[] { first }, Snapshot(reported));
+
+            // 腾出的 32MP 预算交给第 3 张，同时在途仍是 2 张。
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(startedOrders.TryDequeue(out var third));
+            Assert.Equal(2, maxConcurrent);
+            Assert.Equal(2 * cost, pipeline.InFlightPixels);
+
+            gates[second].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            gates[third].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(0, pipeline.InFlightPixels);
+            Assert.Equal(2, maxConcurrent);
+            Assert.Equal(new[] { first, second, third }, Snapshot(reported));
+        }
+        finally
+        {
+            foreach (var gate in gates.Values)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Scan_PixelBudget_SingleImageOverBudgetRunsAlone()
+    {
+        const long budget = 64_000_000;
+        const long oversize = 100_000_000; // 单张已超预算：按整份预算独占
+
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        gates[1] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        gates[2] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var started = new SemaphoreSlim(0);
+        var reportedSignal = new SemaphoreSlim(0);
+        var startedOrders = new ConcurrentQueue<int>();
+        var reported = new List<int>();
+        var concurrent = 0;
+        var maxConcurrent = 0;
+        var sync = new object();
+
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                lock (sync)
+                {
+                    concurrent++;
+                    maxConcurrent = Math.Max(maxConcurrent, concurrent);
+                }
+
+                startedOrders.Enqueue(job.UploadOrder);
+                started.Release();
+                try
+                {
+                    await gates[job.UploadOrder].Task.WaitAsync(ct);
+                    return OkOutcome($"TASK-{job.UploadOrder}");
+                }
+                finally
+                {
+                    lock (sync)
+                    {
+                        concurrent--;
+                    }
+                }
+            },
+            result =>
+            {
+                lock (reported)
+                {
+                    reported.Add(result.UploadOrder);
+                }
+
+                reportedSignal.Release();
+            },
+            budget,
+            _ => oversize);
+
+        try
+        {
+            pipeline.Enqueue(Job(1));
+            pipeline.Enqueue(Job(2));
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.False(await started.WaitAsync(TimeSpan.FromMilliseconds(300)));
+            Assert.Equal(1, maxConcurrent);
+            Assert.Equal(budget, pipeline.InFlightPixels);
+
+            Assert.True(startedOrders.TryDequeue(out var first));
+
+            gates[first].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+            Assert.Equal(new[] { first }, Snapshot(reported));
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(startedOrders.TryDequeue(out var second));
+            gates[second].SetResult(true);
+            Assert.True(await reportedSignal.WaitAsync(Timeout));
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(0, pipeline.InFlightPixels);
+            Assert.Equal(1, maxConcurrent);
+            Assert.Equal(new[] { first, second }, Snapshot(reported));
+        }
+        finally
+        {
+            foreach (var gate in gates.Values)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+            await pipeline.DisposeAsync();
+        }
     }
 
     private static UploadJob Job(int order, string batchId = "") =>

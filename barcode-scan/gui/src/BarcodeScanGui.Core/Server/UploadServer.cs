@@ -17,7 +17,7 @@ namespace BarcodeScanGui.Core.Server;
 public sealed class UploadServer : IAsyncDisposable
 {
     private const int MaxHeaderBytes = 16 * 1024;
-    private const long MaxBufferedBodyBytes = 64L * 1024 * 1024;
+    private const int UploadBufferSize = 64 * 1024;
     private const int MaxDrainBytes = 2 * 1024 * 1024;
     private const int StopGraceSeconds = 5;
     private const string OkJson = "{\"ok\":true}";
@@ -469,32 +469,61 @@ public sealed class UploadServer : IAsyncDisposable
             return;
         }
 
-        // 超限立即拒绝，不读 body、不落盘。
-        if (head.ContentLength > _options.MaxBodyBytes || head.ContentLength > MaxBufferedBodyBytes)
+        // 超限立即拒绝，不读 body、不落盘：按 Content-Length 预判，避免白占磁盘与带宽。
+        if (head.ContentLength > _options.MaxBodyBytes)
         {
             await WriteAsync(stream, 413, TextContentType, "文件过大", cancellationToken).ConfigureAwait(false);
             await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
             return;
         }
 
-        var body = await ReadBodyAsync(stream, head.PreReadBody, (int)head.ContentLength, cancellationToken)
-            .ConfigureAwait(false);
-
         var rawName = query.TryGetValue("name", out var name) ? name : string.Empty;
         var normalizedName = FileNameNormalizer.Normalize(rawName);
 
         string savedName;
         string savedPath;
+        FileStream file;
         lock (_fileLock)
         {
             savedName = FileNameNormalizer.MakeUnique(normalizedName, EnumerateExistingNames());
             savedPath = Path.Combine(_options.ImagesDirectory, savedName);
 
-            // lock 内不能 await：这里用同步写，保证「选名 + 落盘」在同一临界区内完成。
-            File.WriteAllBytes(savedPath, body);
+            // 「选名 + 建文件」必须在同一临界区内：CreateNew 再兜一层，并发同名既不会互相覆盖，
+            // 也不会因为文件尚未写完而被后来的请求认为是"不存在"。真正的写盘在锁外进行。
+            file = new FileStream(
+                savedPath,
+                FileMode.CreateNew,
+                FileAccess.Write,
+                FileShare.None,
+                UploadBufferSize,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
         }
 
-        Interlocked.Add(ref _receivedBytes, body.Length);
+        long written;
+        try
+        {
+            written = await WriteBodyToFileAsync(stream, head, file, cancellationToken).ConfigureAwait(false);
+
+            // 回调前关闭文件：调用方拿到路径就要能读到完整内容。
+            await file.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // 超限 / 客户端中途断开 / 超时 / 磁盘错误：一律删掉半成品，绝不回调。
+            await DiscardPartialFileAsync(file, savedPath).ConfigureAwait(false);
+
+            if (ex is UploadBodyViolationException violation)
+            {
+                await WriteAsync(stream, violation.Status, TextContentType, violation.Message, cancellationToken)
+                    .ConfigureAwait(false);
+                await DrainRequestBodyAsync(stream, cancellationToken).ConfigureAwait(false);
+                return;
+            }
+
+            throw;
+        }
+
+        Interlocked.Add(ref _receivedBytes, written);
 
         var uploadOrder = query.TryGetValue("seq", out var rawSeq)
             && int.TryParse(rawSeq, NumberStyles.Integer, CultureInfo.InvariantCulture, out var seq)
@@ -539,26 +568,90 @@ public sealed class UploadServer : IAsyncDisposable
         }
     }
 
-    private static async Task<byte[]> ReadBodyAsync(
+    /// <summary>
+    /// 边读边写：头部解析时顺带读到的 body 前缀先落盘，其余按 64KB 分片流式拷贝，
+    /// 内存只保留一个分片缓冲区，不随文件体积增长。返回实际落盘字节数。
+    /// </summary>
+    private async Task<long> WriteBodyToFileAsync(
         Stream stream,
-        byte[] preRead,
-        int contentLength,
+        RequestHead head,
+        FileStream file,
         CancellationToken cancellationToken)
     {
-        var body = new byte[contentLength];
-        var copied = Math.Min(preRead.Length, contentLength);
-        if (copied > 0)
+        var contentLength = head.ContentLength;
+        var buffer = new byte[UploadBufferSize];
+        long written = 0;
+
+        if (head.PreReadBody.Length > 0)
         {
-            Array.Copy(preRead, body, copied);
+            written = await AppendChunkAsync(file, head.PreReadBody.AsMemory(), contentLength, written, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        var remaining = contentLength - copied;
-        if (remaining > 0)
+        while (written < contentLength)
         {
-            await stream.ReadExactlyAsync(body.AsMemory(copied, remaining), cancellationToken).ConfigureAwait(false);
+            var read = await stream
+                .ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, contentLength - written)), cancellationToken)
+                .ConfigureAwait(false);
+            if (read == 0)
+            {
+                // 客户端提前断开：body 不完整，请求按失败收尾（半成品由调用方删除）。
+                throw new EndOfStreamException("请求体未接收完整");
+            }
+
+            written = await AppendChunkAsync(file, buffer.AsMemory(0, read), contentLength, written, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        return body;
+        return written;
+    }
+
+    /// <summary>写一个分片，写之前先校验「不超 Content-Length、不超上限」，越界抛异常中止（越界字节不落盘）。</summary>
+    private async Task<long> AppendChunkAsync(
+        FileStream file,
+        ReadOnlyMemory<byte> chunk,
+        long contentLength,
+        long alreadyWritten,
+        CancellationToken cancellationToken)
+    {
+        var total = alreadyWritten + chunk.Length;
+
+        if (total > contentLength)
+        {
+            throw new UploadBodyViolationException(400, "请求体超过 Content-Length");
+        }
+
+        if (total > _options.MaxBodyBytes)
+        {
+            throw new UploadBodyViolationException(413, "文件过大");
+        }
+
+        await file.WriteAsync(chunk, cancellationToken).ConfigureAwait(false);
+        return total;
+    }
+
+    /// <summary>关闭并删除上传过程中产生的半成品文件；文件已释放或删除失败都不影响收尾。</summary>
+    private static async Task DiscardPartialFileAsync(FileStream file, string path)
+    {
+        try
+        {
+            await file.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // 已经释放或底层已出错：后面照样尝试删除文件。
+        }
+
+        try
+        {
+            File.Delete(path);
+        }
+        catch (IOException)
+        {
+        }
+        catch (UnauthorizedAccessException)
+        {
+        }
     }
 
     private static async Task<HeadReadResult> ReadRequestHeadAsync(Stream stream, CancellationToken cancellationToken)
@@ -694,6 +787,12 @@ public sealed class UploadServer : IAsyncDisposable
         bool HasContentLength,
         bool IsChunked,
         byte[] PreReadBody);
+
+    /// <summary>请求体越界（超 Content-Length 或超上限）：带上应回写的状态码，由上传处理收尾。</summary>
+    private sealed class UploadBodyViolationException(int status, string message) : Exception(message)
+    {
+        public int Status { get; } = status;
+    }
 
     /// <summary>头部读取结果：Status=0 表示正常（Request 可能为 null 表示客户端提前断开），431 表示头部超限。</summary>
     private readonly record struct HeadReadResult(RequestHead? Request, int Status)

@@ -1,8 +1,11 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
 using BarcodeScanGui.Core.Excel;
@@ -28,6 +31,19 @@ public partial class MainWindow : HandyControl.Controls.Window
     private readonly DispatcherTimer _timer;
     private readonly DispatcherTimer _autoExportTimer;
     private readonly AutoExportGate _exportGate = new();
+
+    // 设置与清理（T6/T7）：偏好读写 + 500ms 防抖保存；删除只走回收站策略。
+    private readonly AppPreferencesStore _preferencesStore = new(AppPreferencesStore.DefaultFilePath);
+    private readonly DispatcherTimer _prefsSaveTimer;
+    private AppPreferences _preferences = AppPreferences.Default;
+    private bool _prefsGuard;
+    private bool _cleanupBusy;
+    private DateTime? _lastAutoCleanupAt;
+    private string? _outputRoot;
+
+    // 结果表的视图：搜索用 Filter + Refresh（增量过滤，不重建集合），视图切换用排序/分组描述。
+    private ICollectionView? _rowsView;
+    private string _filterKeyword = string.Empty;
 
     private ScanSession? _session;
     private DateTime _batchStartedAt = DateTime.Now;
@@ -69,8 +85,21 @@ public partial class MainWindow : HandyControl.Controls.Window
         _autoExportTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _autoExportTimer.Tick += OnAutoExportTick;
 
-        ResultGrid.ItemsSource = _rows;
+        // 设置改动即保存：500ms 防抖，连续键入/连点时只在停手后写一次 preferences.json。
+        _prefsSaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
+        _prefsSaveTimer.Tick += (_, _) =>
+        {
+            _prefsSaveTimer.Stop();
+            SavePreferencesFromUi();
+        };
+
+        // 结果表绑定到 ICollectionView：搜索时只重算过滤，不重建集合（行对象与选中项保持）。
+        _rowsView = CollectionViewSource.GetDefaultView(_rows);
+        _rowsView.Filter = item => item is ScanResultRow row && ScanUiLogic.MatchesRow(row, _filterKeyword);
+        ResultGrid.ItemsSource = _rowsView;
+
         _rows.CollectionChanged += (_, _) => UpdateEmptyHint();
+        ApplyViewMode();
         UpdateEmptyHint();
     }
 
@@ -102,15 +131,13 @@ public partial class MainWindow : HandyControl.Controls.Window
         QualityCombo.ItemsSource = ScanUiLogic.QualityProfiles
             .Select(p => new QualityOption(p.Label, p.MaxEdge))
             .ToList();
-        QualityCombo.SelectedIndex = 0;
 
         DedupCombo.ItemsSource = new[] { "去重合并", "逐条保留" };
         DedupCombo.SelectedIndex = 0;
 
-        // 默认勾选「保存原图」；此时会话尚未创建，勾选事件不会真的切换。
-        SetSaveOriginalsChecked(true);
-
-        // 防火墙放行沿用进程级偏好：换肤重建的窗口也保持用户上次的选择，不回到「默认放行」。
+        // 概览页设置区回填：画质/保存原图/自动导出/清理天数/自动清理都来自 preferences.json（缺失或损坏回默认值）。
+        // 回填期间屏蔽「改动即保存」，避免加载时反写文件；防火墙放行沿用进程级偏好。
+        ApplyPreferences(LoadPreferences());
         SetFirewallCheckChecked(FirewallPreference.Enabled);
 
         _timer.Start();
@@ -132,7 +159,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         try
         {
             var session = await ScanSession.StartAsync(
-                ResolveOutputRoot(),
+                OutputRoot,
                 result => Post(() => AppendResult(result)),
                 text => Post(() => SetStatus(text)));
 
@@ -146,7 +173,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             session.LinkChanged += OnSessionLinkChanged;
             session.BatchDone += OnSessionBatchDone;
 
-            // 会话的画质档位跟界面当前选择对齐（默认 4000：仅最长边超过 4000px 才缩小）。
+            // 会话的画质档位跟界面当前选择对齐（默认原图：桌面不额外缩放，手机端受 16MP 画布兜底）。
             session.SetMaxEdge(SelectedMaxEdge());
 
             _batchStartedAt = DateTime.Now;
@@ -177,6 +204,9 @@ public partial class MainWindow : HandyControl.Controls.Window
             }
 
             SetStatus("服务已启动：手机扫码后一次可多选 20 张上传，点「完成」或 60 秒无新上传会自动导出 Excel。");
+
+            // 偏好里开了「自动清理」：启动后静默跑一次（一分钟内只跑一次，异常只写 cleanup.log）。
+            _ = AutoCleanupAsync();
         }
         catch (Exception ex)
         {
@@ -336,11 +366,23 @@ public partial class MainWindow : HandyControl.Controls.Window
     {
         var stats = ScanUiLogic.Summarize(_results.Values.ToList(), _session?.UploadedCount ?? 0);
 
+        // 概览页：统计 5 项
         StatUploaded.Text = stats.UploadedImages.ToString();
         StatRecognized.Text = stats.RecognizedImages.ToString();
         StatFailed.Text = stats.FailedImages.ToString();
         StatCodes.Text = stats.CodeCount.ToString();
-        StatElapsed.Text = ScanUiLogic.FormatElapsed(DateTime.Now - _batchStartedAt);
+
+        var elapsed = ScanUiLogic.FormatElapsed(DateTime.Now - _batchStartedAt);
+        StatElapsed.Text = elapsed;
+
+        // 识别情况页：精简汇总，与上面同一套结果（行视图）+ 同一刷新入口，避免两套数据源不一致。
+        var summary = ScanUiLogic.Summarize(_rows);
+        SummaryUploaded.Text = Math.Max(summary.UploadedImages, stats.UploadedImages).ToString();
+        SummaryRecognized.Text = summary.RecognizedImages.ToString();
+        SummaryUnrecognized.Text = summary.UnrecognizedImages.ToString();
+        SummaryCodes.Text = summary.CodeCount.ToString();
+        SummaryElapsed.Text = elapsed;
+        SummaryAverage.Text = summary.AveragePerImageText;
     }
 
     private void UpdateStatusLamp()
@@ -372,7 +414,585 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private void UpdateEmptyHint()
     {
-        EmptyHint.Visibility = _rows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        // 判断的是「当前视图可见行数」：搜索无匹配时也要给出提示，而不是显示「开始上传」。
+        var empty = _rowsView is null ? _rows.Count == 0 : _rowsView.IsEmpty;
+        EmptyHint.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
+        EmptyHint.Text = _rows.Count == 0
+            ? "用手机扫描「概览」页的二维码开始上传"
+            : "没有匹配的记录：换个关键字，或清空搜索框";
+    }
+
+    /// <summary>搜索框：关键字变化时只重算过滤（<see cref="ICollectionView.Refresh"/>），不重建集合。</summary>
+    private void SearchBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e)
+    {
+        var keyword = SearchBox.Text ?? string.Empty;
+        if (string.Equals(keyword, _filterKeyword, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _filterKeyword = keyword;
+        _rowsView?.Refresh();
+        UpdateEmptyHint();
+    }
+
+    private void ViewMode_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e) =>
+        ApplyViewMode();
+
+    /// <summary>
+    /// 视图切换（识别情况页）：
+    /// 「按图片分组」= 按 <see cref="ScanUiLogic.GroupKey"/>（上传顺序）升序分组，组头显示来源图片，
+    /// 同一张图的码连续出现，减少「码与来源图片错位」的误读；
+    /// 「按码排序」= 不分组，按码内容升序（占位行「—」排最前）。
+    /// </summary>
+    private void ApplyViewMode()
+    {
+        if (_rowsView is not ListCollectionView view)
+        {
+            return;
+        }
+
+        var byImage = ViewModeCombo.SelectedIndex != 1;
+        view.GroupDescriptions.Clear();
+        view.SortDescriptions.Clear();
+
+        if (byImage)
+        {
+            view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(ScanResultRow.GroupKey)));
+            view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.GroupKey), ListSortDirection.Ascending));
+            view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.IndexInImage), ListSortDirection.Ascending));
+            return;
+        }
+
+        view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.Text), ListSortDirection.Ascending));
+        view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.SourceImage), ListSortDirection.Ascending));
+        view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.IndexInImage), ListSortDirection.Ascending));
+    }
+
+    // ==================== 设置与清理（T6/T7） ====================
+
+    /// <summary>本实例的输出根目录（起服务时探测可写目录；清理预览与「打开输出目录核实」都用它）。</summary>
+    private string OutputRoot => _outputRoot ??= ResolveOutputRoot();
+
+    private AppPreferences LoadPreferences()
+    {
+        try
+        {
+            return _preferencesStore.Load().Normalize();
+        }
+        catch (Exception)
+        {
+            return AppPreferences.Default;
+        }
+    }
+
+    /// <summary>把偏好回填到概览页设置控件；程序化赋值期间屏蔽「改动即保存」，避免加载时反写文件。</summary>
+    private void ApplyPreferences(AppPreferences preferences)
+    {
+        var controls = ScanUiLogic.ToControls(preferences);
+        _preferences = preferences.Normalize();
+
+        _prefsGuard = true;
+        try
+        {
+            QualityCombo.SelectedIndex = controls.QualityIndex;
+            SetSaveOriginalsChecked(controls.SaveOriginals);
+            AutoExportCheck.IsChecked = controls.AutoExport;
+            CleanupImageDaysBox.Text = controls.ImageDaysText;
+            CleanupBatchDaysBox.Text = controls.BatchDaysText;
+            AutoCleanupCheck.IsChecked = controls.AutoCleanupEnabled;
+        }
+        finally
+        {
+            _prefsGuard = false;
+        }
+    }
+
+    /// <summary>改动即保存：500ms 防抖（回填与加载期间不触发）。</summary>
+    private void QueuePreferencesSave()
+    {
+        if (_prefsGuard || _prefsSaveTimer is null)
+        {
+            return;
+        }
+
+        _prefsSaveTimer.Stop();
+        _prefsSaveTimer.Start();
+    }
+
+    /// <summary>
+    /// 把概览页控件值写回 preferences.json：非法值按 <see cref="AppPreferences.Normalize"/> 归一，
+    /// 归一后的天数同时回填到文本框（"abc" / -5 / 9999 这类输入不会一直留在界面上）。
+    /// </summary>
+    private void SavePreferencesFromUi()
+    {
+        if (_prefsGuard || _windowClosed)
+        {
+            return;
+        }
+
+        var preferences = ScanUiLogic.FromControls(
+            CleanupImageDaysBox.Text,
+            CleanupBatchDaysBox.Text,
+            AutoCleanupCheck.IsChecked == true,
+            SelectedMaxEdge(),
+            SaveOriginalsCheck.IsChecked == true,
+            AutoExportCheck.IsChecked == true,
+            _preferences);
+
+        var controls = ScanUiLogic.ToControls(preferences);
+
+        _prefsGuard = true;
+        try
+        {
+            if (!string.Equals(CleanupImageDaysBox.Text, controls.ImageDaysText, StringComparison.Ordinal))
+            {
+                CleanupImageDaysBox.Text = controls.ImageDaysText;
+            }
+
+            if (!string.Equals(CleanupBatchDaysBox.Text, controls.BatchDaysText, StringComparison.Ordinal))
+            {
+                CleanupBatchDaysBox.Text = controls.BatchDaysText;
+            }
+        }
+        finally
+        {
+            _prefsGuard = false;
+        }
+
+        if (preferences == _preferences)
+        {
+            return;
+        }
+
+        _preferences = preferences;
+        try
+        {
+            _preferencesStore.Save(preferences);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("保存设置失败（本次使用不受影响）：" + ex.Message);
+        }
+    }
+
+    private void CleanupDaysBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
+        QueuePreferencesSave();
+
+    private void AutoCleanup_Changed(object sender, RoutedEventArgs e) => QueuePreferencesSave();
+
+    private void AutoExport_Changed(object sender, RoutedEventArgs e) => QueuePreferencesSave();
+
+    /// <summary>
+    /// 「立即清理」：弹窗选 7/14/30/60/180 天 → 实时预览「将清理 N 份记录（整批目录）」→
+    /// 可跳转输出目录核实 → 确认后按计划执行（只移入回收站），完成后提示并更新「上次清理结果」。
+    /// </summary>
+    private void CleanupNow_Click(object sender, RoutedEventArgs e)
+    {
+        if (_cleanupBusy)
+        {
+            return;
+        }
+
+        var currentBatchPath = _session?.BatchDirectory;
+        var outputRoot = OutputRoot;
+        var days = ScanUiLogic.RetentionDaysOptions[2]; // 默认 30 天
+
+        var preview = new TextBlock
+        {
+            FontSize = 16,
+            Margin = new Thickness(0, 8, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+        };
+
+        var hint = new TextBlock
+        {
+            FontSize = 12,
+            Margin = new Thickness(0, 4, 0, 0),
+            TextWrapping = TextWrapping.Wrap,
+            Text = "清理只把批次目录移入回收站（可从回收站恢复）；当天批次与当前批次永不清理。",
+        };
+
+        var openOutput = new Button { Content = "打开输出目录核实", Width = 140, Height = 34 };
+        ApplyStyle(openOutput, "ButtonDefault");
+
+        var confirm = new Button { Content = "确认清理", Width = 100, Height = 34, Margin = new Thickness(8, 0, 0, 0), IsDefault = true };
+        ApplyStyle(confirm, "ButtonPrimary");
+        ApplyForeground(confirm, "ButtonTextBrush");
+
+        var cancel = new Button { Content = "取消", Width = 90, Height = 34, Margin = new Thickness(8, 0, 0, 0), IsCancel = true };
+        ApplyStyle(cancel, "ButtonDefault");
+
+        var daysPanel = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
+
+        void RefreshPreview()
+        {
+            try
+            {
+                var plan = BuildCleanupPlan(DateTime.Now, days, currentBatchPath);
+                var count = ScanUiLogic.CountCleanupRecords(plan);
+                preview.Text = ScanUiLogic.CleanupDescription(count);
+                confirm.IsEnabled = count > 0;
+            }
+            catch (Exception ex)
+            {
+                preview.Text = "统计失败：" + ex.Message;
+                confirm.IsEnabled = false;
+            }
+        }
+
+        foreach (var option in ScanUiLogic.RetentionDaysOptions)
+        {
+            var radio = new RadioButton
+            {
+                Content = option + " 天",
+                GroupName = "CleanupDays",
+                Margin = new Thickness(0, 0, 16, 0),
+                IsChecked = option == days,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            radio.Checked += (_, _) =>
+            {
+                days = option;
+                RefreshPreview();
+            };
+            daysPanel.Children.Add(radio);
+        }
+
+        var buttons = new DockPanel { Margin = new Thickness(0, 16, 0, 0), LastChildFill = false };
+        DockPanel.SetDock(confirm, Dock.Right);
+        DockPanel.SetDock(cancel, Dock.Right);
+        buttons.Children.Add(confirm);
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(openOutput);
+
+        var content = new StackPanel { Margin = new Thickness(16) };
+        content.Children.Add(new TextBlock
+        {
+            Text = "选择清理多少天以前的记录（一个批次目录算一份记录）：",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        content.Children.Add(daysPanel);
+        content.Children.Add(preview);
+        content.Children.Add(hint);
+        content.Children.Add(buttons);
+
+        var dialog = new Window
+        {
+            Title = "立即清理",
+            Owner = this,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner,
+            SizeToContent = SizeToContent.Height,
+            Width = 480,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            FontSize = 14,
+            Content = content,
+        };
+
+        if (Application.Current?.TryFindResource("BackgroundBrush") is Brush background)
+        {
+            dialog.Background = background;
+        }
+
+        var confirmed = false;
+        confirm.Click += (_, _) =>
+        {
+            confirmed = true;
+            dialog.Close();
+        };
+        cancel.Click += (_, _) => dialog.Close();
+        openOutput.Click += (_, _) => TryOpenDirectory(outputRoot);
+
+        RefreshPreview();
+        dialog.ShowDialog();
+
+        if (!confirmed)
+        {
+            SetStatus("已取消清理，未删除任何文件。");
+            return;
+        }
+
+        ExecuteCleanup(days, currentBatchPath);
+    }
+
+    /// <summary>执行清理计划：计划在确认时刻重新算一次，保证预览数字与实际删除同一口径；删除只走回收站。</summary>
+    private void ExecuteCleanup(int days, string? currentBatchPath)
+    {
+        _cleanupBusy = true;
+        CleanupNowBtn.IsEnabled = false;
+
+        try
+        {
+            var plan = BuildCleanupPlan(DateTime.Now, days, currentBatchPath);
+            var planned = ScanUiLogic.CountCleanupRecords(plan);
+            if (planned == 0)
+            {
+                SetStatus("没有符合「" + days + " 天以前」的记录需要清理。");
+                return;
+            }
+
+            SetStatus($"正在清理 {planned} 份记录（移入回收站）…");
+
+            // 先让状态栏完成一次渲染，再在界面线程执行删除（保证回收站 P/Invoke 在 STA 线程完成）。
+            Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
+
+            var result = new RetentionCleaner(new RecycleBinDeleteStrategy()).Execute(plan);
+            var deleted = result.DeletedImages + result.DeletedBatches;
+            UpdateCleanupResult(result, DateTime.Now);
+
+            if (result.Failures.Count == 0)
+            {
+                SetStatus($"清理成功：已移入回收站 {deleted} 份记录（可从回收站恢复）。");
+                HandyControl.Controls.MessageBox.Show(
+                    "清理成功，已移入回收站（可从回收站恢复）",
+                    "立即清理",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Information);
+                return;
+            }
+
+            var detail = string.Join(
+                "；",
+                result.Failures.Take(3).Select(f => DescribeCleanupFailure(f)));
+
+            // 失败项逐条记录不中断：这里汇总提示，剩下的留给「上次清理结果」与重试。
+            SetStatus($"清理完成：移入回收站 {deleted} 份记录，{result.Failures.Count} 份失败（可能被占用，可稍后重试）。");
+            HandyControl.Controls.MessageBox.Show(
+                $"清理完成：成功移入回收站 {deleted} 份记录，失败 {result.Failures.Count} 份。"
+                    + Environment.NewLine + "失败项（最多列 3 条）：" + detail,
+                "清理结果",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("清理失败：" + ex.Message);
+            ShowHint("清理失败：" + ex.Message);
+        }
+        finally
+        {
+            _cleanupBusy = false;
+            CleanupNowBtn.IsEnabled = true;
+        }
+    }
+
+    /// <summary>
+    /// 启动后按偏好静默自动清理一次：<see cref="AppPreferences.AutoCleanupEnabled"/> 关闭时不动；
+    /// 一分钟内只跑一次；任何异常只写 cleanup.log，不影响启动。
+    /// </summary>
+    private async Task AutoCleanupAsync()
+    {
+        var now = DateTime.Now;
+        if (_lastAutoCleanupAt is { } last && now - last < TimeSpan.FromMinutes(1))
+        {
+            return;
+        }
+
+        _lastAutoCleanupAt = now;
+
+        var preferences = _preferences;
+        if (!preferences.AutoCleanupEnabled)
+        {
+            return;
+        }
+
+        var currentBatchPath = _session?.BatchDirectory;
+        try
+        {
+            // 枚举批次目录可能遍历很多目录：放到后台线程，避免启动瞬间卡住界面。
+            var folders = await Task.Run(() => EnumerateBatches(currentBatchPath));
+            var plan = RetentionPolicy.Plan(
+                folders,
+                now,
+                preferences.ImageRetentionDays,
+                preferences.BatchRetentionDays,
+                currentBatchPath);
+
+            var planned = ScanUiLogic.CountCleanupRecords(plan);
+            if (planned == 0)
+            {
+                AppendCleanupLog(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "自动清理：没有满足条件的记录（图片保留 {0} 天 / 整批保留 {1} 天）",
+                    preferences.ImageRetentionDays,
+                    preferences.BatchRetentionDays));
+                return;
+            }
+
+            // 删除回到界面线程执行（与手动清理一致，保证回收站行为稳定）。
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
+            var result = new RetentionCleaner(new RecycleBinDeleteStrategy()).Execute(plan);
+            var deleted = result.DeletedImages + result.DeletedBatches;
+            UpdateCleanupResult(result, DateTime.Now);
+            AppendCleanupLog(string.Format(
+                CultureInfo.InvariantCulture,
+                "自动清理完成：计划 {0} 份记录，成功 {1} 份，失败 {2} 份{3}",
+                planned,
+                deleted,
+                result.Failures.Count,
+                result.Failures.Count == 0
+                    ? string.Empty
+                    : "；失败项：" + string.Join("；", result.Failures.Select(f => DescribeCleanupFailure(f)))));
+
+            if (result.Failures.Count > 0)
+            {
+                SetStatus($"自动清理完成：移入回收站 {deleted} 份记录，{result.Failures.Count} 份失败（详见 cleanup.log）。");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppendCleanupLog("自动清理异常：" + ex.Message);
+        }
+    }
+
+    /// <summary>手动清理计划：按「days 天以前」口径统计清理范围内全部批次目录（整批目录删除优先）。</summary>
+    private RetentionPlan BuildCleanupPlan(DateTime now, int days, string? currentBatchPath) =>
+        ScanUiLogic.PlanCleanup(EnumerateBatches(currentBatchPath), now, days, currentBatchPath);
+
+    /// <summary>枚举清理范围内的批次目录：当前批次所在输出根 + 回退根（都只在存在时处理）。</summary>
+    private IReadOnlyList<BatchFolder> EnumerateBatches(string? currentBatchPath)
+    {
+        var folders = new List<BatchFolder>();
+
+        foreach (var root in CleanupRoots(currentBatchPath))
+        {
+            string[] children;
+            try
+            {
+                children = Directory.GetDirectories(root);
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                try
+                {
+                    folders.Add(BatchFolder.FromDirectory(child));
+                }
+                catch (Exception)
+                {
+                    // 目录刚好被删/无权限：跳过，不影响其它记录。
+                }
+            }
+        }
+
+        return folders;
+    }
+
+    private IReadOnlyList<string> CleanupRoots(string? currentBatchPath)
+    {
+        var roots = new List<string>();
+
+        void AddRoot(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path))
+            {
+                return;
+            }
+
+            string full;
+            try
+            {
+                full = Path.GetFullPath(path);
+            }
+            catch (Exception)
+            {
+                return;
+            }
+
+            if (!Directory.Exists(full)
+                || roots.Any(r => string.Equals(r, full, StringComparison.OrdinalIgnoreCase)))
+            {
+                return;
+            }
+
+            roots.Add(full);
+        }
+
+        if (!string.IsNullOrWhiteSpace(currentBatchPath))
+        {
+            AddRoot(Path.GetDirectoryName(currentBatchPath));
+        }
+
+        foreach (var candidate in BatchPaths.DefaultCandidates())
+        {
+            AddRoot(candidate);
+        }
+
+        return roots;
+    }
+
+    private void UpdateCleanupResult(RetentionResult result, DateTime at)
+    {
+        var deleted = result.DeletedImages + result.DeletedBatches;
+        CleanupLastResultText.Text = ScanUiLogic.DescribeLastCleanup(at, deleted, result.Failures.Count);
+    }
+
+    private static string DescribeCleanupFailure(RetentionFailure failure)
+    {
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(failure.Path));
+        return string.IsNullOrEmpty(name) ? failure.Path + "：" + failure.Reason : name + "：" + failure.Reason;
+    }
+
+    /// <summary>追加一条清理日志到 <c>%AppData%\BarcodeScanGui\cleanup.log</c>（写失败不影响启动与清理）。</summary>
+    private static void AppendCleanupLog(string message)
+    {
+        try
+        {
+            var directory = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                AppPreferencesStore.FolderName);
+
+            Directory.CreateDirectory(directory);
+            File.AppendAllText(
+                Path.Combine(directory, "cleanup.log"),
+                string.Format(
+                    CultureInfo.InvariantCulture,
+                    "[{0:yyyy-MM-dd HH:mm:ss}] {1}{2}",
+                    DateTime.Now,
+                    message,
+                    Environment.NewLine));
+        }
+        catch (Exception)
+        {
+            // 记日志失败不影响清理结果。
+        }
+    }
+
+    private void TryOpenDirectory(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + path + "\"")
+            {
+                UseShellExecute = true,
+            });
+            SetStatus("已在资源管理器打开输出目录：" + path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("打开输出目录失败：" + ex.Message);
+        }
+    }
+
+    private static void ApplyStyle(FrameworkElement element, string resourceKey)
+    {
+        if (Application.Current?.TryFindResource(resourceKey) is Style style)
+        {
+            element.Style = style;
+        }
+    }
+
+    private static void ApplyForeground(System.Windows.Controls.Control control, string resourceKey)
+    {
+        if (Application.Current?.TryFindResource(resourceKey) is Brush brush)
+        {
+            control.Foreground = brush;
+        }
     }
 
     private void SetStatus(string text) => StageText.Text = text;
@@ -387,7 +1007,7 @@ public partial class MainWindow : HandyControl.Controls.Window
     {
         NewBatchBtn.IsEnabled = enabled;
         OpenOutputBtn.IsEnabled = enabled;
-        ExportBtn.IsEnabled = enabled;
+        ExportExcelBtn.IsEnabled = enabled;
         SaveOriginalsCheck.IsEnabled = enabled;
         AddressCombo.IsEnabled = enabled;
 
@@ -546,7 +1166,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             SaveOriginalsCheck.IsEnabled = false;
             DedupCombo.IsEnabled = false;
             ThemeBtn.IsEnabled = false;
-            ExportBtn.IsEnabled = false;
+            ExportExcelBtn.IsEnabled = false;
             SetStatus("正在导出 Excel…（等待在途上传与识别结束）");
             return;
         }
@@ -731,7 +1351,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
-    /// <summary>界面当前画质档位的实际最长边上限（默认 4000）。</summary>
+    /// <summary>界面当前画质档位的实际最长边上限（默认原图 0）。</summary>
     private int SelectedMaxEdge() =>
         QualityCombo.SelectedItem is QualityOption option
             ? ScanUiLogic.NormalizeMaxEdge(option.MaxEdge)
@@ -783,6 +1403,8 @@ public partial class MainWindow : HandyControl.Controls.Window
             SetStatus(save
                 ? $"已开启保存原图：新上传的照片归档到 {session.ImagesDirectory}"
                 : "已关闭保存原图：新上传的照片只用于识别，识别完成后立即删除。");
+
+            QueuePreferencesSave();
 
             // 重启可能换了端口：旧端口规则要清掉，新端口按用户意愿重新设置。
             var firewall = await SyncFirewallAsync();
@@ -873,6 +1495,9 @@ public partial class MainWindow : HandyControl.Controls.Window
 
     private void QualityCombo_SelectionChanged(object sender, System.Windows.Controls.SelectionChangedEventArgs e)
     {
+        // 画质改动即保存（含会话未启动时改档位：下次启动沿用）。
+        QueuePreferencesSave();
+
         var session = _session;
         if (session is null || QualityCombo.SelectedItem is not QualityOption option)
         {
@@ -1210,9 +1835,18 @@ public partial class MainWindow : HandyControl.Controls.Window
         if (!_closingConfirmed)
         {
             _closingConfirmed = true;
+
+            // 停手不足 500ms 就关窗：先把还没落盘的设置写一次，避免这次改动丢失。
+            if (_prefsSaveTimer.IsEnabled)
+            {
+                _prefsSaveTimer.Stop();
+                SavePreferencesFromUi();
+            }
+
             _windowClosed = true;
             _timer.Stop();
             _autoExportTimer.Stop();
+            _prefsSaveTimer.Stop();
             Title = "手机拍码批量汇总（正在停止服务…）";
             SetStatus(StopNoticeText);
 
@@ -1246,6 +1880,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         _windowClosed = true;
         _timer.Stop();
         _autoExportTimer.Stop();
+        _prefsSaveTimer.Stop();
         base.OnClosed(e);
     }
 

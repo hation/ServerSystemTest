@@ -3,6 +3,7 @@ using System.IO;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using BarcodeScanGui.Assets;
+using BarcodeScanGui.Core.Diagnostics;
 using BarcodeScanGui.Core.Http;
 using BarcodeScanGui.Core.Models;
 using BarcodeScanGui.Core.Network;
@@ -28,6 +29,9 @@ public sealed class ScanSession : IAsyncDisposable
     private const int DisposeWaitMilliseconds = 3000;
     private const string LogFolderName = "BarcodeScanGui";
     private const string SessionLogFileName = "session.log";
+
+    // 桌面端解码不再额外缩放（v2 口径）：照片按原分辨率转灰度，异常大图由 DecodeOptions.MaxDecodeEdge 兜底。
+    private const int DesktopDecodeMaxEdge = 0;
 
     // 进程启动后只清理一次 %TEMP% 下旧进程遗留的批次临时目录。
     private static int _tempCleanupDone;
@@ -71,6 +75,7 @@ public sealed class ScanSession : IAsyncDisposable
     private readonly Action<ScanResult> _onResult;
     private readonly Action<string> _onStatus;
     private readonly ScanPipeline _pipeline;
+    private readonly DecodeLogWriter _decodeLog;
     private readonly SemaphoreSlim _serverGate = new(1, 1);
 
     private volatile Batch _batch;
@@ -98,6 +103,7 @@ public sealed class ScanSession : IAsyncDisposable
         _selected = candidates.Count > 0 ? candidates[0] : null;
         _onResult = onResult;
         _onStatus = onStatus;
+        _decodeLog = new DecodeLogWriter(LogDirectory);
         _pipeline = new ScanPipeline(
             ScanPipeline.DefaultWorkerCount(Environment.ProcessorCount),
             DecodeAsync,
@@ -470,17 +476,21 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         await _pipeline.DisposeAsync(abandonInFlight: abandoned > 0).ConfigureAwait(false);
+        _decodeLog.Dispose();
         CleanupTempDirectory(_batch);
     }
+
+    /// <summary>日志目录 <c>%AppData%\BarcodeScanGui</c>（<c>session.log</c> 与 <c>decode.log</c> 共用）。</summary>
+    private static string LogDirectory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        LogFolderName);
 
     /// <summary>追加一条会话日志到 <c>%AppData%\BarcodeScanGui\session.log</c>（沿用 <c>App</c> 的 LogDir 约定）。</summary>
     private static void AppendSessionLog(string message)
     {
         try
         {
-            var directory = Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                LogFolderName);
+            var directory = LogDirectory;
             Directory.CreateDirectory(directory);
             File.AppendAllText(
                 Path.Combine(directory, SessionLogFileName),
@@ -721,18 +731,48 @@ public sealed class ScanSession : IAsyncDisposable
 
     private Task<DecodeOutcome> DecodeAsync(UploadJob job, CancellationToken cancellationToken)
     {
-        var buffer = ImagePixelLoader.Load(job.FilePath);
+        var buffer = ImagePixelLoader.LoadForDecode(job.FilePath, DesktopDecodeMaxEdge);
         if (buffer is null)
         {
-            return Task.FromResult(new DecodeOutcome(
+            var unsupported = new DecodeOutcome(
                 ScanStatus.UnsupportedFormat,
                 Array.Empty<BarcodeHit>(),
                 0,
-                false));
+                false);
+            AppendDecodeLog(job, null, unsupported);
+            return Task.FromResult(unsupported);
         }
 
-        // 解码异常不吞掉：交给 ScanPipeline 映射成 DecodeError 并带上错误信息。
-        return Task.FromResult(BarcodeDecoder.Decode(buffer.Bgra32, buffer.Width, buffer.Height, buffer.Stride));
+        try
+        {
+            // 解码异常不吞掉：交给 ScanPipeline 映射成 DecodeError 并带上错误信息（日志仍记一条）。
+            var outcome = BarcodeDecoder.Decode(buffer.Gray8, buffer.Width, buffer.Height);
+            AppendDecodeLog(job, buffer, outcome);
+            return Task.FromResult(outcome);
+        }
+        catch (Exception)
+        {
+            AppendDecodeLog(job, buffer, null);
+            throw;
+        }
+    }
+
+    /// <summary>每张图写一条解码诊断日志（不含 token、不含码内容）；写盘失败只计数，不影响识别。</summary>
+    private void AppendDecodeLog(UploadJob job, DecodeBuffer? buffer, DecodeOutcome? outcome)
+    {
+        var diagnostics = outcome?.Diagnostics;
+        _decodeLog.Write(new DecodeLogEntry(
+            DateTime.Now,
+            job.BatchId,
+            job.ImageName,
+            buffer?.Width ?? 0,
+            buffer?.Height ?? 0,
+            diagnostics?.DecodeWidth ?? buffer?.Width ?? 0,
+            diagnostics?.DecodeHeight ?? buffer?.Height ?? 0,
+            diagnostics?.Stages,
+            diagnostics?.GridTilesScanned ?? 0,
+            outcome?.ElapsedMs ?? 0,
+            outcome?.Hits.Count ?? 0));
     }
 
     private void PublishActivity()

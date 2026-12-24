@@ -180,11 +180,12 @@ select {
       <label for="quality">上传画质</label>
       <select id="quality">
         <option value="">原图（不缩放）</option>
+        <option value="6000">6000 像素（最长边上限）</option>
         <option value="4000">4000 像素（最长边上限）</option>
         <option value="3000">3000 像素（最长边上限）</option>
       </select>
     </div>
-    <p id="hint" class="hint">照片会先在手机上转成 JPEG 再上传，最长边超过所选上限时才等比缩小。</p>
+    <p id="hint" class="hint">照片会先在手机上转成 JPEG 再上传，最多同时上传 4 张；最长边超过所选档位时才等比缩小。手机端最高约 4600px 长边（受 iOS 画布限制），原图与 6000 档超出画布时自动按 16MP 兜底降采样。</p>
   </section>
 
   <section class="card">
@@ -205,11 +206,15 @@ select {
 
   var BAKED_TOKEN = "{{token}}";
   var BAKED_MAX_EDGE = "{{maxEdge}}";
-  var CONCURRENCY = 3;
+  // 同时上传 4 张（页面文案与队列上限必须一致）。
+  var CONCURRENCY = 4;
   var JPEG_QUALITY = 0.95;
   var MAX_ATTEMPTS = 2;
-  // iOS/Android 单画布面积超过约 16.7MP 会转出空白 JPEG：硬性限制在 16MP 以内，即使选「原图」也要缩。
+  // iOS/Android 单画布面积超过约 16.7MP 会转出空白 JPEG：硬性限制在 16MP 以内，即使选「原图」或 6000 档也要缩。
+  // 16MP 折算 4:3 照片约 4608×3456（长边 ≈4600px），所以手机端最高可用长边约 4600px。
   var MAX_CANVAS_PIXELS = 16000000;
+  // 合法档位：0=不缩放（仅受画布兜底），其余为长边上限；空/非法值一律按 0（原图）处理。
+  var EDGE_CHOICES = [0, 3000, 4000, 6000];
   // 原图 > 1MB 却只转出 < 20KB 的 JPEG，几乎必然是空白画布。
   var MIN_BLOB_BYTES = 20480;
   var LARGE_FILE_BYTES = 1048576;
@@ -242,18 +247,23 @@ select {
 
   var token = queryValue('t') || BAKED_TOKEN;
   var requestedEdge = queryValue('maxEdge') || BAKED_MAX_EDGE;
-  if (requestedEdge === '4000' || requestedEdge === '3000') {
-    qualityEl.value = requestedEdge;
-  }
+  // 默认档位由电脑端下发（当前下发空值 = 原图）；只接受 0/3000/4000/6000。
+  var initialEdge = normalizeEdge(requestedEdge);
+  qualityEl.value = initialEdge === 0 ? '' : String(initialEdge);
 
   if (!token) {
     hintEl.className = 'hint warn';
     hintEl.textContent = '链接缺少访问令牌，请重新扫描电脑上显示的二维码打开本页。';
   }
 
+  function normalizeEdge(raw) {
+    var value = parseInt(raw, 10);
+    if (isNaN(value)) { return 0; }
+    return EDGE_CHOICES.indexOf(value) >= 0 ? value : 0;
+  }
+
   function maxEdge() {
-    var value = parseInt(qualityEl.value, 10);
-    return isNaN(value) || value <= 0 ? 0 : value;
+    return normalizeEdge(qualityEl.value);
   }
 
   function errorText(status) {
@@ -263,12 +273,17 @@ select {
           : '上传失败';
   }
 
+  // 每项显示实际上传尺寸（如 4608×3456 → 已上传），降采样时注明原因，便于核对是否拿到最高分辨率。
   function statusText(item) {
     var text = errorText(item.status);
-    if (item.status === 'ok' && item.note === 'raw') {
+    if (item.status !== 'ok') { return text; }
+    if (item.uploadSize) { text = item.uploadSize + ' → ' + text; }
+    if (item.note === 'raw') {
       text += '（原文件直传）';
-    } else if (item.status === 'ok' && item.note === 'down') {
-      text += '（过高像素已降采样）';
+    } else if (item.note === 'cap') {
+      text += '（已降采样，受 16MP 画布上限）';
+    } else if (item.note === 'down') {
+      text += '（已降采样）';
     }
     return text;
   }
@@ -405,6 +420,7 @@ select {
         failures: 0,
         note: '',
         error: '',
+        uploadSize: '',
         thumbUrl: ''
       });
     }
@@ -428,6 +444,7 @@ select {
     item.status = 'up';
     item.error = '';
     item.note = '';
+    item.uploadSize = '';
     renderAll();
     run(item).then(
       function () { finish(item, true); },
@@ -453,6 +470,7 @@ select {
     item.failures = 0;
     item.error = '';
     item.note = '';
+    item.uploadSize = '';
     renderAll();
     pump();
   }
@@ -529,7 +547,8 @@ select {
         if (longest > limit) { scale = limit / longest; }
       }
 
-      // 画布面积保护：超过上限时必须降采样（即使选「原图」），否则 iOS 会产出空白 JPEG。
+      // 画布面积保护：超过上限时必须降采样（即使选「原图」或 6000 档），否则 iOS 会产出空白 JPEG。
+      // 16MP 折算 4:3 照片约 4608×3456（长边 ≈4600px），这就是手机端能拿到的最高分辨率。
       var capped = false;
       var pixels = width * scale * (height * scale);
       if (pixels > MAX_CANVAS_PIXELS) {
@@ -550,7 +569,9 @@ select {
       if (!item.thumbUrl) {
         try { item.thumbUrl = makeThumb(canvas, targetWidth, targetHeight); } catch (e) { item.thumbUrl = ''; }
       }
-      if (capped) { item.note = 'down'; }
+      // 实际上传尺寸写回列表；降采样来源分两种：画布 16MP 兜底（cap）与所选档位上限（down）。
+      item.uploadSize = targetWidth + '×' + targetHeight;
+      item.note = capped ? 'cap' : (scale < 1 ? 'down' : '');
 
       return new Promise(function (resolve, reject) {
         canvas.toBlob(function (blob) {

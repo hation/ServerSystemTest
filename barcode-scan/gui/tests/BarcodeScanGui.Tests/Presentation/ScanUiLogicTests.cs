@@ -40,22 +40,24 @@ public class ScanUiLogicTests
     [InlineData(-1, 0)]
     [InlineData(4000, 4000)]
     [InlineData(3000, 3000)]
+    [InlineData(6000, 6000)]
     [InlineData(3999, 0)]
+    [InlineData(12000, 0)]
     public void NormalizeMaxEdge_MapsOnlySupportedProfiles(int input, int expected)
     {
         Assert.Equal(expected, ScanUiLogic.NormalizeMaxEdge(input));
     }
 
     [Fact]
-    public void QualityProfiles_DefaultKeepsOriginalUpTo4000ThenTwoFallbacks()
+    public void QualityProfiles_DefaultIsOriginalThen6000And4000And3000()
     {
-        // 规格：默认保持原分辨率，仅最长边 > 4000px 才缩；另留「原图（不缩放）」「最长边 3000」。
-        Assert.Equal(new[] { 4000, 0, 3000 }, ScanUiLogic.QualityProfiles.Select(p => p.MaxEdge));
+        // v2 规格：默认「原图」（桌面不额外缩放，手机端受 16MP 画布兜底），其余档位 6000 / 4000 / 3000。
+        Assert.Equal(new[] { 0, 6000, 4000, 3000 }, ScanUiLogic.QualityProfiles.Select(p => p.MaxEdge));
         Assert.Equal(
-            new[] { "原图优先（超过 4000px 自动缩小）（默认）", "原图（不缩放）", "最长边 3000" },
+            new[] { "原图（不缩放）（默认）", "最长边 6000", "最长边 4000", "最长边 3000" },
             ScanUiLogic.QualityProfiles.Select(p => p.Label));
-        Assert.Equal(4000, ScanUiLogic.DefaultMaxEdge);
-        Assert.Equal(4000, ScanUiLogic.QualityProfiles[0].MaxEdge);
+        Assert.Equal(0, ScanUiLogic.DefaultMaxEdge);
+        Assert.Equal(0, ScanUiLogic.QualityProfiles[0].MaxEdge);
         Assert.All(ScanUiLogic.QualityProfiles, p => Assert.False(string.IsNullOrWhiteSpace(p.Label)));
     }
 

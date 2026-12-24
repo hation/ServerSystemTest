@@ -42,8 +42,48 @@ public class UploadPageTests
         Assert.Contains("原图（不缩放）", page);
         Assert.Contains("4000", page);
         Assert.Contains("3000", page);
+        Assert.Contains("6000", page);
         Assert.Contains("重试", page);
         Assert.DoesNotContain("iframe", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_UploadsFourConcurrentlyAndSaysSo()
+    {
+        var page = ReadPage();
+
+        // 队列上限与页面文案必须是 4，二者漂移会让用户以为并发更高。
+        Assert.Contains("var CONCURRENCY = 4;", page);
+        Assert.Contains("同时上传 4 张", page);
+        Assert.DoesNotContain("CONCURRENCY = 3", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_AcceptsEdgeLadderIncludingSixThousand()
+    {
+        var page = ReadPage();
+
+        // 档位集合固定为 0/3000/4000/6000；0 或空/非法值 = 不缩放（仅受 16MP 画布兜底）。
+        Assert.Contains("var EDGE_CHOICES = [0, 3000, 4000, 6000];", page);
+        Assert.Contains("function normalizeEdge(raw)", page);
+        Assert.Contains("EDGE_CHOICES.indexOf(value) >= 0 ? value : 0", page);
+        Assert.Contains("<option value=\"\">原图（不缩放）</option>", page);
+        Assert.Contains("<option value=\"6000\">", page);
+        Assert.Contains("<option value=\"4000\">", page);
+        Assert.Contains("<option value=\"3000\">", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_ShowsActualUploadSizeAndDownsampleNote()
+    {
+        var page = ReadPage();
+
+        // 每项上传后显示实际尺寸（如 4608×3456 → 已上传），降采样要注明原因。
+        Assert.Contains("item.uploadSize = targetWidth + '×' + targetHeight", page);
+        Assert.Contains("item.uploadSize + ' → ' + text", page);
+        Assert.Contains("已降采样", page);
+        Assert.Contains("受 16MP 画布上限", page);
+        Assert.Contains("手机端最高约 4600px 长边（受 iOS 画布限制）", page);
     }
 
     [Fact]
@@ -79,7 +119,7 @@ public class UploadPageTests
 
         Assert.Contains("MAX_CANVAS_PIXELS = 16000000", page);
         Assert.Contains("Math.sqrt(MAX_CANVAS_PIXELS / pixels)", page);
-        Assert.Contains("过高像素已降采样", page);
+        Assert.Contains("item.note = capped ? 'cap' : (scale < 1 ? 'down' : '')", page);
         Assert.Contains("MIN_BLOB_BYTES = 20480", page);
         Assert.Contains("LARGE_FILE_BYTES = 1048576", page);
         Assert.Contains("转码结果异常", page);

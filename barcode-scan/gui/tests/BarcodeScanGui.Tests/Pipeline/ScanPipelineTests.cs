@@ -623,6 +623,65 @@ public class ScanPipelineTests
         }
     }
 
+    [Fact]
+    public async Task DisposeAsync_AbandonInFlight_WhileWaitingForPixelBudget_ReturnsAndLeavesPendingZero()
+    {
+        const long budget = ScanPipeline.DefaultPixelBudget; // 64MP
+        const long cost = 32_000_000;                        // 每张 32MP：预算只够 2 张，第 3 张必须等预算
+
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 3; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var started = new SemaphoreSlim(0);
+        var results = new ConcurrentQueue<ScanResult>();
+        var pipeline = new ScanPipeline(
+            3,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gates[job.UploadOrder].Task.WaitAsync(ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue,
+            budget,
+            _ => cost);
+
+        // 前 2 张拿到预算在解码，第 3 张卡在预算等待上；此时调用放弃式释放。
+        for (var order = 1; order <= 3; order++)
+        {
+            pipeline.Enqueue(Job(order));
+        }
+
+        Assert.True(await started.WaitAsync(Timeout));
+        Assert.True(await started.WaitAsync(Timeout));
+        Assert.False(await started.WaitAsync(TimeSpan.FromMilliseconds(300), CancellationToken.None));
+        Assert.Equal(2 * cost, pipeline.InFlightPixels);
+        Assert.Equal(3, pipeline.PendingCount);
+
+        var stopwatch = Stopwatch.StartNew();
+        await pipeline.DisposeAsync(abandonInFlight: true);
+        stopwatch.Stop();
+
+        // ① 等预算的那张必须被取消唤醒，释放不能挂在它身上。
+        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(3), $"释放耗时 {stopwatch.Elapsed}");
+
+        foreach (var gate in gates.Values)
+        {
+            gate.TrySetResult(true);
+        }
+
+        // ② 不永挂：在途两张跑完后 WaitIdleAsync 必须在超时内完成；③ 队列计数归零。
+        await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(3));
+        Assert.Equal(0, pipeline.PendingCount);
+        Assert.Equal(0, pipeline.InFlightPixels);
+
+        // 放弃在途后迟到的结果不再回调。
+        Assert.Empty(results);
+    }
+
     private static UploadJob Job(int order, string batchId = "") =>
         new UploadJob($@"C:\fake\images\img{order}.jpg", $"img{order}.jpg", order, batchId);
 

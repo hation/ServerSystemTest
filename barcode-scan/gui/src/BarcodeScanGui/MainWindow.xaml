@@ -152,7 +152,8 @@
 
             <!-- ============ 清理设置（T7 接线：读写 preferences.json + 立即清理弹窗）============
                  图片保留天数只清 images\（保留 Excel），整批保留天数整目录删除（覆盖前者），0 = 关闭该条规则。
-                 两个数字框改动即保存（500ms 防抖，非法值按 Normalize 归一显示）；
+                 两个数字框改动即保存（500ms 防抖落盘，输入过程中不回填、也不把空输入保存成 0）；
+                 归一化回填只在失焦/回车时做，避免打断键入。
                  「立即清理」按 7/14/30/60/180 天预览记录数，确认后只移入回收站（可恢复）。 -->
             <hc:Card Grid.Row="3" Header="清理设置" Margin="{StaticResource Spacing.XS}">
               <StackPanel x:Name="CleanupSettingsPanel" Margin="{StaticResource Spacing.XS}">
@@ -162,12 +163,16 @@
                   <hc:TextBox x:Name="CleanupImageDaysBox" Text="30" Width="80" Height="34"
                               VerticalContentAlignment="Center" Margin="{StaticResource Spacing.XS}"
                               TextChanged="CleanupDaysBox_TextChanged"
+                              LostFocus="CleanupDaysBox_LostFocus"
+                              KeyDown="CleanupDaysBox_KeyDown"
                               ToolTip="只删批次目录下的 images，保留 Excel；0 表示关闭该条规则"/>
                   <TextBlock Text="整批保留天数：" VerticalAlignment="Center"
                              Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
                   <hc:TextBox x:Name="CleanupBatchDaysBox" Text="90" Width="80" Height="34"
                               VerticalContentAlignment="Center" Margin="{StaticResource Spacing.XS}"
                               TextChanged="CleanupDaysBox_TextChanged"
+                              LostFocus="CleanupDaysBox_LostFocus"
+                              KeyDown="CleanupDaysBox_KeyDown"
                               ToolTip="整批目录删除（覆盖图片规则）；0 表示关闭该条规则"/>
                   <CheckBox x:Name="AutoCleanupCheck" Content="自动清理" IsChecked="True"
                             VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
@@ -235,7 +240,7 @@
                          Margin="{StaticResource Spacing.XS}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,12,0"
-                        ToolTip="平均单张耗时：T9 接入解码诊断日志后显示实测均值">
+                        ToolTip="平均单张耗时：按本批次每张图的实测解码耗时取均值（暂无结果显示 —）">
               <TextBlock Text="平均单张耗时" FontSize="{StaticResource FontSize.Caption}"
                          Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
               <TextBlock x:Name="SummaryAverage" Text="—" FontWeight="Bold" VerticalAlignment="Center"

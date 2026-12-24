@@ -185,7 +185,7 @@ select {
         <option value="3000">3000 像素（最长边上限）</option>
       </select>
     </div>
-    <p id="hint" class="hint">照片会先在手机上转成 JPEG 再上传，最多同时上传 4 张；最长边超过所选档位时才等比缩小。手机端最高约 4600px 长边（受 iOS 画布限制），原图与 6000 档超出画布时自动按 16MP 兜底降采样。</p>
+    <p id="hint" class="hint">照片会先在手机上转成 JPEG 再上传，最多同时上传 4 张（转码逐张进行，避免同时占用多份原始位图）；最长边超过所选档位时才等比缩小。手机端最高约 4600px 长边（受 iOS 画布限制），原图与 6000 档超出画布时自动按 16MP 兜底降采样。单张照片上限 80MB，超过的照片会在手机上直接标记为失败。</p>
   </section>
 
   <section class="card">
@@ -218,6 +218,8 @@ select {
   // 原图 > 1MB 却只转出 < 20KB 的 JPEG，几乎必然是空白画布。
   var MIN_BLOB_BYTES = 20480;
   var LARGE_FILE_BYTES = 1048576;
+  // 电脑端单张上限 80MB（与 Core 的 UploadLimits.MaxBodyBytes 对齐）：超限文件本地直接判失败，不做无谓上传。
+  var MAX_UPLOAD_BYTES = 80 * 1024 * 1024;
   var DONE_LABEL = '完成';
 
   var qualityEl = document.getElementById('quality');
@@ -234,6 +236,9 @@ select {
   var active = 0;
   var decodeWarned = false;
   var doneSent = false;
+  // 转码阶段串行队列：上传仍并发 4 张，但 prepare()（解码 → 画布 → JPEG 编码）同一时刻只允许 1 个在跑，
+  // 转码完成释放位图/画布后再放行下一个，手机峰值内存从 4 份原始位图降到 1 份。
+  var prepareChain = Promise.resolve();
 
   function queryValue(name) {
     var match = new RegExp('[?&]' + name + '=([^&]*)').exec(location.search);
@@ -413,13 +418,15 @@ select {
     for (var i = 0; i < files.length; i++) {
       var file = files[i];
       if (!file) { continue; }
+      // 本地先按体积拦一道：超过 80MB 的文件电脑端必然 413，直接标记失败比白传一遍更省时省流量。
+      var tooLarge = file.size > MAX_UPLOAD_BYTES;
       items.push({
         id: items.length + 1,
         file: file,
-        status: 'wait',
-        failures: 0,
+        status: tooLarge ? 'fail' : 'wait',
+        failures: tooLarge ? MAX_ATTEMPTS : 0,
         note: '',
-        error: '',
+        error: tooLarge ? '文件超过 80MB' : '',
         uploadSize: '',
         thumbUrl: ''
       });
@@ -483,8 +490,16 @@ select {
     renderAll();
   }
 
+  // 串行转码：同一时刻只允许 1 个 prepare() 在跑，转码完成（位图与画布已释放）后再放行下一个；
+  // 队列本身不被单张失败中断（失败交给调用方处理，这里只保留完成信号）。
+  function prepareSerial(item) {
+    var task = prepareChain.then(function () { return prepare(item); });
+    prepareChain = task.then(function () {}, function () {});
+    return task;
+  }
+
   function run(item) {
-    return prepare(item).then(
+    return prepareSerial(item).then(
       function (payload) { return post(item, payload); },
       function () {
         // 手机浏览器两种解码路径都失败时，才退化为原文件直传；电脑端对 HEIC 会标记「格式不支持」。
@@ -532,6 +547,10 @@ select {
   }
 
   function prepare(item) {
+    // 兜底：点「重试」或其它入口漏检时，超限文件也不发起上传。
+    if (item.file.size > MAX_UPLOAD_BYTES) {
+      return Promise.reject(new Error('文件超过 80MB'));
+    }
     return decodeImage(item.file).then(function (source) {
       var width = source.naturalWidth || source.width;
       var height = source.naturalHeight || source.height;

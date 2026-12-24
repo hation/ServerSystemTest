@@ -100,7 +100,6 @@ public class ScanUiLogicRowViewTests
         Assert.Equal(3, ScanUiLogic.GroupKey(first));
         Assert.Equal(3, ScanUiLogic.GroupKey(second));
         Assert.Equal(3, first.GroupKey);
-        Assert.Equal(ScanUiLogic.GroupKey(first), first.GroupKey);
         Assert.NotEqual(ScanUiLogic.GroupKey(first), ScanUiLogic.GroupKey(other));
     }
 
@@ -133,6 +132,18 @@ public class ScanUiLogicRowViewTests
         Assert.Equal(3, summary.CodeCount);
         Assert.Equal(ScanUiLogic.AverageElapsedPlaceholder, summary.AveragePerImageText);
         Assert.Equal("—", summary.AveragePerImageText);
+    }
+
+    [Fact]
+    public void Summarize_UsesProvidedAverageTextInsteadOfPlaceholder()
+    {
+        // 界面把实测解码耗时传进来时，汇总条必须显示真实值而不是占位「—」。
+        var rows = new List<ScanResultRow> { Row(1, 1, "AA", "a.jpg") };
+
+        var summary = ScanUiLogic.Summarize(rows, "150 ms");
+
+        Assert.Equal("150 ms", summary.AveragePerImageText);
+        Assert.Equal(1, summary.CodeCount);
     }
 
     [Fact]

@@ -1,3 +1,5 @@
+using System;
+using System.IO;
 using BarcodeScanGui.Core.Presentation;
 using BarcodeScanGui.Core.Storage;
 using Xunit;
@@ -46,6 +48,20 @@ public class ScanUiLogicCleanupTests
     {
         Assert.Equal(0, ScanUiLogic.ParseDays("abc", -5));
         Assert.Equal(3650, ScanUiLogic.ParseDays("abc", 9999));
+    }
+
+    [Theory]
+    [InlineData("", 30, null)]
+    [InlineData("   ", 30, null)]
+    [InlineData(null, 30, null)]
+    [InlineData(" 14 ", 30, "14")]
+    [InlineData("abc", 30, "30")]
+    [InlineData("-5", 30, "0")]
+    [InlineData("9999", 30, "3650")]
+    public void NormalizeDaysText_ReturnsNullForBlankAndNormalizesOthers(string? text, int fallback, string? expected)
+    {
+        // 空输入视为「还在输入」：不回填（null），避免打断键入或把空值保存成 0。
+        Assert.Equal(expected, ScanUiLogic.NormalizeDaysText(text, fallback));
     }
 
     [Theory]
@@ -182,6 +198,48 @@ public class ScanUiLogicCleanupTests
         var plan = ScanUiLogic.PlanCleanup(new[] { old }, now, -5, currentBatchPath: null);
 
         Assert.Equal(0, ScanUiLogic.CountCleanupRecords(plan));
+    }
+
+    [Theory]
+    [InlineData(3, 3, 0, "计划 3 份记录，实际清理 3 份")]
+    [InlineData(3, 2, 1, "计划 3 份记录，实际清理 2 份（1 份失败）")]
+    [InlineData(3, 1, 0, "计划 3 份记录，实际清理 1 份（2 份已不存在）")]
+    [InlineData(-1, -1, -1, "计划 0 份记录，实际清理 0 份")]
+    public void DescribeCleanupOutcome_ShowsPlannedAndActual(int planned, int deleted, int failed, string expected)
+    {
+        // 计划与实际不一致时必须写明，避免「提示清理成功但其实没删干净」。
+        Assert.Equal(expected, ScanUiLogic.DescribeCleanupOutcome(planned, deleted, failed));
+    }
+
+    [Fact]
+    public void CountExistingCleanupRecords_SkipsDirectoriesThatNoLongerExist()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "barcode-cleanup-" + Guid.NewGuid().ToString("N"));
+        var existingBatch = Path.Combine(root, "20261210-090000");
+        var existingImages = Path.Combine(root, "20261211-090000", BatchPaths.ImagesFolderName);
+        var missingImages = Path.Combine(root, "20261212-090000", BatchPaths.ImagesFolderName);
+        var missingBatch = Path.Combine(root, "20261213-090000");
+
+        try
+        {
+            Directory.CreateDirectory(existingBatch);
+            Directory.CreateDirectory(existingImages);
+
+            var plan = new RetentionPlan(
+                new[] { existingImages, missingImages },
+                new[] { existingBatch, missingBatch },
+                1);
+
+            Assert.Equal(4, ScanUiLogic.CountCleanupRecords(plan));
+            Assert.Equal(2, ScanUiLogic.CountExistingCleanupRecords(plan));
+        }
+        finally
+        {
+            if (Directory.Exists(root))
+            {
+                Directory.Delete(root, recursive: true);
+            }
+        }
     }
 
     private static BatchFolder Batch(string path, DateTime createdAt) => new(path, createdAt);

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.IO;
 using BarcodeScanGui.Core.Models;
 using BarcodeScanGui.Core.Network;
 using BarcodeScanGui.Core.Scanning;
@@ -58,7 +59,7 @@ public static class ScanUiLogic
     /// <summary>默认上传画质：原图（桌面不再缩放，手机端仍受 16MP 画布兜底）。</summary>
     public const int DefaultMaxEdge = 0;
 
-    /// <summary>「平均单张耗时」占位文案（T9 接入解码诊断日志后替换为实测均值）。</summary>
+    /// <summary>「平均单张耗时」占位文案：还没有结果时显示（有结果用 <see cref="FormatAverageDecodeMs"/> 的实测均值）。</summary>
     public const string AverageElapsedPlaceholder = "—";
 
     private const double MillisecondsPerSecond = 1000;
@@ -379,9 +380,9 @@ public static class ScanUiLogic
     /// <summary>
     /// 识别情况页的精简汇总：已收 = 结果表里出现过的图片数（按来源图片去重）；
     /// 已识别 = 至少有一行真实码内容的图片数；未识别 = 只有占位行的图片数；
-    /// 码数 = 非占位行数；平均单张耗时为 T9 占位值。
+    /// 码数 = 非占位行数；平均单张耗时由调用方传入（见 <see cref="FormatAverageDecodeMs"/>），缺省为占位值。
     /// </summary>
-    public static ScanRowSummary Summarize(IReadOnlyList<ScanResultRow>? rows)
+    public static ScanRowSummary Summarize(IReadOnlyList<ScanResultRow>? rows, string? averagePerImageText = null)
     {
         var recognized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var unrecognized = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -413,7 +414,7 @@ public static class ScanUiLogic
             recognized.Count,
             unrecognized.Count,
             codes,
-            AverageElapsedPlaceholder);
+            averagePerImageText ?? AverageElapsedPlaceholder);
     }
 
     // ==================== 设置与清理（Task 6 / Task 7 的可测逻辑） ====================
@@ -489,6 +490,20 @@ public static class ScanUiLogic
             : safeFallback;
     }
 
+    /// <summary>
+    /// 天数输入框归一化回填（只在失焦/回车时调用，避免 500ms 防抖保存期间回填打断键入）：
+    /// 空白视为「还在输入」，返回 <c>null</c> 表示不回填；其它值按 <see cref="ParseDays"/> 归一（非法/越界/负数收敛到合法值）。
+    /// </summary>
+    public static string? NormalizeDaysText(string? text, int fallback)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return null;
+        }
+
+        return ParseDays(text, fallback).ToString(CultureInfo.InvariantCulture);
+    }
+
     /// <summary>「立即清理」预览文案：一个批次目录算一份记录（负数按 0）。</summary>
     public static string CleanupDescription(int count) => string.Format(
         CultureInfo.InvariantCulture,
@@ -530,6 +545,60 @@ public static class ScanUiLogic
     {
         ArgumentNullException.ThrowIfNull(plan);
         return plan.BatchesToDelete.Count + plan.ImagesToClear.Count;
+    }
+
+    /// <summary>
+    /// 计划里真正还存在的记录数：批次目录或 images 目录已不存在的一律不计入，
+    /// 避免预览把「早就没了」的目录也算成「将清理」。
+    /// </summary>
+    public static int CountExistingCleanupRecords(RetentionPlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+
+        var count = 0;
+        foreach (var path in plan.BatchesToDelete)
+        {
+            if (Directory.Exists(path))
+            {
+                count++;
+            }
+        }
+
+        foreach (var path in plan.ImagesToClear)
+        {
+            if (Directory.Exists(path))
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
+
+    /// <summary>
+    /// 清理结果文案：计划数与实际清理数（移入回收站）一起给出；两者不一致时写明差异原因
+    /// （失败或被占用 / 目录已不存在），避免只报一个数字让人误判成全部清完。
+    /// </summary>
+    public static string DescribeCleanupOutcome(int planned, int deleted, int failedRecords)
+    {
+        var plannedRecords = Math.Max(0, planned);
+        var deletedRecords = Math.Max(0, deleted);
+        var failed = Math.Max(0, failedRecords);
+
+        var text = string.Format(
+            CultureInfo.InvariantCulture,
+            "计划 {0} 份记录，实际清理 {1} 份",
+            plannedRecords,
+            deletedRecords);
+
+        if (failed > 0)
+        {
+            return text + string.Format(CultureInfo.InvariantCulture, "（{0} 份失败）", failed);
+        }
+
+        return deletedRecords < plannedRecords
+            ? text + string.Format(CultureInfo.InvariantCulture, "（{0} 份已不存在）", plannedRecords - deletedRecords)
+            : text;
     }
 }
 

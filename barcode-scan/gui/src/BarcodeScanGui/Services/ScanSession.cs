@@ -25,10 +25,21 @@ public sealed class ScanSession : IAsyncDisposable
 {
     private const int DefaultStartPort = 8765;
     private const int PortAttempts = 11;
-    private const long MaxBodyBytes = 20L * 1024 * 1024;
     private const int DisposeWaitMilliseconds = 3000;
     private const string LogFolderName = "BarcodeScanGui";
     private const string SessionLogFileName = "session.log";
+
+    // 在途像素预算：与 ScanPipeline 默认值一致（64MP≈8 张 8MP 或 2 张 32MP 同时解码）。
+    private const long PixelBudget = ScanPipeline.DefaultPixelBudget;
+
+    // 像素成本估算：上传时不做图片头解析，只能按文件字节数粗估（JPEG 压缩比通常 3～10 字节/像素），
+    // 再夹到 [4MP, 64MP]，保证小图不会被算成 0、超大图不会独占整份预算。
+    private const long BytesPerPixelEstimate = 3;
+    private const long MinPixelCost = 4_000_000;
+    private const long MaxPixelCost = 64_000_000;
+
+    // 拿不到文件大小时退回的保守估计（12MP 常见手机照片量级）。
+    private const long FallbackPixelCost = 12_000_000;
 
     // 桌面端解码不再额外缩放（v2 口径）：照片按原分辨率转灰度，异常大图由 DecodeOptions.MaxDecodeEdge 兜底。
     private const int DesktopDecodeMaxEdge = 0;
@@ -107,7 +118,9 @@ public sealed class ScanSession : IAsyncDisposable
         _pipeline = new ScanPipeline(
             ScanPipeline.DefaultWorkerCount(Environment.ProcessorCount),
             DecodeAsync,
-            OnPipelineResult);
+            OnPipelineResult,
+            PixelBudget,
+            EstimatePixelCost);
     }
 
     /// <summary>访问链接变化（切换网卡 / 画质 / 端口或批次重启）时触发；可能在非界面线程。</summary>
@@ -521,7 +534,7 @@ public sealed class ScanSession : IAsyncDisposable
                 attempts,
                 UploadDirectoryFor(batch),
                 UploadPage.Create(_token, null),
-                MaxBodyBytes);
+                UploadLimits.MaxBodyBytes);
 
             var server = new UploadServer(
                 options,
@@ -582,7 +595,7 @@ public sealed class ScanSession : IAsyncDisposable
                 PortAttempts,
                 UploadDirectoryFor(batch),
                 UploadPage.Create(_token, null),
-                MaxBodyBytes);
+                UploadLimits.MaxBodyBytes);
 
             created = new UploadServer(
                 options,
@@ -726,6 +739,24 @@ public sealed class ScanSession : IAsyncDisposable
         if (!_saveOriginals)
         {
             TryDeleteTempImage(batch, result.ImageName);
+        }
+    }
+
+    /// <summary>
+    /// 按上传文件字节数估算解码像素成本（供 <see cref="ScanPipeline"/> 的在途像素预算加权）。
+    /// 估算偏保守：宁可少并行，不可爆内存。
+    /// </summary>
+    private static long EstimatePixelCost(UploadJob job)
+    {
+        try
+        {
+            var length = new FileInfo(job.FilePath).Length;
+            return Math.Clamp(length / BytesPerPixelEstimate, MinPixelCost, MaxPixelCost);
+        }
+        catch (Exception)
+        {
+            // 文件读不到大小时（已被删除/权限问题）退回保守估计，最终由解码环节报失败。
+            return FallbackPixelCost;
         }
     }
 

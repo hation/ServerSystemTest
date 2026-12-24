@@ -6,7 +6,8 @@ namespace BarcodeScanGui.Core.Storage;
 /// 偏好持久化：单个 JSON 文件（camelCase：<c>imageRetentionDays</c> / <c>batchRetentionDays</c> /
 /// <c>autoCleanupEnabled</c> / <c>maxEdge</c> / <c>saveOriginals</c> / <c>autoExport</c>）。
 /// 只存纯配置，不含凭据。约定：文件缺失/空/非法 JSON/IO 异常 → <see cref="AppPreferences.Default"/>；
-/// 读到非法值按 <see cref="AppPreferences.Normalize"/> 归一；写入先写 <c>.tmp</c> 再覆盖，避免留下半截文件。
+/// 缺字段按 <see cref="AppPreferences.Default"/> 逐字段补齐（不归零）；读到非法值按 <see cref="AppPreferences.Normalize"/> 归一；
+/// 写入先写 <c>.tmp</c> 再覆盖，避免留下半截文件。
 /// </summary>
 public sealed class AppPreferencesStore
 {
@@ -51,8 +52,8 @@ public sealed class AppPreferencesStore
                 return AppPreferences.Default;
             }
 
-            var preferences = JsonSerializer.Deserialize<AppPreferences>(text, Options);
-            return preferences?.Normalize() ?? AppPreferences.Default;
+            var dto = JsonSerializer.Deserialize<AppPreferencesJson>(text, Options);
+            return dto?.ToPreferences() ?? AppPreferences.Default;
         }
         catch (JsonException)
         {
@@ -90,5 +91,37 @@ public sealed class AppPreferencesStore
         var temporary = _filePath + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(value, Options));
         File.Move(temporary, _filePath, overwrite: true);
+    }
+}
+
+/// <summary>
+/// <see cref="AppPreferencesStore"/> 读取用的可空 DTO：旧版/手工编辑的文件缺字段时保持 <c>null</c>，
+/// 再逐字段回退 <see cref="AppPreferences.Default"/>（不要静默归零/变成 false）。
+/// </summary>
+internal sealed class AppPreferencesJson
+{
+    public int? ImageRetentionDays { get; set; }
+
+    public int? BatchRetentionDays { get; set; }
+
+    public bool? AutoCleanupEnabled { get; set; }
+
+    public int? MaxEdge { get; set; }
+
+    public bool? SaveOriginals { get; set; }
+
+    public bool? AutoExport { get; set; }
+
+    /// <summary>缺字段补默认值，最后统一归一非法值。</summary>
+    public AppPreferences ToPreferences()
+    {
+        var defaults = AppPreferences.Default;
+        return new AppPreferences(
+            ImageRetentionDays ?? defaults.ImageRetentionDays,
+            BatchRetentionDays ?? defaults.BatchRetentionDays,
+            AutoCleanupEnabled ?? defaults.AutoCleanupEnabled,
+            MaxEdge ?? defaults.MaxEdge,
+            SaveOriginals ?? defaults.SaveOriginals,
+            AutoExport ?? defaults.AutoExport).Normalize();
     }
 }

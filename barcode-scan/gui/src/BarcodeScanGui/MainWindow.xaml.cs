@@ -152,6 +152,10 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
+        // 起批次前先把界面上的设置落盘（跳过 500ms 防抖）：随后的自动清理按 _preferences 的最新值决定，
+        // 避免「刚取消自动清理就点新批次」仍按旧偏好静默清理一次。
+        FlushPreferencesSave();
+
         _starting = true;
         NetworkHint.Visibility = Visibility.Collapsed;
         SetStatus("正在启动本机上传服务…");
@@ -376,7 +380,9 @@ public partial class MainWindow : HandyControl.Controls.Window
         StatElapsed.Text = elapsed;
 
         // 识别情况页：精简汇总，与上面同一套结果（行视图）+ 同一刷新入口，避免两套数据源不一致。
-        var summary = ScanUiLogic.Summarize(_rows);
+        // 平均单张耗时取结果集里每张图的实测解码耗时（_results 累计），没有结果时由 ScanUiLogic 给占位值。
+        var averageText = ScanUiLogic.FormatAverageDecodeMs(_results.Values.ToList());
+        var summary = ScanUiLogic.Summarize(_rows, averageText);
         SummaryUploaded.Text = Math.Max(summary.UploadedImages, stats.UploadedImages).ToString();
         SummaryRecognized.Text = summary.RecognizedImages.ToString();
         SummaryUnrecognized.Text = summary.UnrecognizedImages.ToString();
@@ -521,8 +527,9 @@ public partial class MainWindow : HandyControl.Controls.Window
     }
 
     /// <summary>
-    /// 把概览页控件值写回 preferences.json：非法值按 <see cref="AppPreferences.Normalize"/> 归一，
-    /// 归一后的天数同时回填到文本框（"abc" / -5 / 9999 这类输入不会一直留在界面上）。
+    /// 把概览页控件值写回 preferences.json：非法值按 <see cref="AppPreferences.Normalize"/> 归一（落盘的一定是合法值）。
+    /// 这里<b>不回写</b>文本框：500ms 防抖期间用户可能正在键入，回填会打断输入；
+    /// 空文本视为「还没输完」，由 <see cref="ScanUiLogic.FromControls"/> 回退到当前偏好，不会被保存成 0。
     /// </summary>
     private void SavePreferencesFromUi()
     {
@@ -540,26 +547,6 @@ public partial class MainWindow : HandyControl.Controls.Window
             AutoExportCheck.IsChecked == true,
             _preferences);
 
-        var controls = ScanUiLogic.ToControls(preferences);
-
-        _prefsGuard = true;
-        try
-        {
-            if (!string.Equals(CleanupImageDaysBox.Text, controls.ImageDaysText, StringComparison.Ordinal))
-            {
-                CleanupImageDaysBox.Text = controls.ImageDaysText;
-            }
-
-            if (!string.Equals(CleanupBatchDaysBox.Text, controls.BatchDaysText, StringComparison.Ordinal))
-            {
-                CleanupBatchDaysBox.Text = controls.BatchDaysText;
-            }
-        }
-        finally
-        {
-            _prefsGuard = false;
-        }
-
         if (preferences == _preferences)
         {
             return;
@@ -576,6 +563,73 @@ public partial class MainWindow : HandyControl.Controls.Window
         }
     }
 
+    /// <summary>立即落盘（跳过 500ms 防抖）：起批次、自动清理入口与关窗前都要先写一次，避免后续读到旧偏好。</summary>
+    private void FlushPreferencesSave()
+    {
+        if (_prefsSaveTimer.IsEnabled)
+        {
+            _prefsSaveTimer.Stop();
+        }
+
+        SavePreferencesFromUi();
+    }
+
+    /// <summary>
+    /// 天数框归一化回填：只在失焦/回车时做（键入过程中不回填，否则会打断输入）；
+    /// 空文本视为「输入中」，既不回填也不改偏好。
+    /// </summary>
+    private void NormalizeCleanupDaysText()
+    {
+        if (_prefsGuard || _windowClosed)
+        {
+            return;
+        }
+
+        var imageText = ScanUiLogic.NormalizeDaysText(CleanupImageDaysBox.Text, _preferences.ImageRetentionDays);
+        var batchText = ScanUiLogic.NormalizeDaysText(CleanupBatchDaysBox.Text, _preferences.BatchRetentionDays);
+        if (imageText is null && batchText is null)
+        {
+            return;
+        }
+
+        _prefsGuard = true;
+        try
+        {
+            if (imageText is not null)
+            {
+                CleanupImageDaysBox.Text = imageText;
+            }
+
+            if (batchText is not null)
+            {
+                CleanupBatchDaysBox.Text = batchText;
+            }
+        }
+        finally
+        {
+            _prefsGuard = false;
+        }
+    }
+
+    private void CleanupDaysBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        // 失焦：先落盘拿到最新偏好，再按归一值回填界面。
+        FlushPreferencesSave();
+        NormalizeCleanupDaysText();
+    }
+
+    private void CleanupDaysBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+    {
+        if (e.Key != System.Windows.Input.Key.Enter)
+        {
+            return;
+        }
+
+        FlushPreferencesSave();
+        NormalizeCleanupDaysText();
+        e.Handled = true;
+    }
+
     private void CleanupDaysBox_TextChanged(object sender, System.Windows.Controls.TextChangedEventArgs e) =>
         QueuePreferencesSave();
 
@@ -587,7 +641,7 @@ public partial class MainWindow : HandyControl.Controls.Window
     /// 「立即清理」：弹窗选 7/14/30/60/180 天 → 实时预览「将清理 N 份记录（整批目录）」→
     /// 可跳转输出目录核实 → 确认后按计划执行（只移入回收站），完成后提示并更新「上次清理结果」。
     /// </summary>
-    private void CleanupNow_Click(object sender, RoutedEventArgs e)
+    private async void CleanupNow_Click(object sender, RoutedEventArgs e)
     {
         if (_cleanupBusy)
         {
@@ -630,7 +684,9 @@ public partial class MainWindow : HandyControl.Controls.Window
             try
             {
                 var plan = BuildCleanupPlan(DateTime.Now, days, currentBatchPath);
-                var count = ScanUiLogic.CountCleanupRecords(plan);
+
+                // 只统计还存在的目录：已被删/被移走的批次不算进「将清理」，预览数字才可信。
+                var count = ScanUiLogic.CountExistingCleanupRecords(plan);
                 preview.Text = ScanUiLogic.CleanupDescription(count);
                 confirm.IsEnabled = count > 0;
             }
@@ -713,11 +769,15 @@ public partial class MainWindow : HandyControl.Controls.Window
             return;
         }
 
-        ExecuteCleanup(days, currentBatchPath);
+        await ExecuteCleanupAsync(days, currentBatchPath);
     }
 
-    /// <summary>执行清理计划：计划在确认时刻重新算一次，保证预览数字与实际删除同一口径；删除只走回收站。</summary>
-    private void ExecuteCleanup(int days, string? currentBatchPath)
+    /// <summary>
+    /// 执行清理计划：计划在确认时刻重新算一次，保证预览数字与实际删除同一口径；删除只走回收站。
+    /// 删除在后台 STA 线程执行（<see cref="RecycleBinDeleteStrategy"/> 走 SHFileOperation，需要 STA），
+    /// 批次多时界面不会卡死；完成后按「计划 / 实际清理」差异提示。
+    /// </summary>
+    private async Task ExecuteCleanupAsync(int days, string? currentBatchPath)
     {
         _cleanupBusy = true;
         CleanupNowBtn.IsEnabled = false;
@@ -725,7 +785,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         try
         {
             var plan = BuildCleanupPlan(DateTime.Now, days, currentBatchPath);
-            var planned = ScanUiLogic.CountCleanupRecords(plan);
+            var planned = ScanUiLogic.CountExistingCleanupRecords(plan);
             if (planned == 0)
             {
                 SetStatus("没有符合「" + days + " 天以前」的记录需要清理。");
@@ -734,18 +794,16 @@ public partial class MainWindow : HandyControl.Controls.Window
 
             SetStatus($"正在清理 {planned} 份记录（移入回收站）…");
 
-            // 先让状态栏完成一次渲染，再在界面线程执行删除（保证回收站 P/Invoke 在 STA 线程完成）。
-            Dispatcher.Invoke(DispatcherPriority.Background, new Action(() => { }));
-
-            var result = new RetentionCleaner(new RecycleBinDeleteStrategy()).Execute(plan);
+            var result = await RunCleanupAsync(plan);
             var deleted = result.DeletedImages + result.DeletedBatches;
+            var outcome = ScanUiLogic.DescribeCleanupOutcome(planned, deleted, result.Failures.Count);
             UpdateCleanupResult(result, DateTime.Now);
 
             if (result.Failures.Count == 0)
             {
-                SetStatus($"清理成功：已移入回收站 {deleted} 份记录（可从回收站恢复）。");
+                SetStatus("清理成功：" + outcome + "（可从回收站恢复）。");
                 HandyControl.Controls.MessageBox.Show(
-                    "清理成功，已移入回收站（可从回收站恢复）",
+                    "清理成功：" + outcome + "（可从回收站恢复）",
                     "立即清理",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
@@ -757,10 +815,10 @@ public partial class MainWindow : HandyControl.Controls.Window
                 result.Failures.Take(3).Select(f => DescribeCleanupFailure(f)));
 
             // 失败项逐条记录不中断：这里汇总提示，剩下的留给「上次清理结果」与重试。
-            SetStatus($"清理完成：移入回收站 {deleted} 份记录，{result.Failures.Count} 份失败（可能被占用，可稍后重试）。");
+            SetStatus("清理完成：" + outcome + "（可能被占用，可稍后重试）。");
             HandyControl.Controls.MessageBox.Show(
-                $"清理完成：成功移入回收站 {deleted} 份记录，失败 {result.Failures.Count} 份。"
-                    + Environment.NewLine + "失败项（最多列 3 条）：" + detail,
+                "清理完成：" + outcome + "。" + Environment.NewLine
+                    + "失败项（最多列 3 条）：" + detail,
                 "清理结果",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);
@@ -778,11 +836,42 @@ public partial class MainWindow : HandyControl.Controls.Window
     }
 
     /// <summary>
+    /// 在后台 STA 线程执行删除：SHFileOperation（移入回收站）要求 STA 线程，
+    /// 这里每次创建一个专用的后台 STA 线程（带消息泵语义的 STA 公寓），避免占用界面线程或线程池 MTA 线程。
+    /// </summary>
+    private static Task<RetentionResult> RunCleanupAsync(RetentionPlan plan)
+    {
+        var completion = new TaskCompletionSource<RetentionResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                completion.TrySetResult(new RetentionCleaner(new RecycleBinDeleteStrategy()).Execute(plan));
+            }
+            catch (Exception ex)
+            {
+                completion.TrySetException(ex);
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "barcode-cleanup",
+        };
+
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        return completion.Task;
+    }
+
+    /// <summary>
     /// 启动后按偏好静默自动清理一次：<see cref="AppPreferences.AutoCleanupEnabled"/> 关闭时不动；
     /// 一分钟内只跑一次；任何异常只写 cleanup.log，不影响启动。
     /// </summary>
     private async Task AutoCleanupAsync()
     {
+        // 清理入口先落盘（跳过防抖）再读偏好：刚取消「自动清理」就点新批次时不能按旧偏好清理一次。
+        FlushPreferencesSave();
+
         var now = DateTime.Now;
         if (_lastAutoCleanupAt is { } last && now - last < TimeSpan.FromMinutes(1))
         {
@@ -809,7 +898,7 @@ public partial class MainWindow : HandyControl.Controls.Window
                 preferences.BatchRetentionDays,
                 currentBatchPath);
 
-            var planned = ScanUiLogic.CountCleanupRecords(plan);
+            var planned = ScanUiLogic.CountExistingCleanupRecords(plan);
             if (planned == 0)
             {
                 AppendCleanupLog(string.Format(
@@ -820,9 +909,8 @@ public partial class MainWindow : HandyControl.Controls.Window
                 return;
             }
 
-            // 删除回到界面线程执行（与手动清理一致，保证回收站行为稳定）。
-            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Background);
-            var result = new RetentionCleaner(new RecycleBinDeleteStrategy()).Execute(plan);
+            // 删除在后台 STA 线程执行（与手动清理一致）：不卡界面，回收站 P/Invoke 仍需 STA。
+            var result = await RunCleanupAsync(plan);
             var deleted = result.DeletedImages + result.DeletedBatches;
             UpdateCleanupResult(result, DateTime.Now);
             AppendCleanupLog(string.Format(
@@ -1837,11 +1925,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             _closingConfirmed = true;
 
             // 停手不足 500ms 就关窗：先把还没落盘的设置写一次，避免这次改动丢失。
-            if (_prefsSaveTimer.IsEnabled)
-            {
-                _prefsSaveTimer.Stop();
-                SavePreferencesFromUi();
-            }
+            FlushPreferencesSave();
 
             _windowClosed = true;
             _timer.Stop();

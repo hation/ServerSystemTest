@@ -59,6 +59,20 @@ public class UploadPageTests
     }
 
     [Fact]
+    public void EmbeddedPage_SerializesTranscodeWhileKeepingFourUploads()
+    {
+        var page = ReadPage();
+
+        // 上传并发仍是 4，但转码（解码 + 画布 + JPEG 编码）串行：同一时刻只允许 1 个 prepare() 在跑，
+        // 否则 4 份原始位图同时在手机内存里，峰值内存翻数倍。
+        Assert.Contains("var CONCURRENCY = 4;", page);
+        Assert.Contains("var prepareChain = Promise.resolve();", page);
+        Assert.Contains("function prepareSerial(item)", page);
+        Assert.Contains("prepareChain = task.then(", page);
+        Assert.Contains("return prepareSerial(item).then(", page);
+    }
+
+    [Fact]
     public void EmbeddedPage_AcceptsEdgeLadderIncludingSixThousand()
     {
         var page = ReadPage();
@@ -123,6 +137,17 @@ public class UploadPageTests
         Assert.Contains("MIN_BLOB_BYTES = 20480", page);
         Assert.Contains("LARGE_FILE_BYTES = 1048576", page);
         Assert.Contains("转码结果异常", page);
+    }
+
+    [Fact]
+    public void EmbeddedPage_RejectsFileLargerThanEightyMegabytesLocally()
+    {
+        var page = ReadPage();
+
+        // 与 Core 的 UploadLimits.MaxBodyBytes 对齐：超过 80MB 的照片在手机上直接判失败，不做必然 413 的上传。
+        Assert.Contains("var MAX_UPLOAD_BYTES = 80 * 1024 * 1024;", page);
+        Assert.Contains("file.size > MAX_UPLOAD_BYTES", page);
+        Assert.Contains("文件超过 80MB", page);
     }
 
     [Fact]

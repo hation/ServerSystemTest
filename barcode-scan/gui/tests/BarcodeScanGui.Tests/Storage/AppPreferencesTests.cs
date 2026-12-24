@@ -108,6 +108,43 @@ public class AppPreferencesTests
         });
     }
 
+    [Fact]
+    public void Store_MissingFields_FallBackToDefaultPerField()
+    {
+        WithTempRoot(root =>
+        {
+            var path = Path.Combine(root, "preferences.json");
+            File.WriteAllText(path, """
+                {
+                  "imageRetentionDays": 7
+                }
+                """);
+
+            var loaded = new AppPreferencesStore(path).Load();
+
+            // 只有 imageRetentionDays 时：其它字段取默认值，而不是 0 / false。
+            Assert.Equal(7, loaded.ImageRetentionDays);
+            Assert.Equal(AppPreferences.DefaultBatchRetentionDays, loaded.BatchRetentionDays);
+            Assert.True(loaded.AutoCleanupEnabled);
+            Assert.Equal(AppPreferences.DefaultMaxEdge, loaded.MaxEdge);
+            Assert.True(loaded.SaveOriginals);
+            Assert.True(loaded.AutoExport);
+            Assert.Equal(new AppPreferences(7, 90, true, 0, true, true), loaded);
+        });
+    }
+
+    [Fact]
+    public void Store_EmptyObject_ReturnsDefault()
+    {
+        WithTempRoot(root =>
+        {
+            var path = Path.Combine(root, "preferences.json");
+            File.WriteAllText(path, "{}");
+
+            Assert.Equal(AppPreferences.Default, new AppPreferencesStore(path).Load());
+        });
+    }
+
     private static void WithTempRoot(Action<string> action)
     {
         var root = Path.Combine(Path.GetTempPath(), "barcode-prefs-" + Guid.NewGuid().ToString("N"));

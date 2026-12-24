@@ -23,6 +23,7 @@ public sealed class ScanPipeline : IAsyncDisposable
     private readonly object _budgetLock = new();
     private TaskCompletionSource? _idleSignal;
     private long _inFlightPixels;
+    private int _budgetWaiters;
     private int _pending;
     private int _disposed;
     private int _abandon;
@@ -244,7 +245,17 @@ public sealed class ScanPipeline : IAsyncDisposable
                 }
             }
 
-            await gate.WaitAsync(_budgetCancel.Token).ConfigureAwait(false);
+            // 记一次「有人在等预算」：释放时按等待者数量唤醒，让所有等待者回锁内重新竞争，
+            // 否则只唤醒一个会把排队的小图饿死（大图会反复抢走腾出的份额）。
+            Interlocked.Increment(ref _budgetWaiters);
+            try
+            {
+                await gate.WaitAsync(_budgetCancel.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                Interlocked.Decrement(ref _budgetWaiters);
+            }
         }
     }
 
@@ -256,8 +267,10 @@ public sealed class ScanPipeline : IAsyncDisposable
         }
 
         Interlocked.Add(ref _inFlightPixels, -allocated);
+
         // 唤醒所有等待者重新竞争（可能过唤醒，但每个等待者都会回到锁内重新判断）。
-        _budgetAvailable.Release();
+        // 不存在等待者时也至少放 1 个许可，避免刚腾出预算时无人被唤醒（残留许可会被下一个等待者立即消费）。
+        _budgetAvailable.Release(Math.Max(1, Volatile.Read(ref _budgetWaiters)));
     }
 
     private async Task<ScanResult> DecodeAsync(UploadJob job)

@@ -21,7 +21,7 @@ public class RetentionCleanerTests
                 new[] { batchToDelete, missing },
                 0);
 
-            var result = new RetentionCleaner(strategy).Execute(plan);
+            var result = new RetentionCleaner(strategy, root).Execute(plan);
 
             Assert.Equal(1, result.DeletedImages);
             Assert.Equal(1, result.DeletedBatches);
@@ -44,7 +44,7 @@ public class RetentionCleanerTests
             Directory.CreateDirectory(imagesToClear);
 
             var strategy = new RecordingDeleteStrategy();
-            var cleaner = new RetentionCleaner(strategy);
+            var cleaner = new RetentionCleaner(strategy, root);
             var plan = new RetentionPlan(new[] { imagesToClear }, new[] { batchToDelete }, 0);
 
             var first = cleaner.Execute(plan);
@@ -73,7 +73,7 @@ public class RetentionCleanerTests
             strategy.FailPaths.Add(failingBatch);
 
             var plan = new RetentionPlan(new[] { okImages }, new[] { failingBatch }, 0);
-            var result = new RetentionCleaner(strategy).Execute(plan);
+            var result = new RetentionCleaner(strategy, root).Execute(plan);
 
             Assert.Equal(0, result.DeletedBatches);
             Assert.Equal(1, result.DeletedImages);
@@ -83,6 +83,124 @@ public class RetentionCleanerTests
             Assert.Equal(new[] { failingBatch }, result.FailedRecords);
             Assert.True(Directory.Exists(failingBatch));
         });
+    }
+
+    [Fact]
+    public void Execute_UsesPlanOutputRoot_WhenCleanerHasNone()
+    {
+        WithTempRoot(root =>
+        {
+            var batchToDelete = Path.Combine(root, "20260101-090000");
+            Directory.CreateDirectory(batchToDelete);
+
+            var strategy = new RecordingDeleteStrategy();
+            var plan = new RetentionPlan(Array.Empty<string>(), new[] { batchToDelete }, 0, root);
+
+            var result = new RetentionCleaner(strategy).Execute(plan);
+
+            Assert.Equal(1, result.DeletedBatches);
+            Assert.Empty(result.Failures);
+            Assert.Equal(new[] { batchToDelete }, strategy.Calls);
+        });
+    }
+
+    [Fact]
+    public void Execute_TargetEqualToOutputRoot_IsRejected()
+    {
+        WithTempRoot(root =>
+        {
+            var strategy = new RecordingDeleteStrategy();
+            var plan = new RetentionPlan(Array.Empty<string>(), new[] { root }, 0);
+
+            var result = new RetentionCleaner(strategy, root).Execute(plan);
+
+            Assert.Equal(0, result.DeletedBatches);
+            Assert.Empty(strategy.Calls);
+            var failure = Assert.Single(result.Failures);
+            Assert.Equal(root, failure.Path);
+            Assert.Equal("目标是输出根目录自身，跳过删除。", failure.Reason);
+            Assert.True(Directory.Exists(root));
+        });
+    }
+
+    [Fact]
+    public void Execute_TargetOutsideOutputRoot_IsRejected()
+    {
+        WithTempRoot(root =>
+        {
+            var outside = Path.Combine(root, "..", "barcode-cleaner-outside-" + Guid.NewGuid().ToString("N"), "20260101-090000");
+            Directory.CreateDirectory(outside);
+
+            try
+            {
+                var strategy = new RecordingDeleteStrategy();
+                var plan = new RetentionPlan(Array.Empty<string>(), new[] { outside }, 0);
+
+                var result = new RetentionCleaner(strategy, root).Execute(plan);
+
+                Assert.Equal(0, result.DeletedBatches);
+                Assert.Empty(strategy.Calls);
+                var failure = Assert.Single(result.Failures);
+                Assert.Equal(outside, failure.Path);
+                Assert.Equal("目标不在输出根目录之下，跳过删除。", failure.Reason);
+                Assert.True(Directory.Exists(outside));
+            }
+            finally
+            {
+                Directory.Delete(Path.GetDirectoryName(outside)!, recursive: true);
+            }
+        });
+    }
+
+    [Fact]
+    public void Execute_WithoutAnyOutputRoot_FailsClosed()
+    {
+        WithTempRoot(root =>
+        {
+            var batchToDelete = Path.Combine(root, "20260101-090000");
+            Directory.CreateDirectory(batchToDelete);
+
+            var strategy = new RecordingDeleteStrategy();
+            var plan = new RetentionPlan(Array.Empty<string>(), new[] { batchToDelete }, 0);
+
+            var result = new RetentionCleaner(strategy).Execute(plan);
+
+            Assert.Equal(0, result.DeletedBatches);
+            Assert.Empty(strategy.Calls);
+            var failure = Assert.Single(result.Failures);
+            Assert.Equal("缺少输出根目录，无法校验目标位置，跳过删除。", failure.Reason);
+            Assert.True(Directory.Exists(batchToDelete));
+        });
+    }
+
+    [Fact]
+    public void TryResolveTarget_NormalizesTrailingSeparatorAndCase()
+    {
+        Assert.True(
+            RetentionCleaner.TryResolveTarget(@"C:\output\20260101-090000\", @"c:\output\", out var target, out _));
+        Assert.Equal(@"C:\output\20260101-090000", target);
+
+        Assert.True(
+            RetentionCleaner.TryResolveTarget(@"C:\output\20260101-090000\images", @"C:\output", out target, out _));
+        Assert.Equal(@"C:\output\20260101-090000\images", target);
+    }
+
+    [Fact]
+    public void TryResolveTarget_RejectsRelativePathAndMissingRoot()
+    {
+        var foreignRoot = Path.Combine(Path.GetTempPath(), "barcode-cleaner-root-" + Guid.NewGuid().ToString("N"));
+
+        // 相对路径按当前目录解析后落在给定根之外：拒删。
+        Assert.False(
+            RetentionCleaner.TryResolveTarget(@"output\20260101-090000", foreignRoot, out var target, out var reason));
+        Assert.Equal(string.Empty, target);
+        Assert.Equal("目标不在输出根目录之下，跳过删除。", reason);
+
+        // 完全没有输出根时 fail-closed（宁可不清，也不删位置未校验的目录）。
+        Assert.False(
+            RetentionCleaner.TryResolveTarget(@"C:\output\20260101-090000", null, out target, out reason));
+        Assert.Equal(string.Empty, target);
+        Assert.Equal("缺少输出根目录，无法校验目标位置，跳过删除。", reason);
     }
 
     private sealed class RecordingDeleteStrategy : IDeleteStrategy

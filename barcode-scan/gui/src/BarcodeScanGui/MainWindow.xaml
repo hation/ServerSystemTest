@@ -186,7 +186,7 @@
                            FontSize="{StaticResource FontSize.Caption}"
                            Foreground="{DynamicResource SecondaryTextBrush}"
                            Margin="{StaticResource Spacing.XS}"/>
-                <TextBlock Text="清理只把批次目录移入回收站（可从回收站恢复），不做永久删除；当天批次与当前批次永不清理。"
+                <TextBlock Text="清理会把批次目录移入回收站（正常情况下可从回收站恢复）；不属于本程序的目录、当天批次与当前批次永不清理。"
                            FontSize="{StaticResource FontSize.Caption}"
                            Foreground="{DynamicResource SecondaryTextBrush}"
                            TextWrapping="Wrap"

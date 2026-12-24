@@ -11,7 +11,7 @@ public class ExcelColumnsTests
         var columns = ExcelColumns.For(DedupMode.Deduplicate);
 
         Assert.Equal(
-            new[] { "序号", "码内容", "码类型", "来源图片", "图内序号", "状态", "出现次数" },
+            new[] { "序号", "码内容", "码类型", "来源图片（#图内序号）", "图内序号", "状态", "出现次数" },
             columns.Select(c => c.Header));
         Assert.Equal(7, columns.Count);
         Assert.All(columns, c => Assert.True(c.Width > 0));
@@ -23,7 +23,7 @@ public class ExcelColumnsTests
         var columns = ExcelColumns.For(DedupMode.KeepAll);
 
         Assert.Equal(
-            new[] { "序号", "码内容", "码类型", "来源图片", "图内序号", "状态" },
+            new[] { "序号", "码内容", "码类型", "来源图片（#图内序号）", "图内序号", "状态" },
             columns.Select(c => c.Header));
         Assert.Equal(6, columns.Count);
     }

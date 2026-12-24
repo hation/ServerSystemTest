@@ -20,8 +20,8 @@ public class ResultAggregatorTests
     {
         var results = new List<ScanResult>
         {
-            Ok("a.jpg", 1, Hit("6901234567890")),
-            Ok("b.jpg", 2, Hit("6901234567890")),
+            Ok("a.jpg", 1, Hit("6901234567890", 1)),
+            Ok("b.jpg", 2, Hit("6901234567890", 1)),
         };
 
         var rows = ResultAggregator.Aggregate(results, DedupMode.Deduplicate);
@@ -30,10 +30,33 @@ public class ResultAggregatorTests
         Assert.Equal(1, row.Seq);
         Assert.Equal("6901234567890", row.Text);
         Assert.Equal("QR_CODE", row.Format);
-        Assert.Equal("a.jpg；b.jpg", row.SourceImages);
-        Assert.Equal(0, row.IndexInImage);
+        Assert.Equal("a.jpg#1；b.jpg#1", row.SourceImages);
+        Assert.Equal(new[] { 1, 1 }, row.SourceIndexes);
+        Assert.Equal(1, row.IndexInImage);
         Assert.Equal("已识别", row.Status);
         Assert.Equal(2, row.Occurrences);
+    }
+
+    [Fact]
+    public void Aggregate_Deduplicate_SameTextAtDifferentIndexes_KeepsEveryImageIndex()
+    {
+        // 真实批次的形态：同一个码在 IMG_4609 是第 2 个、在 IMG_4602 是第 4 个；
+        // 输入顺序刻意与上传顺序相反，输出必须按 UploadOrder 拼接。
+        var results = new List<ScanResult>
+        {
+            Ok("IMG_4602.jpg", 2, Hit("WFKD37BE", 4)),
+            Ok("IMG_4609.jpg", 1, Hit("WFKD37BE", 2)),
+        };
+
+        var rows = ResultAggregator.Aggregate(results, DedupMode.Deduplicate);
+
+        var row = Assert.Single(rows);
+        Assert.Equal("WFKD37BE", row.Text);
+        Assert.Equal(2, row.Occurrences);
+        Assert.Equal("IMG_4609.jpg#2；IMG_4602.jpg#4", row.SourceImages);
+        Assert.Equal(new[] { 2, 4 }, row.SourceIndexes);
+        Assert.Equal(2, row.IndexInImage);
+        Assert.Equal(row.SourceIndexes.Count, row.SourceImages.Split('；').Length);
     }
 
     [Fact]
@@ -41,18 +64,24 @@ public class ResultAggregatorTests
     {
         var results = new List<ScanResult>
         {
-            Ok("a.jpg", 1, Hit("6901234567890")),
-            Ok("b.jpg", 2, Hit("6901234567890")),
+            Ok("a.jpg", 1, Hit("6901234567890", 1)),
+            Ok("b.jpg", 2, Hit("6901234567890", 3)),
         };
 
         var rows = ResultAggregator.Aggregate(results, DedupMode.KeepAll);
 
         Assert.Equal(2, rows.Count);
+
         Assert.Equal(1, rows[0].Seq);
-        Assert.Equal("a.jpg", rows[0].SourceImages);
+        Assert.Equal("a.jpg#1", rows[0].SourceImages);
+        Assert.Equal(new[] { 1 }, rows[0].SourceIndexes);
+        Assert.Equal(1, rows[0].IndexInImage);
         Assert.Equal(1, rows[0].Occurrences);
+
         Assert.Equal(2, rows[1].Seq);
-        Assert.Equal("b.jpg", rows[1].SourceImages);
+        Assert.Equal("b.jpg#3", rows[1].SourceImages);
+        Assert.Equal(new[] { 3 }, rows[1].SourceIndexes);
+        Assert.Equal(3, rows[1].IndexInImage);
         Assert.Equal(1, rows[1].Occurrences);
     }
 
@@ -98,15 +127,34 @@ public class ResultAggregatorTests
     {
         var results = new List<ScanResult>
         {
-            Ok("a.jpg", 1, Hit("dup", 1), Hit("dup", 0)),
+            Ok("a.jpg", 1, Hit("dup", 3), Hit("dup", 1)),
         };
 
         var rows = ResultAggregator.Aggregate(results, DedupMode.Deduplicate);
 
         var row = Assert.Single(rows);
-        Assert.Equal("a.jpg", row.SourceImages);
+        Assert.Equal("a.jpg#1", row.SourceImages);
+        Assert.Equal(new[] { 1 }, row.SourceIndexes);
         Assert.Equal(2, row.Occurrences);
-        Assert.Equal(0, row.IndexInImage);
+        Assert.Equal(1, row.IndexInImage);
+    }
+
+    [Fact]
+    public void Aggregate_Deduplicate_MergedRow_NeverListsSameImageWithTwoIndexes()
+    {
+        var results = new List<ScanResult>
+        {
+            Ok("a.jpg", 1, Hit("shared", 1), Hit("shared", 3)),
+            Ok("b.jpg", 2, Hit("shared", 2)),
+        };
+
+        var rows = ResultAggregator.Aggregate(results, DedupMode.Deduplicate);
+
+        var row = Assert.Single(rows);
+        Assert.Equal(3, row.Occurrences);
+        Assert.Equal("a.jpg#1；b.jpg#2", row.SourceImages);
+        Assert.Equal(new[] { 1, 2 }, row.SourceIndexes);
+        Assert.DoesNotContain("a.jpg#3", row.SourceImages);
     }
 
     [Fact]
@@ -115,7 +163,7 @@ public class ResultAggregatorTests
         var results = new List<ScanResult>
         {
             Ok("a.jpg", 1, Hit("shared", 3, "QR_CODE")),
-            Ok("b.jpg", 2, Hit("shared", 0, "CODE_128")),
+            Ok("b.jpg", 2, Hit("shared", 1, "CODE_128")),
         };
 
         var rows = ResultAggregator.Aggregate(results, DedupMode.Deduplicate);
@@ -123,7 +171,8 @@ public class ResultAggregatorTests
         var row = Assert.Single(rows);
         Assert.Equal(3, row.IndexInImage);
         Assert.Equal("QR_CODE", row.Format);
-        Assert.Equal("a.jpg；b.jpg", row.SourceImages);
+        Assert.Equal("a.jpg#3；b.jpg#1", row.SourceImages);
+        Assert.Equal(new[] { 3, 1 }, row.SourceIndexes);
     }
 
     [Fact]
@@ -201,6 +250,8 @@ public class ResultAggregatorTests
         Assert.Equal("—", row.Text);
         Assert.Equal(0, row.IndexInImage);
         Assert.Equal(imageName, row.SourceImages);
+        Assert.Equal(new[] { 0 }, row.SourceIndexes);
+        Assert.DoesNotContain("#", row.SourceImages);
         Assert.Equal(expectedStatus, row.Status);
         Assert.Equal(1, row.Occurrences);
     }

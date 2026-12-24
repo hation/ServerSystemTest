@@ -25,8 +25,8 @@ public class ExcelExporterTests
         {
             var results = new List<ScanResult>
             {
-                Ok("a.jpg", 1, Hit("6901234567890")),
-                Ok("b.jpg", 2, Hit("6901234567890")),
+                Ok("IMG_4602.jpg", 2, Hit("WFKD37BE", 4)),
+                Ok("IMG_4609.jpg", 1, Hit("WFKD37BE", 2)),
             };
 
             var path = ExcelExporter.Export(batch, results, DedupMode.Deduplicate, SampleTime, out var error);
@@ -37,10 +37,32 @@ public class ExcelExporterTests
 
             var sheet = ReadEntry(path!, "xl/worksheets/sheet1.xml");
             Assert.Contains("码内容", sheet);
-            Assert.Contains("来源图片", sheet);
+            Assert.Contains("来源图片（#图内序号）", sheet);
             Assert.Contains("出现次数", sheet);
-            Assert.Contains("a.jpg；b.jpg", sheet);
+            Assert.Contains("IMG_4609.jpg#2；IMG_4602.jpg#4", sheet);
+            Assert.Contains("#2；", sheet);
+            Assert.Contains("#4", sheet);
             Assert.Contains("<t>2</t>", sheet);
+        });
+    }
+
+    [Fact]
+    public void Export_Deduplicate_MergedRowNeverRepeatsOneImageWithTwoIndexes()
+    {
+        WithTempBatch(batch =>
+        {
+            var results = new List<ScanResult>
+            {
+                Ok("a.jpg", 1, Hit("shared", 1), Hit("shared", 3)),
+                Ok("b.jpg", 2, Hit("shared", 2)),
+            };
+
+            var path = ExcelExporter.Export(batch, results, DedupMode.Deduplicate, SampleTime, out var error);
+
+            Assert.Null(error);
+            var sheet = ReadEntry(path!, "xl/worksheets/sheet1.xml");
+            Assert.Contains("a.jpg#1；b.jpg#2", sheet);
+            Assert.DoesNotContain("a.jpg#3", sheet);
         });
     }
 
@@ -51,8 +73,8 @@ public class ExcelExporterTests
         {
             var results = new List<ScanResult>
             {
-                Ok("a.jpg", 1, Hit("dup")),
-                Ok("b.jpg", 2, Hit("dup")),
+                Ok("a.jpg", 1, Hit("dup", 1)),
+                Ok("b.jpg", 2, Hit("dup", 3)),
             };
 
             var path = ExcelExporter.Export(batch, results, DedupMode.KeepAll, SampleTime, out var error);
@@ -60,6 +82,8 @@ public class ExcelExporterTests
             Assert.Null(error);
             var sheet = ReadEntry(path!, "xl/worksheets/sheet1.xml");
             Assert.DoesNotContain("出现次数", sheet);
+            Assert.Contains("a.jpg#1", sheet);
+            Assert.Contains("b.jpg#3", sheet);
             Assert.Contains("r=\"A3\"", sheet);
         });
     }
@@ -80,6 +104,7 @@ public class ExcelExporterTests
             var sheet = ReadEntry(path!, "xl/worksheets/sheet1.xml");
             Assert.Contains("未识别", sheet);
             Assert.Contains("bad.jpg", sheet);
+            Assert.DoesNotContain("bad.jpg#", sheet);
         });
     }
 

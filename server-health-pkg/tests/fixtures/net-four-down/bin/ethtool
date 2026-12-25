@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# 夹具：假 ethtool（net-four-down）
+# -S 故意用 mlx5 风格前缀（rx_crc_errors_phy 等），验证"键名按子串模糊匹配后归一化"；
+#    另带 rx_discards_phy，验证 rx 丢弃不会被算进 tx_discard。
+# -m 提供 vendor/PN/RX power/temp/alarm 五项，其中一条 alarm 为 On。
+_if_bdf() {
+  case "${1-}" in
+    enp1s0f0np0) printf '0000:01:00.0' ;;
+    enp1s0f1np1) printf '0000:01:00.1' ;;
+    enp2s0f0np0) printf '0000:02:00.0' ;;
+    enp2s0f1np1) printf '0000:02:00.1' ;;
+    *) printf '' ;;
+  esac
+}
+
+case "${1-}" in
+  -i)
+    printf 'driver: mlx5_core\nversion: 24.10-1.1.1\nfirmware-version: 16.35.2000\nbus-info: %s\n' "$(_if_bdf "${2-}")"
+    ;;
+  -S)
+    cat <<'EOF'
+NIC statistics:
+     rx_packets: 1234
+     tx_packets: 1234
+     rx_discards_phy: 7
+     rx_crc_errors_phy: 2
+     rx_symbol_err_phy: 3
+     link_down_events_phy: 5
+     tx_discard_phy: 1
+EOF
+    ;;
+  -m)
+    cat <<'EOF'
+Identifier                                : 0x03 (SFP)
+Vendor name                               : Mellanox
+Vendor OUI                                : 00:02:c9
+Vendor PN                                 : MFM1T02A-SR
+Vendor rev                                : A3
+Receiver signal average optical power     : 0.5000 mW / -3.01 dBm
+Module temperature                        : 41.00 degrees C / 105.80 degrees F
+Laser bias current high alarm             : Off
+Module temperature high alarm             : Off
+RX power low alarm                        : On
+EOF
+    ;;
+  --show-fec)
+    printf 'FEC parameters for %s:\n\tConfigured FEC encodings: Auto\n\tActive FEC encoding: Off\n' "${2-}"
+    ;;
+  *)
+    printf 'ethtool: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

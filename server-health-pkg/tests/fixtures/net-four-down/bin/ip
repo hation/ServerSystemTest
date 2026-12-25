@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# 夹具：假 ip（net-four-down：四个口全 DOWN、无 IP、无默认路由）
+# 夹具 root 约定：/sys/class/net/<if>/device 是普通目录（readlink -f 原样返回，末段即 BDF），
+# 这样夹具在 Windows 上也能提交，不必依赖软链。
+case "$*" in
+  '-br link')
+    cat <<'EOF'
+lo               UNKNOWN        00:00:00:00:00:00
+enp1s0f0np0      DOWN           3c:fd:fe:b1:22:10 <BROADCAST,MULTICAST>
+enp1s0f1np1      DOWN           3c:fd:fe:b1:22:11 <BROADCAST,MULTICAST>
+enp2s0f0np0      DOWN           3c:fd:fe:b1:22:12 <BROADCAST,MULTICAST>
+enp2s0f1np1      DOWN           3c:fd:fe:b1:22:13 <BROADCAST,MULTICAST>
+EOF
+    ;;
+  '-br addr')
+    cat <<'EOF'
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp1s0f0np0      DOWN
+enp1s0f1np1      DOWN
+enp2s0f0np0      DOWN
+enp2s0f1np1      DOWN
+EOF
+    ;;
+  'route show default' | '-4 route show default' | '-6 route show default')
+    : # 无默认路由
+    ;;
+  *)
+    printf 'ip: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

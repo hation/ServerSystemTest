@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# 夹具：假 nmcli（模拟 NetworkManager 没装/没运行 → rc=1，不算"有连接配置"）
+printf 'Error: NetworkManager is not running.\n' >&2
+exit 1

@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# 夹具：假 readlink —— 只回答 netdev→BDF 这一问题。
+# 真实 sysfs 里 /sys/class/net/<if>/device 是指向 PCI 设备目录的软链，解析后末段是 BDF；
+# 但 BDF 含冒号（0000:01:00.0），NTFS 不允许这种文件名，夹具无法用真实目录表达，
+# 所以这里按 ifname 直接给出"解析后的路径"（末段即 BDF），与实现取 basename 的逻辑对齐。
+# 其它路径按真实实现透传，保持 readlink 的原有语义。
+case "${1-}" in
+  -f | -e | -m | -n) path=${2-} ;;
+  *) path=${1-} ;;
+esac
+
+case "$path" in
+  */sys/class/net/enp1s0f0np0/device) printf '/sys/devices/pci0000:00/0000:00:01.0/0000:01:00.0\n' ;;
+  */sys/class/net/enp1s0f1np1/device) printf '/sys/devices/pci0000:00/0000:00:01.0/0000:01:00.1\n' ;;
+  */sys/class/net/enp2s0f0np0/device) printf '/sys/devices/pci0000:00/0000:00:02.0/0000:02:00.0\n' ;;
+  */sys/class/net/enp2s0f1np1/device) printf '/sys/devices/pci0000:00/0000:00:02.0/0000:02:00.1\n' ;;
+  *)
+    for p in /usr/bin/readlink /bin/readlink; do
+      if [ -x "$p" ]; then
+        exec "$p" "$@"
+      fi
+    done
+    printf 'readlink: 夹具找不到真实实现\n' >&2
+    exit 127
+    ;;
+esac

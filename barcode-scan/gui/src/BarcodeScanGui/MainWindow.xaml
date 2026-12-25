@@ -107,8 +107,9 @@
                   <TextBlock x:Name="StatCodes" Text="0" FontSize="{StaticResource FontSize.Subtitle}"/>
                 </StackPanel>
                 <StackPanel>
-                  <TextBlock Text="用时" Foreground="{DynamicResource SecondaryTextBrush}"/>
-                  <TextBlock x:Name="StatElapsed" Text="00:00" FontSize="{StaticResource FontSize.Subtitle}"/>
+                  <TextBlock Text="识别用时" Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="StatElapsed" Text="00:00" FontSize="{StaticResource FontSize.Subtitle}"
+                             ToolTip="从图片开始处理（JPEG 载入之前）计时，含载入与灰度转换；等待手机上传的空档不计入"/>
                 </StackPanel>
               </UniformGrid>
             </hc:Card>
@@ -234,13 +235,14 @@
                          Margin="{StaticResource Spacing.XS}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,12,0">
-              <TextBlock Text="用时" FontSize="{StaticResource FontSize.Caption}"
+              <TextBlock Text="识别用时" FontSize="{StaticResource FontSize.Caption}"
                          Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
               <TextBlock x:Name="SummaryElapsed" Text="00:00" FontWeight="Bold" VerticalAlignment="Center"
+                         ToolTip="从图片开始处理（JPEG 载入之前）计时，含载入与灰度转换；等待手机上传的空档不计入"
                          Margin="{StaticResource Spacing.XS}"/>
             </StackPanel>
             <StackPanel Orientation="Horizontal" Margin="0,0,12,0"
-                        ToolTip="平均单张耗时：按本批次每张图的实测解码耗时取均值（暂无结果显示 —）">
+                        ToolTip="每张实测解码耗时的平均值（含未识别/失败照片，按 0 ms 计入；不含 JPEG 载入与灰度转换）">
               <TextBlock Text="平均单张耗时" FontSize="{StaticResource FontSize.Caption}"
                          Foreground="{DynamicResource SecondaryTextBrush}" VerticalAlignment="Center"/>
               <TextBlock x:Name="SummaryAverage" Text="—" FontWeight="Bold" VerticalAlignment="Center"

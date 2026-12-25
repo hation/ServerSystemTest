@@ -682,6 +682,292 @@ public class ScanPipelineTests
         Assert.Empty(results);
     }
 
+    [Fact]
+    public async Task JobStarted_RaisedOnlyAfterPixelBudgetGrantedAndOncePerJob()
+    {
+        const long budget = ScanPipeline.DefaultPixelBudget; // 64MP
+        const long cost = 32_000_000;                        // 每张 32MP：只容得下 2 张同时解码
+
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 3; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var decodeStarted = new SemaphoreSlim(0);
+        var jobStarted = new SemaphoreSlim(0);
+        var startedCount = 0;
+        var decodeStartedOrders = new ConcurrentQueue<int>();
+        var results = new ConcurrentQueue<ScanResult>();
+
+        var pipeline = new ScanPipeline(
+            3,
+            async (job, ct) =>
+            {
+                decodeStartedOrders.Enqueue(job.UploadOrder);
+                decodeStarted.Release();
+                await gates[job.UploadOrder].Task.WaitAsync(ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue,
+            budget,
+            _ => cost);
+
+        pipeline.JobStarted += (_, _) =>
+        {
+            Interlocked.Increment(ref startedCount);
+            jobStarted.Release();
+        };
+
+        try
+        {
+            for (var order = 1; order <= 3; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            Assert.True(await jobStarted.WaitAsync(Timeout));
+            Assert.True(await jobStarted.WaitAsync(Timeout));
+            Assert.True(await decodeStarted.WaitAsync(Timeout));
+            Assert.True(await decodeStarted.WaitAsync(Timeout));
+            Assert.Equal(2, Volatile.Read(ref startedCount));
+
+            // 第 3 张还卡在预算等待上：JobStarted 不得在拿到预算前提前触发。
+            Assert.False(await jobStarted.WaitAsync(TimeSpan.FromMilliseconds(300)));
+            Assert.Equal(2, Volatile.Read(ref startedCount));
+            Assert.Equal(2 * cost, pipeline.InFlightPixels);
+            Assert.Equal(3, pipeline.PendingCount);
+
+            Assert.True(decodeStartedOrders.TryDequeue(out var first));
+            Assert.True(decodeStartedOrders.TryDequeue(out var second));
+
+            // 腾出一份预算后，第 3 张才拿到预算并触发 JobStarted。
+            gates[first].SetResult(true);
+            Assert.True(await jobStarted.WaitAsync(Timeout));
+            Assert.True(await decodeStarted.WaitAsync(Timeout));
+            Assert.Equal(3, Volatile.Read(ref startedCount));
+
+            gates[second].SetResult(true);
+            Assert.True(decodeStartedOrders.TryDequeue(out var third));
+            gates[third].SetResult(true);
+
+            await pipeline.WaitIdleAsync(CancellationToken.None);
+
+            // 每个任务只触发一次，3 个任务共 3 次。
+            Assert.Equal(3, Volatile.Read(ref startedCount));
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(0, pipeline.InFlightPixels);
+            Assert.Equal(3, results.Count);
+        }
+        finally
+        {
+            foreach (var gate in gates.Values)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Idle_TwoWorkersFinishTogether_RaisesOnceAndStopsRecognitionClock()
+    {
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 2; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var started = new SemaphoreSlim(0);
+        var idleSignal = new SemaphoreSlim(0);
+        var idleCount = 0;
+        var clock = new RecognitionClock();
+        var results = new ConcurrentQueue<ScanResult>();
+
+        var pipeline = new ScanPipeline(
+            2,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gates[job.UploadOrder].Task.WaitAsync(ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue);
+
+        // 与 ScanSession 相同接法：解码开始累加、管线空闲停表。
+        pipeline.JobStarted += (_, _) => clock.NotifyDecodeStarted();
+        pipeline.Idle += (_, _) =>
+        {
+            Interlocked.Increment(ref idleCount);
+            clock.NotifyIdle();
+            idleSignal.Release();
+        };
+
+        try
+        {
+            pipeline.Enqueue(Job(1));
+            pipeline.Enqueue(Job(2));
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(clock.IsRunning);
+
+            // 两个 worker 同时收尾：若「pending 减到 0」不在锁内判定，两边都会以为还有在途而漏停表。
+            await Task.WhenAll(
+                Task.Run(() => gates[1].SetResult(true)),
+                Task.Run(() => gates[2].SetResult(true)));
+
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(Timeout);
+            Assert.True(await idleSignal.WaitAsync(Timeout), "pending 归零后没有触发 Idle");
+
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(2, results.Count);
+            Assert.False(clock.IsRunning);
+
+            // 并发收尾只能有一次归零通知：多一次 Idle 就会把新一轮的计时提前停掉。
+            Assert.Equal(1, Volatile.Read(ref idleCount));
+        }
+        finally
+        {
+            foreach (var gate in gates.Values)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task CancelPending_DropsQueuedJobsAndStopsRecognitionClockWhenInFlightDrains()
+    {
+        var gate = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var started = new SemaphoreSlim(0);
+        var idleSignal = new SemaphoreSlim(0);
+        var clock = new RecognitionClock();
+        var results = new ConcurrentQueue<ScanResult>();
+
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gate.Task.WaitAsync(ct);
+                return OkOutcome("RUNNING");
+            },
+            results.Enqueue);
+
+        pipeline.JobStarted += (_, _) => clock.NotifyDecodeStarted();
+        pipeline.Idle += (_, _) =>
+        {
+            clock.NotifyIdle();
+            idleSignal.Release();
+        };
+
+        try
+        {
+            for (var order = 1; order <= 3; order++)
+            {
+                pipeline.Enqueue(Job(order));
+            }
+
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.Equal(3, pipeline.PendingCount);
+            Assert.True(clock.IsRunning);
+
+            // 排队中的 2 张被丢弃：pending 由 3 减到 1，仍在跑的那张继续计时。
+            pipeline.CancelPending();
+            Assert.Equal(1, pipeline.PendingCount);
+
+            gate.SetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(Timeout);
+            Assert.True(await idleSignal.WaitAsync(Timeout), "pending 归零后没有触发 Idle");
+
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.False(clock.IsRunning);
+            Assert.Single(results);
+        }
+        finally
+        {
+            gate.TrySetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await pipeline.DisposeAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Idle_EnqueuedAfterIdle_RestartsRecognitionClock()
+    {
+        var gates = new ConcurrentDictionary<int, TaskCompletionSource<bool>>();
+        for (var order = 1; order <= 2; order++)
+        {
+            gates[order] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        var started = new SemaphoreSlim(0);
+        var idleSignal = new SemaphoreSlim(0);
+        var idleCount = 0;
+        var clock = new RecognitionClock();
+        var results = new ConcurrentQueue<ScanResult>();
+
+        var pipeline = new ScanPipeline(
+            1,
+            async (job, ct) =>
+            {
+                started.Release();
+                await gates[job.UploadOrder].Task.WaitAsync(ct);
+                return OkOutcome($"TASK-{job.UploadOrder}");
+            },
+            results.Enqueue);
+
+        pipeline.JobStarted += (_, _) => clock.NotifyDecodeStarted();
+        pipeline.Idle += (_, _) =>
+        {
+            Interlocked.Increment(ref idleCount);
+            clock.NotifyIdle();
+            idleSignal.Release();
+        };
+
+        try
+        {
+            pipeline.Enqueue(Job(1));
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(clock.IsRunning);
+
+            gates[1].SetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(Timeout);
+            Assert.True(await idleSignal.WaitAsync(Timeout), "第一张收尾后没有触发 Idle");
+            Assert.False(clock.IsRunning);
+
+            // 空闲后又入队一张：新一轮 JobStarted 必须让时钟重新跑起来，收尾后再停（而不是停在第一轮的 0）。
+            pipeline.Enqueue(Job(2));
+            Assert.True(await started.WaitAsync(Timeout));
+            Assert.True(clock.IsRunning);
+
+            gates[2].SetResult(true);
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(Timeout);
+            Assert.True(await idleSignal.WaitAsync(Timeout), "第二张收尾后没有触发 Idle");
+
+            Assert.Equal(2, Volatile.Read(ref idleCount));
+            Assert.Equal(0, pipeline.PendingCount);
+            Assert.Equal(2, results.Count);
+            Assert.False(clock.IsRunning);
+        }
+        finally
+        {
+            foreach (var gate in gates.Values)
+            {
+                gate.TrySetResult(true);
+            }
+
+            await pipeline.WaitIdleAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(5));
+            await pipeline.DisposeAsync();
+        }
+    }
+
     private static UploadJob Job(int order, string batchId = "") =>
         new UploadJob($@"C:\fake\images\img{order}.jpg", $"img{order}.jpg", order, batchId);
 

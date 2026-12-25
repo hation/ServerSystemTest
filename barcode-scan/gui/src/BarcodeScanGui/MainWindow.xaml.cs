@@ -46,7 +46,6 @@ public partial class MainWindow : HandyControl.Controls.Window
     private string _filterKeyword = string.Empty;
 
     private ScanSession? _session;
-    private DateTime _batchStartedAt = DateTime.Now;
     private int _lastUploadCount;
     private DedupMode _dedupMode = DedupMode.Deduplicate;
     private bool _linkGuard;
@@ -180,7 +179,6 @@ public partial class MainWindow : HandyControl.Controls.Window
             // 会话的画质档位跟界面当前选择对齐（默认原图：桌面不额外缩放，手机端受 16MP 画布兜底）。
             session.SetMaxEdge(SelectedMaxEdge());
 
-            _batchStartedAt = DateTime.Now;
             _rows.Clear();
             _results.Clear();
             _pendingReidentify.Clear();
@@ -376,7 +374,8 @@ public partial class MainWindow : HandyControl.Controls.Window
         StatFailed.Text = stats.FailedImages.ToString();
         StatCodes.Text = stats.CodeCount.ToString();
 
-        var elapsed = ScanUiLogic.FormatElapsed(DateTime.Now - _batchStartedAt);
+        // 用时=识别用时：只累计真正解码的时间，等待手机上传的空档不计入；没有会话/还没解码时保持 00:00。
+        var elapsed = ScanUiLogic.FormatElapsed(_session?.RecognitionElapsed ?? TimeSpan.Zero);
         StatElapsed.Text = elapsed;
 
         // 识别情况页：精简汇总，与上面同一套结果（行视图）+ 同一刷新入口，避免两套数据源不一致。
@@ -1625,7 +1624,6 @@ public partial class MainWindow : HandyControl.Controls.Window
             _rows.Clear();
             _results.Clear();
             _pendingReidentify.Clear();
-            _batchStartedAt = DateTime.Now;
             _exportGate.ResetBatch();
             _lastUploadCount = 0;
             UpdateEmptyHint();

@@ -69,6 +69,19 @@ public sealed class ScanPipeline : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// worker 取到任务并拿到像素预算、真正开始解码前触发（在 worker 线程上；在图片载入与灰度转换之前）。
+    /// 仅作观测钩子（例如累计识别用时），不参与排队/预算/取消语义；订阅方异常不影响解码。
+    /// </summary>
+    public event EventHandler? JobStarted;
+
+    /// <summary>
+    /// 在途任务归零（pending 由「有待处理任务」回落到空闲）时触发，在任意线程（worker 或 <see cref="CancelPending"/> 调用方）。
+    /// 「减到 0」的判定与 pending 递减在同一把锁内完成，所以多个 worker 同时收尾时也只会有一次归零通知。
+    /// 仅作观测钩子（例如停止识别计时），订阅方异常不影响解码流程。
+    /// </summary>
+    public event EventHandler? Idle;
+
     public static int DefaultWorkerCount(int processorCount) => Math.Clamp(processorCount, 2, MaxWorkerCount);
 
     public int PendingCount => Volatile.Read(ref _pending);
@@ -127,18 +140,8 @@ public sealed class ScanPipeline : IAsyncDisposable
             return;
         }
 
-        TaskCompletionSource? signal = null;
-        lock (_pendingLock)
-        {
-            _pending -= dropped;
-            if (_pending == 0)
-            {
-                signal = _idleSignal;
-                _idleSignal = null;
-            }
-        }
-
-        signal?.TrySetResult();
+        // 丢弃排队任务也可能把 pending 减到 0（例如关窗兜底时队列里已无在途），此时 CompletePending 会一并通知空闲。
+        CompletePending(dropped);
     }
 
     /// <summary>正常释放：丢弃排队任务，等在途解码跑完（回调照常上报）。</summary>
@@ -187,6 +190,7 @@ public sealed class ScanPipeline : IAsyncDisposable
             try
             {
                 allocated = await AcquirePixelBudgetAsync(job).ConfigureAwait(false);
+                RaiseJobStarted();
                 var result = await DecodeAsync(job).ConfigureAwait(false);
 
                 if (Volatile.Read(ref _abandon) == 0)
@@ -300,19 +304,71 @@ public sealed class ScanPipeline : IAsyncDisposable
         }
     }
 
-    private void OnJobReported()
+    private void RaiseJobStarted()
+    {
+        var handler = JobStarted;
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handler(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // 观测钩子由调用方提供，其异常不得终止 worker 或影响本次解码。
+        }
+    }
+
+    private void RaiseIdle()
+    {
+        var handler = Idle;
+        if (handler is null)
+        {
+            return;
+        }
+
+        try
+        {
+            handler(this, EventArgs.Empty);
+        }
+        catch (Exception)
+        {
+            // 观测钩子由调用方提供，其异常不得终止 worker。
+        }
+    }
+
+    /// <summary>
+    /// 锁内递减 pending 并判定是否归零；确认仍然归零才触发 <see cref="Idle"/>，再唤醒 <see cref="WaitIdleAsync"/>。
+    /// 归零判定必须与递减在同一把锁内，否则多个 worker 同时收尾时两边都会以为「还有在途」而漏掉空闲通知。
+    /// </summary>
+    private void CompletePending(int count)
     {
         TaskCompletionSource? signal = null;
+        bool idle;
         lock (_pendingLock)
         {
-            _pending--;
-            if (_pending == 0)
+            _pending -= count;
+            idle = _pending == 0;
+            if (idle)
             {
                 signal = _idleSignal;
                 _idleSignal = null;
             }
         }
 
+        // 锁内归零到锁外通知之间可能有 Enqueue（它在锁内自增，并已让 worker 开始解码）：
+        // 重读一次 pending 才通知，避免 Idle 把计时停在新一轮解码的中途。
+        if (idle && Volatile.Read(ref _pending) == 0)
+        {
+            // 先通知空闲（例如停表），再唤醒等待者：WaitIdleAsync 返回时订阅方已看到空闲状态。
+            RaiseIdle();
+        }
+
         signal?.TrySetResult();
     }
+
+    private void OnJobReported() => CompletePending(1);
 }

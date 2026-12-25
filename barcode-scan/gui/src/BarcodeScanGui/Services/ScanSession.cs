@@ -81,11 +81,11 @@ public sealed class ScanSession : IAsyncDisposable
         public bool Done { get; set; }
     }
 
-    private readonly string _outputRoot;
     private readonly string _token;
     private readonly Action<ScanResult> _onResult;
     private readonly Action<string> _onStatus;
     private readonly ScanPipeline _pipeline;
+    private readonly RecognitionClock _clock = new();
     private readonly DecodeLogWriter _decodeLog;
     private readonly SemaphoreSlim _serverGate = new(1, 1);
 
@@ -100,14 +100,12 @@ public sealed class ScanSession : IAsyncDisposable
     private int _disposed;
 
     private ScanSession(
-        string outputRoot,
         string token,
         Batch batch,
         IReadOnlyList<NetworkCandidate> candidates,
         Action<ScanResult> onResult,
         Action<string> onStatus)
     {
-        _outputRoot = outputRoot;
         _token = token;
         _batch = batch;
         _candidates = candidates;
@@ -121,6 +119,13 @@ public sealed class ScanSession : IAsyncDisposable
             OnPipelineResult,
             PixelBudget,
             EstimatePixelCost);
+
+        // 识别用时：worker 开始处理一张图时（JPEG 载入之前）累加，管线 pending 归零（空闲）时停止，
+        // 所以单张图的 JPEG 载入与灰度转换计入用时，等待手机上传的空档不计入。
+        // 停表判定交给 ScanPipeline 在锁内做（多个 worker 同时收尾时只会通知一次 Idle），
+        // 不在结果回调里读 PendingCount 推断，否则并发收尾会漏停表、时钟一直跑。
+        _pipeline.JobStarted += (_, _) => _clock.NotifyDecodeStarted();
+        _pipeline.Idle += (_, _) => _clock.NotifyIdle();
     }
 
     /// <summary>访问链接变化（切换网卡 / 画质 / 端口或批次重启）时触发；可能在非界面线程。</summary>
@@ -170,6 +175,12 @@ public sealed class ScanSession : IAsyncDisposable
             }
         }
     }
+
+    /// <summary>
+    /// 识别用时：本批次累计的识别时段（从第一张图开始处理算起，早于 JPEG 载入，因此包含载入与灰度转换；
+    /// 队列空着等手机上传的空档不计入）；线程安全，可在界面线程随时读取。
+    /// </summary>
+    public TimeSpan RecognitionElapsed => _clock.Elapsed;
 
     public int InFlightCount => _pipeline.PendingCount;
 
@@ -229,7 +240,6 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         var session = new ScanSession(
-            outputRoot,
             UploadToken.Create(),
             CreateBatch(outputRoot),
             candidates,
@@ -405,37 +415,6 @@ public sealed class ScanSession : IAsyncDisposable
         }
 
         return Task.CompletedTask;
-    }
-
-    /// <summary>开新批次：清队列、清结果、换输出目录，并在后台把上传服务重新绑定到新目录。</summary>
-    public void ResetBatch()
-    {
-        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-
-        var previous = _batch;
-        _pipeline.CancelPending();
-        CleanupTempDirectory(previous);
-
-        var batch = CreateBatch(_outputRoot);
-        _batch = batch;
-        PublishActivity();
-        _ = ResetBatchServerAsync(previous, batch);
-    }
-
-    /// <summary>新批次的服务重启：失败时删掉还没收到任何图片的新批次目录，并把批次切回上一批。</summary>
-    private async Task ResetBatchServerAsync(Batch previous, Batch batch)
-    {
-        var started = await RestartServerAsync(batch).ConfigureAwait(false);
-
-        if (started || Volatile.Read(ref _disposed) != 0 || batch != _batch)
-        {
-            return;
-        }
-
-        TryDeleteEmptyBatch(batch);
-        _batch = previous;
-        PublishActivity();
-        RaiseLinkChanged();
     }
 
     public async ValueTask DisposeAsync()

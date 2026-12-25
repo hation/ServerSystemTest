@@ -1,5 +1,14 @@
 #!/usr/bin/env bash
-# 夹具：假 ip（net-four-down：四个口全 DOWN、无 IP、无默认路由）
+# 夹具：假 ip（net-four-down：四个口分别表达"三种 down"里的每一种 + 一个已配置 L3 的口）
+#
+#   管理 down    enp1s0f0np0  无 IFF_UP（flags 0x1002），carrier 读不到（内核 EINVAL → 夹具无该文件）
+#   物理 down    enp1s0f1np1  IFF_UP + carrier=0 + operstate=down（插了线但链路没起来）
+#   有链路无 L3  enp2s0f0np0  IFF_UP + carrier=1 + operstate=up，但只有 fe80:: 与 169.254.（不可路由）
+#   已配置 L3    enp2s0f1np1  IFF_UP + carrier=1 + operstate=up + 可路由地址 10.20.30.40/24
+#
+# 管理 down 的口真机上读 carrier 会 EINVAL，所以这里**不能**同时给它 carrier=0 ——
+# 那正是旧夹具的问题："admin_up=no 且 carrier=0" 在真机上不可能同时出现。
+#
 # 夹具 root 约定：/sys/class/net/<if>/device 是普通目录（readlink -f 原样返回，末段即 BDF），
 # 这样夹具在 Windows 上也能提交，不必依赖软链。
 case "$*" in
@@ -7,18 +16,20 @@ case "$*" in
     cat <<'EOF'
 lo               UNKNOWN        00:00:00:00:00:00
 enp1s0f0np0      DOWN           3c:fd:fe:b1:22:10 <BROADCAST,MULTICAST>
-enp1s0f1np1      DOWN           3c:fd:fe:b1:22:11 <BROADCAST,MULTICAST>
-enp2s0f0np0      DOWN           3c:fd:fe:b1:22:12 <BROADCAST,MULTICAST>
-enp2s0f1np1      DOWN           3c:fd:fe:b1:22:13 <BROADCAST,MULTICAST>
+enp1s0f1np1      DOWN           3c:fd:fe:b1:22:11 <BROADCAST,MULTICAST,UP>
+enp2s0f0np0      UP             3c:fd:fe:b1:22:12 <BROADCAST,MULTICAST,UP,LOWER_UP>
+enp2s0f1np1      UP             3c:fd:fe:b1:22:13 <BROADCAST,MULTICAST,UP,LOWER_UP>
 EOF
     ;;
   '-br addr')
+    # 没有地址的口只有 if + 状态两列（NF=2），用来覆盖"完全没地址"这条路径；
+    # 第三个口只有 link-local（fe80:: 与 169.254.）→ 有效 L3 地址数必须算成 0。
     cat <<'EOF'
 lo               UNKNOWN        127.0.0.1/8 ::1/128
 enp1s0f0np0      DOWN
 enp1s0f1np1      DOWN
-enp2s0f0np0      DOWN
-enp2s0f1np1      DOWN
+enp2s0f0np0      UP             169.254.10.5/16 fe80::3efd:feff:feb1:2212/64
+enp2s0f1np1      UP             10.20.30.40/24 fe80::3efd:feff:feb1:2213/64
 EOF
     ;;
   'route show default' | '-4 route show default' | '-6 route show default')

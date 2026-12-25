@@ -12,21 +12,36 @@
 #                            没有标志块（老 iproute2 / ip 缺失）时退到 /sys/class/net/<if>/flags 的 IFF_UP
 #   speed_mb                 /sys/class/net/<if>/speed（链路 down 时内核给负值 → 不写）
 #   bdf                      readlink -f /sys/class/net/<if>/device 的末段（非 PCI 网口 → 不写）
-#   role                     默认路由出口 → mgmt；有地址但不是默认出口 → data；都判不出 → 不写
+#   role                     默认路由出口 → mgmt（按 `ip route` 判）；有**有效 L3 地址**（不含回环
+#                            与 link-local，见 _net_ip_addr）但不是默认出口 → data；
+#                            两者都不成立 → 不写（"有链路没配 L3"不写 data，见 l3_configured）
+#   l3_addr_count             ip -br addr 里该口的有效（可路由）地址数；已排除回环、IPv6
+#                            link-local（fe80::/10）与 IPv4 link-local（169.254/16）。
+#                            能采到该口就写（0 也是有效事实）；ip 缺失/超时 → 不写
+#   l3_configured            yes|no —— yes：有效地址数 > 0；no：ip -br addr 采到了该口但有效地址数
+#                            为 0（只有 fe80::/169.254/回环）→ **"未配置 L3"**；
+#                            ip -br addr 采不到（命令缺失/超时）时不写（采不到 ≠ 未配置）
+#                            真实系统上任何 admin-up 的口都有内核自动生成的 fe80::，所以
+#                            "地址条数 > 0"不能当成"配了 L3"
 #   crc_err / symbol_err / link_down_events / tx_discard    full：ethtool -S 归一化（见下）
 #   module.vendor / module.rx_power_dbm / module.temp_c / module.alarm   full：ethtool -m
 # nic.<bdf>.*
 #   driver                   fast：/sys/bus/pci/devices/<bdf>/uevent 的 DRIVER=，取不到再退 ethtool -i
 #   netdev_count             fast：该 BDF 下的 netdev 个数；sysfs PCI 里的以太网设备（class 0x0200）
-#                            即使没有 netdev 也写 0 —— "驱动绑定了但没网口"（NET-003）靠这条
-# net.route.default.count    fast：`ip route show default` + `ip -6 route show default` 的 default 行数
+#                            即使没有 netdev 也写 0 —— "驱动绑定了但没网口"（NET-003）靠这条。
+#                            例外：netdev→BDF 映射不完整（有网口解析不出 BDF，或 readlink 缺失）
+#                            时**整体不写**这个 key —— 那时计数必然偏小，写成 0 会让每块网卡
+#                            都被规则层误报成"驱动绑定但无网口"
+# net.route.default.count    fast：`ip route show default` + `ip -6 route show default` 的 default 行数；
+#                            只有 v4 与 v6 **都** rc=0 才写（单族失败时 0 分不清"真无"与"没查成"）
 # net.dns.count              fast：/etc/resolv.conf 的 nameserver 行数
 # net.mgmt.method            fast：netplan | nmcli | ifcfg | none
 #
 # 三种 down 必须分清（不得把管理 down 误判成硬件坏），判据全在上面这些 fact 里：
 #   管理 down   ：admin_up=no（operstate 一般也是 down）
 #   物理 down   ：admin_up=yes 且 carrier=0（或 operstate=down）
-#   L3 未配置   ：carrier=1 但没有 role（无地址且非默认出口），且 net.route.default.count=0
+#   L3 未配置   ：carrier=1、l3_configured=no（只有 fe80:: / 169.254 / 回环）、无 role，
+#                 且 net.route.default.count=0
 #
 # 约束：
 #   - 系统文件一律经 read_sys（自动拼 $SH_ROOT），命令一律经 run_cmd（超时 + 退出码入 .rc）
@@ -46,7 +61,8 @@ SH_NET_FULL_TIMEOUT=${SH_NET_FULL_TIMEOUT:-20}
 
 _NET_IFS=''          # 网口名（换行分隔）
 _NET_LINK_PARSED=''  # ip -br link：if\tstate\tadmin_up\tline
-_NET_ADDR_PARSED=''  # ip -br addr：if\taddr_count\tline
+_NET_ADDR_PARSED=''  # ip -br addr：if\t有效地址数\t地址条数\tline
+_NET_MAP_INCOMPLETE='' # 非空 = netdev→BDF 映射不可信的原因 → 整体不写 nic.netdev_count
 _NET_DEFDEV=''       # 默认路由出口（第一个 default 行的 dev）
 _NET_DEF_COUNT=''    # 默认路由行数（空 = 采不到）
 _NET_DEF_EVIDENCE='' # 默认路由计数证据
@@ -129,13 +145,16 @@ _net_link_field() {
   ' <<<"$_NET_LINK_PARSED"
 }
 
-# _net_addr_field <if> <count|line>：从 `ip -br addr` 解析结果取值
+# _net_addr_field <if> <valid|total|line>：从 `ip -br addr` 解析结果取值
+#   valid = 有效 L3 地址数（已排除回环 / link-local），total = 地址条数
 _net_addr_field() {
   local want_if=${1-} field=${2-}
   [ -n "$_NET_ADDR_PARSED" ] || return 1
   awk -F'\t' -v i="$want_if" -v f="$field" '
     $1 == i {
-      print (f == "count" ? $2 : $3)
+      if (f == "valid") print $2
+      else if (f == "total") print $3
+      else print $4
       found = 1
       exit
     }
@@ -188,7 +207,14 @@ _net_ip_link() {
   ' "$out")
 }
 
-# _net_ip_addr：`ip -br addr` → 每口地址条数（role 与"未配置 L3"判据用）
+# _net_ip_addr：`ip -br addr` → 每口"有效 L3 地址"条数（role / l3_configured 判据）
+#
+# 只数**有效 L3 地址**：排除 IPv6 link-local（fe80::/10）、IPv4 link-local（169.254/16）、
+# 回环（127.*、::1）。真实系统上任何 admin-up 的口都有内核自动生成的 IPv6 link-local，
+# 把它算成"有地址"会让"未配置 L3"这个状态永远不可达、把口误标成 role=data。
+#
+# 一个地址都没有的口（`ip -br addr` 里只有 if + 状态，NF=2）也要收进来：它同样是
+# "采到了且有效地址数为 0"，缺了这行 l3_configured=no 就会在纯 IPv4/无地址的口上丢失。
 _net_ip_addr() {
   local raw out rc
   raw=$(_net_raw_dir) || return 0
@@ -197,18 +223,30 @@ _net_ip_addr() {
   run_cmd "$SH_NET_TIMEOUT" "$out" ip -br addr
   rc=$(_net_rc "$out")
   if [ "$rc" != 0 ]; then
-    log_info "ip -br addr 不可用（rc=$rc），role 只能按默认路由判"
+    log_info "ip -br addr 不可用（rc=$rc），role 只能按默认路由判，l3_configured 不写"
     return 0
   fi
   _NET_ADDR_PARSED=$(awk '
-    NF <= 2 { next }
-    { print $1 "\t" (NF - 2) "\t" NR }
+    NF == 0 { next }
+    {
+      valid = 0
+      for (i = 3; i <= NF; i++) {
+        a = tolower($i)
+        sub(/\/.*$/, "", a)          # 去掉前缀长度（fe80::1%eth0/64 → fe80::1%eth0）
+        if (a == "" || a == "::1") continue                              # IPv6 回环
+        if (a ~ /^127\./) continue                                       # IPv4 回环
+        if (a ~ /^169\.254\./) continue                                  # IPv4 link-local
+        if (a ~ /^fe[89ab][0-9a-f]*:/) continue                           # IPv6 link-local fe80::/10
+        valid++
+      }
+      print $1 "\t" valid "\t" (NF > 2 ? NF - 2 : 0) "\t" NR
+    }
   ' "$out")
 }
 
 # _net_ip_route：v4/v6 的 default 路由计数 + 默认出口（net.route.default.count / role 依据）
 _net_ip_route() {
-  local raw out4 out6 rc4 rc6 f c line file
+  local raw out4 out6 rc4 rc6 f c line file ok_files miss
   raw=$(_net_raw_dir) || return 0
   out4="$raw/net-ip-route-default-v4.txt"
   out6="$raw/net-ip-route-default-v6.txt"
@@ -225,13 +263,19 @@ _net_ip_route() {
     return 0
   fi
 
+  # 只统计采到的族（失败的族留原始输出，含 stderr）
+  ok_files=''
+  if [ "$rc4" = 0 ]; then
+    ok_files=$out4
+  fi
+  if [ "$rc6" = 0 ]; then
+    ok_files="${ok_files:+$ok_files }$out6"
+  fi
+
   c=0
   line=''
   file=''
-  for f in "$out4" "$out6"; do
-    if [ "$(_net_rc "$f")" != 0 ]; then
-      continue
-    fi
+  for f in $ok_files; do
     c=$((c + $(awk '/^default[[:space:]]/ { n++ } END { print n + 0 }' "$f")))
     if [ -z "$line" ]; then
       line=$(awk '/^default[[:space:]]/ { print NR; exit }' "$f")
@@ -241,21 +285,44 @@ _net_ip_route() {
     fi
   done
 
-  _NET_DEF_COUNT=$c
   if [ -n "$file" ]; then
     _NET_DEF_EVIDENCE=$(_net_evidence "$file" "$line")
-    _NET_DEFDEV=$(awk '/^default[[:space:]]/ {
-        for (i = 1; i < NF; i++) {
-          if ($i == "dev") { print $(i + 1); exit }
-        }
-      }' "$out4" "$out6")
-  else
+    # 默认出口也允许只用采到的那一族：单族失败不该把 mgmt 这个信息一起丢掉
+    for f in $ok_files; do
+      if [ -n "$_NET_DEFDEV" ]; then
+        break
+      fi
+      _NET_DEFDEV=$(awk '/^default[[:space:]]/ {
+          for (i = 1; i < NF; i++) {
+            if ($i == "dev") { print $(i + 1); exit }
+          }
+        }' "$f")
+    done
+  fi
+
+  if [ "$rc4" != 0 ] || [ "$rc6" != 0 ]; then
+    # 单族失败时不能写 0：0 既可能"真没有默认路由"也可能是"那一族没查成"，
+    # 两种含义混在一个 0 里会让规则层对 NET-005 误报/漏报。
+    # 两族的 rc（.rc）与失败输出都留在 raw/ 里，日志里点名没采到的那一族，报告可回溯。
+    miss=''
+    if [ "$rc4" != 0 ]; then
+      miss='IPv4（ip route show default）'
+    fi
+    if [ "$rc6" != 0 ]; then
+      miss="${miss:+$miss + }IPv6（ip -6 route show default）"
+    fi
+    log_info "默认路由未采到：$miss（v4 rc=$rc4 / v6 rc=$rc6），不写 net.route.default.count（采不到 ≠ 没有默认路由）"
+    return 0
+  fi
+
+  if [ -z "$file" ]; then
     # 计数为 0 时两份原始输出都是空的，行号没有落点：另写一份带结论的说明文件作证据，
     # 保证每条 fact 都能回溯（同 detect_env 处理 secure_boot 无结论的做法）。
     printf 'ip route show default / ip -6 route show default 均无 default 行（v4 rc=%s，v6 rc=%s）\n' \
       "$rc4" "$rc6" >"$raw/net-route-default-none.txt"
     _NET_DEF_EVIDENCE=$(_net_evidence net-route-default-none.txt 1)
   fi
+  _NET_DEF_COUNT=$c
   _net_add net net.route.default.count "$_NET_DEF_COUNT" "$_NET_DEF_EVIDENCE" \
     "v4+v6 default 行数=$_NET_DEF_COUNT"
 }
@@ -264,7 +331,7 @@ _net_ip_route() {
 _net_if_facts() {
   local ifname=${1-} raw=${2-} map=${3-} i_parsed=${4-}
   local dump="$raw/net-sys-$ifname.txt"
-  local v ln rc bdf rl hex drv out
+  local v ln rc bdf rl rl_rc hex drv out valid total ev
 
   : >"$dump"
 
@@ -318,13 +385,13 @@ _net_if_facts() {
     esac
   fi
 
-  # speed_mb：链路 down 时内核给 -1（无符号读时是 4294967295），只认正整数
+  # speed_mb：链路 down 时内核给 -1（无符号读时是 4294967295），两者都不是有效速率
   if v=$(read_sys "/sys/class/net/$ifname/speed" 2>/dev/null); then
     v=$(_net_trim "$v")
     case "$v" in
-      '' | *[!0-9]*) ;;
+      '' | *[!0-9]*) ;; # 负值与其它非数字（含 -1）在这里就被排除
       *)
-        if [ "$v" -gt 0 ]; then
+        if [ "$v" -gt 0 ] && [ "$v" -ne 4294967295 ]; then
           ln=$(_net_dump "$dump" "speed = $v")
           _net_add net "net.$ifname.speed_mb" "$v" "$(_net_evidence "net-sys-$ifname.txt" "$ln")" "speed=${v}Mb"
         fi
@@ -335,8 +402,9 @@ _net_if_facts() {
   # bdf：readlink -f <if>/device 末段（软链/目录都成立）
   rl="$raw/net-readlink-$ifname.txt"
   run_cmd "$SH_NET_TIMEOUT" "$rl" readlink -f "$SH_ROOT/sys/class/net/$ifname/device"
+  rl_rc=$(_net_rc "$rl")
   bdf=''
-  if [ "$(_net_rc "$rl")" = 0 ]; then
+  if [ "$rl_rc" = 0 ]; then
     v=$(_net_trim "$(<"$rl")")
     bdf=${v##*/}
     _net_bdf_ok "$bdf" || bdf=''
@@ -344,18 +412,41 @@ _net_if_facts() {
   if [ -n "$bdf" ]; then
     _net_add net "net.$ifname.bdf" "$bdf" "$(_net_evidence "net-readlink-$ifname.txt" 1)" "$bdf"
     printf '%s\t%s\n' "$ifname" "$bdf" >>"$map"
+  else
+    # 映射缺口：readlink 命令缺失（rc=127），或该口确实挂了 PCI 设备却解析不出 BDF。
+    # 只要有一处缺口，全部网口的 netdev_count 都会偏小 → 记下来，nic_facts 整体不写。
+    if [ "$rl_rc" = 127 ]; then
+      _NET_MAP_INCOMPLETE="readlink 不可用（rc=127），网口 $ifname 的 BDF 解析不出"
+    elif [ -e "$SH_ROOT/sys/class/net/$ifname/device" ] || [ -L "$SH_ROOT/sys/class/net/$ifname/device" ]; then
+      _NET_MAP_INCOMPLETE="网口 $ifname 有 device 但解析不出 BDF（readlink rc=$rl_rc）"
+    fi
   fi
 
-  # role：默认出口 → mgmt；有地址但非默认出口 → data；都判不出就不写
+  # role / l3_configured / l3_addr_count：
+  #   l3_addr_count 只数**有效**（可路由）地址 —— 排除回环、fe80::/10、169.254/16；
+  #   只有内核自动生成的 link-local 不算"配了 L3"，否则"未配置 L3"这个状态永远不可达。
+  ln=$(_net_addr_field "$ifname" line) || ln=''
+  valid=''
+  if [ -n "$ln" ]; then
+    valid=$(_net_addr_field "$ifname" valid) || valid=''
+    total=$(_net_addr_field "$ifname" total) || total=''
+    ev=$(_net_evidence net-ip-br-addr.txt "$ln")
+    _net_add net "net.$ifname.l3_addr_count" "${valid:-0}" "$ev" \
+      "有效 L3 地址 ${valid:-0} 个（共 ${total:-0} 个，已排除回环 / fe80:: / 169.254.）"
+    if [ "${valid:-0}" -gt 0 ]; then
+      _net_add net "net.$ifname.l3_configured" yes "$ev" "有效 L3 地址 ${valid} 个"
+    else
+      _net_add net "net.$ifname.l3_configured" no "$ev" "只有回环 / link-local 或没有地址"
+    fi
+  fi
+
+  # role：默认出口 → mgmt（按 ip route 判）；已配置 L3 但不是默认出口 → data；都不成立 → 不写
   if [ -n "${_NET_DEFDEV:-}" ] && [ "$ifname" = "$_NET_DEFDEV" ]; then
     _net_add net "net.$ifname.role" mgmt "${_NET_DEF_EVIDENCE:-$(_net_evidence net-ip-br-link.txt 1)}" \
       "default dev=$ifname"
-  else
-    ln=$(_net_addr_field "$ifname" line) || ln=''
-    if [ -n "$ln" ]; then
-      _net_add net "net.$ifname.role" data "$(_net_evidence net-ip-br-addr.txt "$ln")" \
-        "有地址但不是默认出口"
-    fi
+  elif [ "${valid:-0}" -gt 0 ]; then
+    _net_add net "net.$ifname.role" data "$(_net_evidence net-ip-br-addr.txt "$ln")" \
+      "有有效 L3 地址（${valid} 个）但不是默认出口"
   fi
 
   # ethtool -i：驱动名（nic.<bdf>.driver 的兜底来源，同时留 raw 供交叉核对）
@@ -379,6 +470,7 @@ _net_interfaces() {
   : >"$map"
   : >"$i_parsed"
   _NET_IFS=''
+  _NET_MAP_INCOMPLETE=''
   for d in "$SH_ROOT"/sys/class/net/*; do
     [ -d "$d" ] || continue
     ifname=${d##*/}
@@ -399,6 +491,12 @@ _net_nic_facts() {
   map="$raw/net-bdf-netdev.txt"
   out="$raw/net-bdf-map.txt"
   : >"$out"
+
+  # netdev→BDF 映射不完整时计数必然偏小，写 0 会让规则层对**每块**网卡都报 NET-003
+  # （"驱动绑定了但没网口"），所以宁可整体不写这个 key（规则层退 SKIP），只写能确定的 driver。
+  if [ -n "${_NET_MAP_INCOMPLETE:-}" ]; then
+    log_warn "netdev→BDF 映射不完整（$_NET_MAP_INCOMPLETE），不写 nic.<bdf>.netdev_count（计数偏小会把每块卡误报成无网口）"
+  fi
 
   # 1) sysfs PCI 里的以太网设备（class 0x0200xx）：没生成 netdev 的也在这里
   if [ -d "$SH_ROOT/sys/bus/pci/devices" ]; then
@@ -451,7 +549,9 @@ _net_nic_facts() {
     printf '%s\t%s\t%s\n' "$bdf" "$count" "${drv:--}" >>"$out"
     line=$(awk 'END { print NR }' "$out")
     ev=$(_net_evidence net-bdf-map.txt "$line")
-    _net_add nic "nic.$bdf.netdev_count" "$count" "$ev" "netdev=$count driver=${drv:--}"
+    if [ -z "${_NET_MAP_INCOMPLETE:-}" ]; then
+      _net_add nic "nic.$bdf.netdev_count" "$count" "$ev" "netdev=$count driver=${drv:--}"
+    fi
     _net_add nic "nic.$bdf.driver" "$drv" "$ev" "$drv"
   done
 }

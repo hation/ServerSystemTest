@@ -34,8 +34,27 @@ have() {
   command -v "$1" >/dev/null 2>&1
 }
 
+# _kill_group <pid> <SIG>：pid 是进程组长时按进程组终止（连带孙进程），否则退化为只杀该 pid
+_kill_group() {
+  local pid=${1-}
+  local sig=${2-}
+  kill -"$sig" -"$pid" 2>/dev/null && return 0
+  kill -"$sig" "$pid" 2>/dev/null
+  return 0
+}
+
 # run_cmd <timeout_s> <outfile> <cmd...>
 #   stdout+stderr 落 <outfile>，退出码写 <outfile>.rc，超时写 124；本函数恒返回 0，调用方读 .rc
+#
+# 脱敏归属（约定，勿改）：run_cmd 不做任何过滤，raw 证据保持原样落盘。可能含凭据的输出由
+# **调用方**在用完后立刻过一层 `sanitize_text`（`sanitize_text < raw/x.txt > raw/x.redacted.txt`，
+# 或采集时直接 `cmd | sanitize_text > raw/x.txt`）。判定层只读 facts/，不受影响。
+#
+# 超时实现按可用性三档降级：
+#   1) 有 GNU timeout → `timeout -k 5 N`（目标机 Ubuntu/Kylin 都走这档）；
+#   2) 无 timeout 有 setsid → setsid 让作业自成会话+进程组，超时按进程组 kill；
+#   3) 两者都没有 → 临时打开作业控制（set -m）让后台作业自成进程组，超时按进程组 kill。
+# 2/3 都是按**进程组**终止，避免只杀直接子进程而把孙进程（如 bash -c 'sleep 30' 里的 sleep）留下。
 run_cmd() {
   local timeout_s=${1-}
   local outfile=${2-}
@@ -45,33 +64,46 @@ run_cmd() {
   : >"$outfile"
   rm -f "$rc_file"
 
-  local rc=0
   if have timeout; then
     timeout -k 5 "$timeout_s" "$@" >"$outfile" 2>&1
-    rc=$?
-  else
-    "$@" >"$outfile" 2>&1 &
-    local pid=$!
-    local waited=0
-    while kill -0 "$pid" 2>/dev/null; do
-      if [ "$waited" -ge "$timeout_s" ]; then
-        kill -TERM "$pid" 2>/dev/null
-        sleep 1
-        if kill -0 "$pid" 2>/dev/null; then
-          kill -KILL "$pid" 2>/dev/null
-        fi
-        wait "$pid" 2>/dev/null
-        printf '%s\n' 124 >"$rc_file"
-        return 0
-      fi
-      sleep 1
-      waited=$((waited + 1))
-    done
-    wait "$pid"
-    rc=$?
+    printf '%s\n' "$?" >"$rc_file"
+    return 0
   fi
 
-  printf '%s\n' "$rc" >"$rc_file"
+  local prev_monitor=0
+  case $- in *m*) prev_monitor=1 ;; esac
+
+  # 退化路径整体放进子 shell：`exec 2>/dev/null` 把作业控制的 "[1]+ Terminated" 通知丢掉，
+  # 避免污染调用方 stderr；子 shell 自身阻塞轮询，run_cmd 仍是同步语义。
+  # 调用方已处于作业控制模式时不再重复 set -m（子 shell 里再开会改变其作业分组语义）。
+  (
+    exec 2>/dev/null
+    if have setsid; then
+      setsid "$@" >"$outfile" 2>&1 &
+    else
+      [ "$prev_monitor" -eq 1 ] || set -m
+      "$@" >"$outfile" 2>&1 &
+    fi
+    bg_pid=$!
+    bg_waited=0
+    while kill -0 "$bg_pid" 2>/dev/null; do
+      if [ "$bg_waited" -ge "$timeout_s" ]; then
+        _kill_group "$bg_pid" TERM
+        sleep 1
+        if kill -0 "$bg_pid" 2>/dev/null; then
+          _kill_group "$bg_pid" KILL
+        fi
+        wait "$bg_pid"
+        printf '124\n' >"$rc_file"
+        exit 0
+      fi
+      sleep 1
+      bg_waited=$((bg_waited + 1))
+    done
+    wait "$bg_pid"
+    printf '%s\n' "$?" >"$rc_file"
+  )
+
   return 0
 }
 

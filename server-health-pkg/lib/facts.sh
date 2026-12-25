@@ -4,11 +4,60 @@
 # facts/<domain>.tsv 每行 5 列，\t 分隔：
 #   <key>	<value>	<source>	<evidence_file>:<line_range>	<raw_excerpt>
 #
+# 契约（后续 14 个任务的采集器/规则引擎都按这里来，改动需评审）：
 # - key 小写 + 点分层级，同一 key 允许多行（多网口/多盘/多传感器）。
-# - source 取 SH_FACT_SOURCE（默认 in-band），取值域：
+# - key 字符集限 `[A-Za-z0-9._:-]` 与通配符 `*`（`*` 仅用于 fact_count 的模式参数；
+#   fact_add 的 key 也允许带 `*` 以便夹具直接造聚合行）。含其它字符直接拒绝写入。
+#   domain 字符集限 `[A-Za-z0-9_-]`（domain 会拼进文件名，必须掐死路径分隔符）。
+# - evidence 必填且非空：空证据的 fact 无法回溯，直接拒绝写入。
+# - 写入前把 key/value/evidence/excerpt 里的制表符、换行、回车压成空格，保证列数恒为 5。
+#
+# source 取值域（白名单，非法值拒绝写入）：
 #   in-band / oob-ipmi / redfish / os / vendor-cli / manual
-# - 写入前把 key/value/evidence/excerpt 里的制表符与换行压成空格，保证列数恒为 5。
-# - 判定层只读 facts/，不读 raw/。
+# 取值优先级（裁定）：fact_add 第 6 个参数 > 环境变量 SH_FACT_SOURCE > 默认 in-band。
+#   1) 绝大多数采集器什么都不用做，默认就是 in-band；
+#   2) 带外/厂商 CLI 采集器**推荐**用作用域助手，避免粘性全局态串味：
+#        with_fact_source redfish collect_bmc_redfish      # 期间写 redfish，函数返回后自动复位
+#   3) 也可以 `export SH_FACT_SOURCE=redfish`，但**必须在采集器入口显式复位**
+#      （不起子 shell 时会一直生效，后续 in-band 采集器会被错标）：
+#        export SH_FACT_SOURCE=redfish; collect_bmc_redfish; fact_source_reset
+#   4) 单条特例直接给第 6 参数：fact_add nic k v ev '' vendor-cli
+#
+# fact_get 空值语义（写死，勿改）：
+#   - key 不存在（或缺文件）→ 返回 1，不输出；
+#   - key 存在但 value 为空 → 返回 0，输出空串（"读不到就不写行"由采集器负责，
+#     既然写了行就说明这条 fact 存在，只是值为空）。
+#
+# 判定层只读 facts/，不读 raw/。
+
+# 合法 source 白名单
+_FACT_SOURCES='in-band oob-ipmi redfish os vendor-cli manual'
+
+# _fact_source_ok <src>：白名单校验，0 = 合法
+_fact_source_ok() {
+  case "${1-}" in
+    in-band | oob-ipmi | redfish | os | vendor-cli | manual) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# _fact_key_ok <key>：字符集校验，0 = 合法
+_fact_key_ok() {
+  case "${1-}" in
+    '') return 1 ;;
+    *[!A-Za-z0-9._:-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# _fact_domain_ok <domain>：字符集校验，0 = 合法
+_fact_domain_ok() {
+  case "${1-}" in
+    '') return 1 ;;
+    *[!A-Za-z0-9_-]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
 
 # _fact_flatten <str>：制表符、换行、回车 → 空格
 _fact_flatten() {
@@ -17,6 +66,47 @@ _fact_flatten() {
   s=${s//$'\n'/ }
   s=${s//$'\r'/ }
   printf '%s' "$s"
+}
+
+# fact_source_reset：把 SH_FACT_SOURCE 复位成默认（in-band）
+# 采集器入口/出口用它清掉粘性全局态；不写死 export 值，交给 fact_add 的默认值。
+fact_source_reset() {
+  unset SH_FACT_SOURCE
+  return 0
+}
+
+# with_fact_source <src> <cmd...>：在作用域内以指定 source 执行命令，返回后复位
+#   用法：with_fact_source redfish collect_bmc_redfish
+# 用 push/pop（不套子 shell），这样被调函数里的其它副作用（写 raw/、计数）照常生效。
+with_fact_source() {
+  local src=${1-}
+  shift
+
+  if ! _fact_source_ok "$src"; then
+    log_err "非法 source: $src（允许：$_FACT_SOURCES）"
+    return 1
+  fi
+  if [ "$#" -eq 0 ]; then
+    log_err "with_fact_source 需要至少一个命令"
+    return 1
+  fi
+
+  local prev_set=${SH_FACT_SOURCE+set}
+  local prev=${SH_FACT_SOURCE-}
+
+  SH_FACT_SOURCE=$src
+  export SH_FACT_SOURCE
+  "$@"
+  local rc=$?
+
+  if [ -n "$prev_set" ]; then
+    SH_FACT_SOURCE=$prev
+    export SH_FACT_SOURCE
+  else
+    unset SH_FACT_SOURCE
+  fi
+
+  return $rc
 }
 
 # fact_reset：清空本次运行的 facts 输出目录
@@ -34,22 +124,35 @@ fact_reset() {
   return 0
 }
 
-# fact_add <domain> <key> <value> <evidence> [excerpt]
+# fact_add <domain> <key> <value> <evidence> [excerpt] [source]
+#   source 优先级：第 6 参数 > SH_FACT_SOURCE > in-band，三者统一过白名单。
 fact_add() {
   local domain=${1-}
   local key=${2-}
   local value=${3-}
   local evidence=${4-}
   local excerpt=${5:-}
+  local source=${6:-${SH_FACT_SOURCE:-in-band}}
   local dir=${FACTS_DIR:-}
-  local source=${SH_FACT_SOURCE:-in-band}
 
   if [ -z "$dir" ]; then
     log_err "FACTS_DIR 未设置，无法写 fact"
     return 1
   fi
-  if [ -z "$domain" ] || [ -z "$key" ]; then
-    log_err "fact_add 需要 domain 与 key"
+  if ! _fact_domain_ok "$domain"; then
+    log_err "非法 domain: '$domain'（只允许 [A-Za-z0-9_-]）"
+    return 1
+  fi
+  if ! _fact_key_ok "$key"; then
+    log_err "非法 fact key: '$key'（只允许 [A-Za-z0-9._:-] 与 *）"
+    return 1
+  fi
+  if [ -z "$evidence" ]; then
+    log_err "fact_add 的 evidence 不能为空（key=$key）"
+    return 1
+  fi
+  if ! _fact_source_ok "$source"; then
+    log_err "非法 source: '$source'（允许：$_FACT_SOURCES）"
     return 1
   fi
   if ! mkdir -p "$dir"; then
@@ -65,7 +168,8 @@ fact_add() {
     "$(_fact_flatten "$excerpt")" >>"$dir/$domain.tsv"
 }
 
-# fact_get <domain> <key>：精确匹配 key，取第一行的值；缺文件或缺 key 返回 1
+# fact_get <domain> <key>：精确匹配 key，取第一行的值
+#   key 不存在 → 返回 1；key 存在但值为空 → 返回 0 并输出空串（详见文件头）
 fact_get() {
   local domain=${1-}
   local key=${2-}
@@ -74,16 +178,16 @@ fact_get() {
     return 1
   fi
   local value
-  value=$(awk -F'\t' -v k="$key" '$1 == k { print $2; exit }' "$file")
-  if [ -z "$value" ]; then
+  value=$(awk -F'\t' -v k="$key" '$1 == k { print $2; found = 1; exit } END { exit(found ? 0 : 1) }' "$file")
+  if [ "$?" -ne 0 ]; then
     return 1
   fi
   printf '%s\n' "$value"
 }
 
 # _fact_glob_to_re <glob>：只把 * 与 ? 当通配符，其余正则元字符转字面量
-# 用 [x] 包裹转义，避免反斜杠被 awk -v 吃掉；fact key 由采集器生成，限定 [a-z0-9.:_-]，
-# 因此 \ 与 ^ 不做特殊处理。
+# 用 [x] 包裹转义，避免反斜杠被 awk -v 吃掉；fact key 已由 _fact_key_ok 限定字符集，
+# 所以 \ ^ $ 这类字符到不了这里。
 _fact_glob_to_re() {
   local glob=${1-}
   local re='^'

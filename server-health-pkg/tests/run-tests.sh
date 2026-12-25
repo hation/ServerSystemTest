@@ -5,6 +5,10 @@
 #   bash tests/run-tests.sh            # 跑全部用例
 #   bash tests/run-tests.sh test_facts # 只跑某个用例文件
 #
+# 环境变量：
+#   SH_TEST_CASES_DIR  覆盖用例目录（默认 tests/cases）；test_framework.sh 用它把本 runner
+#                      指向临时目录里的迷你用例，验证"测试框架自身失效"这类场景。
+#
 # 供用例使用的环境变量：
 #   SH_TMP    本次运行的临时目录
 #   CASE_DIR  当前用例的夹具目录（tests/fixtures/<用例名>，不存在则退到 $SH_TMP/work/<用例名>），
@@ -105,14 +109,18 @@ run_case() {
   )
   sub_rc=$?
 
-  local line case_marked=0
+  local line
+  local tc_pass=0 tc_fail=0
+  local case_marked=0 case_fail_flag=0 case_fail_msg=''
   while IFS= read -r line; do
     case "$line" in
       '#TC PASS '*)
+        tc_pass=$((tc_pass + 1))
         PASS=$((PASS + 1))
         printf '  PASS %s\n' "${line#\#TC PASS }"
         ;;
       '#TC FAIL '*)
+        tc_fail=$((tc_fail + 1))
         FAIL=$((FAIL + 1))
         printf '  FAIL %s\n' "${line#\#TC FAIL }"
         ;;
@@ -121,6 +129,8 @@ run_case() {
         ;;
       '#CASE FAIL '*)
         case_marked=1
+        case_fail_flag=1
+        case_fail_msg=${line#\#CASE FAIL }
         ;;
       *)
         # 子 shell 的普通输出（命令报错、断言明细等）原样透出，便于定位
@@ -129,23 +139,32 @@ run_case() {
     esac
   done <<<"$output"
 
-  if [ "$sub_rc" -ne 0 ]; then
-    # 子 shell 异常/断言失败：拿不到 #CASE 标记时补记，保证不会漏成 PASS
-    if [ "$case_marked" -eq 0 ]; then
-      FAIL=$((FAIL + 1))
-      printf '  FAIL %s（子 shell 异常退出 rc=%s，可能触发 set -u 或用例内 exit）\n' \
-        "$case_name" "$sub_rc"
-    fi
-  elif [ "$case_marked" -eq 0 ]; then
-    # 子 shell 正常退出但没打印 #CASE 标记：视为用例写错，同样不放过
+  # 框架级失败兜底：子 shell 崩溃 / 用例文件里没有 testcase_ / 缺 #CASE 标记，
+  # 都必须自己记一条 FAIL。绝不能因为"#CASE 行出现过"就把这种用例放过（曾经假绿过）。
+  local frame_fail=0 frame_msg=''
+  if [ "$case_marked" -eq 0 ]; then
+    frame_fail=1
+    frame_msg="$case_name（子 shell 异常退出 rc=$sub_rc，可能触发 set -u 或用例内 exit；已完成 $tc_pass 个 testcase）"
+  elif [ "$case_fail_flag" -eq 1 ] && [ "$tc_fail" -eq 0 ]; then
+    frame_fail=1
+    frame_msg=${case_fail_msg:-"$case_name（标记为失败但没有任何失败的 testcase）"}
+  fi
+  if [ "$frame_fail" -eq 1 ]; then
     FAIL=$((FAIL + 1))
-    printf '  FAIL %s（缺少 #CASE 结果标记）\n' "$case_name"
+    printf '  FAIL %s\n' "$frame_msg"
   fi
 
-  printf '  -> %s\n' "$([ "$sub_rc" -eq 0 ] && echo PASS || echo FAIL)"
+  # 显示口径与计数口径一致：只有"没有任何 testcase 失败且无框架级失败"才叫 PASS
+  if [ "$frame_fail" -eq 0 ] && [ "$tc_fail" -eq 0 ] && [ "$sub_rc" -eq 0 ]; then
+    printf '  -> PASS\n'
+  else
+    printf '  -> FAIL\n'
+  fi
 }
 
-for case_file in "$SH_TEST_DIR"/cases/*.sh; do
+CASES_DIR=${SH_TEST_CASES_DIR:-$SH_TEST_DIR/cases}
+
+for case_file in "$CASES_DIR"/*.sh; do
   [ -f "$case_file" ] || continue
   run_case "$case_file"
 done

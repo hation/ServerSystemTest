@@ -6,8 +6,8 @@
 #
 # 契约（后续 14 个任务的采集器/规则引擎都按这里来，改动需评审）：
 # - key 小写 + 点分层级，同一 key 允许多行（多网口/多盘/多传感器）。
-# - key 字符集限 `[A-Za-z0-9._:-]` 与通配符 `*`（`*` 仅用于 fact_count 的模式参数；
-#   fact_add 的 key 也允许带 `*` 以便夹具直接造聚合行）。含其它字符直接拒绝写入。
+# - key 字符集限 `[A-Za-z0-9._:-]`，**不允许 `*` 与 `?`**：通配只属于 fact_count 的
+#   pattern 参数，采集器写进来的 key 必须是一条确定的事实。含其它字符直接拒绝写入。
 #   domain 字符集限 `[A-Za-z0-9_-]`（domain 会拼进文件名，必须掐死路径分隔符）。
 # - evidence 必填且非空：空证据的 fact 无法回溯，直接拒绝写入。
 # - 写入前把 key/value/evidence/excerpt 里的制表符、换行、回车压成空格，保证列数恒为 5。
@@ -144,7 +144,7 @@ fact_add() {
     return 1
   fi
   if ! _fact_key_ok "$key"; then
-    log_err "非法 fact key: '$key'（只允许 [A-Za-z0-9._:-] 与 *）"
+    log_err "非法 fact key: '$key'（只允许 [A-Za-z0-9._:-]，不含通配符 * 与 ?）"
     return 1
   fi
   if [ -z "$evidence" ]; then
@@ -185,9 +185,18 @@ fact_get() {
   printf '%s\n' "$value"
 }
 
-# _fact_glob_to_re <glob>：只把 * 与 ? 当通配符，其余正则元字符转字面量
-# 用 [x] 包裹转义，避免反斜杠被 awk -v 吃掉；fact key 已由 _fact_key_ok 限定字符集，
-# 所以 \ ^ $ 这类字符到不了这里。
+# _fact_glob_to_re <glob>：把 fact_count 的 pattern 转成 ERE，**只把 * 与 ? 当通配符**，
+# 其余字符一律按字面量匹配（含正则元字符 . ^ $ + ( ) { } | [ ] 与反斜杠）。
+#
+# 两个坑都在这儿踩过，改动前先读：
+#   1) 反斜杠不能靠 `awk -v re=…` 传：-v 会自己解释转义序列（gawk 会打
+#      "escape sequence `\[' treated as plain `['"），正则里的 `\.` `\^` 会被吃掉。
+#      所以 fact_count 改用 ENVIRON 传（见下），本函数可以放心输出带反斜杠的 ERE。
+#   2) case 模式里写 '\\' 表示"**两个**字面反斜杠"，匹配不到单个 `\`；必须写 '\'。
+#      （已实测：写成 '\\' 时 `a\b` 会被原样透传成 `^a\b$`，gawk 把 `\b` 当退格符。）
+#
+# `[` `]` 用 POSIX 括号表达式 `[[]` / `[]]` 转义（gawk/mawk/nawk 一致），不用 `\[` `\]`
+# （POSIX ERE 未定义，各实现行为不一致）。
 _fact_glob_to_re() {
   local glob=${1-}
   local re='^'
@@ -198,7 +207,9 @@ _fact_glob_to_re() {
       '*') re+='.*' ;;
       '?') re+='.' ;;
       '.') re+='[.]' ;;
-      '+' | '(' | ')' | '|' | '{' | '}' | '[' | ']') re+="[$ch]" ;;
+      '[') re+='[[]' ;;
+      ']') re+='[]]' ;;
+      '^' | '$' | '+' | '(' | ')' | '{' | '}' | '|' | '\') re+="\\$ch" ;;
       *) re+=$ch ;;
     esac
   done
@@ -206,7 +217,7 @@ _fact_glob_to_re() {
   printf '%s' "$re"
 }
 
-# fact_count <domain> <key_pattern>：匹配行数（key 支持 * / ? 通配）；无文件返回 0
+# fact_count <domain> <key_pattern>：匹配行数（pattern 支持 * / ? 通配）；无文件返回 0
 fact_count() {
   local domain=${1-}
   local pattern=${2-}
@@ -217,5 +228,8 @@ fact_count() {
   fi
   local re
   re=$(_fact_glob_to_re "$pattern")
-  awk -F'\t' -v re="$re" '$1 ~ re { c++ } END { print c + 0 }' "$file"
+  # 通过 ENVIRON 传正则：变量赋值前缀只对本次命令生效，且 awk 不会对它做转义解释
+  SH_FACT_COUNT_RE=$re awk -F'\t' \
+    'BEGIN { re = ENVIRON["SH_FACT_COUNT_RE"] } $1 ~ re { c++ } END { print c + 0 }' \
+    "$file"
 }

@@ -75,13 +75,14 @@ run_cmd() {
 
   # 退化路径整体放进子 shell：`exec 2>/dev/null` 把作业控制的 "[1]+ Terminated" 通知丢掉，
   # 避免污染调用方 stderr；子 shell 自身阻塞轮询，run_cmd 仍是同步语义。
-  # 调用方已处于作业控制模式时不再重复 set -m（子 shell 里再开会改变其作业分组语义）。
+  # 父 shell 已开作业控制时（prev_monitor=1）后台作业本来就自成进程组，不再套 setsid，
+  # 直接走 set -m 档，保持"作业分组语义只看父 shell"这一条规则。
   (
     exec 2>/dev/null
-    if have setsid; then
+    if [ "$prev_monitor" -eq 0 ] && have setsid; then
       setsid "$@" >"$outfile" 2>&1 &
     else
-      [ "$prev_monitor" -eq 1 ] || set -m
+      set -m
       "$@" >"$outfile" 2>&1 &
     fi
     bg_pid=$!

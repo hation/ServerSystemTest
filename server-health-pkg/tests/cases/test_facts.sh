@@ -79,6 +79,29 @@ testcase_fact_add_rejects_bad_input() {
   assert_eq 0 "$(fact_count net 'net.*')" "被拒绝的 fact 一条都没落盘"
 }
 
+testcase_fact_count_treats_pattern_as_glob_only() {
+  fact_reset
+  fact_add net 'net.eth0.speed' '1000' 'raw/ip.txt:7'
+  fact_add net 'net.eth0.speedx' 'v' 'raw/ip.txt:8'
+  fact_add net 'net.eth0Xspeed' 'v' 'raw/ip.txt:9'
+
+  assert_eq 1 "$(fact_count net 'net.eth0.speed')" "点号按字面量匹配，不匹配 eth0Xspeed"
+  assert_eq 1 "$(fact_count net 'net.*.speed')" "* 匹配任意字符序列"
+  assert_eq 3 "$(fact_count net 'net.*')" "前缀通配"
+  assert_eq 2 "$(fact_count net 'net.eth0?speed')" "? 只匹配单个字符"
+
+  # 回归（评审第 1 条）：pattern 里的 \ ^ $ + ( ) | { } 一律按字面量，
+  # 且 MUST NOT 触发 awk 的 "escape sequence" 警告。
+  local err="$SH_TMP/fact_count_stderr.txt"
+  : >"$err"
+  assert_eq 0 "$(fact_count net 'net.eth0\.speed' 2>"$err")" "反斜杠按字面量（无此 key）"
+  assert_eq 0 "$(fact_count net 'a^b' 2>>"$err")" "^ 按字面量"
+  assert_eq 0 "$(fact_count net 'a\$b' 2>>"$err")" '$ 按字面量'
+  assert_eq 0 "$(fact_count net 'a+b' 2>>"$err")" "+ 按字面量"
+  assert_eq 0 "$(fact_count net 'a(b)|c{d}' 2>>"$err")" "括号/竖线/花括号按字面量"
+  assert_eq '' "$(cat "$err")" "元字符 pattern 不产生任何 awk 警告"
+}
+
 testcase_fact_get_empty_value_semantics() {
   fact_reset
   fact_add net 'net.empty.value' '' 'raw/ip.txt:1'

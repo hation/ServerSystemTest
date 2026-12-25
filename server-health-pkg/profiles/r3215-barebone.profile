@@ -2,6 +2,8 @@
 name = r3215-barebone
 schema = 2
 desc = R3215 裸机：无 CPU/无内存装配，1×480G SSD，板载 1G×2；未装配项一律 INFO/SKIP，禁止假 FAIL
+# 期望值有明确设计依据（设计 §10 裸机配置）→ yes
+verified = yes
 
 [target]
 model = R3215
@@ -9,7 +11,7 @@ vendor = H3C
 os = Ubuntu
 os_version = 24.04
 kernel =
-kernel_lock = no
+kernel_lock = off
 pkgmgr = apt
 cpu.sockets = 0
 dimm.count = 0

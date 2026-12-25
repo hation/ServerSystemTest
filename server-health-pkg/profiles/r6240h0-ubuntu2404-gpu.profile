@@ -2,6 +2,8 @@
 name = r6240h0-ubuntu2404-gpu
 schema = 2
 desc = R6240H0 + Ubuntu 24.04：单路 Hygon 7390、4×32G DDR4、GPU(类 0300)、25G×2、板载 1G×2
+# 期望值含估算项（GPU 温度阈值）→ no：期望比对不符只 WARN，现场核对后改 yes
+verified = no
 
 [target]
 model = R6240H0
@@ -10,7 +12,7 @@ os = Ubuntu
 os_version = 24.04
 # 不锁内核小版本
 kernel =
-kernel_lock = no
+kernel_lock = off
 secure_boot = disabled
 pkgmgr = apt
 cpu.sockets = 1
@@ -32,6 +34,7 @@ pci.3 = 8086:1521 | 2 | igb | 1g-mgmt
 temp.mlx_asic_warn_c = 105
 temp.mlx_asic_critical_c = 115
 temp.mlx_asic_emergency_c = 130
+# GPU 温度阈值 assumed（按消费级/数据中心卡常见区间估的），现场核对后调整
 temp.gpu_warn_c = 85
 temp.gpu_critical_c = 95
 disk.usage_warn_pct = 85

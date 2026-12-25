@@ -2,6 +2,8 @@
 name = r6240h0-whitelabel-barebone
 schema = 2
 desc = R6240H0 白牌裸机 12 盘位：vendor=unknown、无 CPU/无内存/无盘、Riser×2 空槽；资产不完整只 WARN
+# 期望值有明确设计依据（设计 §10 白牌裸机 12 盘位）→ yes
+verified = yes
 
 [target]
 model = R6240H0-WHITELABEL
@@ -9,7 +11,7 @@ vendor = unknown
 os = Ubuntu
 os_version = 24.04
 kernel =
-kernel_lock = no
+kernel_lock = off
 pkgmgr = apt
 cpu.sockets = 0
 dimm.count = 0

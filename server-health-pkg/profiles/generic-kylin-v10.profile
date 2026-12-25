@@ -2,6 +2,8 @@
 name = generic-kylin-v10
 schema = 2
 desc = 麒麟 V10 通用：不锁内核，包审计走 rpm，网卡管理接受 NetworkManager/nmcli 或 ifcfg
+# 期望值未经真机核对（阈值/网卡管理方式为估算）→ no：期望比对不符只 WARN
+verified = no
 
 [target]
 model =
@@ -10,7 +12,7 @@ os = Kylin
 os_version = V10
 # 不锁内核：现场内核小版本差异大，锁死会误判
 kernel =
-kernel_lock = no
+kernel_lock = off
 pkgmgr = rpm
 net.manager = NetworkManager|ifcfg
 

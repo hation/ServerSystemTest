@@ -6,13 +6,33 @@
 #   profile_get <section> <key> [default]  → 打印值（缺失打印 default），返回 0/1
 #   profile_expected_pci                   → 每行 `id|count|driver|role`（空字段保留占位，不省略分隔符）
 #   profile_threshold <key> <default>      → 数字（缺失回退 default）
-#   profile_ignored <text>                 → 0 表示命中 [ignore] 列表
+#   profile_ignored <text>                 → 0 表示命中 [ignore] 列表（子串 + * 通配同时生效）
+#   profile_verified                       → yes|no（[meta] verified，默认 no）
+#   profile_kernel_lock_mode               → base|exact|off（[target] kernel_lock，默认 base）
+#
+# 期望值分级（本任务只提供查询，判定由规则层 Task 7 执行）：
+#   [meta]   verified = yes|no            该机型的期望值是否已在真机核对（默认 no）。
+#                                         未 verified 时"资产/固件比对""PCI 期望数量比对"最高只能 WARN。
+#   [target] kernel_lock = base|exact|off 内核校验精度（默认 base）：
+#                                         base  = 只比 X.Y.Z 基础版本，-N-xxx 补丁号差异 → WARN
+#                                         exact = 逐字比较，不一致 → 允许 FAIL
+#                                         off   = 不校验
+#                                         兼容旧值：yes→base、no→off，其它未知值按 base。
 #
 # 解析规则：`#` 开头为注释、空行忽略、`[section]` 段名固定；值原样取 `=` 右侧并去首尾空白。
 # <name> 不带 `.profile` 后缀；也接受显式文件路径（便于现场临时 Profile）。
 
 PROFILE_NAME=''
 PROFILE_FILE=''
+
+# _profile_trim <str> → 去掉首尾空白与尾部 CR
+_profile_trim() {
+  local s=${1-}
+  s=${s%$'\r'}
+  s=${s#"${s%%[![:space:]]*}"}
+  s=${s%"${s##*[![:space:]]}"}
+  printf '%s' "$s"
+}
 
 # _profile_section <section-filter> <mode>：按段输出
 #   mode=kv   → 每行 `key\tvalue`（保留原值）
@@ -122,7 +142,9 @@ profile_threshold() {
   profile_get thresholds "$key" "$default"
 }
 
-# profile_ignored <text>：命中 [ignore] 任一条即返回 0（子串匹配，也支持 * 通配）
+# profile_ignored <text>：命中 [ignore] 任一条即返回 0
+#   子串匹配与 `*` 通配同时生效（pattern 不带引号进 case，通配符才有效；
+#   例：`warning: file /usr/lib/systemd/system/*: No such file` 可命中带时间戳前缀的 journalctl 行）。
 profile_ignored() {
   local text=${1-} pattern
   if [ -z "${PROFILE_FILE:-}" ] || [ ! -r "$PROFILE_FILE" ] || [ -z "$text" ]; then
@@ -130,13 +152,38 @@ profile_ignored() {
   fi
   while IFS= read -r pattern; do
     [ -n "$pattern" ] || continue
+    # shellcheck disable=SC2254 # 故意不加引号：Profile 里的 * 必须当通配符
     case "$text" in
-      *"$pattern"*) return 0 ;;
-    esac
-    # shellcheck disable=SC2254 # 允许 Profile 里写通配
-    case "$text" in
-      $pattern) return 0 ;;
+      *$pattern*) return 0 ;;
     esac
   done <<<"$(_profile_section ignore vals)"
   return 1
+}
+
+# profile_verified：该 Profile 的期望值是否已在真机核对（yes|no，默认 no）
+#   未 verified 时规则层把"期望比对不符"降级为 WARN，避免估算值造成假 FAIL。
+profile_verified() {
+  local v
+  v=$(profile_get meta verified no)
+  v=$(_profile_trim "$v")
+  case "${v,,}" in
+    yes | y | true) printf 'yes\n' ;;
+    *) printf 'no\n' ;;
+  esac
+}
+
+# profile_kernel_lock_mode：内核校验精度（base|exact|off，默认 base）
+#   base  = 只比较 X.Y.Z 基础版本，补丁号（-N-xxx）差异由规则层判 WARN
+#   exact = 逐字比较，不一致允许 FAIL；off = 不校验
+#   兼容旧写法：yes→base、no→off；未知值按 base（宁可 WARN，不误 FAIL）。
+profile_kernel_lock_mode() {
+  local v
+  v=$(profile_get target kernel_lock base)
+  v=$(_profile_trim "$v")
+  case "${v,,}" in
+    base | exact | off) printf '%s\n' "${v,,}" ;;
+    yes | on | true) printf 'base\n' ;;
+    no | off) printf 'off\n' ;;
+    *) printf 'base\n' ;;
+  esac
 }

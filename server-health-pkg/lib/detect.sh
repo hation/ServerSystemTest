@@ -12,16 +12,28 @@
 #
 # 约束：
 #   - 系统文件一律经 read_sys（自动拼 $SH_ROOT），探测命令一律经 run_cmd（超时 + 退出码入 .rc）
+#   - **二进制系统文件豁免（唯一）**：/sys/firmware/efi/efivars/* 是二进制（4 字节属性 + 1 字节值），
+#     read_sys（cat）会把内容打坏，故只对这一类允许 `run_cmd od` 读取并落 raw 作证据。
+#     除 efivars 外**不允许**任何 cat/od/直接读取 /sys、/proc 的写法，一律走 read_sys。
 #   - 原始证据落 ${RAW_DIR:-$SH_TMP/raw}，evidence 写成 `raw/<文件>:<行号>`
-#     （编排层应 export RAW_DIR=<run>/raw；未设置时落临时目录，行号语义不变）
+#     （编排层应 export RAW_DIR=<run>/raw；未设置时落临时目录并 log_warn，行号语义不变）
+#   - 原始证据目录不可写时 log_warn（带路径与原因）且 detect_env 返回 1
+#     （宁可整轮失败，也不产出"零事实"的假绿）
 #   - detect_env 可重复执行：env 是单例快照，进入时先清掉上一轮的 env.tsv
 
 SH_DETECT_TIMEOUT=${SH_DETECT_TIMEOUT:-10}
 
-# _detect_raw_dir → 原始证据目录（自动创建）
+# _detect_raw_dir → 原始证据目录（自动创建；失败时 log_warn 带路径与原因并返回 1）
 _detect_raw_dir() {
   local d=${RAW_DIR:-${SH_TMP:-/tmp}/raw}
-  mkdir -p "$d" 2>/dev/null || return 1
+  if ! mkdir -p "$d" 2>/dev/null; then
+    log_warn "原始证据目录创建失败: $d（父目录不存在或只读；set RAW_DIR 到可写目录）"
+    return 1
+  fi
+  if [ ! -w "$d" ]; then
+    log_warn "原始证据目录不可写: $d（权限不足；set RAW_DIR 到可写目录）"
+    return 1
+  fi
   printf '%s' "$d"
 }
 
@@ -187,7 +199,7 @@ _detect_bmc_version() {
   have ipmitool || return 0
   raw=$(_detect_raw_dir) || return 0
   out="$raw/detect-ipmitool-mc-info.txt"
-  run_cmd 20 "$out" ipmitool mc info
+  run_cmd "$SH_DETECT_TIMEOUT" "$out" ipmitool mc info
   rc=1
   if [ -r "$out.rc" ]; then
     rc=$(<"$out.rc")
@@ -236,7 +248,17 @@ _detect_pkgmgr() {
   fi
 }
 
+# _detect_fact_evidence <key> <fallback> → 复用 env 里已写 fact 的 evidence（缺失时用 fallback）
+_detect_fact_evidence() {
+  local key=${1-} fallback=${2-} file="${FACTS_DIR:-}/env.tsv" ev=''
+  if [ -r "$file" ]; then
+    ev=$(awk -F'\t' -v k="$key" '$1 == k { print $4; found = 1; exit } END { exit(found ? 0 : 1) }' "$file")
+  fi
+  printf '%s\n' "${ev:-$fallback}"
+}
+
 # _detect_identity：serial → uuid → hostname 依次选取 machine_id，并标注可信度
+#   证据复用对应 fact 的 evidence（行号指向该字段真实行，不再写死 1）
 _detect_identity() {
   local serial='' uuid='' host='' machine_id='' quality='' evidence=''
   serial=$(fact_get env serial 2>/dev/null) || serial=''
@@ -246,23 +268,23 @@ _detect_identity() {
   if [ -n "$serial" ] && [ "$(machine_id_quality "$serial" sn)" = sn ]; then
     machine_id=$serial
     quality=sn
-    evidence=$(_detect_evidence detect-dmi-product_serial.txt 1)
+    evidence=$(_detect_fact_evidence serial "$(_detect_evidence detect-dmi-product_serial.txt 1)")
   elif [ -n "$uuid" ] && [ "$(machine_id_quality "$uuid" uuid)" = uuid ]; then
     machine_id=$uuid
     quality=uuid
-    evidence=$(_detect_evidence detect-dmi-product_uuid.txt 1)
+    evidence=$(_detect_fact_evidence uuid "$(_detect_evidence detect-dmi-product_uuid.txt 1)")
   elif [ -n "$serial" ]; then
     machine_id=$serial
     quality=placeholder
-    evidence=$(_detect_evidence detect-dmi-product_serial.txt 1)
+    evidence=$(_detect_fact_evidence serial "$(_detect_evidence detect-dmi-product_serial.txt 1)")
   elif [ -n "$uuid" ]; then
     machine_id=$uuid
     quality=placeholder
-    evidence=$(_detect_evidence detect-dmi-product_uuid.txt 1)
+    evidence=$(_detect_fact_evidence uuid "$(_detect_evidence detect-dmi-product_uuid.txt 1)")
   elif [ -n "$host" ]; then
     machine_id=$host
     quality=placeholder
-    evidence=$(_detect_evidence detect-hostname.txt 1)
+    evidence=$(_detect_fact_evidence hostname "$(_detect_evidence detect-hostname.txt 1)")
   else
     return 0
   fi
@@ -274,6 +296,16 @@ _detect_identity() {
 
 # detect_env：把"这台机器是什么"写成 env facts
 detect_env() {
+  local raw
+
+  if ! raw=$(_detect_raw_dir); then
+    log_warn "detect_env 中止：没有可写的原始证据目录，未产出任何 env fact（下游采集器将全部退 SKIP，不要当成\"一切正常\"）"
+    return 1
+  fi
+  if [ -z "${RAW_DIR:-}" ]; then
+    log_warn "RAW_DIR 未设置，原始证据落 $raw；编排层请 export RAW_DIR=<run>/raw，否则报告里的 raw/ 证据路径没有对应文件"
+  fi
+
   if [ -n "${FACTS_DIR:-}" ] && [ -f "$FACTS_DIR/env.tsv" ]; then
     rm -f "$FACTS_DIR/env.tsv"
   fi
@@ -297,7 +329,9 @@ detect_env() {
 }
 
 # machine_id_quality <candidate> [kind] → sn | uuid | placeholder
-#   占位串判定：空、全 0（含 UUID 全 0）、DMI 常见占位文案（大小写不敏感）
+#   占位串判定（大小写不敏感）：空、全 0（含 UUID 全 0）、
+#   `To be filled by O.E.M` / `To Be Filled By O.E.M.`（带不带句点、可带前后缀）、
+#   `Default string`、`Not Specified`、`Not Applicable`、`None`、`System Serial Number`
 machine_id_quality() {
   local candidate=${1-} kind=${2:-sn} lower digits
   candidate=$(_detect_trim "$candidate")
@@ -316,7 +350,7 @@ machine_id_quality() {
   esac
   lower=${candidate,,}
   case "$lower" in
-    'to be filled by o.e.m.' | 'default string' | 'not specified')
+    'default string' | 'not specified' | 'none' | 'not applicable' | 'system serial number' | *'to be filled by o.e.m'*)
       printf 'placeholder\n'
       return 0
       ;;

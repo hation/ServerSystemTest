@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# 夹具：假 lsblk（storage-hba）—— 只支持 `-dno SERIAL <dev>`
+# SCSI 盘的序列号不在 sysfs 的 device/serial 里（走 VPD），现场实际靠 lsblk 兜底。
+case "$*" in
+  '-dno SERIAL /dev/sda') printf 'PHYF12345678\n' ;;
+  '-dno SERIAL /dev/nvme0n1') printf 'S6B8NJ0T123456\n' ;;
+  *)
+    printf 'lsblk: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

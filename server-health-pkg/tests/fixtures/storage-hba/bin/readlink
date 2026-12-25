@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# 夹具：假 readlink（storage-hba）
+# 真实机上 /sys/block/sda 是指向 /sys/devices/pci0000:3b/0000:3b:00.0/... 的软链；
+# 夹具里的假 sysfs 只能是普通目录（Windows 上无法提交软链），故用本命令提供同样的链路，
+# 让"根盘链路里出现 HBA 的 PCI 地址"这条判据走与真实机相同的代码路径。
+_hba_link=/sys/devices/pci0000:00/0000:00:02.0/0000:3b/0000:3b:00.0/0000:3c:00.0/host0/target0:0:0/0:0:0:0/block/sda
+case "${1-}" in
+  -f | -e | -m) path=${2-} ;;
+  *) path=${1-} ;;
+esac
+case "$path" in
+  */sys/block/sda | */sys/block/sda/device)
+    printf '%s\n' "$_hba_link"
+    ;;
+  *)
+    # 其它路径原样返回（等价于 `readlink -f` 命中真实目录）
+    printf '%s\n' "$path"
+    ;;
+esac

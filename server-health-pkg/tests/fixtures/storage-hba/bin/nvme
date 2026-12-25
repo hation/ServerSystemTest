@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 夹具：假 nvme（storage-hba）
+# 缺 smartctl 时的 NVMe SMART 来源：critical_warning=0 → 健康。
+case "${1-}" in
+  smart-log)
+    cat <<'EOF'
+Smart Log for NVME device:nvme0n1 namespace-id:ffffffff
+critical_warning                        : 0
+temperature                             : 38 C
+available_spare                         : 100%
+media_errors                            : 0
+EOF
+    ;;
+  error-log)
+    cat <<'EOF'
+Error Log Entries for device:nvme0n1 entries:0
+EOF
+    ;;
+  *)
+    printf 'nvme: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

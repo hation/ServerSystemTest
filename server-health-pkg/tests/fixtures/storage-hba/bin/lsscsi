@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 夹具：假 lsscsi（storage-hba）—— 全量模式的 SCSI 拓扑证据（只落 raw）
+case "${1-}" in
+  -g)
+    cat <<'EOF'
+[0:0:0:0]    disk    H3C      HBA-2230         0200  /dev/sda   /dev/sg0
+[1:0:0:0]    disk    NVMe     PBlaze6 6536     0100  /dev/nvme0n1  /dev/sg1
+EOF
+    ;;
+  *)
+    printf 'lsscsi: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# 夹具：假 mdadm（storage-hba）—— `--detail` 只落 raw 作证据（降级计数以 /proc/mdstat 为准）
+case "${1-}" in
+  --detail)
+    cat <<'EOF'
+/dev/md0:
+           Version : 1.2
+     Creation Time : Mon Dec 22 10:00:00 2025
+        Raid Level : raid1
+        Array Size : 1046528 (1022.00 MiB 1071.64 MB)
+      Raid Devices : 2
+     Total Devices : 2
+             State : clean, degraded
+    Active Devices : 1
+   Working Devices : 1
+    Failed Devices : 1
+EOF
+    ;;
+  *)
+    printf 'mdadm: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

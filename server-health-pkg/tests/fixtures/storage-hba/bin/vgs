@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 夹具：假 vgs（storage-hba）—— LVM 只读探测
+case "$*" in
+  '--noheadings -o vg_name') printf '  vg_root\n' ;;
+  *)
+    printf 'vgs: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

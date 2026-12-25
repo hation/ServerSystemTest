@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 夹具：假 pvs（storage-hba）—— LVM 只读探测（只落 raw 作证据，单独 20 秒超时）
+case "$*" in
+  '--noheadings -o pv_name,vg_name') printf '  /dev/sda3  vg_root\n' ;;
+  *)
+    printf 'pvs: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

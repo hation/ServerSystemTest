@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# 夹具：假 df（storage-hba）
+# 必须伪造：宿主（WSL）真实的 df 会让断言随宿主机状态漂移。
+# 三条要点：
+#   1) 根分区 91%（STO 判定"根分区快满"）
+#   2) /mnt/My USB 挂载点**含空格**，验证采集器按行尾原文保留挂载点、不按空格分词
+#   3) 输出列宽与真实 `df -hP`/`-iP` 一致（Filesystem Size Used Avail Capacity Mounted on）
+case "${1-}" in
+  -hP)
+    cat <<'EOF'
+Filesystem              Size  Used Avail Capacity  Mounted on
+/dev/sda2               446G  400G   24G      91%  /
+/dev/sda1              1022M  110M  841M      12%  /boot
+/dev/nvme0n1p1          1.8T  1.2T  500G      71%  /mnt/My USB
+EOF
+    ;;
+  -iP)
+    cat <<'EOF'
+Filesystem            Inodes    IUsed     IFree IUse% Mounted on
+/dev/sda2            1310720   312000    998720   24% /
+/dev/sda1              65536     1024     64512    2% /boot
+/dev/nvme0n1p1     122093568 111111111  10982457   91% /mnt/My USB
+EOF
+    ;;
+  *)
+    printf 'df: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

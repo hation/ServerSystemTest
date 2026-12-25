@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# 夹具：假 modinfo（storage-hba）
+# vermagic 故意与 env.kernel（6.8.0-71-generic）同款，供 STO-002 比对；
+# 真实现场若驱动是 DKMS 漏编译，这里就会是别的内核版本。
+case "${1-}" in
+  -F)
+    case "${2-}" in
+      vermagic)
+        case "${3-}" in
+          ps3stor) printf '6.8.0-71-generic SMP preempt mod_unload modversions\n' ;;
+          *)
+            printf 'modinfo: 夹具里没有该模块: %s\n' "${3-}" >&2
+            exit 1
+            ;;
+        esac
+        ;;
+      version)
+        case "${3-}" in
+          ps3stor) printf '2.9.0.13\n' ;;
+          *)
+            printf 'modinfo: ERROR: Module %s not found.\n' "${3-}" >&2
+            exit 1
+            ;;
+        esac
+        ;;
+      *)
+        printf 'modinfo: 夹具不支持 -F %s\n' "${2-}" >&2
+        exit 1
+        ;;
+    esac
+    ;;
+  *)
+    printf 'modinfo: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

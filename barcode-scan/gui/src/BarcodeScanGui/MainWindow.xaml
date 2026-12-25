@@ -157,7 +157,8 @@
                  图片保留天数只清 images\（保留 Excel），整批保留天数整目录删除（覆盖前者），0 = 关闭该条规则。
                  两个数字框改动即保存（500ms 防抖落盘，输入过程中不回填、也不把空输入保存成 0）；
                  归一化回填只在失焦/回车时做，避免打断键入。
-                 「立即清理」按 7/14/30/60/180 天预览记录数，确认后只移入回收站（可恢复）。 -->
+                 「立即清理」按 7/14/30/60/180 天预览记录数，确认后只移入回收站（可恢复）。
+                 缓存目录（<程序目录>\cache）固定清 7 天前的临时文件，批次清理有没有东西可清都会清。 -->
             <hc:Card Grid.Row="3" Header="清理设置" Margin="{StaticResource Spacing.XS}">
               <StackPanel x:Name="CleanupSettingsPanel" Margin="{StaticResource Spacing.XS}">
                 <WrapPanel>
@@ -189,6 +190,20 @@
                            FontSize="{StaticResource FontSize.Caption}"
                            Foreground="{DynamicResource SecondaryTextBrush}"
                            Margin="{StaticResource Spacing.XS}"/>
+
+                <!-- 缓存目录：导出/对比导出先写 <程序目录>\cache 再原子替换，中断会留下临时文件；
+                     启动自动清理与「立即清理」都会清掉 7 天前的临时文件（固定 7 天，不提供控件）。 -->
+                <WrapPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock x:Name="CachePathText" Text="缓存目录：—" VerticalAlignment="Center"
+                             MaxWidth="520" TextTrimming="CharacterEllipsis"
+                             FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"
+                             Margin="{StaticResource Spacing.S}"/>
+                  <Button x:Name="OpenCacheBtn" Content="打开缓存目录" Style="{StaticResource ButtonDefault}"
+                          Width="120" Height="34" Click="OpenCache_Click" Margin="{StaticResource Spacing.S}"
+                          ToolTip="用资源管理器打开程序目录下的 cache 文件夹；这里只有导出用的临时文件，不含照片与 Excel"/>
+                </WrapPanel>
+
                 <TextBlock Text="清理会把批次目录移入回收站（正常情况下可从回收站恢复）；不属于本程序的目录、当天批次与当前批次永不清理。"
                            FontSize="{StaticResource FontSize.Caption}"
                            Foreground="{DynamicResource SecondaryTextBrush}"

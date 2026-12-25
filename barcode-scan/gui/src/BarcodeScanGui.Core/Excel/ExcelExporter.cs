@@ -9,7 +9,7 @@ namespace BarcodeScanGui.Core.Excel;
 /// <summary>
 /// 批次 Excel 导出：<see cref="ResultAggregator"/> 聚合 → 按去重模式取列集 → <see cref="XlsxWriter"/> 落盘。
 /// 「来源图片」单元格直接用聚合层给出的 <c>图名#图内序号</c> 文本（多张来源按上传顺序用「；」分隔，逐张可自证位置）。
-/// 原子写入（先写同级临时文件再改名），失败不留半成品，也不吞异常原因。
+/// 原子写入（<see cref="AtomicFileWriter"/>：临时文件写在 cache 目录再改名），失败不留半成品，也不吞异常原因。
 /// </summary>
 public static class ExcelExporter
 {
@@ -43,18 +43,7 @@ public static class ExcelExporter
             var columns = ExcelColumns.For(mode);
             var rows = BuildRows(ResultAggregator.Aggregate(results, mode), mode);
             var target = BatchPaths.ExcelPath(batchDirectory, now);
-            var temporary = target + ".tmp-" + Guid.NewGuid().ToString("N");
-
-            try
-            {
-                XlsxWriter.Write(temporary, SheetName, columns, rows);
-                File.Move(temporary, target, overwrite: true);
-            }
-            catch
-            {
-                TryDelete(temporary);
-                throw;
-            }
+            AtomicFileWriter.Write(target, temporary => XlsxWriter.Write(temporary, SheetName, columns, rows));
 
             return target;
         }
@@ -93,20 +82,5 @@ public static class ExcelExporter
         }
 
         return list;
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception)
-        {
-            // 清理临时文件失败不影响返回的错误原因。
-        }
     }
 }

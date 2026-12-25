@@ -1,4 +1,4 @@
-using System.Collections.ObjectModel;
+﻿using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -41,6 +41,9 @@ public partial class MainWindow : HandyControl.Controls.Window
     private bool _prefsGuard;
     private bool _cleanupBusy;
     private DateTime? _lastAutoCleanupAt;
+
+    /// <summary>缓存（<c>&lt;程序目录&gt;\cache</c>）固定清 7 天前的临时文件，不提供界面控件。</summary>
+    private static readonly TimeSpan CacheCleanupAge = TimeSpan.FromDays(7);
     private string? _outputRoot;
 
     // 结果表的视图：搜索用 Filter + Refresh（增量过滤，不重建集合），视图切换用排序/分组描述。
@@ -188,6 +191,7 @@ public partial class MainWindow : HandyControl.Controls.Window
         // 回填期间屏蔽「改动即保存」，避免加载时反写文件；防火墙放行沿用进程级偏好。
         ApplyPreferences(LoadPreferences());
         SetFirewallCheckChecked(FirewallPreference.Enabled);
+        ShowCachePath();
 
         _timer.Start();
         _autoExportTimer.Start();
@@ -1345,33 +1349,51 @@ public partial class MainWindow : HandyControl.Controls.Window
         {
             var plan = BuildCleanupPlan(DateTime.Now, days, currentBatchPath);
             var planned = ScanUiLogic.CountExistingCleanupRecords(plan);
-            if (planned == 0)
+
+            // 没有符合「N 天以前」的记录时不删批次，但缓存照清（导出中断留下的临时文件与批次无关）。
+            RetentionResult? result = null;
+            if (planned > 0)
             {
-                SetStatus("没有符合「" + days + " 天以前」的记录需要清理。");
-                return;
+                SetStatus($"正在清理 {planned} 份记录（移入回收站）…");
+                result = await RunCleanupAsync(plan);
             }
 
-            SetStatus($"正在清理 {planned} 份记录（移入回收站）…");
+            var cache = await CleanupCacheAsync();
 
-            var result = await RunCleanupAsync(plan);
-            var deleted = result.DeletedImages + result.DeletedBatches;
-            var outcome = ScanUiLogic.DescribeCleanupOutcome(planned, deleted, result.Failures.Count);
-            UpdateCleanupResult(result, DateTime.Now);
+            var deleted = result is null ? 0 : result.DeletedImages + result.DeletedBatches;
+            var failed = result?.Failures.Count ?? 0;
+            var outcome = "批次：" + ScanUiLogic.DescribeCleanupOutcome(planned, deleted, failed)
+                + "；" + DescribeCacheCleanup(cache);
+            UpdateCleanupResult(result, DateTime.Now, cache);
 
-            if (result.Failures.Count == 0)
+            if (failed == 0 && cache is not null)
             {
-                SetStatus("清理成功：" + outcome + "（可从回收站恢复）。");
+                // 批次删了才提回收站；只清缓存时（批次 0 份）不提，避免误导。
+                var recoverTip = deleted > 0 ? "（批次目录可从回收站恢复）" : string.Empty;
+                SetStatus("清理成功：" + outcome + recoverTip + "。");
                 HandyControl.Controls.MessageBox.Show(
-                    "清理成功：" + outcome + "（可从回收站恢复）",
+                    "清理成功：" + outcome + recoverTip,
                     "立即清理",
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
                 return;
             }
 
+            if (failed == 0)
+            {
+                // 批次已完成（或没有可清批次），仅缓存清理异常：不能提示「清理成功」。
+                SetStatus("批次已完成；缓存清理失败，详见日志。");
+                HandyControl.Controls.MessageBox.Show(
+                    "批次已完成；缓存清理失败，详见日志。",
+                    "清理结果",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
             var detail = string.Join(
                 "；",
-                result.Failures.Take(3).Select(f => DescribeCleanupFailure(f)));
+                result!.Failures.Take(3).Select(f => DescribeCleanupFailure(f)));
 
             // 失败项逐条记录不中断：这里汇总提示，剩下的留给「上次清理结果」与重试。
             SetStatus("清理完成：" + outcome + "（可能被占用，可稍后重试）。");
@@ -1458,33 +1480,43 @@ public partial class MainWindow : HandyControl.Controls.Window
                 currentBatchPath);
 
             var planned = ScanUiLogic.CountExistingCleanupRecords(plan);
-            if (planned == 0)
+            RetentionResult? result = planned == 0 ? null : await RunCleanupAsync(plan);
+
+            // 批次清理之后紧接着清缓存（7 天前的临时文件），与批次有没有东西可清无关。
+            var cache = await CleanupCacheAsync();
+            var cacheText = DescribeCacheCleanup(cache);
+
+            var deleted = result is null ? 0 : result.DeletedImages + result.DeletedBatches;
+            var failed = result?.Failures.Count ?? 0;
+
+            if (result is null)
             {
                 AppendCleanupLog(string.Format(
                     CultureInfo.InvariantCulture,
-                    "自动清理：没有满足条件的记录（图片保留 {0} 天 / 整批保留 {1} 天）",
+                    "自动清理：没有满足条件的记录（图片保留 {0} 天 / 整批保留 {1} 天）；{2}",
                     preferences.ImageRetentionDays,
-                    preferences.BatchRetentionDays));
-                return;
+                    preferences.BatchRetentionDays,
+                    cacheText));
+            }
+            else
+            {
+                AppendCleanupLog(string.Format(
+                    CultureInfo.InvariantCulture,
+                    "自动清理完成：计划 {0} 份记录，成功 {1} 份，失败 {2} 份{3}；{4}",
+                    planned,
+                    deleted,
+                    failed,
+                    failed == 0
+                        ? string.Empty
+                        : "；失败项：" + string.Join("；", result.Failures.Select(f => DescribeCleanupFailure(f))),
+                    cacheText));
             }
 
-            // 删除在后台 STA 线程执行（与手动清理一致）：不卡界面，回收站 P/Invoke 仍需 STA。
-            var result = await RunCleanupAsync(plan);
-            var deleted = result.DeletedImages + result.DeletedBatches;
-            UpdateCleanupResult(result, DateTime.Now);
-            AppendCleanupLog(string.Format(
-                CultureInfo.InvariantCulture,
-                "自动清理完成：计划 {0} 份记录，成功 {1} 份，失败 {2} 份{3}",
-                planned,
-                deleted,
-                result.Failures.Count,
-                result.Failures.Count == 0
-                    ? string.Empty
-                    : "；失败项：" + string.Join("；", result.Failures.Select(f => DescribeCleanupFailure(f)))));
+            UpdateCleanupResult(result, DateTime.Now, cache);
 
-            if (result.Failures.Count > 0)
+            if (failed > 0)
             {
-                SetStatus($"自动清理完成：移入回收站 {deleted} 份记录，{result.Failures.Count} 份失败（详见 cleanup.log）。");
+                SetStatus($"自动清理完成：移入回收站 {deleted} 份记录，{failed} 份失败（详见 cleanup.log）。");
             }
         }
         catch (Exception ex)
@@ -1573,11 +1605,36 @@ public partial class MainWindow : HandyControl.Controls.Window
         return roots;
     }
 
-    private void UpdateCleanupResult(RetentionResult result, DateTime at)
+    private void UpdateCleanupResult(RetentionResult? result, DateTime at, CacheMaintenance.CacheCleanupResult? cache)
     {
-        var deleted = result.DeletedImages + result.DeletedBatches;
-        CleanupLastResultText.Text = ScanUiLogic.DescribeLastCleanup(at, deleted, result.Failures.Count);
+        var deleted = result is null ? 0 : result.DeletedImages + result.DeletedBatches;
+        var failed = result?.Failures.Count ?? 0;
+        CleanupLastResultText.Text = ScanUiLogic.DescribeLastCleanup(at, deleted, failed)
+            + "；" + DescribeCacheCleanup(cache);
     }
+
+    /// <summary>
+    /// 清理缓存里 7 天前的临时文件：导出与对比导出先写 <c>&lt;程序目录&gt;\cache</c> 再原子替换，
+    /// 程序中断会留下临时文件。异常只写 cleanup.log（返回 null，由调用方在提示里说明）。
+    /// </summary>
+    private static Task<CacheMaintenance.CacheCleanupResult?> CleanupCacheAsync() => Task.Run<CacheMaintenance.CacheCleanupResult?>(() =>
+    {
+        try
+        {
+            return CacheMaintenance.DeleteOlderThan(CachePaths.EnsureRoot(), CacheCleanupAge, DateTime.Now);
+        }
+        catch (Exception ex)
+        {
+            AppendCleanupLog("缓存清理异常：" + ex.Message);
+            return null;
+        }
+    });
+
+    /// <summary>缓存清理结果的中文摘要（与批次提示用「；」拼在一起）。</summary>
+    private static string DescribeCacheCleanup(CacheMaintenance.CacheCleanupResult? result) =>
+        result is null
+            ? "缓存：清理失败（详见 cleanup.log）"
+            : "缓存：" + CacheMaintenance.Describe(result);
 
     private static string DescribeCleanupFailure(RetentionFailure failure)
     {
@@ -1623,6 +1680,32 @@ public partial class MainWindow : HandyControl.Controls.Window
         catch (Exception ex)
         {
             SetStatus("打开输出目录失败：" + ex.Message);
+        }
+    }
+
+    /// <summary>缓存目录只读文案（启动时填一次）：路径过长时由省略号截断，完整路径在工具提示里。</summary>
+    private void ShowCachePath()
+    {
+        var root = CachePaths.Root;
+        CachePathText.Text = "缓存目录：" + root + "（临时文件自动清理 7 天前的）";
+        CachePathText.ToolTip = root;
+    }
+
+    private void OpenCache_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var root = CachePaths.EnsureRoot();
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + root + "\"")
+            {
+                UseShellExecute = true,
+            });
+            SetStatus("已打开缓存目录：" + root);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("打开缓存目录失败：" + ex.Message);
+            ShowHint("打开缓存目录失败：" + ex.Message);
         }
     }
 
@@ -2539,3 +2622,4 @@ public partial class MainWindow : HandyControl.Controls.Window
     /// <summary>输出根目录：程序目录下 <c>output</c> 可写优先，否则回退 <c>%USERPROFILE%\Documents\BarcodeScan</c>。</summary>
     private static string ResolveOutputRoot() => BatchPaths.ResolveOutputRoot();
 }
+

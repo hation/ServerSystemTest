@@ -1,12 +1,13 @@
 using System.Globalization;
 using BarcodeScanGui.Core.Excel;
+using BarcodeScanGui.Core.Storage;
 
 namespace BarcodeScanGui.Core.Compare;
 
 /// <summary>
 /// 对比结果导出：<c>汇总 / 漏识别 / 本工具多出 / 已匹配</c> 四个工作表，表头加粗并冻结首行；
 /// 文件名为 <c>对比结果-&lt;yyyyMMdd-HHmmss&gt;.xlsx</c>（同秒重复导出追加 <c>-2</c>、<c>-3</c> 不覆盖上一份），
-/// 原子写入（先写同级临时文件再改名），失败不留半成品；返回绝对路径。
+/// 原子写入（<see cref="AtomicFileWriter"/>：临时文件写在 cache 目录再改名），失败不留半成品；返回绝对路径。
 /// </summary>
 public static class ComparisonWorkbookExporter
 {
@@ -27,7 +28,6 @@ public static class ComparisonWorkbookExporter
 
         var target = NextFreePath(
             Path.GetFullPath(Path.Combine(directory, $"对比结果-{now:yyyyMMdd-HHmmss}.xlsx")));
-        var temporary = target + ".tmp-" + Guid.NewGuid().ToString("N");
 
         var sheets = new List<XlsxSheet>
         {
@@ -37,16 +37,7 @@ public static class ComparisonWorkbookExporter
             BuildDetails(MatchedSheetName, result.Matched, showScannerLocation: true),
         };
 
-        try
-        {
-            XlsxWriter.Write(temporary, sheets);
-            File.Move(temporary, target, overwrite: true);
-        }
-        catch
-        {
-            TryDelete(temporary);
-            throw;
-        }
+        AtomicFileWriter.Write(target, temporary => XlsxWriter.Write(temporary, sheets));
 
         return target;
     }
@@ -71,21 +62,6 @@ public static class ComparisonWorkbookExporter
             {
                 return candidate;
             }
-        }
-    }
-
-    private static void TryDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (Exception)
-        {
-            // 清理临时文件失败不影响导出结果与异常原因。
         }
     }
 

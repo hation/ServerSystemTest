@@ -104,7 +104,8 @@ _plat_cpu() {
 
 # _plat_dimm：dmidecode -t 17 → dimm.count / dimm.size_mb
 #   逐行流式解析 `Size:`，跳过空槽（No Module Installed / Not Installed / Unknown / 0），
-#   GB 换算成 MB（事实单位统一为 MB）；槽位顺序按 dmidecode 输出顺序。
+#   GB 换算成 MB（事实单位统一为 MB）；`Size:` 取值按"开头数字 + 单位"解析，
+#   允许尾随修饰语（如 `32 GB (Single Rank)`）；槽位顺序按 dmidecode 输出顺序。
 _plat_dimm() {
   local raw=${1-} file=collect-platform-dmidecode-t17.txt out rc parsed tag v ln count='' first=''
 
@@ -132,14 +133,17 @@ _plat_dimm() {
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
       low = tolower(v)
       if (low == "" || low ~ /no module installed/ || low ~ /not installed/ || low ~ /^unknown/) { next }
+      # 取"开头数字 + 单位"，忽略其后的修饰语：`32768 MB` / `32 GB` / `32 GB (Single Rank)`
       mb = ""
-      if (low ~ /[[:space:]]mb$/) {
-        mb = v
-        sub(/[[:space:]]*MB$/, "", mb)
-      } else if (low ~ /[[:space:]]gb$/) {
-        mb = v
-        sub(/[[:space:]]*GB$/, "", mb)
-        mb = mb * 1024
+      if (match(low, /^[0-9]+[[:space:]]*(mb|gb)/)) {
+        unit = substr(low, 1, RLENGTH)
+        num = unit
+        sub(/[^0-9].*$/, "", num)
+        if (unit ~ /gb/) {
+          mb = num * 1024
+        } else {
+          mb = num
+        }
       }
       if (mb == "" || mb + 0 == 0) { next }
       n++
@@ -192,17 +196,21 @@ _plat_tainted() {
 }
 
 # _plat_bmc：复用 env 域 bmc.version（带内 IPMI 解析只在 detect.sh 一处），证据一并复用
+#   证据必须取自 env.tsv 的同一行：取不到真实 evidence 就不写这条 fact（绝不编造证据路径）。
 _plat_bmc() {
   local value evidence=''
   value=$(fact_get env bmc.version 2>/dev/null) || return 0
   if [ -z "$value" ]; then
     return 0
   fi
-  if [ -r "${FACTS_DIR:-}/env.tsv" ]; then
-    evidence=$(awk -F'\t' '$1 == "bmc.version" { print $4; found = 1; exit }
-                           END { exit(found ? 0 : 1) }' "$FACTS_DIR/env.tsv")
+  if [ ! -r "${FACTS_DIR:-}/env.tsv" ]; then
+    return 0
   fi
-  _plat_add platform.bmc.version "$value" "${evidence:-raw/detect-ipmitool-mc-info.txt:1}"
+  evidence=$(awk -F'\t' '$1 == "bmc.version" { print $4; exit }' "$FACTS_DIR/env.tsv")
+  if [ -z "$evidence" ]; then
+    return 0
+  fi
+  _plat_add platform.bmc.version "$value" "$evidence"
 }
 
 # collect_platform：平台/固件采集入口

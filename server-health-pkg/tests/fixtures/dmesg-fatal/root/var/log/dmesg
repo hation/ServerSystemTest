@@ -9,3 +9,7 @@
 [Tue Dec 23 09:42:20 2025] pcieport 0000:00:02.1: PCIe Bus Error: severity=Fatal, type=Data Link Layer, (Receiver ID)
 [Tue Dec 23 09:50:00 2025] Out of memory: Killed process 4321 (test) total-vm:1024kB
 [Tue Dec 23 10:01:00 2025] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),task=test
+[Tue Dec 23 09:12:05 2025] mce: CPU supports 22 MCE banks
+[Tue Dec 23 09:12:05 2025] mce: CPU0: Thermal monitoring enabled (TM1)
+[Tue Dec 23 09:12:06 2025] mce: Notifier registered
+[Tue Dec 23 09:12:06 2025] mce: Machine check reporting disabled by BIOS

@@ -3,6 +3,9 @@
 #   0000:00:02.1  Root Port，secondary=02，bus 02 上没有任何设备 → downstream_empty=1
 #   0000:5d:00.0  Root Port，secondary=5e，5e 上有 NVMe     → 不是空桥
 #   0000:3b:00.0/1 同一 vendor:device（15b3:101d）两块网卡 → 计数 2
+#   0001:00:02.1 / 0001:02:00.0 第二个 PCI segment（domain 0001）的桥 + 其下游 NVMe：
+#     用来验证空桥比对**必须带 domain** —— 只看 bus 会把 0001 域 bus 02 当成 0000 域 bus 02 已占用，
+#     从而漏报 0000 域真正的空桥。
 for arg in "$@"; do
   case "$arg" in
     -vv*) detail=1 ;;
@@ -88,6 +91,26 @@ if [ "${detail:-0}" = 1 ]; then
 		LnkCap:	Port #0, Speed 16GT/s, Width x4, ASPM L1, Exit Latency L1 <8us
 		LnkSta:	Speed 16GT/s, Width x4
 	Kernel driver in use: nvme
+
+0001:00:02.1 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port C [8086:2034] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Bus: primary=00, secondary=02, subordinate=02, sec-latency=0
+	Capabilities: [a0] Express (v2) Root Port (Slot-), MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr+ TransPend-
+		LnkCap:	Port #0, Speed 8GT/s, Width x8, ASPM L1, Exit Latency L1 <8us
+		LnkSta:	Speed 8GT/s, Width x8
+	Kernel driver in use: pcieport
+
+0001:02:00.0 Non-Volatile memory controller [0108]: Toshiba America Info Systems XG6 NVMe SSD Controller [1bb1:5016]
+	Subsystem: Toshiba America Info Systems Device [1bb1:0001]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Capabilities: [70] Express (v2) Endpoint, MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr- TransPend-
+		LnkSta:	Speed 8GT/s, Width x8
+	Kernel driver in use: nvme
 EOF
   exit 0
 fi
@@ -111,5 +134,11 @@ cat <<'EOF'
 	Kernel driver in use: pcieport
 0000:5e:00.0 Non-Volatile memory controller [0108]: Samsung Electronics Co Ltd NVMe SSD Controller SM981/PM981 [144d:a808]
 	Subsystem: Samsung Electronics Co Ltd Device [144d:a801]
+	Kernel driver in use: nvme
+0001:00:02.1 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port C [8086:2034] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Kernel driver in use: pcieport
+0001:02:00.0 Non-Volatile memory controller [0108]: Toshiba America Info Systems XG6 NVMe SSD Controller [1bb1:5016]
+	Subsystem: Toshiba America Info Systems Device [1bb1:0001]
 	Kernel driver in use: nvme
 EOF

@@ -84,7 +84,7 @@ Memory Device
 	Array Handle: 0x0009
 	Total Width: 72 bits
 	Data Width: 64 bits
-	Size: 32 GB
+	Size: 64 GB (Single Rank)
 	Form Factor: DIMM
 	Locator: DIMM0000
 	Speed: 2933 MT/s
@@ -132,7 +132,7 @@ testcase_platform_cpu_bios_cmdline_dimm() {
   assert_eq '0' "$(fact_get platform 'platform.tainted')" "taint 原值"
   assert_eq '2' "$(fact_get platform 'platform.dimm.count')" "已插 2 条 DIMM（空槽不计）"
   assert_eq '2' "$(fact_count platform 'platform.dimm.size_mb')" "每条 DIMM 一行"
-  assert_eq '32768' "$(fact_get platform 'platform.dimm.size_mb')" "GB 换算成 MB"
+  assert_eq '65536' "$(fact_get platform 'platform.dimm.size_mb')" "GB 换算成 MB（「32 GB (Single Rank)」这类尾随修饰语也要能解析）"
   assert_eq '' "$([ -s "$RAW_DIR/collect-platform-dmidecode-t17.txt" ] || printf 'missing')" "dmidecode 原始证据已落盘"
 }
 
@@ -209,6 +209,13 @@ testcase_platform_bmc_version_from_env() {
 
   assert_eq '2.15.0' "$(fact_get platform 'platform.bmc.version')" "复用 env 的 bmc.version"
   assert_eq 'raw/detect-ipmitool-mc-info.txt:7' "$(_plat_fact_evidence platform 'platform.bmc.version')" "证据也复用 env"
+
+  # env.tsv 里有值但第 4 列（evidence）为空 → 不写：绝不编造 raw/detect-ipmitool-mc-info.txt:1 这种假证据
+  _plat_reset_facts
+  printf 'bmc.version\t2.15.0\tin-band\t\t\n' >"${FACTS_DIR:-}/env.tsv"
+  collect_platform
+  fact_get platform 'platform.bmc.version' >/dev/null
+  assert_eq 1 "$?" "env.tsv 无 evidence 列 → 不写 platform.bmc.version"
 
   # env 里没有 bmc.version（detect_env 未跑或无带内 IPMI）时不写该 key
   _plat_reset_facts

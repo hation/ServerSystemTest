@@ -8,7 +8,7 @@
 # ras key（dmesg 不可得时 dmesg 那组整组不写，由规则层退 SKIP）：
 #   ras.edac.mc<N>.ce      /sys/devices/system/edac/mc/mc<N>/ce_count
 #   ras.edac.mc<N>.ue      /sys/devices/system/edac/mc/mc<N>/ue_count
-#   ras.mce.count          dmesg 命中 `mce:` / `machine check` 的行数
+#   ras.mce.count          dmesg 里**真正的** MCE 错误行数（启动横幅不计，口径见下）
 #   ras.aer.fatal.count    dmesg 命中 `severity=Fatal` / `AER: ... Fatal` 的行数
 #   dmesg.mlx5.health_fatal  mlx5 健康类致命签名存在标志（1/0）
 #   dmesg.oom.count        dmesg 命中 `Out of memory:` / `oom-kill:` 的行数
@@ -22,13 +22,32 @@
 #   pci.<bdf>.link_width          同上 `Width ...` 原样（如 x1、x16）
 #   pci.<bdf>.presence_detected   槽位/设备状态里出现 `PresDet+` / `PrsDet+` → 1
 #   pci.<bdf>.downstream_empty    桥的 secondary bus 上没有任何已知 BDF → 1（"空桥"/链路没起来）
-#   pci.bar.no_space.count        lspci -vv 里含 `no space` 的行数（BAR 分配失败痕迹）
+#                                 比对键是 `domain:bus`（多 PCI segment 的机器上 domain 必须带，见口径）
+#   pci.bar.no_space.count        dmesg 里 BAR 分配失败的行数（lspci 不打印这类文本，只能取自 dmesg）
 #
 # 判定口径（写死，改需评审）：
 #   - 空桥只看桥的 **secondary bus**：直连设备必然落在 secondary bus 上，secondary 为空即下游为空；
 #     subordinate 区段更深的总线由嵌套桥自己的 secondary 覆盖，不必在这里展开。
+#   - 空桥的"已知 BDF"与 secondary 的比对**必须带 PCI domain**（键 `domain:bus`，两段都归一化成十进制）：
+#     多 PCI segment 的机器上 `0001:02:xx` 的存在不能被当成 `0000` 域 bus 2 已知，否则 `0000` 域里
+#     真正的空桥会被漏报（单 domain 机器 domain 恒为 0000，行为不变）。
 #   - `PresDet`/`PrsDet` 只会出现在槽位/设备状态字段里，故整块匹配即可，不依赖 pciutils 版本差异。
-#   - BAR 只看 `lspci -vv`（dmesg 的 "BAR n: no space for" 归 collect_ras 的错误签名，不在这里重复）。
+#   - ras.mce.count 只统计**真正的错误行**，命中以下三族才计入：
+#       `machine check`                （Machine Check / machine check exception）
+#       `hardware error`               （mce: [Hardware Error]: ...）
+#       `mce:.*(error|bank [0-9]+|corrected|uncorrected)`
+#     并显式排除以下已知无害信息行（一条一条写明，新增排除必须同步改这里和 _ras_dmesg 的注释）：
+#       `supports .* banks`           —— `mce: CPU supports 22 MCE banks`：启动横幅，复数 banks 是"能力"
+#       `thermal monitoring enabled`  —— `mce: CPU0: Thermal monitoring enabled`：温度监控能力
+#       `notifier`                    —— MCE Notifier 注册通知
+#       `mce:.* disabled`             —— 内核/BIOS 显式关闭 MCE 的提示
+#     否则健康机器上这些行会让计数恒 >0，规则层全线误报。
+#   - pci.bar.no_space.count 由 PCIe 采集写，但数据只能来自 dmesg（`lspci -vv` 里没有这个文本）：
+#     命中三类内核 BAR 分配失败签名之一的行数 ——
+#       `no space for`       （`pci 0000:00:1c.0: BAR 9: no space for [mem size 0x...]`）
+#       `failed to assign`   （`pci 0000:03:00.0: BAR 1: failed to assign [mem size 0x...]`）
+#       `bar <n> ... failed` （`BAR 0: assign failed`，兜住不同内核版本的措辞）
+#     dmesg 不可得 → 不写（规则层 SKIP），绝不写 0 冒充"没有 BAR 分配失败"。
 #
 # 约束：系统文件一律 read_sys、外部命令一律 run_cmd；命令缺失/失败只跳过对应 key，不写 unknown。
 
@@ -125,9 +144,11 @@ _ras_edac() {
   done
 }
 
-# _ras_dmesg：取 dmesg（命令优先，文件回退）→ 一次流式扫描出四组签名计数
-_ras_dmesg() {
-  local raw=${1-} file=collect-ras-dmesg.txt out rc parsed
+# _ras_dmesg_fetch <raw> → dmesg 原始证据文件的绝对路径（不可得时什么都不输出）
+#   来源优先级：`dmesg -T`（经 run_cmd）→ 失败/为空则 read_sys /var/log/dmesg。
+#   ras 的错误签名与 pci.bar.no_space 共用这一份证据，所以单独成函数，避免两处各自取一遍。
+_ras_dmesg_fetch() {
+  local raw=${1-} file=collect-dmesg.txt out rc
   out="$raw/$file"
   rc=1
 
@@ -142,16 +163,42 @@ _ras_dmesg() {
     # 无 dmesg 命令 / 非 root / 内核禁 dmesg：退 /var/log/dmesg（真实行号语义不变）
     if ! read_sys /var/log/dmesg >"$out" 2>/dev/null || [ ! -s "$out" ]; then
       rm -f "$out"
-      log_warn 'dmesg 不可得（dmesg 命令失败且无 /var/log/dmesg）：跳过 ras 的 dmesg 签名（规则层退 SKIP）'
+      log_warn 'dmesg 不可得（dmesg 命令失败且无 /var/log/dmesg）：跳过依赖 dmesg 的 key（规则层退 SKIP）'
       return 0
     fi
   fi
 
+  printf '%s' "$out"
+}
+
+# _ras_dmesg：取 dmesg（命令优先，文件回退）→ 一次流式扫描出四组签名计数
+_ras_dmesg() {
+  local raw=${1-} out file parsed sig cnt ln flag
+
+  out=$(_ras_dmesg_fetch "$raw")
+  [ -n "$out" ] || return 0
+  file=${out##*/}
+
   # 一次扫描：只统计、只记首个命中行号，不把整份 dmesg 搬进 shell 变量
   parsed=$(awk '
+    # 只认真正的 MCE 错误行。排除模式（与文件头注释一一对应）：
+    #   supports .* banks          启动横幅     mce: CPU supports 22 MCE banks
+    #   thermal monitoring enabled 温度监控能力 mce: CPU0: Thermal monitoring enabled
+    #   notifier                   MCE Notifier 注册通知
+    #   mce:.* disabled            内核/BIOS 显式关闭 MCE 的提示
+    function is_mce_err(low) {
+      if (low ~ /supports .* banks/) return 0
+      if (low ~ /thermal monitoring enabled/) return 0
+      if (low ~ /notifier/) return 0
+      if (low ~ /mce:.* disabled/) return 0
+      if (low ~ /machine check/) return 1
+      if (low ~ /hardware error/) return 1
+      if (low ~ /mce:/ && low ~ /(error|bank [0-9]+|corrected|uncorrected)/) return 1
+      return 0
+    }
     {
       low = tolower($0)
-      if (low ~ /mce:/ || low ~ /machine check/) { mce++; if (mce_line == 0) { mce_line = NR } }
+      if (is_mce_err(low)) { mce++; if (mce_line == 0) { mce_line = NR } }
       if (low ~ /severity=fatal/ || low ~ /aer:.*fatal/) { aer++; if (aer_line == 0) { aer_line = NR } }
       if (low ~ /out of memory:/ || low ~ /oom-kill:/) { oom++; if (oom_line == 0) { oom_line = NR } }
       if (low ~ /mlx5/ && (low ~ /health issue/ || low ~ /fatal error/ || low ~ /high temperature/ || low ~ /synd 0x10/)) {
@@ -187,6 +234,36 @@ _ras_dmesg() {
   done <<<"$parsed"
 }
 
+# _pcie_bar_no_space <raw>：从 dmesg 数 BAR 分配失败行 → pci.bar.no_space.count
+#   lspci -vv 不打印这类文本（内核在 BAR 分配阶段才报），所以只能看 dmesg；
+#   签名见文件头（`no space for` / `failed to assign` / `bar <n> ... failed`）。
+#   dmesg 不可得时不写该 key（规则层 SKIP），绝不写 0 冒充"没有 BAR 分配失败"。
+_pcie_bar_no_space() {
+  local raw=${1-} out file info cnt ln
+
+  out=$(_ras_dmesg_fetch "$raw")
+  [ -n "$out" ] || return 0
+  file=${out##*/}
+
+  info=$(awk '
+    {
+      low = tolower($0)
+      if (low ~ /no space for/ || low ~ /failed to assign/ || low ~ /bar [0-9]+.*failed/) {
+        c++
+        if (f == 0) { f = NR }
+      }
+    }
+    END { printf "%d\t%d\n", c + 0, f + 0 }
+  ' "$out")
+
+  cnt=${info%%$'\t'*}
+  ln=${info##*$'\t'}
+  if [ "${ln:-0}" -le 0 ]; then
+    ln=1
+  fi
+  _ras_add pci pci.bar.no_space.count "$cnt" "$(_ras_evidence "$file" "$ln")"
+}
+
 # collect_ras：EDAC 计数器 + dmesg 错误签名
 collect_ras() {
   local raw
@@ -219,10 +296,12 @@ collect_pcie() {
     return 0
   fi
 
-  local dev_recs tag f1 f2 f3 busdec known=' '
+  local dev_recs tag f1 f2 f3 domhex bushex domdec busdec secdec known=' '
   dev_recs=$(awk '
     /^[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*\.[0-9a-fA-F]+/ {
       cur = $1
+      dom = cur
+      sub(/:.*$/, "", dom)
       bus = cur
       sub(/^[^:]*:/, "", bus)
       sub(/:.*$/, "", bus)
@@ -232,7 +311,9 @@ collect_pcie() {
         cnt[curid]++
         if (!(curid in cntline)) { cntline[curid] = NR }
       }
-      if (!(bus in busline)) { busline[bus] = 1 }
+      # 已知 BDF 的键带 domain（多 PCI segment 时不能把别的域的 bus 当成自己的）
+      buskey = dom ":" bus
+      if (!(buskey in busline)) { busline[buskey] = 1 }
       next
     }
     /^[[:space:]]+Kernel driver in use:/ {
@@ -258,9 +339,17 @@ collect_pcie() {
       C) _ras_add pci "pci.$f1.count" "$f2" "$(_ras_evidence "$file_dni" "${f3:-1}")" ;;
       R) _ras_add pci "pci.$f1.driver" "$f2" "$(_ras_evidence "$file_dni" "${f3:-1}")" ;;
       B)
-        if busdec=$(_ras_bus_dec "$f1"); then
-          known="$known$busdec "
+        # 已知 BDF 键恒为 `domain:bus`（两段都归一化成十进制）：多 PCI segment 的机器上
+        # `0001:02:xx` 不能被当成 `0000` 域 bus 2 已知，否则 0000 域的空桥会漏报。
+        domhex=${f1%%:*}
+        bushex=${f1##*:}
+        if ! domdec=$(_ras_bus_dec "$domhex"); then
+          continue
         fi
+        if ! busdec=$(_ras_bus_dec "$bushex"); then
+          continue
+        fi
+        known="$known$domdec:$busdec "
         ;;
     esac
   done <<<"$dev_recs"
@@ -277,7 +366,7 @@ collect_pcie() {
   fi
 
   _RAS_PCI_SEEN=' '
-  local det_recs t secdec
+  local det_recs t
   det_recs=$(awk '
     /^[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*:[0-9a-fA-F][0-9a-fA-F]*\.[0-9a-fA-F]+/ { cur = $1; next }
     cur == "" { next }
@@ -309,26 +398,24 @@ collect_pcie() {
       W) _ras_add_once pci "pci.$f1.link_width" "$f2" "$(_ras_evidence "$file_vv" "${f3:-1}")" ;;
       P) _ras_add_once pci "pci.$f1.presence_detected" 1 "$(_ras_evidence "$file_vv" "${f2:-1}")" ;;
       B)
+        # secondary 是 hex；domain 取自当前 BDF —— 比对键必须是 `domain:secondary`
+        domhex=${f1%%:*}
+        if ! domdec=$(_ras_bus_dec "$domhex"); then
+          continue
+        fi
         if ! secdec=$(_ras_bus_dec "$f2"); then
           continue
         fi
         case "$known" in
-          *" $secdec "*) ;;
+          *" $domdec:$secdec "*) ;;
           *) _ras_add_once pci "pci.$f1.downstream_empty" 1 "$(_ras_evidence "$file_vv" "${f3:-1}")" ;;
         esac
         ;;
     esac
   done <<<"$det_recs"
 
-  # 3) BAR 分配失败痕迹（行数与首个命中行）
-  local bar_info bar_cnt bar_ln
-  bar_info=$(awk 'tolower($0) ~ /no space/ { c++; if (f == 0) { f = NR } } END { printf "%d\t%d\n", c + 0, f + 0 }' "$vv")
-  bar_cnt=${bar_info%%$'\t'*}
-  bar_ln=${bar_info##*$'\t'}
-  if [ "${bar_ln:-0}" -le 0 ]; then
-    bar_ln=1
-  fi
-  _ras_add pci pci.bar.no_space.count "$bar_cnt" "$(_ras_evidence "$file_vv" "$bar_ln")"
+  # 3) BAR 分配失败痕迹：只能取自 dmesg（lspci 不打印这类文本），dmesg 不可得则整条不写
+  _pcie_bar_no_space "$raw"
 
   return 0
 }

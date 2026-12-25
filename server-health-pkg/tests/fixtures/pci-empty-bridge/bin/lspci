@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# 夹具 lspci（pci-empty-bridge）：还原"槽里有卡（PresDet+）但链路没起来、下游总线为空"的现场
+#   0000:00:02.1  Root Port，secondary=02，bus 02 上没有任何设备 → downstream_empty=1
+#   0000:5d:00.0  Root Port，secondary=5e，5e 上有 NVMe     → 不是空桥
+#   0000:3b:00.0/1 同一 vendor:device（15b3:101d）两块网卡 → 计数 2
+for arg in "$@"; do
+  case "$arg" in
+    -vv*) detail=1 ;;
+  esac
+done
+
+if [ "${detail:-0}" = 1 ]; then
+  cat <<'EOF'
+0000:00:00.0 Host bridge [0600]: Intel Corporation Sky Lake-E DMI3 Registers [8086:2020] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx-
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Capabilities: [90] Express (v2) Root Complex Integrated Endpoint, MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr- TransPend-
+		LnkCap:	Port #0, Speed 8GT/s, Width x4, ASPM not supported
+		LnkSta:	Speed 8GT/s, Width x4
+
+0000:00:02.1 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port B [8086:2032] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Bus: primary=00, secondary=02, subordinate=02, sec-latency=0
+	I/O behind bridge: 00003000-00003fff [size=4K]
+	Memory behind bridge: 00000000-000fffff [size=1M]
+	Capabilities: [a0] Express (v2) Root Port (Slot+), MSI 00
+		DevCap:	MaxPayload 256 bytes, PhantFunc 0, Latency L0s <64ns, L1 <1us
+		DevCtl:	Report errors: Correctable- Non-Fatal- Fatal- Unsupported-
+			RlxdOrd+ ExtTag- PhantFunc- AuxPwr- NoSnoop+
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr+ TransPend-
+		LnkCap:	Port #1, Speed 8GT/s, Width x8, ASPM L1, Exit Latency L1 <8us
+		LnkCtl:	ASPM Disabled; RCB 64 bytes, Disabled- CommClk+
+		LnkSta:	Speed 2.5GT/s, Width x1 (downgraded)
+			TrErr- Train- SlotClk+ DLActive- BWMgmt- ABWMgmt-
+		SltCap:	AttnBtn- PwrCtrl- MRL- AttnInd- PwrInd- HotPlug+ Surprise+ Interlock- NoCompl+
+		SltSta:	Status: Opened LinkDown, Attn: MRL+ PowerFault- PresDet+ Interlock-
+	Kernel driver in use: pcieport
+
+0000:00:1f.2 SATA controller [0106]: Intel Corporation C620 Series Chipset Family SATA Controller [8086:a182] (rev 09)
+	Subsystem: Intel Corporation Device [8086:7270]
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz+ UDF- FastB2B+ ParErr- DEVSEL=medium >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Interrupt: pin A routed to IRQ 34
+	Kernel driver in use: ahci
+
+0000:3b:00.0 Ethernet controller [0200]: Mellanox Technologies MT28908 Family [ConnectX-6] [15b3:101d]
+	Subsystem: Mellanox Technologies Device [15b3:0008]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr- TransPend-
+		LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM not supported
+		LnkSta:	Speed 16GT/s, Width x16
+	Kernel driver in use: mlx5_core
+
+0000:3b:00.1 Ethernet controller [0200]: Mellanox Technologies MT28908 Family [ConnectX-6] [15b3:101d]
+	Subsystem: Mellanox Technologies Device [15b3:0008]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Capabilities: [60] Express (v2) Endpoint, MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr- TransPend-
+		LnkCap:	Port #0, Speed 16GT/s, Width x16, ASPM not supported
+		LnkSta:	Speed 16GT/s, Width x16
+	Kernel driver in use: mlx5_core
+
+0000:5d:00.0 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port A [8086:2030] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Control: I/O+ Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Bus: primary=5d, secondary=5e, subordinate=5e, sec-latency=0
+	Memory behind bridge: c8000000-c81fffff [size=2M]
+	Capabilities: [a0] Express (v2) Downstream Port (Slot-), MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr+ TransPend-
+		LnkCap:	Port #0, Speed 16GT/s, Width x4, ASPM L1, Exit Latency L1 <8us
+		LnkSta:	Speed 16GT/s, Width x4
+	Kernel driver in use: pcieport
+
+0000:5e:00.0 Non-Volatile memory controller [0108]: Samsung Electronics Co Ltd NVMe SSD Controller SM981/PM981 [144d:a808]
+	Subsystem: Samsung Electronics Co Ltd Device [144d:a801]
+	Control: I/O- Mem+ BusMaster+ SpecCycle- MemWINV- VGASnoop- ParErr- Stepping- SERR- FastB2B- DisINTx+
+	Status: Cap+ 66MHz- UDF- FastB2B- ParErr- DEVSEL=fast >TAbort- <TAbort- <MAbort- >SERR- <PERR- INTx-
+	Capabilities: [70] Express (v2) Endpoint, MSI 00
+		DevSta:	CorrErr- UncorrErr- FatalErr- UnsuppReq- AuxPwr- TransPend-
+		LnkCap:	Port #0, Speed 16GT/s, Width x4, ASPM L1, Exit Latency L1 <8us
+		LnkSta:	Speed 16GT/s, Width x4
+	Kernel driver in use: nvme
+EOF
+  exit 0
+fi
+
+cat <<'EOF'
+0000:00:00.0 Host bridge [0600]: Intel Corporation Sky Lake-E DMI3 Registers [8086:2020] (rev 04)
+0000:00:02.1 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port B [8086:2032] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Kernel driver in use: pcieport
+0000:00:1f.2 SATA controller [0106]: Intel Corporation C620 Series Chipset Family SATA Controller [8086:a182] (rev 09)
+	Subsystem: Intel Corporation Device [8086:7270]
+	Kernel driver in use: ahci
+0000:3b:00.0 Ethernet controller [0200]: Mellanox Technologies MT28908 Family [ConnectX-6] [15b3:101d]
+	Subsystem: Mellanox Technologies Device [15b3:0008]
+	Kernel driver in use: mlx5_core
+0000:3b:00.1 Ethernet controller [0200]: Mellanox Technologies MT28908 Family [ConnectX-6] [15b3:101d]
+	Subsystem: Mellanox Technologies Device [15b3:0008]
+	Kernel driver in use: mlx5_core
+0000:5d:00.0 PCI bridge [0604]: Intel Corporation Sky Lake-E PCI Express Root Port A [8086:2030] (rev 04)
+	Subsystem: Intel Corporation Device [8086:0000]
+	Kernel driver in use: pcieport
+0000:5e:00.0 Non-Volatile memory controller [0108]: Samsung Electronics Co Ltd NVMe SSD Controller SM981/PM981 [144d:a808]
+	Subsystem: Samsung Electronics Co Ltd Device [144d:a801]
+	Kernel driver in use: nvme
+EOF

@@ -1,0 +1,11 @@
+[Tue Dec 23 09:12:01 2025] Linux version 6.8.0-71-generic (buildd@lcy02) (gcc 13.2.0) #1 SMP PREEMPT_DYNAMIC
+[Tue Dec 23 09:12:03 2025] pci 0000:00:02.1: PCI bridge to [bus 02]
+[Tue Dec 23 09:20:11 2025] EDAC MC0: 1 CE memory read error on CPU_SrcID#0_MC#0_Chan#0_DIMM#0 (page:0x1234 offset:0x0 grain:32)
+[Tue Dec 23 09:31:44 2025] mce: [Hardware Error]: Machine check events logged
+[Tue Dec 23 09:31:44 2025] mce: [Hardware Error]: CPU 0: Machine Check: 0 Bank 5: be00000000800400
+[Tue Dec 23 09:40:02 2025] mlx5_core 0000:3b:00.0: Health issue observed, high temperature (synd 0x10), Fatal error
+[Tue Dec 23 09:40:05 2025] mlx5_core 0000:3b:00.0: firmware fatal error: health recovery failed
+[Tue Dec 23 09:41:10 2025] pcieport 0000:00:02.1: AER: Corrected error received: 0000:00:02.1
+[Tue Dec 23 09:42:20 2025] pcieport 0000:00:02.1: PCIe Bus Error: severity=Fatal, type=Data Link Layer, (Receiver ID)
+[Tue Dec 23 09:50:00 2025] Out of memory: Killed process 4321 (test) total-vm:1024kB
+[Tue Dec 23 10:01:00 2025] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),task=test

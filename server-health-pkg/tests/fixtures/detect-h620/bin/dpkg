@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 夹具：仅让 have dpkg 命中（detect 不执行 dpkg 本体）
+exit 0

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 夹具：非 UEFI 机器上 mokutil 的真实输出——既无 enabled 也无 disabled，Secure Boot 应退 unknown
+printf 'EFI variables are not supported on this system\n'

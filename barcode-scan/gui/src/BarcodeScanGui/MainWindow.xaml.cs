@@ -8,6 +8,8 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Threading;
+using BarcodeScanGui.Core.Aggregation;
+using BarcodeScanGui.Core.Compare;
 using BarcodeScanGui.Core.Excel;
 using BarcodeScanGui.Core.Export;
 using BarcodeScanGui.Core.Models;
@@ -44,6 +46,46 @@ public partial class MainWindow : HandyControl.Controls.Window
     // 结果表的视图：搜索用 Filter + Refresh（增量过滤，不重建集合），视图切换用排序/分组描述。
     private ICollectionView? _rowsView;
     private string _filterKeyword = string.Empty;
+
+    // 对比页签：结果只存在这三个集合（不写进 _results），文件选择与扫描枪读取结果在本窗口内保留，
+    // 换批次/换主题/关窗/选新文件只清结果，不清「选了哪个文件」。
+    private readonly ObservableCollection<CompareRow> _compareMissing = new();
+    private readonly ObservableCollection<CompareRow> _compareExtra = new();
+    private readonly ObservableCollection<CompareRow> _compareMatched = new();
+    private ICollectionView? _compareMatchedView;
+    private string _compareKeyword = string.Empty;
+    private string? _scannerPath;
+    private string? _oursSourcePath;
+    private ScannerImportResult? _scannerImport;
+    private ComparisonResult? _comparison;
+
+    // 对比进行中（后台读表）：防重入，按钮禁用期间再点直接忽略。
+    private bool _compareBusy;
+
+    // 「当前批次（已识别 N 个码）」的数字缓存：只在 _results 变化处置空，避免每秒刷新时全表重建。
+    private int? _ownCodeCount;
+
+    // 识别结果的版本号：每次 _results 变化 +1；对比读表期间结果变了就把这次结论丢掉，避免旧快照盖新数据。
+    private int _resultsRevision;
+
+    // 对比的代次：每次 ResetComparison() 自增。读表期间界面上任何来源被换/被清（代次变），
+    // 在途的这份结论就与界面对不上了，结束时按代次直接丢弃。
+    private int _compareGeneration;
+
+    /// <summary>识别结果有变化时的统一提示（删除行/重新识别后旧结论不再成立）。</summary>
+    private const string ChangedResultsNotice = "识别结果已变化，请重新点『开始对比』";
+
+    /// <summary>在途对比期间界面上的来源/结果被改过（代次或结果版本不一致）：结论已过期，只提示重新开始。</summary>
+    private const string StaleComparisonNotice = "对比结果已过期，请重新开始对比";
+
+    /// <summary>对比清单的空态文案：还没有对比结果时三个清单都说「先选文件再点开始对比」。</summary>
+    private const string NoComparisonHint = "还没有对比结果：选择扫描枪 Excel 后点「开始对比」";
+
+    /// <summary>漏识别清单的建议文案（列宽够，一行说清「扫描枪里有、本批次没识别到」）。</summary>
+    private const string MissingSuggestion = "这张码在扫描枪里存在，但本批次没识别到；请按原图重拍或改用原图画质";
+
+    /// <summary>「本工具多出」清单的提示文案：常见原因是误读或扫描枪漏扫。</summary>
+    private const string ExtraSuggestion = "可能误读或扫描枪漏扫，请回原图核对";
 
     private ScanSession? _session;
     private int _lastUploadCount;
@@ -100,6 +142,14 @@ public partial class MainWindow : HandyControl.Controls.Window
         _rows.CollectionChanged += (_, _) => UpdateEmptyHint();
         ApplyViewMode();
         UpdateEmptyHint();
+
+        // 对比页签：三个清单绑定各自的集合；「已匹配」带搜索过滤（与结果表同款 Filter + Refresh）。
+        _compareMatchedView = CollectionViewSource.GetDefaultView(_compareMatched);
+        _compareMatchedView.Filter = item => item is CompareRow row && MatchesCompareRow(row, _compareKeyword);
+        CompareMissingGrid.ItemsSource = _compareMissing;
+        CompareExtraGrid.ItemsSource = _compareExtra;
+        CompareMatchedGrid.ItemsSource = _compareMatchedView;
+        UpdateCompareEmptyHints();
     }
 
     /// <summary>把小屏/高缩放下的窗口限制在可用工作区内，保证标题栏与关闭按钮可见。</summary>
@@ -184,6 +234,8 @@ public partial class MainWindow : HandyControl.Controls.Window
             _pendingReidentify.Clear();
             _exportGate.ResetBatch();
             _lastUploadCount = 0;
+            InvalidateOwnCodeCount();
+            ResetComparison();
 
             // 新会话默认保存原图；沿用界面上的开关状态（相同则不重启服务）。
             if (!await session.SetSaveOriginalsAsync(SaveOriginalsCheck.IsChecked == true))
@@ -324,6 +376,7 @@ public partial class MainWindow : HandyControl.Controls.Window
     {
         // 结果按图片名去重：同一张图重新识别时替换旧结果与旧行，而不是追加。
         _results[result.ImageName] = result;
+        InvalidateOwnCodeCount();
         RemoveRowsOfImage(result.ImageName);
 
         foreach (var row in ScanUiLogic.BuildResultRows(result, 0))
@@ -339,6 +392,13 @@ public partial class MainWindow : HandyControl.Controls.Window
         UpdateReidentifyAvailability();
         UpdateEmptyHint();
         UpdateStats();
+
+        // 对比结论对应的是上一批识别结果：新结果进来就作废旧结论（与删行/重新识别一致，只提示一行，不弹窗）。
+        if (_comparison is not null)
+        {
+            ResetComparison();
+            SetStatus(ChangedResultsNotice + "。");
+        }
     }
 
     private void RemoveRowsOfImage(string imageName)
@@ -388,6 +448,9 @@ public partial class MainWindow : HandyControl.Controls.Window
         SummaryCodes.Text = summary.CodeCount.ToString();
         SummaryElapsed.Text = elapsed;
         SummaryAverage.Text = summary.AveragePerImageText;
+
+        // 对比页签的「本工具一侧」默认就是当前批次：识别结果变了就同步这里的码数文案。
+        UpdateCompareOursSourceText();
     }
 
     private void UpdateStatusLamp()
@@ -472,6 +535,503 @@ public partial class MainWindow : HandyControl.Controls.Window
         view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.Text), ListSortDirection.Ascending));
         view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.SourceImage), ListSortDirection.Ascending));
         view.SortDescriptions.Add(new SortDescription(nameof(ScanResultRow.IndexInImage), ListSortDirection.Ascending));
+    }
+
+    // ==================== 对比页签（本工具识别结果 vs 扫描枪汇总 Excel） ====================
+
+    /// <summary>
+    /// 当前批次已识别到的不同码数（「当前批次（已识别 N 个码）」文案用）：
+    /// 与 <see cref="ResultComparer"/> 同一口径——排除占位 <c>—</c>、去掉零宽/软连字符后 Trim、按归一后的文本去重。
+    /// 结果缓存在 <see cref="_ownCodeCount"/>，只在 <see cref="InvalidateOwnCodeCount"/> 后被重算（不清空每秒全表扫）。
+    /// </summary>
+    private int CountOwnCodes()
+    {
+        _ownCodeCount ??= BuildOwnCodeKeys().Count;
+        return _ownCodeCount.Value;
+    }
+
+    /// <summary>_results 变化处调用：清掉「已识别 N 个码」缓存，并让正在进行的对比知道自己的快照已过期。</summary>
+    private void InvalidateOwnCodeCount()
+    {
+        _ownCodeCount = null;
+        _resultsRevision++;
+    }
+
+    private HashSet<string> BuildOwnCodeKeys()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var result in _results.Values)
+        {
+            if (result.Status != ScanStatus.Ok || result.Hits is null)
+            {
+                continue;
+            }
+
+            foreach (var hit in result.Hits)
+            {
+                var key = NormalizeCodeText(hit.Text);
+                if (key.Length == 0 || string.Equals(key, ScanUiLogic.PlaceholderText, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                keys.Add(key);
+            }
+        }
+
+        return keys;
+    }
+
+    /// <summary>
+    /// 与 <see cref="ResultComparer"/> 一致的码文本归一：去掉零宽字符/软连字符，再 Trim。
+    /// Core 里的同名逻辑是私有的，这里保持同一份规则，保证「已识别 N 个码」与对比统计口径一致。
+    /// </summary>
+    private static string NormalizeCodeText(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return string.Empty;
+        }
+
+        var builder = new System.Text.StringBuilder(text.Length);
+        foreach (var ch in text)
+        {
+            if (ch is >= '\u200B' and <= '\u200F' or '\u2060' or '\uFEFF' or '\u00AD')
+            {
+                continue;
+            }
+
+            builder.Append(ch);
+        }
+
+        return builder.ToString().Trim();
+    }
+
+    /// <summary>「本工具一侧」的来源文案：导入过文件就一直显示文件名，否则实时显示当前批次已识别的码数。</summary>
+    private void UpdateCompareOursSourceText()
+    {
+        if (_oursSourcePath is not null)
+        {
+            return;
+        }
+
+        OursSourceText.Text = string.Format(
+            CultureInfo.InvariantCulture,
+            "当前批次（已识别 {0} 个码）",
+            CountOwnCodes());
+    }
+
+    private void ScannerFile_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择扫描枪汇总 Excel",
+            Filter = "Excel 工作簿 (*.xlsx)|*.xlsx|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        _scannerPath = dialog.FileName;
+        ScannerFileText.Text = Path.GetFileName(_scannerPath);
+        ScannerFileText.ToolTip = _scannerPath;
+
+        // 换了扫描枪文件：旧的读取结果与对比结论都作废，等用户点「开始对比」重新算。
+        ResetComparison();
+        SetStatus("已选择扫描枪 Excel：" + Path.GetFileName(_scannerPath) + "；点「开始对比」开始核对。");
+    }
+
+    private void OursSource_Click(object sender, RoutedEventArgs e)
+    {
+        // 已经导入过文件：同一个按钮变成「改用当前批次」，点一下就能切回当前批次结果（不另加控件）。
+        if (_oursSourcePath is not null)
+        {
+            _oursSourcePath = null;
+            OursSourceBtn.Content = "导入本工具结果…";
+            OursSourceText.ToolTip = null;
+            UpdateCompareOursSourceText();
+            ResetComparison();
+            SetStatus("本工具一侧已改回当前批次结果；点「开始对比」重新核对。");
+            return;
+        }
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择本工具导出的扫码结果 Excel",
+            Filter = "Excel 工作簿 (*.xlsx)|*.xlsx|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+
+        if (dialog.ShowDialog(this) != true)
+        {
+            return;
+        }
+
+        _oursSourcePath = dialog.FileName;
+        OursSourceBtn.Content = "改用当前批次";
+        OursSourceText.Text = Path.GetFileName(_oursSourcePath);
+        OursSourceText.ToolTip = _oursSourcePath;
+
+        ResetComparison();
+        SetStatus("本工具一侧改用：" + Path.GetFileName(_oursSourcePath) + "；点「开始对比」重新核对。");
+    }
+
+    private async void Compare_Click(object sender, RoutedEventArgs e)
+    {
+        if (_scannerPath is null)
+        {
+            SetStatus("请先选择扫描枪 Excel（.xlsx）再点「开始对比」。");
+            return;
+        }
+
+        // 每次点「开始对比」都重新读扫描枪文件（可能重新导出成了同名文件），不用上次的缓存。
+        await RunComparisonAsync(reloadScanner: true);
+    }
+
+    /// <summary>
+    /// 跑一次对比：读本工具一侧（见 <see cref="ReadOwnCodes"/>）→ 读扫描枪 Excel
+    /// （点「开始对比」时重读，只有勾选「忽略大小写」触发的重算才复用缓存）→ 按当前规则比对
+    /// → 刷新三个清单、统计卡与条码列来源。读整本 xlsx 放在后台线程，几十 MB 也不会让界面假死；
+    /// 失败只在状态栏提示，保留上次成功的结论（清掉会连「导出对比结果」一起作废）。
+    /// </summary>
+    private async Task RunComparisonAsync(bool reloadScanner)
+    {
+        var path = _scannerPath;
+        if (path is null || _compareBusy)
+        {
+            return;
+        }
+
+        if (reloadScanner)
+        {
+            _scannerImport = null;
+        }
+
+        _compareBusy = true;
+        SetCompareBusyUi(true);
+
+        // 只有真的重读 Excel 才说「读取」；勾选「忽略大小写」触发的重算是复用缓存，只说重新对比。
+        SetStatus(reloadScanner ? "正在读取扫描枪 Excel…" : "正在按新规则重新对比…");
+
+        try
+        {
+            // _results 只在 UI 线程改动：先取快照，后台线程只用快照；导入文件则由后台线程自己读。
+            var oursPath = _oursSourcePath;
+            var ownSnapshot = oursPath is null ? _results.Values.ToList() : null;
+            var cachedImport = _scannerImport;
+            var revision = _resultsRevision;
+            var generation = _compareGeneration;
+
+            var (ours, scanner) = await Task.Run(() =>
+            {
+                var ownCodes = ReadOwnCodes(oursPath, ownSnapshot);
+
+                // 必须传本工具的码：Core 的挑列规则要靠「命中本批次码的单元格数」判断哪一列是条码列。
+                var import = cachedImport ?? ScannerWorkbookReader.Read(
+                    path,
+                    ownCodes.Select(code => code.Text).ToList());
+
+                return (ownCodes, import);
+            });
+
+            // 「忽略大小写」在 await 之后读，保证结论与界面上的勾选状态一致。
+            var options = new ComparisonOptions(CompareIgnoreCaseCheck.IsChecked == true);
+            var result = ResultComparer.Compare(ours, scanner, options);
+
+            // 读表期间删了行/重新识别/来了新结果（结果版本变），或换过来源/清空过对比（代次变）：
+            // 这份快照已过期，丢掉本次结论（对比页签早已被 ResetComparison 清空，导出也保持关闭）。
+            if (generation != _compareGeneration || revision != _resultsRevision)
+            {
+                SetStatus(StaleComparisonNotice + "。");
+                return;
+            }
+
+            _scannerImport = scanner;
+            _comparison = result;
+            FillCompareRows(result);
+            UpdateCompareStats(result, scanner);
+            CompareExportBtn.IsEnabled = true;
+
+            SetStatus(string.Format(
+                CultureInfo.InvariantCulture,
+                "对比完成：扫描枪 {0} 个码，本工具 {1} 个码，匹配 {2} 个，漏识别 {3} 个，本工具多出 {4} 个；先看「漏识别」。",
+                result.ScannerTotal,
+                result.OursTotal,
+                result.MatchedCount,
+                result.MissingInOurs.Count,
+                result.ExtraInOurs.Count));
+        }
+        catch (Exception ex)
+        {
+            SetStatus("对比失败：" + DescribeCompareFailure(ex));
+        }
+        finally
+        {
+            _compareBusy = false;
+            SetCompareBusyUi(false);
+        }
+    }
+
+    /// <summary>对比进行中的界面锁：禁用三个会换来源/重算的按钮，结束后按当前选择恢复。</summary>
+    private void SetCompareBusyUi(bool busy)
+    {
+        // 「本工具一侧」也必须锁：读表期间换来源会清空对比页签，在途结论回来就会盖回旧数据。
+        ScannerFileBtn.IsEnabled = !busy;
+        OursSourceBtn.IsEnabled = !busy;
+        CompareBtn.IsEnabled = !busy && _scannerPath is not null;
+    }
+
+    /// <summary>
+    /// 本工具一侧的数据源优先级：① 用户点「导入本工具结果…」选过文件 → 读该文件；
+    /// ② 否则用当前批次结果（<paramref name="ownSnapshot"/> 为调用方在 UI 线程取的快照，后台线程不碰 <see cref="_results"/>），
+    /// 直接复用 ResultAggregator 的去重合并结果（同一码只取一条，来源就是导出口径的「图名#图内序号」），不另写一套聚合。
+    /// </summary>
+    private IReadOnlyList<ComparisonCode> ReadOwnCodes(
+        string? sourcePath,
+        IReadOnlyList<ScanResult>? ownSnapshot)
+    {
+        if (sourcePath is not null)
+        {
+            return OwnResultWorkbookReader.Read(sourcePath);
+        }
+
+        var codes = new List<ComparisonCode>();
+        foreach (var row in ResultAggregator.Aggregate(ownSnapshot ?? _results.Values.ToList(), DedupMode.Deduplicate))
+        {
+            // 与 CountOwnCodes 同一口径：归一后再判占位，零宽字符/首尾空白不当作另一个码。
+            var text = NormalizeCodeText(row.Text);
+            if (text.Length == 0 || string.Equals(text, ScanUiLogic.PlaceholderText, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            codes.Add(new ComparisonCode(text, SplitSources(row.SourceImages)));
+        }
+
+        return codes;
+    }
+
+    /// <summary>聚合行的「来源图片」文本（<c>图名#序号；图名#序号</c>）拆回来源列表（展示口径与导出 Excel 一致）。</summary>
+    private static IReadOnlyList<string> SplitSources(string sourceImages) =>
+        string.IsNullOrEmpty(sourceImages)
+            ? Array.Empty<string>()
+            : sourceImages.Split('；', StringSplitOptions.RemoveEmptyEntries).ToList();
+
+    private void FillCompareRows(ComparisonResult result)
+    {
+        _compareMissing.Clear();
+        _compareExtra.Clear();
+        _compareMatched.Clear();
+
+        foreach (var item in result.MissingInOurs)
+        {
+            _compareMissing.Add(new CompareRow(
+                item.Text,
+                DescribeLocation(item.ScannerLocation),
+                FormatSources(item.Sources),
+                MissingSuggestion));
+        }
+
+        foreach (var item in result.ExtraInOurs)
+        {
+            // 「本工具多出」没有扫描枪位置，来源图片是当前批次/导入文件里的「图名#序号」。
+            _compareExtra.Add(new CompareRow(
+                item.Text,
+                string.Empty,
+                FormatSources(item.Sources),
+                ExtraSuggestion));
+        }
+
+        foreach (var item in result.Matched)
+        {
+            _compareMatched.Add(new CompareRow(
+                item.Text,
+                DescribeLocation(item.ScannerLocation),
+                FormatSources(item.Sources),
+                string.Empty));
+        }
+
+        UpdateCompareEmptyHints();
+    }
+
+    private void UpdateCompareStats(ComparisonResult result, ScannerImportResult scanner)
+    {
+        CompareScannerCount.Text = result.ScannerTotal.ToString(CultureInfo.InvariantCulture);
+        CompareOursCount.Text = result.OursTotal.ToString(CultureInfo.InvariantCulture);
+        CompareMatchedCount.Text = result.MatchedCount.ToString(CultureInfo.InvariantCulture);
+        CompareMissingCount.Text = result.MissingInOurs.Count.ToString(CultureInfo.InvariantCulture);
+        CompareExtraCount.Text = result.ExtraInOurs.Count.ToString(CultureInfo.InvariantCulture);
+
+        // 匹配率以扫描枪为基准（漏识别是重点）：匹配数 / 扫描枪条码数。
+        CompareMatchRateText.Text = result.ScannerTotal > 0
+            ? "匹配率 " + ((double)result.MatchedCount / result.ScannerTotal * 100)
+                .ToString("0.0", CultureInfo.InvariantCulture) + "%"
+            : "匹配率 —";
+
+        var columns = scanner.UsedColumns.Count > 0
+            ? string.Join("、", scanner.UsedColumns)
+            : "未识别到条码列";
+        CompareColumnsText.Text = string.Format(
+            CultureInfo.InvariantCulture,
+            "条码列：{0}；候选 {1} 个单元格{2}",
+            columns,
+            scanner.CandidateCount,
+            scanner.SheetCount > 0
+                ? string.Format(CultureInfo.InvariantCulture, "（共 {0} 个工作表）", scanner.SheetCount)
+                : string.Empty);
+    }
+
+    /// <summary>
+    /// 清空对比结论（保留「选了哪个文件」与「忽略大小写」规则）：换批次/换主题/关窗、选新文件、
+    /// 识别结果变化都回到「选扫描枪 Excel 后点开始对比」的空态，避免旧结论对应到新的一批数据。
+    /// 对比失败不清（见 <see cref="RunComparisonAsync"/>），否则上次成功的结论与导出能力会被一起作废。
+    /// </summary>
+    private void ResetComparison()
+    {
+        // 代次自增：正在读表的对比拿到的是旧代次，结束时会被丢弃，不会把旧结论盖回清空后的界面。
+        _compareGeneration++;
+
+        _comparison = null;
+        _scannerImport = null;
+        _compareMissing.Clear();
+        _compareExtra.Clear();
+        _compareMatched.Clear();
+        _compareKeyword = string.Empty;
+
+        if (CompareSearchBox is not null)
+        {
+            CompareSearchBox.Text = string.Empty;
+        }
+
+        CompareScannerCount.Text = "0";
+        CompareOursCount.Text = "0";
+        CompareMatchedCount.Text = "0";
+        CompareMissingCount.Text = "0";
+        CompareExtraCount.Text = "0";
+        CompareMatchRateText.Text = "匹配率 —";
+        CompareColumnsText.Text = "条码列：尚未对比";
+        CompareExportBtn.IsEnabled = false;
+        CompareBtn.IsEnabled = !_compareBusy && _scannerPath is not null;
+        UpdateCompareEmptyHints();
+    }
+
+    private void UpdateCompareEmptyHints()
+    {
+        var notCompared = _comparison is null;
+
+        CompareMissingEmpty.Text = notCompared
+            ? NoComparisonHint
+            : "没有漏识别：扫描枪里的码，本批次都识别到了。";
+        CompareMissingEmpty.Visibility = _compareMissing.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        CompareExtraEmpty.Text = notCompared
+            ? NoComparisonHint
+            : "没有多出的码：本批次识别到的码，扫描枪里都有。";
+        CompareExtraEmpty.Visibility = _compareExtra.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+
+        // 「已匹配」带搜索：集合有数据但被关键字过滤空时给「换个关键字」的提示。
+        var matchedEmpty = _compareMatchedView is null ? _compareMatched.Count == 0 : _compareMatchedView.IsEmpty;
+        CompareMatchedEmpty.Text = _compareMatched.Count == 0
+            ? (notCompared ? NoComparisonHint : "没有已匹配的码：扫描枪与本工具没有重合的码。")
+            : "没有匹配的记录：换个关键字，或清空搜索框";
+        CompareMatchedEmpty.Visibility = matchedEmpty ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async void CompareIgnoreCase_Changed(object sender, RoutedEventArgs e)
+    {
+        // 已有对比数据：勾选/取消立即按新规则重算（扫描枪数据还缓存着，不用重读整本）；
+        // 还没结果就等用户点「开始对比」，正在读表则让这一次跑完（选项在读完后再取，结论仍与勾选一致）。
+        if (_comparison is null || _scannerPath is null || _compareBusy)
+        {
+            return;
+        }
+
+        await RunComparisonAsync(reloadScanner: false);
+    }
+
+    private void CompareSearchBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var keyword = CompareSearchBox.Text ?? string.Empty;
+        if (string.Equals(keyword, _compareKeyword, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _compareKeyword = keyword;
+        _compareMatchedView?.Refresh();
+        UpdateCompareEmptyHints();
+    }
+
+    private void CompareExport_Click(object sender, RoutedEventArgs e)
+    {
+        var result = _comparison;
+        if (result is null)
+        {
+            SetStatus("还没有对比结果，先点「开始对比」。");
+            return;
+        }
+
+        try
+        {
+            var directory = _session?.BatchDirectory ?? OutputRoot;
+            var path = ComparisonWorkbookExporter.Export(
+                directory,
+                result,
+                _scannerPath is null ? null : Path.GetFileName(_scannerPath),
+                DateTime.Now);
+
+            SetStatus("已导出对比结果：" + path);
+        }
+        catch (Exception ex)
+        {
+            SetStatus("导出对比结果失败：" + DescribeCompareFailure(ex));
+        }
+    }
+
+    /// <summary>
+    /// 对比/导出对比的失败原因（只给原因，前缀由调用方的状态文案带）：
+    /// <see cref="InvalidDataException"/> 由 Core 抛、消息已是中文，原样显示；文件被占用与权限是用户自己能处理的，
+    /// 直接说怎么办；其它异常带原始消息。
+    /// </summary>
+    private static string DescribeCompareFailure(Exception ex)
+    {
+        if (ex is InvalidDataException)
+        {
+            return string.IsNullOrWhiteSpace(ex.Message)
+                ? "文件无法读取或格式不支持，请确认是 .xlsx 并已关闭占用它的程序。"
+                : ex.Message;
+        }
+
+        return ex switch
+        {
+            UnauthorizedAccessException => "没有权限读取该文件",
+            IOException => "文件被占用或读取失败，请关闭 Excel 后重试",
+            _ => string.IsNullOrWhiteSpace(ex.Message) ? "未知原因" : ex.Message,
+        };
+    }
+
+    private static string DescribeLocation(string? location) =>
+        string.IsNullOrWhiteSpace(location) ? "—" : location;
+
+    /// <summary>来源列表 → 「图名#序号；图名#序号」文本（与导出 Excel 的「来源图片」列同一口径）。</summary>
+    private static string FormatSources(IReadOnlyList<string>? sources) =>
+        sources is null || sources.Count == 0 ? string.Empty : string.Join("；", sources);
+
+    /// <summary>「已匹配」搜索：匹配码内容、扫描枪位置或来源图片（忽略大小写，空关键字一律命中）。</summary>
+    private static bool MatchesCompareRow(CompareRow row, string? keyword)
+    {
+        var trimmed = keyword?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+        {
+            return true;
+        }
+
+        return row.Text.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            || row.ScannerLocation.Contains(trimmed, StringComparison.OrdinalIgnoreCase)
+            || row.Sources.Contains(trimmed, StringComparison.OrdinalIgnoreCase);
     }
 
     // ==================== 设置与清理（T6/T7） ====================
@@ -1626,6 +2186,8 @@ public partial class MainWindow : HandyControl.Controls.Window
             _pendingReidentify.Clear();
             _exportGate.ResetBatch();
             _lastUploadCount = 0;
+            InvalidateOwnCodeCount();
+            ResetComparison();
             UpdateEmptyHint();
             UpdateStats();
 
@@ -1692,9 +2254,13 @@ public partial class MainWindow : HandyControl.Controls.Window
                 RemoveRowsOfImage(name);
             }
 
+            InvalidateOwnCodeCount();
             RenumberRows();
             UpdateEmptyHint();
             UpdateStats();
+
+            // 识别结果变了：旧对比结论不再对应这批数据，清空并提示重新对比（导出对比结果随之关闭）。
+            ResetComparison();
 
             foreach (var name in available)
             {
@@ -1702,7 +2268,7 @@ public partial class MainWindow : HandyControl.Controls.Window
             }
 
             await session.ReidentifyAsync(available);
-            SetStatus($"已重新识别 {available.Count} 张图片，识别完成后结果表会按上传顺序更新。");
+            SetStatus($"已重新识别 {available.Count} 张图片，识别完成后结果表会按上传顺序更新；{ChangedResultsNotice}。");
         }
         finally
         {
@@ -1744,10 +2310,14 @@ public partial class MainWindow : HandyControl.Controls.Window
             }
         }
 
+        InvalidateOwnCodeCount();
         RenumberRows();
         UpdateEmptyHint();
         UpdateStats();
-        SetStatus($"已删除 {selected.Count} 行，导出的 Excel 不再包含这些内容。");
+
+        // 删掉行就是改了识别结果：旧对比结论不再成立，清空并提示重新对比。
+        ResetComparison();
+        SetStatus($"已删除 {selected.Count} 行，导出的 Excel 不再包含这些内容；{ChangedResultsNotice}。");
     }
 
     private void RemoveHit(ScanResultRow row)

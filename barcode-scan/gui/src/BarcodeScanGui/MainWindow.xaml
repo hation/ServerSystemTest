@@ -9,12 +9,14 @@
            FontSize="{StaticResource FontSize.Body}"
            Background="{DynamicResource BackgroundBrush}"
            Loaded="OnLoaded">
-  <!-- ============ 双 Tab 结构（v2）============
+  <!-- ============ 三 Tab 结构（v2）============
        概览页：二维码/访问链接/网卡/状态灯 + 统计 5 项 + 导出与设置 + 清理设置（读写 preferences.json + 立即清理）。
        识别情况页：精简汇总条 + 搜索/视图切换 + 占满剩余高度的结果表。
        状态栏 StageText 常驻窗口底部，两页共用同一套统计与刷新（MainWindow.UpdateStats）。
        密度：窗口外边距从 Spacing.L 收到 Spacing.M、状态栏内边距收到 XS，
-       使最小 900×560 时识别情况页的表格仍占窗口高度 60% 以上（约 62%）而不挤爆。 -->
+       使最小 900×560 时识别情况页的表格仍占窗口高度 60% 以上（约 62%）而不挤爆。
+       对比页：把本工具识别结果与扫描枪汇总 Excel 对比（引导条 → 统计卡 → 三个清单），
+       对比数据只存在本页签自己的集合，不写进 _results、也不影响导出的扫码结果 Excel。 -->
   <Grid Margin="{StaticResource Spacing.M}">
     <Grid.RowDefinitions>
       <RowDefinition Height="*"/>
@@ -327,9 +329,207 @@
           </Grid>
         </Grid>
       </hc:TabItem>
+
+      <!-- ==================== Tab 3｜对比 ====================
+           自上而下三块：引导条（三步操作）→ 统计卡 + 条码列来源 → 三个清单（默认选中「漏识别」）。
+           对比结果不进 _results：换批次/选新文件/勾选忽略大小写都只重建本页签的集合与统计。 -->
+      <hc:TabItem Header="对比" VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
+        <Grid>
+          <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+          </Grid.RowDefinitions>
+
+          <!-- ============ 引导条：① 选文件 → ② 开始对比 → ③ 看漏识别 ============ -->
+          <Border Grid.Row="0" Background="{DynamicResource SecondaryRegionBrush}"
+                  CornerRadius="{StaticResource CornerRadius.Standard}"
+                  Padding="{StaticResource Spacing.S}" Margin="{StaticResource Spacing.XS}">
+            <StackPanel>
+              <TextBlock Text="① 选扫描枪 Excel → ② 点「开始对比」→ ③ 先看「漏识别」"
+                         FontWeight="Bold" Margin="{StaticResource Spacing.XS}"/>
+              <WrapPanel Margin="{StaticResource Spacing.XS}">
+                <Button x:Name="ScannerFileBtn" Content="选择扫描枪 Excel…" Style="{StaticResource ButtonDefault}"
+                        Width="150" Height="34" Click="ScannerFile_Click" Margin="{StaticResource Spacing.XS}"/>
+                <TextBlock x:Name="ScannerFileText" Text="尚未选择扫描枪 Excel（.xlsx）"
+                           VerticalAlignment="Center" MaxWidth="260" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+
+                <Button x:Name="OursSourceBtn" Content="导入本工具结果…" Style="{StaticResource ButtonDefault}"
+                        Width="140" Height="34" Click="OursSource_Click" Margin="{StaticResource Spacing.XS}"
+                        ToolTip="默认用当前批次的识别结果；也可以指定一份本工具导出的扫码结果 Excel"/>
+                <TextBlock x:Name="OursSourceText" Text="当前批次（已识别 0 个码）"
+                           VerticalAlignment="Center" MaxWidth="260" TextTrimming="CharacterEllipsis"
+                           Foreground="{DynamicResource SecondaryTextBrush}" Margin="{StaticResource Spacing.S}"/>
+
+                <Button x:Name="CompareBtn" Content="开始对比" Style="{StaticResource ButtonPrimary}"
+                        Foreground="{StaticResource ButtonTextBrush}"
+                        Width="100" Height="34" Click="Compare_Click" IsEnabled="False"
+                        Margin="{StaticResource Spacing.XS}"/>
+                <Button x:Name="CompareExportBtn" Content="导出对比结果" Style="{StaticResource ButtonDefault}"
+                        Width="120" Height="34" Click="CompareExport_Click" IsEnabled="False"
+                        Margin="{StaticResource Spacing.XS}"
+                        ToolTip="把三个清单导出成一份对比结果 Excel（默认写到本批次目录）"/>
+
+                <CheckBox x:Name="CompareIgnoreCaseCheck" Content="忽略大小写（默认关）"
+                          VerticalAlignment="Center" Margin="{StaticResource Spacing.S}"
+                          Checked="CompareIgnoreCase_Changed" Unchecked="CompareIgnoreCase_Changed"
+                          ToolTip="勾选后按忽略大小写重算（已有对比结果时立即重算）；默认按大小写区分"/>
+              </WrapPanel>
+            </StackPanel>
+          </Border>
+
+          <!-- ============ 统计卡（5 个数字卡）+ 条码列来源 ============ -->
+          <Border Grid.Row="1" Background="{DynamicResource SecondaryRegionBrush}"
+                  CornerRadius="{StaticResource CornerRadius.Standard}"
+                  Padding="{StaticResource Spacing.S}" Margin="{StaticResource Spacing.XS}">
+            <StackPanel>
+              <UniformGrid Columns="5">
+                <StackPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock Text="扫描枪条码数" FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="CompareScannerCount" Text="0" FontSize="{StaticResource FontSize.Title}"
+                             FontWeight="Bold"/>
+                </StackPanel>
+                <StackPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock Text="本工具码数" FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="CompareOursCount" Text="0" FontSize="{StaticResource FontSize.Title}"
+                             FontWeight="Bold"/>
+                </StackPanel>
+                <StackPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock Text="匹配数" FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="CompareMatchedCount" Text="0" FontSize="{StaticResource FontSize.Title}"
+                             FontWeight="Bold"/>
+                  <TextBlock x:Name="CompareMatchRateText" Text="匹配率 —"
+                             FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                </StackPanel>
+                <StackPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock Text="漏识别" FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="CompareMissingCount" Text="0" FontSize="{StaticResource FontSize.Title}"
+                             FontWeight="Bold" Foreground="{DynamicResource DangerBrush}"/>
+                </StackPanel>
+                <StackPanel Margin="{StaticResource Spacing.XS}">
+                  <TextBlock Text="本工具多出" FontSize="{StaticResource FontSize.Caption}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"/>
+                  <TextBlock x:Name="CompareExtraCount" Text="0" FontSize="{StaticResource FontSize.Title}"
+                             FontWeight="Bold" Foreground="{DynamicResource WarningBrush}"/>
+                </StackPanel>
+              </UniformGrid>
+              <TextBlock x:Name="CompareColumnsText" Text="条码列：尚未对比"
+                         FontSize="{StaticResource FontSize.Caption}" TextWrapping="Wrap"
+                         Foreground="{DynamicResource SecondaryTextBrush}"
+                         Margin="{StaticResource Spacing.XS}"
+                         ToolTip="条码列来自扫描枪 Excel 里被识别为「码列」的列；候选单元格数是扫描过的单元格数量"/>
+            </StackPanel>
+          </Border>
+
+          <!-- ============ 三个清单（默认选中「漏识别」） ============ -->
+          <hc:TabControl Grid.Row="2" Margin="{StaticResource Spacing.XS}"
+                         VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
+            <hc:TabItem VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
+              <hc:TabItem.Header>
+                <TextBlock Text="漏识别" FontWeight="Bold" Foreground="{DynamicResource DangerBrush}"/>
+              </hc:TabItem.Header>
+              <Grid>
+                <DataGrid x:Name="CompareMissingGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                          CanUserAddRows="False" CanUserDeleteRows="False"
+                          HeadersVisibility="Column" GridLinesVisibility="None"
+                          AlternationCount="2" SelectionMode="Extended"
+                          EnableRowVirtualization="True"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="码内容" Binding="{Binding Text}" Width="*"/>
+                    <DataGridTextColumn Header="扫描枪位置" Binding="{Binding ScannerLocation}" Width="180"/>
+                    <DataGridTextColumn Header="建议" Binding="{Binding Hint}" Width="420"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock x:Name="CompareMissingEmpty"
+                           Text="还没有对比结果：选择扫描枪 Excel 后点「开始对比」"
+                           FontSize="{StaticResource FontSize.Subtitle}"
+                           Foreground="{DynamicResource SecondaryTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"
+                           IsHitTestVisible="False"/>
+              </Grid>
+            </hc:TabItem>
+
+            <hc:TabItem VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
+              <hc:TabItem.Header>
+                <TextBlock Text="本工具多出" FontWeight="Bold" Foreground="{DynamicResource WarningBrush}"/>
+              </hc:TabItem.Header>
+              <Grid>
+                <DataGrid x:Name="CompareExtraGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                          CanUserAddRows="False" CanUserDeleteRows="False"
+                          HeadersVisibility="Column" GridLinesVisibility="None"
+                          AlternationCount="2" SelectionMode="Extended"
+                          EnableRowVirtualization="True"
+                          VirtualizingPanel.IsVirtualizing="True"
+                          VirtualizingPanel.VirtualizationMode="Recycling">
+                  <DataGrid.Columns>
+                    <DataGridTextColumn Header="码内容" Binding="{Binding Text}" Width="*"/>
+                    <DataGridTextColumn Header="来源图片 #序号" Binding="{Binding Sources}" Width="280"/>
+                    <DataGridTextColumn Header="提示" Binding="{Binding Hint}" Width="340"/>
+                  </DataGrid.Columns>
+                </DataGrid>
+                <TextBlock x:Name="CompareExtraEmpty"
+                           Text="还没有对比结果：选择扫描枪 Excel 后点「开始对比」"
+                           FontSize="{StaticResource FontSize.Subtitle}"
+                           Foreground="{DynamicResource SecondaryTextBrush}"
+                           HorizontalAlignment="Center" VerticalAlignment="Center"
+                           TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"
+                           IsHitTestVisible="False"/>
+              </Grid>
+            </hc:TabItem>
+
+            <hc:TabItem VerticalContentAlignment="Stretch" HorizontalContentAlignment="Stretch">
+              <hc:TabItem.Header>
+                <TextBlock Text="已匹配" FontWeight="Bold"/>
+              </hc:TabItem.Header>
+              <Grid>
+                <Grid.RowDefinitions>
+                  <RowDefinition Height="Auto"/>
+                  <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <hc:TextBox Grid.Row="0" x:Name="CompareSearchBox" Height="32"
+                            VerticalContentAlignment="Center"
+                            hc:InfoElement.Placeholder="搜索码内容 / 扫描枪位置 / 来源图片"
+                            TextChanged="CompareSearchBox_TextChanged"
+                            Margin="{StaticResource Spacing.XS}"/>
+                <Grid Grid.Row="1">
+                  <DataGrid x:Name="CompareMatchedGrid" AutoGenerateColumns="False" IsReadOnly="True"
+                            CanUserAddRows="False" CanUserDeleteRows="False"
+                            HeadersVisibility="Column" GridLinesVisibility="None"
+                            AlternationCount="2" SelectionMode="Extended"
+                            EnableRowVirtualization="True"
+                            VirtualizingPanel.IsVirtualizing="True"
+                            VirtualizingPanel.VirtualizationMode="Recycling">
+                    <DataGrid.Columns>
+                      <DataGridTextColumn Header="码内容" Binding="{Binding Text}" Width="*"/>
+                      <DataGridTextColumn Header="扫描枪位置" Binding="{Binding ScannerLocation}" Width="200"/>
+                      <DataGridTextColumn Header="来源图片" Binding="{Binding Sources}" Width="320"/>
+                    </DataGrid.Columns>
+                  </DataGrid>
+                  <TextBlock x:Name="CompareMatchedEmpty"
+                             Text="还没有对比结果：选择扫描枪 Excel 后点「开始对比」"
+                             FontSize="{StaticResource FontSize.Subtitle}"
+                             Foreground="{DynamicResource SecondaryTextBrush}"
+                             HorizontalAlignment="Center" VerticalAlignment="Center"
+                             TextWrapping="Wrap" MaxWidth="520" TextAlignment="Center"
+                             IsHitTestVisible="False"/>
+                </Grid>
+              </Grid>
+            </hc:TabItem>
+          </hc:TabControl>
+        </Grid>
+      </hc:TabItem>
     </hc:TabControl>
 
-    <!-- ============ 状态栏（两个 Tab 共用） ============ -->
+    <!-- ============ 状态栏（三个 Tab 共用） ============ -->
     <Border Grid.Row="1" Background="{DynamicResource SecondaryRegionBrush}"
             Padding="{StaticResource Spacing.XS}" Margin="{StaticResource Spacing.XS}">
       <TextBlock x:Name="StageText" Text="待命" VerticalAlignment="Center"

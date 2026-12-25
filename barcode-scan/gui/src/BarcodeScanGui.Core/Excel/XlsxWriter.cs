@@ -8,6 +8,12 @@ using System.Xml;
 
 namespace BarcodeScanGui.Core.Excel;
 
+/// <summary>多 sheet 导出用：一个工作表的名称、列集与数据行。</summary>
+public sealed record XlsxSheet(
+    string Name,
+    IReadOnlyList<SheetColumn> Columns,
+    IReadOnlyList<IReadOnlyList<string>> Rows);
+
 public static class XlsxWriter
 {
     private const string SpreadsheetNs = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -39,12 +45,56 @@ public static class XlsxWriter
         using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
         using var archive = new ZipArchive(file, ZipArchiveMode.Create);
 
-        WritePart(archive, "[Content_Types].xml", WriteContentTypes);
+        WritePart(archive, "[Content_Types].xml", writer => WriteContentTypes(writer, 1));
         WritePart(archive, "_rels/.rels", WritePackageRelationships);
-        WritePart(archive, "xl/workbook.xml", writer => WriteWorkbook(writer, safeSheetName));
-        WritePart(archive, "xl/_rels/workbook.xml.rels", WriteWorkbookRelationships);
+        WritePart(archive, "xl/workbook.xml", writer => WriteWorkbook(writer, new[] { safeSheetName }));
+        WritePart(archive, "xl/_rels/workbook.xml.rels", writer => WriteWorkbookRelationships(writer, 1));
         WritePart(archive, "xl/styles.xml", WriteStyles);
         WritePart(archive, "xl/worksheets/sheet1.xml", writer => WriteWorksheet(writer, columns, rows));
+    }
+
+    /// <summary>多工作表写入（sheet 按传入顺序，首个 sheet 为 sheet1.xml）；表头加粗且冻结首行。</summary>
+    public static void Write(string path, IReadOnlyList<XlsxSheet> sheets)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentNullException.ThrowIfNull(sheets);
+        if (sheets.Count == 0)
+        {
+            throw new ArgumentException("至少需要一个工作表。", nameof(sheets));
+        }
+
+        var directory = Path.GetDirectoryName(Path.GetFullPath(path));
+        if (!string.IsNullOrEmpty(directory))
+        {
+            Directory.CreateDirectory(directory);
+        }
+
+        var safeNames = new List<string>(sheets.Count);
+        foreach (var sheet in sheets)
+        {
+            ArgumentNullException.ThrowIfNull(sheet);
+            ArgumentNullException.ThrowIfNull(sheet.Columns);
+            safeNames.Add(SanitizeSheetName(sheet.Name ?? string.Empty));
+        }
+
+        using var file = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var archive = new ZipArchive(file, ZipArchiveMode.Create);
+
+        WritePart(archive, "[Content_Types].xml", writer => WriteContentTypes(writer, safeNames.Count));
+        WritePart(archive, "_rels/.rels", WritePackageRelationships);
+        WritePart(archive, "xl/workbook.xml", writer => WriteWorkbook(writer, safeNames));
+        WritePart(archive, "xl/_rels/workbook.xml.rels", writer => WriteWorkbookRelationships(writer, safeNames.Count));
+        WritePart(archive, "xl/styles.xml", WriteStyles);
+
+        for (var i = 0; i < sheets.Count; i++)
+        {
+            var sheet = sheets[i];
+            var rows = sheet.Rows ?? Array.Empty<IReadOnlyList<string>>();
+            WritePart(
+                archive,
+                "xl/worksheets/sheet" + (i + 1).ToString(CultureInfo.InvariantCulture) + ".xml",
+                writer => WriteWorksheet(writer, sheet.Columns, rows));
+        }
     }
 
     public static string EscapeXml(string value)
@@ -89,14 +139,21 @@ public static class XlsxWriter
         writeBody(writer);
     }
 
-    private static void WriteContentTypes(XmlWriter writer)
+    private static void WriteContentTypes(XmlWriter writer, int sheetCount)
     {
         writer.WriteStartDocument();
         writer.WriteStartElement("Types", ContentTypesNs);
         WriteOverride(writer, "rels", "application/vnd.openxmlformats-package.relationships+xml");
         WriteOverride(writer, "xml", "application/xml");
         WriteOverride(writer, "/xl/workbook.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml");
-        WriteOverride(writer, "/xl/worksheets/sheet1.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+        for (var i = 1; i <= sheetCount; i++)
+        {
+            WriteOverride(
+                writer,
+                "/xl/worksheets/sheet" + i.ToString(CultureInfo.InvariantCulture) + ".xml",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml");
+        }
+
         WriteOverride(writer, "/xl/styles.xml", "application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml");
         writer.WriteEndElement();
         writer.WriteEndDocument();
@@ -124,31 +181,45 @@ public static class XlsxWriter
         writer.WriteEndDocument();
     }
 
-    private static void WriteWorkbook(XmlWriter writer, string sheetName)
+    private static void WriteWorkbook(XmlWriter writer, IReadOnlyList<string> sheetNames)
     {
         writer.WriteStartDocument();
         writer.WriteStartElement("workbook", SpreadsheetNs);
         writer.WriteAttributeString("xmlns", "r", null, RelationshipNs);
         writer.WriteStartElement("sheets");
-        writer.WriteStartElement("sheet");
-        writer.WriteAttributeString("name", sheetName);
-        writer.WriteAttributeString("sheetId", "1");
-        writer.WriteAttributeString("id", RelationshipNs, "rId1");
-        writer.WriteEndElement();
+        for (var i = 0; i < sheetNames.Count; i++)
+        {
+            writer.WriteStartElement("sheet");
+            writer.WriteAttributeString("name", sheetNames[i]);
+            writer.WriteAttributeString("sheetId", (i + 1).ToString(CultureInfo.InvariantCulture));
+            writer.WriteAttributeString("id", RelationshipNs, RelationshipId(i));
+            writer.WriteEndElement();
+        }
+
         writer.WriteEndElement();
         writer.WriteEndElement();
         writer.WriteEndDocument();
     }
 
-    private static void WriteWorkbookRelationships(XmlWriter writer)
+    private static void WriteWorkbookRelationships(XmlWriter writer, int sheetCount)
     {
         writer.WriteStartDocument();
         writer.WriteStartElement("Relationships", PackageRelationshipNs);
-        WriteRelationship(writer, "rId1", RelationshipNs + "/worksheet", "worksheets/sheet1.xml");
-        WriteRelationship(writer, "rId2", RelationshipNs + "/styles", "styles.xml");
+        for (var i = 0; i < sheetCount; i++)
+        {
+            WriteRelationship(
+                writer,
+                RelationshipId(i),
+                RelationshipNs + "/worksheet",
+                "worksheets/sheet" + (i + 1).ToString(CultureInfo.InvariantCulture) + ".xml");
+        }
+
+        WriteRelationship(writer, RelationshipId(sheetCount), RelationshipNs + "/styles", "styles.xml");
         writer.WriteEndElement();
         writer.WriteEndDocument();
     }
+
+    private static string RelationshipId(int index) => "rId" + (index + 1).ToString(CultureInfo.InvariantCulture);
 
     private static void WriteRelationship(XmlWriter writer, string id, string type, string target)
     {

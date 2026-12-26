@@ -1,17 +1,19 @@
 ﻿# Windows 合并与对外报告回归（离线，不联网；夹具 + Task 11 的 mock 夹具替代真实 BMC）
 #
-# 覆盖场景（对应计划 Task 12 的必测清单）：
+# 覆盖场景（对应计划 Task 12 的必测清单 + 评审修复）：
 #   1) 只有带内（无 OOB）：三件产物齐全、source 只有 in-band、五态计数正确
 #   2) 只有带外：mode=bmc-only、summary 明确"未做带内采集"，不假 PASS
-#   3) 带内 + 带外合并：计数 = 两侧之和 - 同 id 去重；两端同 id 冲突时严重者胜且有来源标注
+#   3) 带内 + 带外合并：计数 = 两侧之和 - 同 id 去重；跨来源同 id 冲突时严重者胜、证据合并、severity 取更严重
 #   4) 空 findings：无异常结论、JSON 合法、HTML 无外链
 #   5) 值含中文/引号/<script>/制表符：JSON 合法、HTML 转义
 #   6) 输出路径含空格：产物完整
-#   7) OOB TSV 列数错位 / 缺文件：中文原因 + 退出码 2，不崩栈、不假绿
-#   8) 两档打包：内部含全量 raw、对外只含 FAIL/WARN 引用的证据（且脱敏）
+#   7) 列数不足 / 状态非法的行：丢弃 + 告警 + 继续（与 lib/report.sh 同口径）；超列按第 2 列锚点重排
+#   8) 两档打包：内部含全量 raw、对外只含 FAIL/WARN 引用的证据（保留相对子目录、逐行脱敏、带 NEXT-STEPS）
 #   9) health.json 与 tests/fixtures/baseline/pre.json 结构同构（递归比对 key 路径）
-#  10) -BaselineDir 可选：产出 diff.txt（等价于 lib/baseline.sh 的判定变化口径）
-#  11) 脚本编码与语法约束：CRLF、无 PS7 专有语法、不调用 bash
+#  10) 全部 SKIP → 总判定不可用（不假绿）；跨机身份不一致 → 退出码 2
+#  11) diff 只在 Linux 侧做：本工具只原样复制已有 diff.txt，不做任何计算
+#  12) tar.exe 缺失 / 重复打包自我嵌套 / 200MB 上限与裁剪说明 / 编码与脱敏口径
+#  13) 脚本编码与语法约束：CRLF、无 PS7 专有语法、不调用 bash
 
 $script:MergeScript = Join-Path $script:PkgRoot 'windows\Merge-Health.ps1'
 $script:MergeRunFixture = Join-Path $script:FixturesRoot 'merge-run'
@@ -57,6 +59,38 @@ function New-MergeOobDir {
     $null = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $script:MergeCollectScript `
         -Address '127.0.0.1' -Protocol Redfish -Out $out -MockFixture $mock -User 'svc-oob' 2>&1
     return [pscustomobject]@{ Out = $out; Phase = (Join-Path $out 'phase-oob') }
+}
+
+# New-MergeCrossMachineOob <标签>：带外身份改成另一台机器（H999DIFFERENT），其余沿用 mock 采集结果
+#   用来回归设计 §8.2 红线："目录里出现多个 machine_id 时绝不静默合并两台机器的数据"
+function New-MergeCrossMachineOob {
+    param([string]$Tag = 'cross')
+    $oob = New-MergeOobDir $Tag
+    $rows = @(
+        ('model' + "`t" + 'H620-G50' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('serial' + "`t" + 'H999DIFFERENT' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('machine_id' + "`t" + 'H999DIFFERENT' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('id_quality' + "`t" + 'sn' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1')
+    )
+    Set-TextUtf8NoBom (Join-Path $oob.Phase 'env.tsv') (($rows -join "`n") + "`n")
+    return $oob
+}
+
+# Expand-MergeZip <zip 路径> <标签> → 解包目录（对外包断言用）
+function Expand-MergeZip {
+    param([string]$Zip, [string]$Tag)
+    $dst = Join-Path (New-TestTempDir ('merge-zip-' + $Tag)) 'x'
+    Expand-Archive -LiteralPath $Zip -DestinationPath $dst -Force
+    return $dst
+}
+
+# Get-MergeFindingById <JSON> <id> → finding 对象；没有返回 $null
+function Get-MergeFindingById {
+    param($Json, [string]$Id)
+    foreach ($f in @($Json.findings)) {
+        if ($null -ne $f -and $f.id -ceq $Id) { return $f }
+    }
+    return $null
 }
 
 # Get-MergeKeyPaths <JSON 节点>：递归取 key 路径（数组元素折叠为 []）
@@ -303,15 +337,20 @@ Test-Case 'merge_path_with_spaces' {
 
 Test-Case 'merge_oob_bad_tsv_and_missing_file' {
     $oob = New-MergeOobDir 'bad'
-    # 只留 4 列：列数错位必须停下（不能把 title 读成 severity 还继续出报告）
-    Set-TextUtf8NoBom (Join-Path $oob.Phase 'findings.tsv') (('BMC-001' + "`t" + 'PASS' + "`t" + 'P0' + "`t" + '列数错位' + "`n"))
+    # 只留 4 列：列数不足的行必须【丢弃 + 告警 + 继续】（与 lib/report.sh 的 _report_findings_norm 同口径）
+    Set-TextUtf8NoBom (Join-Path $oob.Phase 'findings.tsv') (('BMC-001' + "`t" + 'PASS' + "`t" + 'P0' + "`t" + '列数不足' + "`n"))
     $out = Join-Path (New-TestTempDir 'merge-badtsv') 'out'
     $r = Invoke-MergeHealth @('-OobDir', $oob.Phase, '-Out', $out)
-    Assert-Equal 2 $r.ExitCode '列数错位必须非 0（参数/运行错误 = 2）'
-    Assert-Contains $r.Output '列' '必须用中文说明列数问题'
+    Assert-Equal 0 $r.ExitCode '列数不足的行只丢弃不中断（与 bash 口径一致，不再 exit 2）'
+    Assert-Contains $r.Output '丢弃' '必须用中文说明哪一行被丢弃'
+    Assert-Contains $r.Output '列数不足' '必须用中文说明丢弃原因（列数）'
     Assert-NotContains $r.Output 'Exception' '不得崩栈'
-    Assert-NotContains $r.Output 'At line:' '不得打印调用栈'
-    Assert-False (Test-Path -LiteralPath (Join-Path $out 'health.json')) '出错时不得留下看似正常的报告（不假绿）'
+    Assert-FileExists (Join-Path $out 'health.json') '丢弃非法行后仍须产出报告（不因一行脏数据整轮失败）'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) {
+        Assert-Equal 0 @($j.findings).Count '被丢弃的行不得参与计数'
+    }
 
     # 缺 findings.tsv
     $empty = New-TestTempDir 'merge-nooob'
@@ -356,7 +395,7 @@ Test-Case 'merge_pack_two_tiers' {
     Assert-FileExists (Join-Path $expanded 'health.json') '对外包含 health.json'
     Assert-FileExists (Join-Path $expanded 'report.html') '对外包含 report.html'
 
-    $evTextFile = Read-TextUtf8 (Join-Path $expanded 'evidence\dmesg-mlx5.txt')
+    $evTextFile = Read-TextUtf8 (Join-Path $expanded 'evidence\raw\dmesg-mlx5.txt')
     Assert-NotContains $evTextFile 'NOT_A_REAL_SECRET' '对外证据必须逐行脱敏（口令行剔除）'
     Assert-Contains $evTextFile 'High temperature' '脱敏只剔除敏感行，其余证据保留'
     # 内部包按契约保留 raw 原文（二次脱敏只作用于对外包，与 lib/report.sh 一致）
@@ -394,22 +433,346 @@ Test-Case 'merge_health_json_schema_matches_pre' {
     Assert-Equal 5 @($j.summary.PSObject.Properties).Count 'summary 恰好 5 个键（五态）'
 }
 
-Test-Case 'merge_baseline_diff_optional' {
-    $bdir = New-TestTempDir 'merge-base'
-    $sub = Join-Path $bdir 'H620G50SNABC123'
-    New-Item -ItemType Directory -Force -Path $sub | Out-Null
-    Copy-Item -LiteralPath $script:MergePreJson -Destination (Join-Path $sub '20261225T140000.json') -Force
-    $out = Join-Path (New-TestTempDir 'merge-diff') 'out'
-    $r = Invoke-MergeHealth @('-RunDir', $script:MergeRunFixture, '-Out', $out, '-BaselineDir', $bdir)
+Test-Case 'merge_diff_only_copied_not_computed' {
+    # 设计 §7.4：diff 只在 Linux 侧做，Merge-Health.ps1 不参与 diff
+    $run = New-MergeRunCopy 'nodiff'
+    $out = Join-Path (New-TestTempDir 'merge-nodiff') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+    Assert-Equal 1 $r.ExitCode '带内夹具含 FAIL → 退出码 1'
+    Assert-False (Test-Path -LiteralPath (Join-Path $out 'diff.txt')) '没有现成 diff.txt 时本工具不得自己算 diff（不造 diff.txt）'
 
-    Assert-Equal 1 $r.ExitCode '带内夹具含 FAIL → 退出码 1（基线对比不改变退出码口径）'
-    $diffPath = Join-Path $out 'diff.txt'
-    Assert-FileExists $diffPath '-BaselineDir 给定时必须产出 diff.txt'
-    $diff = Read-TextUtf8 $diffPath
-    Assert-Contains $diff '-- 判定变化 --' 'diff 必须按判定变化分段'
-    Assert-Contains $diff '退化：BMC-004' 'pre.json 的 BMC-004 INFO → 本次 WARN 应判为退化'
-    Assert-Contains $diff '新增：NET-008' '只在本次出现的 FAIL 应记为新增'
-    Assert-Contains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '基线' 'summary 必须提到基线对比'
+    # run 目录里已有 Linux 侧生成的 diff.txt：必须原样复制（逐字节一致），不做任何计算
+    $fake = "== 基线差异 ==`n-- 判定变化 --`n退化：BMC-004 INFO → WARN`n"
+    $srcDiff = Join-Path $run 'diff.txt'
+    [IO.File]::WriteAllText($srcDiff, $fake, (New-Object System.Text.UTF8Encoding($false)))
+    $out2 = Join-Path (New-TestTempDir 'merge-diffcopy') 'out'
+    $r2 = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out2)
+    Assert-Equal 1 $r2.ExitCode '复制 diff.txt 不改变退出码口径'
+    $copied = Join-Path $out2 'diff.txt'
+    Assert-FileExists $copied 'run 目录已有 diff.txt 时必须原样复制进产物'
+    if (Test-Path -LiteralPath $copied) {
+        $h1 = (Get-FileHash -LiteralPath $srcDiff -Algorithm SHA256).Hash
+        $h2 = (Get-FileHash -LiteralPath $copied -Algorithm SHA256).Hash
+        Assert-Equal $h1 $h2 'diff.txt 必须逐字节一致（本工具不得改写或重算）'
+    }
+    Assert-Contains (Read-TextUtf8 (Join-Path $out2 'summary.txt')) '原样复制' 'summary 必须注明 diff.txt 来自 Linux 侧原样复制'
+}
+
+Test-Case 'merge_all_skip_verdict_unavailable' {
+    # C1：全部 SKIP 时绝不能给"PASS / 无异常"（与 lib/report.sh 的 _report_verdict_note 同口径）
+    $run = New-MergeRunCopy 'allskip'
+    $rows = New-Object System.Collections.Generic.List[string]
+    foreach ($i in @(1, 2, 3, 4, 5)) {
+        [void]$rows.Add((@(('SKIP-00' + $i), 'SKIP', 'P2', ('缺数据源 ' + $i), '命令不存在，未采到', '期望：可读', '—', '该项未知', '安装工具后重跑', ('docs/runbook/SKIP-00' + $i + '.md'), 'in-band') -join "`t"))
+    }
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') (($rows -join "`n") + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-allskip') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    Assert-Equal 0 $r.ExitCode '全部 SKIP 时无 FAIL/WARN → 退出码 0（但结论必须写"不可用"）'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '总判定：不可用' '全部判定项被跳过 → 总判定不可用（不得判 PASS）'
+    Assert-Contains $summary '全部判定项被跳过' '必须写明原因（与 lib/report.sh 同文案）'
+    Assert-Contains $summary '请以 root 重跑' '必须给出可执行建议'
+    Assert-NotContains $summary '无异常' '全部 SKIP 时不得出现"无异常"'
+    Assert-NotContains $summary '总判定：PASS' '不得判 PASS'
+
+    $html = Read-TextUtf8 (Join-Path $out 'report.html')
+    Assert-Contains $html '不可用' 'HTML 的 KPI 与 meta 必须同口径显示不可用'
+    Assert-NotContains $html '无异常' 'HTML 不得给"无异常"结论'
+
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 仍必须合法'
+    if ($null -ne $j) { Assert-Equal 5 $j.summary.SKIP '5 条 SKIP 原样计数' }
+}
+
+Test-Case 'merge_machine_mismatch_blocks' {
+    # C2：设计 §8.2 红线——两台机器的数据绝不静默合并
+    $oob = New-MergeCrossMachineOob 'block'
+    $out = Join-Path (New-TestTempDir 'merge-mismatch') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $script:MergeRunFixture, '-OobDir', $oob.Phase, '-Out', $out)
+
+    Assert-Equal 2 $r.ExitCode '两端机器身份不同 → 退出码 2（拒绝合并）'
+    Assert-Contains $r.Output '机器身份不一致' '必须中文说明拒绝原因'
+    Assert-Contains $r.Output 'H999DIFFERENT' '报错要点名两端身份'
+    Assert-Contains $r.Output 'AllowMachineMismatch' '必须提示显式放行开关'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    Assert-False (Test-Path -LiteralPath (Join-Path $out 'health.json')) '拒绝合并时不得留下看似正常的报告（不假绿）'
+}
+
+Test-Case 'merge_machine_mismatch_allowed_with_flag' {
+    $oob = New-MergeCrossMachineOob 'allow'
+    $out = Join-Path (New-TestTempDir 'merge-allow') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $script:MergeRunFixture, '-OobDir', $oob.Phase, '-Out', $out, '-AllowMachineMismatch')
+
+    Assert-Equal 1 $r.ExitCode '显式放行后照常合并（带内仍有 1 项 FAIL）'
+    Assert-NotContains $r.Output 'Exception' '放行路径不得崩栈'
+    foreach ($name in @('summary.txt', 'health.json', 'report.html')) {
+        Assert-FileExists (Join-Path $out $name) ('放行后仍须产出 ' + $name)
+    }
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '已忽略机器身份不一致' 'summary 顶部必须标注放行'
+    Assert-Contains $summary 'H999DIFFERENT' '标注要点名两端身份'
+}
+
+Test-Case 'merge_invalid_row_dropped_and_continue' {
+    # I1：非法状态的行丢弃 + 告警 + 继续（与 lib/report.sh 同口径，不再 exit 2）
+    $run = New-MergeRunCopy 'badrow'
+    $rows = New-Object System.Collections.Generic.List[string]
+    foreach ($i in @(1, 2, 3, 4, 5, 6)) {
+        [void]$rows.Add((@(('OK-00' + $i), 'PASS', 'P1', ('合法行 ' + $i), '正常', '期望：正常', 'raw/lscpu.txt:1', '无', '无需处理', ('docs/runbook/CPU-00' + $i + '.md'), 'in-band') -join "`t"))
+    }
+    [void]$rows.Add((@('WARN-001', 'WARN', 'P2', '合法告警行', '异常', '期望：正常', 'raw/tainted.txt:1', '需跟进', '复查', 'docs/runbook/SYS-002.md', 'in-band') -join "`t"))
+    $bad = @('BROKEN-1', 'BROKEN', 'P2', '状态不在五态内', 'x', '期望：无', '—', 'x', 'x', 'docs/runbook/CPU-001.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ((@($rows) + $bad) -join "`n")
+    $out = Join-Path (New-TestTempDir 'merge-badrow') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    Assert-Equal 0 $r.ExitCode '非法状态的行丢弃后继续（剩 7 条无 FAIL → 退出码 0），不得 exit 2'
+    Assert-Contains $r.Output '丢弃' '必须告警说明哪一行被丢弃'
+    Assert-Contains $r.Output '状态非法' '告警必须指明是状态非法'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    foreach ($name in @('summary.txt', 'health.json', 'report.html')) {
+        Assert-FileExists (Join-Path $out $name) ('丢弃非法行后仍须产出 ' + $name)
+    }
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) { Assert-Equal 7 @($j.findings).Count '只保留 7 条合法判定（被丢弃的行不计数）' }
+    Assert-Contains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '状态统计：PASS 6 / WARN 1 / FAIL 0 / INFO 0 / SKIP 0（共 7 项）' '计数只算合法行'
+}
+
+Test-Case 'merge_over_column_anchor_reorder' {
+    # I1/M7：超列时以第 2 列（状态）为锚点重排，并告警说明落点
+    $run = New-MergeRunCopy 'anchor'
+    $idTab = @('NET', '008', 'FAIL', 'P0', 'Mellanox 报告高温或固件致命错误', 'dmesg 命中 High temperature', '期望：无 High temperature', 'raw/dmesg-mlx5.txt:12-35', '固件进入 fatal', '检查 ASIC 温度', 'docs/runbook/NET-008.md', 'in-band') -join "`t"
+    $extra = @('OVR-001', 'PASS', 'P2', '多余列落在 actual', '命令输出 一', '命令输出 二', '期望：无', 'raw/lscpu.txt:1', '无', '无需处理', 'docs/runbook/CPU-001.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ($idTab + "`n" + $extra + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-anchor') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    Assert-Equal 1 $r.ExitCode '重排后 NET-008 仍为 FAIL → 退出码 1（不得因 12 列而报错退出）'
+    Assert-Contains $r.Output '按第 2 列锚点重排' '超列必须用第 2 列锚点重排'
+    Assert-Contains $r.Output '多余列' '必须告警说明有多余列'
+    Assert-Contains $r.Output '并入第 5 列' '告警必须说明多余列的落点（actual）'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) {
+        Assert-Equal 2 @($j.findings).Count '两行都必须保留'
+        $net = Get-MergeFindingById $j 'NET 008'
+        Assert-True ($null -ne $net) 'id 里的制表符必须被并回 id（NET 008）'
+        if ($null -ne $net) {
+            Assert-Equal 'FAIL' $net.status '锚点重排后状态必须取对（FAIL）'
+            $ev = (@($net.evidence) | ForEach-Object { $_.file }) -join ' '
+            Assert-Contains $ev 'raw/dmesg-mlx5.txt' '锚点重排后证据路径必须对得上'
+        }
+        $ovr = Get-MergeFindingById $j 'OVR-001'
+        Assert-True ($null -ne $ovr) '多余列落在 actual 的行仍须保留'
+        if ($null -ne $ovr) { Assert-Contains ([string]$ovr.actual) '命令输出 二' '多余列必须并入 actual（不得错位成一条新行）' }
+    }
+}
+
+Test-Case 'merge_conflict_merges_evidence_and_severity' {
+    # I2：跨来源同 id 冲突 → 状态取更严重、severity 取更严重、证据两侧合并
+    $run = New-MergeRunCopy 'conflict2'
+    $inbandRow = @('SEL-009', 'FAIL', 'P2', '带内 SEL 出现 Critical', 'SEL 1 条 Critical', '期望：0 条 Critical', 'raw/ipmitool-sel.txt:1', '可能已降级', '查 BMC 明细', 'docs/runbook/BMC-004.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ($inbandRow + "`n")
+    $oob = New-MergeOobDir 'conflict2'
+    $oobRow = @('SEL-009', 'FAIL', 'P1', '带外 SEL 出现 Critical', 'SEL 2 条 Critical', '期望：0 条 Critical', 'raw/redfish-sel-entries.json:3', '可能已降级', '查 BMC 明细', 'docs/runbook/BMC-004.md', 'redfish') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $oob.Phase 'findings.tsv') ($oobRow + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-conflict2') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-OobDir', $oob.Phase, '-Out', $out)
+
+    Assert-Equal 1 $r.ExitCode '两侧都 FAIL → 退出码 1'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -eq $j) { return }
+    Assert-Equal 1 @($j.findings).Count '跨来源同 id 合并成 1 条'
+    $f = @($j.findings)[0]
+    Assert-Equal 'FAIL' $f.status '状态取更严重者'
+    Assert-Equal 'P1' $f.severity 'severity 必须取更严重（P1 比 P2 严重）'
+    $ev = (@($f.evidence) | ForEach-Object { $_.file }) -join ' '
+    Assert-Contains $ev 'raw/ipmitool-sel.txt' '证据必须合并两侧（带内那条不得丢）'
+    Assert-Contains $ev 'raw/redfish-sel-entries.json' '证据必须合并两侧（带外那条不得丢）'
+    Assert-Contains ([string]$f.actual) '带内' 'actual 必须标注来源（带内）'
+    Assert-Contains ([string]$f.actual) '带外' 'actual 必须标注来源（带外）'
+    Assert-Contains ([string]$f.title) 'in-band' 'title 必须保留来源标注（带内 source）'
+    Assert-Contains ([string]$f.title) 'redfish' 'title 必须保留来源标注（带外 source）'
+    Assert-Contains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '合并冲突' 'summary 必须显式列出冲突'
+
+    $zip = @(Get-ChildItem -LiteralPath $out -Filter 'server-health-summary-*.zip' -File)[0].FullName
+    $x = Expand-MergeZip $zip 'conflict2'
+    Assert-FileExists (Join-Path $x 'evidence\raw\ipmitool-sel.txt') '对外包必须带带内那份证据'
+    Assert-FileExists (Join-Path $x 'evidence\raw\redfish-sel-entries.json') '对外包必须带带外那份证据'
+}
+
+Test-Case 'merge_external_evidence_keeps_relative_dirs' {
+    # I4：对外包证据保留相对子目录（与 report 里写的路径一致）
+    $run = New-MergeRunCopy 'evsub'
+    $deep = Join-Path (Join-Path (Join-Path $run 'raw') 'sub') 'deep.txt'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $deep) | Out-Null
+    Set-TextUtf8NoBom $deep ("deep evidence line`n")
+    $row = @('DEEP-001', 'WARN', 'P2', '深层证据路径', '深层文件命中', '期望：无', 'raw/sub/deep.txt:1', '需跟进', '查看文件', 'docs/runbook/SYS-002.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ($row + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-evsub') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $zip = @(Get-ChildItem -LiteralPath $out -Filter 'server-health-summary-*.zip' -File)[0].FullName
+    $x = Expand-MergeZip $zip 'evsub'
+    Assert-FileExists (Join-Path $x 'evidence\raw\sub\deep.txt') '对外包必须保留证据的相对子目录（evidence/raw/sub/deep.txt）'
+    Assert-Contains (Read-TextUtf8 (Join-Path $x 'evidence\raw\sub\deep.txt')) 'deep evidence line' '证据内容必须带上'
+}
+
+Test-Case 'merge_internal_pack_excludes_previous_archives' {
+    # I5：-OobDir X -Out X 连跑两次，内部包不得把上一轮的包打进去
+    $oob = New-MergeOobDir 'nested'
+    $dir = $oob.Phase
+    $null = Invoke-MergeHealth @('-OobDir', $dir, '-Out', $dir)
+    $first = @(Get-ChildItem -LiteralPath $dir -File -Force | Where-Object { $_.Name -like 'server-health-*' })
+    Assert-True ($first.Count -ge 1) '第一轮必须产出交付包（否则本用例无效）'
+
+    $null = Invoke-MergeHealth @('-OobDir', $dir, '-Out', $dir)
+    $tars = @(Get-ChildItem -LiteralPath $dir -Filter '*.tar.gz' -File | Sort-Object Name)
+    Assert-True ($tars.Count -ge 1) '第二轮仍须产出内部包'
+    if ($tars.Count -eq 0) { return }
+    $members = @((& tar.exe -tzf $tars[$tars.Count - 1].FullName) | ForEach-Object { ([string]$_).Trim() })
+    $memberText = $members -join "`n"
+    Assert-NotContains $memberText '.tar.gz' '内部包不得包含上一轮的 tar.gz（自我嵌套）'
+    Assert-NotContains $memberText '.zip' '内部包不得包含上一轮的 zip'
+    Assert-NotContains $memberText 'manifest.sha256' '内部包不得包含 manifest（每轮都会变）'
+    Assert-Contains $memberText 'findings.tsv' '内部包仍须含本次全量输入'
+}
+
+Test-Case 'merge_raw_limit_and_trim_notice' {
+    # M1：raw 200MB 上限提示 + 编排层写的裁剪说明整段拼进 summary
+    $run = New-MergeRunCopy 'trim'
+    $trim = "裁剪清单（由编排层 live_trim_raw 写入）：`n  - raw/dmesg-full.txt 已截断为头尾各 200 行`n"
+    Set-TextUtf8NoBom (Join-Path $run 'summary-raw-trim.txt') $trim
+    $out = Join-Path (New-TestTempDir 'merge-trim') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '上限 200 MB' 'summary 必须给出 raw 的 200MB 上限提示（与 lib/report.sh 一致）'
+    Assert-Contains $summary 'raw/dmesg-full.txt 已截断为头尾各 200 行' 'summary-raw-trim.txt 必须整段拼进 summary（本工具不代做裁剪）'
+}
+
+Test-Case 'merge_tar_missing_fallback_naming' {
+    # M2：tar.exe 缺失 → 内部包退化为 zip，且产物名不得变成 *.tar.zip；summary 追加实际打包格式
+    $oob = New-MergeOobDir 'notar'
+    $out = Join-Path (New-TestTempDir 'merge-notar') 'out'
+    $savedPath = $env:PATH
+    $psDir = Split-Path -Parent (Get-Command powershell.exe).Source
+    $blank = New-TestTempDir 'merge-nopath'
+    try {
+        $env:PATH = $blank + ';' + $psDir
+        $r = Invoke-MergeHealth @('-OobDir', $oob.Phase, '-Out', $out)
+    } finally {
+        $env:PATH = $savedPath
+    }
+
+    Assert-Equal 0 $r.ExitCode 'tar.exe 缺失时内部包退化为 zip，不改变退出码'
+    Assert-NotContains $r.Output 'Exception' '降级路径不得崩栈'
+    $bad = @(Get-ChildItem -LiteralPath $out -File -Force | Where-Object { $_.Name -like '*.tar.zip' })
+    Assert-Equal 0 $bad.Count 'tar.exe 缺失时不得产出 *.tar.zip 这种畸形名字'
+    $zips = @(Get-ChildItem -LiteralPath $out -Filter '*.zip' -File)
+    Assert-Equal 2 $zips.Count '内部包（zip 替代）与对外包都应产出 zip'
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '实际打包格式' 'summary 必须追加实际打包格式（与 bash _report_note_pack_format 一致）'
+    Assert-Contains $summary 'zip' '实际打包格式必须写明 zip'
+}
+
+Test-Case 'merge_external_pack_has_next_steps' {
+    # M3：对外包必须带 NEXT-STEPS.txt（与 lib/report.sh 一致）
+    $run = New-MergeRunCopy 'next'
+    $next = "================ 还需补采（带外） ================`n  请在一台 Windows 上执行 Collect-Bmc.ps1`n"
+    Set-TextUtf8NoBom (Join-Path $run 'NEXT-STEPS.txt') $next
+    $out = Join-Path (New-TestTempDir 'merge-next') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $zip = @(Get-ChildItem -LiteralPath $out -Filter 'server-health-summary-*.zip' -File)[0].FullName
+    $x = Expand-MergeZip $zip 'next'
+    Assert-FileExists (Join-Path $x 'NEXT-STEPS.txt') '对外包必须带 NEXT-STEPS.txt'
+    Assert-Contains (Read-TextUtf8 (Join-Path $x 'NEXT-STEPS.txt')) '还需补采（带外）' 'NEXT-STEPS 内容必须保留'
+}
+
+Test-Case 'merge_env_os_prefers_pretty_name' {
+    # M4：env.os 优先 os.pretty_name（与 bash _report_os_text 一致）
+    $run = New-MergeRunCopy 'pretty'
+    Remove-Item -LiteralPath (Join-Path $run 'health.json') -Force
+    $envPath = Join-Path (Join-Path $run 'facts') 'env.tsv'
+    $lines = @(Get-FileLines $envPath)
+    $lines += ('os.pretty_name' + "`t" + 'Ubuntu 24.04.1 LTS（Noble Numbat）' + "`t" + 'in-band' + "`t" + 'raw/os-release.txt:1')
+    Set-TextUtf8NoBom $envPath (($lines -join "`n") + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-pretty') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) { Assert-Equal 'Ubuntu 24.04.1 LTS（Noble Numbat）' $j.env.os 'env.os 必须优先 os.pretty_name' }
+}
+
+Test-Case 'merge_phase_inferred_from_dir' {
+    # M5：缺 health.json 时 phase 从目录名推断（phase-post → post），不得恒写 pre
+    $root = New-TestTempDir 'merge-phase'
+    $post = Join-Path $root 'phase-post'
+    Copy-Item -LiteralPath $script:MergeRunFixture -Destination $post -Recurse -Force
+    Remove-Item -LiteralPath (Join-Path $post 'health.json') -Force
+    $out = Join-Path (New-TestTempDir 'merge-phaseout') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $post, '-Out', $out)
+
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) { Assert-Equal 'post' $j.run.phase '缺 health.json 时必须从 phase-post 目录名推断阶段' }
+}
+
+Test-Case 'merge_input_not_utf8_warns' {
+    # M6：输入 TSV 不是 UTF-8（GBK）→ 必须 [注意] 告警，不静默乱码
+    $run = New-MergeRunCopy 'gbk'
+    $gbk = [System.Text.Encoding]::GetEncoding(936)
+    $row = @('GBK-001', 'PASS', 'P1', '中文标题', '实际值', '期望：正常', 'raw/lscpu.txt:1', '无', '无需处理', 'docs/runbook/CPU-001.md', 'in-band') -join "`t"
+    [IO.File]::WriteAllText((Join-Path $run 'findings.tsv'), ($row + "`n"), $gbk)
+    $out = Join-Path (New-TestTempDir 'merge-gbk') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    Assert-Equal 0 $r.ExitCode '非 UTF-8 只告警不中断'
+    Assert-Contains $r.Output '注意' '必须是 [注意] 级告警（不静默乱码）'
+    Assert-Contains $r.Output 'UTF-8' '告警必须点名编码不是 UTF-8'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 仍须是合法 JSON'
+    if ($null -ne $j) { Assert-Equal 1 @($j.findings).Count '状态列是 ASCII，该行仍可计入' }
+}
+
+Test-Case 'merge_same_source_duplicate_id_kept' {
+    # M8：同一来源内同 id 不合并（bash 是 2 行 = 2 项），只有跨来源才合并
+    $run = New-MergeRunCopy 'dupe'
+    $r1 = @('DUP-001', 'PASS', 'P1', '同一来源重复 id（第一行）', '正常', '期望：正常', 'raw/lscpu.txt:1', '无', '无需处理', 'docs/runbook/CPU-001.md', 'in-band') -join "`t"
+    $r2 = @('DUP-001', 'WARN', 'P1', '同一来源重复 id（第二行）', '异常', '期望：正常', 'raw/lscpu.txt:2', '需跟进', '复查', 'docs/runbook/CPU-001.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ($r1 + "`n" + $r2 + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-dupe') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -eq $j) { return }
+    Assert-Equal 2 @($j.findings).Count '同一来源内同 id 必须原样保留 2 条'
+    Assert-Equal 1 $j.summary.PASS 'PASS 计 1'
+    Assert-Equal 1 $j.summary.WARN 'WARN 计 1'
+    Assert-NotContains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '合并冲突' '同一来源不算合并冲突'
+}
+
+Test-Case 'merge_redaction_marker_and_words' {
+    # M9：脱敏标记文案与 bash 统一；敏感词表补齐 passwd / psk
+    $run = New-MergeRunCopy 'redact'
+    $row = @('SEC-001', 'WARN', 'P2', '脱敏口径', 'login passwd=Abc12345', '期望：不落盘', 'raw/lscpu.txt:1', 'wifi psk 87654321', '无需处理', 'docs/runbook/SYS-002.md', 'in-band') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ($row + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-redact') 'out'
+    $null = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    $jsonText = Read-TextUtf8 (Join-Path $out 'health.json')
+    Assert-Contains $jsonText '（已脱敏：本字段命中敏感词）' '脱敏标记文案必须与 bash 统一'
+    Assert-NotContains $jsonText 'Abc12345' 'actual 命中 passwd 必须整体脱敏'
+    Assert-NotContains $jsonText '87654321' 'impact 命中 psk 必须整体脱敏'
+    Assert-NotContains (Read-TextUtf8 (Join-Path $out 'summary.txt')) 'Abc12345' 'summary 不得泄口令'
 }
 
 Test-Case 'merge_script_encoding_and_constraints' {
@@ -426,7 +789,8 @@ Test-Case 'merge_script_encoding_and_constraints' {
     Assert-False ($text -match 'ForEach-Object\s+-Parallel') '不得使用 PowerShell 7 的 -Parallel'
     Assert-False ($text -match '(?m)^\s*&\s*bash\b|(?m)\bbash\s+-c') '不得调用 bash'
     Assert-True ($text -clike "*param(*") '必须声明参数块'
-    foreach ($p in @('-RunDir', '-OobDir', '-Out', '-Mode', '-BaselineDir')) {
+    foreach ($p in @('-RunDir', '-OobDir', '-Out', '-Mode', '-AllowMachineMismatch')) {
         Assert-Contains $text $p ('必须提供参数 ' + $p)
     }
+    Assert-False ($text -match '-BaselineDir') 'diff 只在 Linux 侧做：本工具不得再有 -BaselineDir（越界即返工）'
 }

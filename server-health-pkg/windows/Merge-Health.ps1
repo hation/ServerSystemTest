@@ -10,6 +10,8 @@
 #   powershell ... -File .\Merge-Health.ps1 -RunDir D:\run\xxx -OobDir D:\oob -Out 'C:\My Out Dir'
 #   # 只带外（WinPE / 无 OS 场景）
 #   powershell ... -File .\Merge-Health.ps1 -OobDir D:\oob
+#   # 两端机器身份不一致、但确认是同一台（换了标识口径）时显式放行
+#   powershell ... -File .\Merge-Health.ps1 -RunDir D:\run\xxx -OobDir D:\oob -AllowMachineMismatch
 #
 # 输入（全部只读，绝不重新判定任何规则结论）：
 #   -RunDir <dir>  Linux 侧运行目录。判定唯一来源是其中 findings.tsv（11 列 Tab）：
@@ -19,23 +21,32 @@
 #                   可选 facts/bmc.tsv（读 bmc.available 判断带外是否可用）与 env.tsv（补 model/serial/bmc.version）
 #   -Out <dir>     产物目录（默认沿用 -RunDir；只给 -OobDir 时默认取 phase-oob 的上一级）
 #   -Mode          both（默认，两档都出）| internal（只出内部全量 tar.gz）| external（只出对外精简 zip）
-#   -BaselineDir   可选。给定时取 <dir>/<machine_id>/ 下时间戳最新的一份 health.json 做对比，产出 diff.txt
+#   -AllowMachineMismatch  显式放行"两端机器身份不一致"（默认拒绝合并，见职责边界）
 #
 # 产物（-Out）：
 #   summary.txt / health.json / report.html / manifest.sha256
 #   server-health-<id>-<ts>.tar.gz         内部全量包（summary/health.json/report.html + 带内 raw/facts + 带外 phase-oob 全量）
-#   server-health-summary-<id>-<ts>.zip    对外精简包（summary/health.json/report.html + evidence/ 只含 FAIL/WARN 引用文件，逐行脱敏）
+#   server-health-summary-<id>-<ts>.zip    对外精简包（summary/health.json/report.html/NEXT-STEPS + evidence/ 只含 FAIL/WARN 引用文件，逐行脱敏）
+#   diff.txt                              **仅当**输入目录里已有 Linux 侧生成的 diff.txt 时原样复制（本工具不做基线对比）
 #
 # 职责边界（越界即返工）：
 #   - 只做拼接、重新计数（五态）、渲染、打包；不改写上游 status、不重算规则。
 #   - 带外 findings 原样并入，source 保持 redfish|oob-ipmi。
-#   - 同一 id 两端都有：按"更严重者胜"（FAIL>WARN>PASS>INFO>SKIP）保留一条，title 标注两端来源，
-#     summary 的「合并冲突」段显式列出 —— 绝不静默丢一条。
+#   - 跨来源同 id：按"更严重者胜"（FAIL>WARN>PASS>INFO>SKIP）保留一条，severity 取更严重者，
+#     evidence 合并两侧、actual 拼接两侧并标注来源，title 标注两端来源，summary 的「合并冲突」段显式列出。
+#     **同一来源内同 id 不合并**（按行计数，与 lib/report.sh 口径一致）。
 #   - 只有带外时 run.mode=bmc-only，summary/HTML 明确写"未做带内采集"，绝不假装带内 PASS。
-#   - 计数口径与 lib/report.sh / lib/baseline.sh 一致；health.json 与 tests/fixtures/baseline/pre.json 逐字段同构
+#   - 全部判定项被跳过（PASS/WARN/FAIL 都为 0 且 SKIP>0）→ 总判定「不可用」+ 提示以 root 重跑，
+#     绝不写成 PASS／无异常（与 lib/report.sh 的 _report_verdict_note 同口径）。
+#   - 两端机器身份（env.tsv 的 machine_id / serial）都有值且完全不重叠 → 中文报错 + 退出码 2，
+#     绝不静默合并两台机器的数据（设计 §8.2 红线）；确认同一台时用 -AllowMachineMismatch 显式放行并在 summary 顶部标注。
+#   - findings.tsv 的行级容错与 lib/report.sh 同口径：列数不足 / 状态非法的行**丢弃 + [注意] 告警 + 继续**；
+#     超列（>11）以第 2 列（状态）为锚点重排，多余列并入 actual（若 evidence 整格都是路径则并入 evidence），
+#     定位失败则丢弃并告警。缺 findings.tsv 一律中文原因 + 退出码 2。
+#   - 计数口径与 lib/report.sh 一致；health.json 与 tests/fixtures/baseline/pre.json 逐字段同构
 #     （字段名、嵌套、数字不加引号）。
-#   - findings.tsv 列数错位 / 缺文件一律中文原因 + 退出码 2；不崩栈、不假绿。
-#   - 退出码：0 无 FAIL；1 存在 FAIL；2 参数或运行错误。
+#   - 基线 diff 只在 Linux 侧做（设计 §7.4）：本脚本**不参与 diff**，只在输入目录里已有 diff.txt 时原样复制。
+#   - 退出码：0 无 FAIL；1 存在 FAIL；2 参数或运行错误（含跨机身份不一致）。
 #   - 运行时零依赖：只用 ConvertFrom-Json / Compress-Archive / Expand-Archive / tar.exe（Win10+ 自带）；
 #     不联网、不读真实配置、不调用 bash、不用 PowerShell 7 专有语法。
 #   - 凭据红线：summary / health.json / report.html 与对外包证据都不含疑似口令行
@@ -56,8 +67,8 @@ param(
     [ValidateSet('both', 'internal', 'external')]
     [string]$Mode = 'both',
 
-    # 可选基线目录：<dir>/<machine_id>/*.json，取最新一份做对比
-    [string]$BaselineDir = ''
+    # 显式放行"两端机器身份不一致"（默认拒绝合并；设计 §8.2 红线）
+    [switch]$AllowMachineMismatch
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,6 +79,7 @@ $script:PkgRoot = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
 $script:TemplatePath = Join-Path (Join-Path $script:PkgRoot 'share') 'report.tpl'
 $script:VersionFile = Join-Path $script:PkgRoot 'VERSION'
 $script:SensitivePattern = '(?i)password|passwd|token|secret|authorization|private[ _-]?key|psk'
+$script:RawLimitMb = 200
 
 # 运行时状态
 $script:PhaseDir = ''
@@ -85,6 +97,9 @@ $script:EnvInfo = [ordered]@{}
 $script:Assets = [ordered]@{}
 $script:Metrics = [ordered]@{}
 $script:Version = 'unknown'
+$script:DiffCopied = $false
+$script:MismatchIgnored = $false
+$script:MismatchDetail = ''
 
 # ---------------------------------------------------------------------------
 # 基础工具
@@ -221,23 +236,13 @@ function Get-SeverityRank {
     return 4
 }
 
-# Get-BaselineRank：基线对比用（FAIL 4 → SKIP 0，越大越差）
-function Get-BaselineRank {
-    param([string]$Status)
-    if ($Status -ceq 'FAIL') { return 4 }
-    if ($Status -ceq 'WARN') { return 3 }
-    if ($Status -ceq 'PASS') { return 2 }
-    if ($Status -ceq 'INFO') { return 1 }
-    if ($Status -ceq 'SKIP') { return 0 }
-    return 1
-}
-
 # Protect-Text <文本>：命中敏感词就把整个字段替换成脱敏标记（宁可丢证据，不可泄口令）
+#   标记文案与 lib/report.sh 的 redact() 一致
 function Protect-Text {
     param([string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return $Text }
     if ($Text -match $script:SensitivePattern) {
-        return '（已脱敏：本字段命中敏感词 password/token/secret/authorization，原内容已移除）'
+        return '（已脱敏：本字段命中敏感词）'
     }
     return $Text
 }
@@ -255,13 +260,63 @@ function Get-SafeName {
 # findings.tsv（11 列）读取与校验
 # ---------------------------------------------------------------------------
 
-# Read-FindingsTsv <路径> <来源标签>：严格校验列数（不足 11 列直接报错，绝不带着错位继续跑）
-#   超列（>11）与 lib/report.sh 同口径：多出来的列并入 actual —— 现场偶发未被采集层压平的制表符
+# Test-StatusCell <文本> → 是否是五态之一
+function Test-StatusCell {
+    param([string]$Text)
+    if ($Text -ceq 'PASS' -or $Text -ceq 'WARN' -or $Text -ceq 'FAIL' -or $Text -ceq 'INFO' -or $Text -ceq 'SKIP') { return $true }
+    return $false
+}
+
+# Test-PathLikeCell <单元格> → 是否整格都是证据路径（`路径` 或 `路径:行号`，逗号/分号分隔）
+function Test-PathLikeCell {
+    param([string]$Cell)
+    if ([string]::IsNullOrWhiteSpace($Cell)) { return $false }
+    foreach ($tok in ($Cell -split '[,;]')) {
+        $t = $tok.Trim()
+        if ($t -eq '') { return $false }
+        if (-not ($t -match '^[^ ]+:[0-9][0-9-]*$' -or $t -match '^[^ ]+/')) { return $false }
+    }
+    return $true
+}
+
+# Get-MappedCell <列数组> <状态列下标 0 基> <多余列数> <逻辑列号 1..11> <归并列号> → 该逻辑列的取值
+#   多余列（>11）归并到 MergeField（5=actual 用空格，7=evidence 用逗号），与 lib/report.sh 的 mappos/mapval 同口径
+function Get-MappedCell {
+    param([string[]]$Cols, [int]$Anchor, [int]$Surplus, [int]$Field, [int]$MergeField)
+    $pos = $Anchor + ($Field - 2)
+    if ($Field -gt $MergeField) { $pos = $pos + $Surplus }
+    if ($Field -ne $MergeField -or $Surplus -le 0) { return $Cols[$pos] }
+    $sep = ' '
+    if ($MergeField -eq 7) { $sep = ',' }
+    $s = $Cols[$pos]
+    for ($j = 1; $j -le $Surplus; $j++) { $s = $s + $sep + $Cols[$pos + $j] }
+    return $s
+}
+
+# Test-Utf8File <路径> → 是否是合法 UTF-8（严格解码；空文件按合法处理）
+function Test-Utf8File {
+    param([string]$Path)
+    try { $bytes = [IO.File]::ReadAllBytes($Path) } catch { return $true }
+    if ($bytes.Length -eq 0) { return $true }
+    $strict = New-Object System.Text.UTF8Encoding($false, $true)
+    try { $null = $strict.GetString($bytes); return $true } catch { return $false }
+}
+
+# Read-FindingsTsv <路径> <来源标签>：归一成恰好 11 列（缺列不补，不足 11 列直接丢弃该行）
+#   行级容错与 lib/report.sh 的 _report_findings_norm 同口径（改需评审）：
+#   - 状态必须 ∈ 五态、列数必须 ≥ 11，否则**丢弃该行 + [注意] 告警 + 继续**（绝不带着错位继续统计）。
+#   - 超列（>11）以**第 2 列（状态）为锚点**重排：id 里混进的制表符会被并回 id，状态右移 k 列。
+#     多余列并入 actual（第 5 列）；若并入 evidence（第 7 列）后整格都像证据路径，则并入 evidence，
+#     这样证据路径不会因为错位而丢失。
+#   - 非 UTF-8（GBK/ANSI）输入只告警不中断：中文可能乱码，但状态列是 ASCII，行仍可统计。
 function Read-FindingsTsv {
     param([string]$Path, [string]$Label)
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
         throw ('{0} 缺少 findings.tsv（期望路径：{1}）' -f $Label, $Path)
+    }
+    if (-not (Test-Utf8File $Path)) {
+        Write-Warn2 ('{0} 的 findings.tsv 不是 UTF-8 编码（疑似 GBK/ANSI）：中文可能显示为乱码，请用 UTF-8（无 BOM）重新导出' -f $Label)
     }
 
     $list = New-Object System.Collections.Generic.List[object]
@@ -272,31 +327,44 @@ function Read-FindingsTsv {
         if ($line.Trim() -eq '') { continue }
         $cols = @($line -split "`t")
         $count = $cols.Count
-        if ($count -lt 11) {
-            throw ('{0} 的 findings.tsv 第 {1} 行只有 {2} 列：契约固定 11 列（id status severity title actual expected evidence impact hint runbook source），列数错位会把字段读串，已停止合并（未产出任何报告）' -f $Label, $no, $count)
+
+        # 锚点：第 2 列是状态；id 里混进制表符时状态会右移 k 列（其后至少还要有 9 列）
+        $anchor = -1
+        for ($k = 0; $k -le $count - 11; $k++) {
+            if ((Test-StatusCell $cols[1 + $k]) -and (($count - 2 - $k) -ge 9)) { $anchor = 1 + $k; break }
         }
-        if ($count -gt 11) {
-            $extra = $count - 11
-            $fixed = New-Object System.Collections.Generic.List[string]
-            for ($i = 0; $i -lt 4; $i++) { [void]$fixed.Add($cols[$i]) }
-            $merged = @($cols[4..(4 + $extra)]) -join ' '
-            [void]$fixed.Add($merged)
-            for ($i = 5 + $extra; $i -lt $count; $i++) { [void]$fixed.Add($cols[$i]) }
-            $cols = $fixed.ToArray()
+        if ($anchor -lt 0) {
+            if ($count -lt 11) {
+                Write-Warn2 ('{0} 的 findings.tsv 丢弃第 {1} 行：列数不足（{2} 列 < 11 列）' -f $Label, $no, $count)
+            } else {
+                Write-Warn2 ('{0} 的 findings.tsv 丢弃第 {1} 行：状态非法（第 2 列起找不到 PASS/WARN/FAIL/INFO/SKIP）' -f $Label, $no)
+            }
+            continue
         }
+
+        $surplus = $count - ($anchor + 1) - 9
+        $mergeField = 5
+        if ($surplus -gt 0) {
+            if (Test-PathLikeCell (Get-MappedCell $cols $anchor $surplus 7 7)) { $mergeField = 7 }
+            $where = 'actual'
+            if ($mergeField -eq 7) { $where = 'evidence' }
+            Write-Warn2 ('{0} 的 findings.tsv 第 {1} 行有 {2} 个多余列（共 {3} 列），按第 2 列锚点重排：多余列并入第 {4} 列（{5}）' -f `
+                $Label, $no, $surplus, $count, $mergeField, $where)
+        }
+
+        $idText = $cols[0]
+        for ($i = 1; $i -lt $anchor; $i++) { $idText = $idText + ' ' + $cols[$i] }
+        $idText = $idText.Trim()
+        if ($idText -eq '') { continue }
 
         $vals = New-Object System.Collections.Generic.List[string]
-        foreach ($c in $cols) { [void]$vals.Add($c.Trim()) }
-        if ($vals[0] -eq '') { continue }
-
-        $status = $vals[1]
-        if ($status -ne 'PASS' -and $status -ne 'WARN' -and $status -ne 'FAIL' -and $status -ne 'INFO' -and $status -ne 'SKIP') {
-            throw ('{0} 的 findings.tsv 第 {1} 行的状态 "{2}" 不在五态内（PASS/WARN/FAIL/INFO/SKIP），已停止合并' -f $Label, $no, $status)
-        }
+        [void]$vals.Add($idText)
+        [void]$vals.Add($cols[$anchor].Trim())
+        for ($i = 3; $i -le 11; $i++) { [void]$vals.Add((Get-MappedCell $cols $anchor $surplus $i $mergeField).Trim()) }
 
         [void]$list.Add([pscustomobject]@{
             Id       = $vals[0]
-            Status   = $status
+            Status   = $vals[1]
             Severity = $vals[2]
             Title    = Protect-Text $vals[3]
             Actual   = Protect-Text $vals[4]
@@ -312,57 +380,92 @@ function Read-FindingsTsv {
 }
 
 # ---------------------------------------------------------------------------
-# 合并（带内 + 带外；同 id 严重者胜，来源写进 title）
+# 合并（带内 + 带外；跨来源同 id 严重者胜，来源写进 title）
 # ---------------------------------------------------------------------------
 
+# Merge-EvidenceCells <证据单元格数组> → 去重合并后的单元格（占位符不算证据）
+function Merge-EvidenceCells {
+    param([string[]]$Cells)
+    $tokens = New-Object System.Collections.Generic.List[string]
+    foreach ($cell in @($Cells)) {
+        if ([string]::IsNullOrWhiteSpace($cell)) { continue }
+        foreach ($tok in ($cell -split '[,;]')) {
+            $t = $tok.Trim()
+            if ($t -eq '') { continue }
+            if ($t -ceq '—' -or $t -ceq '-' -or $t -ceq '无' -or $t -ceq 'n/a' -or $t -ceq 'N/A') { continue }
+            if ($tokens -contains $t) { continue }
+            [void]$tokens.Add($t)
+        }
+    }
+    return ($tokens -join ', ')
+}
+
+# Merge-ActualCells <带内 actual> <带外 actual> <带外标签> → 拼接两侧摘要（标注来源）
+function Merge-ActualCells {
+    param([string]$InBand, [string]$Other, [string]$OtherSide)
+    $a = $InBand
+    $b = $Other
+    if ($a -ceq $b) { return $a }
+    if ([string]::IsNullOrWhiteSpace($a)) { return ('（' + $OtherSide + '）' + $b) }
+    if ([string]::IsNullOrWhiteSpace($b)) { return ('（带内）' + $a) }
+    return ('（带内）' + $a + ' ；（' + $OtherSide + '）' + $b)
+}
+
+# Merge-IntoFinding <带内 finding> <带外 finding> <带外标签>：把另一侧并入（严重者胜、severity 取更严重、证据合并）
+function Merge-IntoFinding {
+    param($Target, $Other, [string]$OtherSide = '带外')
+
+    $targetSource = $Target.Source
+    if ([string]::IsNullOrWhiteSpace($targetSource)) { $targetSource = 'in-band' }
+    $otherSource = $Other.Source
+    if ([string]::IsNullOrWhiteSpace($otherSource)) { $otherSource = 'oob' }
+
+    $originText = ('带内 {0}（{1}） / {2} {3}（{4}）' -f $Target.Status, $targetSource, $OtherSide, $Other.Status, $otherSource)
+
+    # 状态取更严重者；更严重的那一侧的判定描述也一起接过来（否则会出现"PASS 的标题 + FAIL 的状态"）
+    if ((Get-StatusRank $Other.Status) -lt (Get-StatusRank $Target.Status)) {
+        $Target.Status = $Other.Status
+        $Target.Title = $Other.Title
+        $Target.Expected = $Other.Expected
+        $Target.Impact = $Other.Impact
+        $Target.Hint = $Other.Hint
+        $Target.Runbook = $Other.Runbook
+        $Target.Source = $Other.Source
+    }
+    if ((Get-SeverityRank $Other.Severity) -lt (Get-SeverityRank $Target.Severity)) {
+        $Target.Severity = $Other.Severity
+    }
+    $Target.Evidence = Merge-EvidenceCells @($Target.Evidence, $Other.Evidence)
+    $Target.Actual = Merge-ActualCells $Target.Actual $Other.Actual $OtherSide
+    $Target.Title = $Target.Title + ('（合并来源：{0}；按最严重者保留）' -f $originText)
+    [void]$script:Conflicts.Add(('{0}：{1} → 保留 {2}' -f $Target.Id, $originText, $Target.Status))
+}
+
+# Merge-Findings <带内 findings> <带外 findings>：跨来源同 id 合并
+#   **同一来源内同 id 不合并**（原样保留、按行计数，与 lib/report.sh 的逐行口径一致）
 function Merge-Findings {
     param($InBand, $Oob)
 
-    $all = New-Object System.Collections.Generic.List[object]
+    $merged = New-Object System.Collections.Generic.List[object]
+    $index = @{}
     foreach ($f in @($InBand)) {
         if ($null -eq $f) { continue }
-        [void]$all.Add([pscustomobject]@{ Finding = $f; Side = 'in-band' })
+        [void]$merged.Add($f)
+        if (-not $index.ContainsKey($f.Id)) { $index[$f.Id] = New-Object System.Collections.Generic.List[object] }
+        [void]$index[$f.Id].Add($f)
     }
-    foreach ($f in @($Oob)) {
-        if ($null -eq $f) { continue }
-        [void]$all.Add([pscustomobject]@{ Finding = $f; Side = 'oob' })
-    }
-
-    $order = New-Object System.Collections.Generic.List[string]
-    $groups = @{}
-    foreach ($a in $all) {
-        $id = $a.Finding.Id
-        if (-not $groups.ContainsKey($id)) {
-            $groups[$id] = New-Object System.Collections.Generic.List[object]
-            [void]$order.Add($id)
+    foreach ($g in @($Oob)) {
+        if ($null -eq $g) { continue }
+        $group = $null
+        if ($index.ContainsKey($g.Id)) { $group = [System.Collections.Generic.List[object]]$index[$g.Id] }
+        if ($null -ne $group -and $group.Count -gt 0) {
+            Merge-IntoFinding -Target $group[0] -Other $g -OtherSide '带外'
+            [void]$group.Add($g)
+            continue
         }
-        [void]$groups[$id].Add($a)
-    }
-
-    $merged = New-Object System.Collections.Generic.List[object]
-    foreach ($id in $order) {
-        $items = $groups[$id]
-        $winner = $items[0].Finding
-        foreach ($it in $items) {
-            if ((Get-StatusRank $it.Finding.Status) -lt (Get-StatusRank $winner.Status)) {
-                $winner = $it.Finding
-            }
-        }
-        if ($items.Count -gt 1) {
-            $parts = New-Object System.Collections.Generic.List[string]
-            foreach ($it in $items) {
-                $sideLabel = '带内'
-                if ($it.Side -eq 'oob') { $sideLabel = '带外' }
-                $src = $it.Finding.Source
-                if ([string]::IsNullOrWhiteSpace($src)) {
-                    if ($it.Side -eq 'oob') { $src = 'oob' } else { $src = 'in-band' }
-                }
-                [void]$parts.Add(('{0} {1}（{2}）' -f $sideLabel, $it.Finding.Status, $src))
-            }
-            $winner.Title = $winner.Title + ('（合并来源：{0}；按最严重者保留）' -f ($parts -join ' / '))
-            [void]$script:Conflicts.Add(('{0}：{1} → 保留 {2}' -f $id, ($parts -join ' / '), $winner.Status))
-        }
-        [void]$merged.Add($winner)
+        [void]$merged.Add($g)
+        if (-not $index.ContainsKey($g.Id)) { $index[$g.Id] = New-Object System.Collections.Generic.List[object] }
+        [void]$index[$g.Id].Add($g)
     }
     return $merged
 }
@@ -385,8 +488,23 @@ function Get-SortedFindings {
         @{ Expression = { $_.Id } })
 }
 
-# Get-Verdict → 总判定（FAIL > WARN > PASS）
+# Get-VerdictNote → 结论不可用的原因（空串 = 结论有效）
+#   全部判定项被跳过（PASS/WARN/FAIL 都为 0 且 SKIP>0）时结论不可用：这种现场不能写成 PASS／无异常
+#   （与 lib/report.sh 的 _report_verdict_note 同口径）
+function Get-VerdictNote {
+    $nPass = Get-StatusCount 'PASS'
+    $nWarn = Get-StatusCount 'WARN'
+    $nFail = Get-StatusCount 'FAIL'
+    $nSkip = Get-StatusCount 'SKIP'
+    if ($nPass -eq 0 -and $nWarn -eq 0 -and $nFail -eq 0 -and $nSkip -gt 0) {
+        return '本档全部判定项被跳过（缺数据源/权限），结论不可用，请以 root 重跑。'
+    }
+    return ''
+}
+
+# Get-Verdict → 总判定（不可用 > FAIL > WARN > PASS）
 function Get-Verdict {
+    if ((Get-VerdictNote) -ne '') { return '不可用' }
     if ((Get-StatusCount 'FAIL') -gt 0) { return 'FAIL' }
     if ((Get-StatusCount 'WARN') -gt 0) { return 'WARN' }
     return 'PASS'
@@ -499,6 +617,45 @@ function Get-OobAvailability {
     return [pscustomobject]@{ Status = 'partial'; Reason = '未记录 bmc.available 事实（带外可用性未知）' }
 }
 
+# Get-PhaseFromDir <目录> → pre / post（按 phase-pre / phase-post 目录名推断；不是 phase-* 返回 ''）
+function Get-PhaseFromDir {
+    param([string]$Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir)) { return '' }
+    $leaf = Split-Path -Leaf $Dir
+    if ($leaf -ceq 'phase-pre') { return 'pre' }
+    if ($leaf -ceq 'phase-post') { return 'post' }
+    return ''
+}
+
+# Get-IdentityValues <env 哈希> → 该侧可用于识别机器的值（machine_id / serial；空与占位不算）
+function Get-IdentityValues {
+    param($Map)
+    $vals = New-Object System.Collections.Generic.List[string]
+    if ($null -eq $Map) { return $vals }
+    foreach ($key in @('machine_id', 'serial')) {
+        $v = Get-MapValue $Map $key
+        if ([string]::IsNullOrWhiteSpace($v)) { continue }
+        if ($v -ceq 'unknown' -or $v -ceq 'placeholder') { continue }
+        if ($vals -contains $v) { continue }
+        [void]$vals.Add($v)
+    }
+    return $vals
+}
+
+# Test-MachineMismatch <带内 env> <带外 env> → ''（同一台/无法判定）或中文说明
+#   两侧身份值**完全不重叠**才判定为"两台机器"：同一台机器的 machine_id 与 serial 口径可能不同，
+#   只要有一个值对得上就按同一台处理（不误报），并在需要时由 -AllowMachineMismatch 显式放行。
+function Test-MachineMismatch {
+    param($InBandEnv, $OobEnv)
+    $a = Get-IdentityValues $InBandEnv
+    $b = Get-IdentityValues $OobEnv
+    if (@($a).Count -eq 0 -or @($b).Count -eq 0) { return '' }
+    foreach ($v in @($a)) {
+        if (@($b) -contains $v) { return '' }
+    }
+    return ('带内身份 {0} 与带外身份 {1} 完全不同' -f (@($a) -join '/'), (@($b) -join '/'))
+}
+
 # Set-RunMeta <带内 health.json>：run 段（machine_id / id_quality / hostname / phase / mode / started_at / duration_s）
 function Set-RunMeta {
     param($Health, $InBandEnv, $OobEnv)
@@ -537,6 +694,7 @@ function Set-RunMeta {
     $idQuality = Get-FirstNonEmpty @($idQuality, (Get-MapValue $InBandEnv 'id_quality'), (Get-MapValue $OobEnv 'id_quality'))
     if ($idQuality -eq '') { $idQuality = 'placeholder' }
     $hostname = Get-FirstNonEmpty @($hostname, (Get-MapValue $InBandEnv 'hostname'))
+    $phase = Get-FirstNonEmpty @($phase, (Get-PhaseFromDir $script:PhaseDir), (Get-PhaseFromDir $script:OobPhaseDir))
     if ($phase -eq '') { $phase = 'pre' }
     if ($script:HasInBand) {
         if ($mode -eq '') { $mode = 'inband' }
@@ -573,12 +731,15 @@ function Set-EnvMeta {
     $hEnv = $null
     if ($null -ne $Health) { $hEnv = Get-Prop $Health 'env' }
 
-    $osTsv = ''
+    # 口径与 lib/report.sh 的 _report_os_text 一致：优先 os.pretty_name，没有才拼 os.id + os.version
+    $osTsv = Get-MapValue $InBandEnv 'os.pretty_name'
     $osId = Get-MapValue $InBandEnv 'os.id'
     $osVer = Get-MapValue $InBandEnv 'os.version'
-    if ($osId -ne '' -and $osVer -ne '') { $osTsv = $osId + ' ' + $osVer }
-    elseif ($osVer -ne '') { $osTsv = $osVer }
-    else { $osTsv = $osId }
+    if ($osTsv -eq '') {
+        if ($osId -ne '' -and $osVer -ne '') { $osTsv = $osId + ' ' + $osVer }
+        elseif ($osVer -ne '') { $osTsv = $osVer }
+        else { $osTsv = $osId }
+    }
 
     $tainted = New-Object System.Collections.Generic.List[string]
     if ($null -ne $hEnv) {
@@ -758,7 +919,7 @@ function Write-HealthJson {
 # summary.txt（固定三段：总判定 → 关键 FAIL/WARN → 统计与资产）
 # ---------------------------------------------------------------------------
 
-# Get-RawLine <目录> <标签> → "带内原始证据：N 个文件，合计 X MB"
+# Get-RawLine <目录> <标签> → "带内原始证据：N 个文件，合计 X MB（上限 200 MB）"
 function Get-RawLine {
     param([string]$Dir, [string]$Label)
     if ($Dir -eq '' -or -not (Test-Path -LiteralPath $Dir -PathType Container)) {
@@ -768,7 +929,21 @@ function Get-RawLine {
     $bytes = ($files | Measure-Object -Property Length -Sum).Sum
     if ($null -eq $bytes) { $bytes = 0 }
     $mb = '{0:N1}' -f ([double]$bytes / 1MB)
-    return ('{0}原始证据：{1} 个文件，合计 {2} MB（内部包含全量；对外包只带 FAIL/WARN 引用文件）' -f $Label, $files.Count, $mb)
+    return ('{0}原始证据：{1} 个文件，合计 {2} MB（上限 {3} MB；内部包含全量，对外包只带 FAIL/WARN 引用文件）' -f `
+        $Label, $files.Count, $mb, $script:RawLimitMb)
+}
+
+# Get-RawTrimNotice → 编排层写完的裁剪说明原文（没有返回 ''）
+#   裁剪由 Linux 侧 live_trim_raw 完成后写 <phase>/summary-raw-trim.txt，本层只负责整段拼接
+function Get-RawTrimNotice {
+    foreach ($d in @($script:PhaseDir, $script:OobPhaseDir)) {
+        if ([string]::IsNullOrWhiteSpace($d)) { continue }
+        $p = Join-Path $d 'summary-raw-trim.txt'
+        if ((Test-Path -LiteralPath $p -PathType Leaf) -and ((Get-Item -LiteralPath $p).Length -gt 0)) {
+            return ((Read-Lines $p) -join "`n")
+        }
+    }
+    return ''
 }
 
 # Get-CollectorsLine → "network ok（说明） / storage partial"
@@ -793,10 +968,14 @@ function Write-SummaryTxt {
     $nSkip = Get-StatusCount 'SKIP'
     $total = $script:Merged.Count
     $verdict = Get-Verdict
+    $note = Get-VerdictNote
 
     $o = New-Object System.Collections.Generic.List[string]
     [void]$o.Add('================ 服务器健康巡检摘要 ================')
     [void]$o.Add('生成时间：' + [DateTimeOffset]::Now.ToString('yyyy-MM-ddTHH:mm:sszzz'))
+    if ($script:MismatchIgnored) {
+        [void]$o.Add('机器身份：已忽略机器身份不一致（' + $script:MismatchDetail + '）—— 本次按 -AllowMachineMismatch 显式放行合并，请自行确认两端确为同一台机器。')
+    }
     [void]$o.Add('机型：' + (Or-Default ([string]$script:EnvInfo['model'])) +
                  '    序列号：' + (Or-Default ([string]$script:EnvInfo['serial'])) +
                  '    主机名：' + (Or-Default ([string]$script:RunInfo['hostname'])) +
@@ -804,7 +983,7 @@ function Write-SummaryTxt {
     [void]$o.Add('运行：阶段 ' + [string]$script:RunInfo['phase'] + ' / 模式 ' + [string]$script:RunInfo['mode'] +
                  ' / 耗时 ' + [string]([int]$script:RunInfo['duration_s']) + ' 秒 / 包版本 ' + $script:Version)
     if ($script:HasInBand -and $script:HasOob) {
-        [void]$o.Add(('合并口径：带内 {0} 条 + 带外 {1} 条 → 同 id 去重后 {2} 条' -f $script:InBandCount, $script:OobCount, $total))
+        [void]$o.Add(('合并口径：带内 {0} 条 + 带外 {1} 条 → 跨来源同 id 合并后 {2} 条（同来源内的重复 id 按行计数）' -f $script:InBandCount, $script:OobCount, $total))
     } elseif ($script:HasInBand) {
         [void]$o.Add(('合并口径：带内 {0} 条（本次无带外输入，BMC 侧未参与判定）' -f $script:InBandCount))
     } else {
@@ -817,7 +996,9 @@ function Write-SummaryTxt {
     [void]$o.Add('')
     [void]$o.Add('== 一、总判定 ==')
     [void]$o.Add('总判定：' + $verdict)
-    if ($verdict -ceq 'FAIL') {
+    if ($note -ne '') {
+        [void]$o.Add('说明：' + $note)
+    } elseif ($verdict -ceq 'FAIL') {
         [void]$o.Add(('说明：存在 {0} 项 FAIL，需按下方「证据」与「手册」逐项定位处理。' -f $nFail))
     } elseif ($verdict -ceq 'WARN') {
         [void]$o.Add(('说明：无 FAIL，存在 {0} 项 WARN，建议本批跟进（不阻塞上线）。' -f $nWarn))
@@ -835,7 +1016,11 @@ function Write-SummaryTxt {
     [void]$o.Add('')
     [void]$o.Add(('== 二、关键 FAIL 与 WARN（按严重度排序，共 {0} 项）==' -f $key.Count))
     if ($key.Count -eq 0) {
-        [void]$o.Add('无异常：本档未发现 FAIL / WARN。')
+        if ($note -ne '') {
+            [void]$o.Add('无关键项：本档没有可比对的判定结果（见「一、总判定」）。')
+        } else {
+            [void]$o.Add('无异常：本档未发现 FAIL / WARN。')
+        }
     } else {
         $idx = 0
         foreach ($f in $key) {
@@ -897,8 +1082,14 @@ function Write-SummaryTxt {
         $mcount['temps'], $mcount['fans'], $mcount['counters'], $mcount['smart'], $mcount['dmesg']))
     if ($script:HasInBand) { [void]$o.Add((Get-RawLine (Join-Path $script:PhaseDir 'raw') '带内')) }
     if ($script:HasOob) { [void]$o.Add((Get-RawLine (Join-Path $script:OobPhaseDir 'raw') '带外')) }
-    if ($script:BaselineDiffPath -ne '') {
-        [void]$o.Add('基线对比：见同目录 diff.txt（' + $script:BaselineDiffSummary + '）')
+    if ($script:DiffCopied) {
+        [void]$o.Add('基线对比：见同目录 diff.txt（由 Linux 侧生成，本工具原样复制，未做任何计算与改写）')
+    }
+    $trimNotice = Get-RawTrimNotice
+    if ($trimNotice -ne '') {
+        [void]$o.Add('')
+        [void]$o.Add('-- 原始证据裁剪说明（由编排层写入 summary-raw-trim.txt，本工具原样拼接） --')
+        foreach ($l in ($trimNotice -split "`n")) { [void]$o.Add($l) }
     }
 
     Save-Text $Path (($o -join "`n") + "`n")
@@ -933,11 +1124,19 @@ function Get-HtmlTitle {
     return (ConvertTo-HtmlText '服务器健康巡检报告')
 }
 
+# Get-VerdictClass <总判定> → 样式用的类名（模板与 bash 共用，不改模板：不可用复用 SKIP 的灰色样式）
+function Get-VerdictClass {
+    param([string]$Verdict)
+    if ($Verdict -ceq '不可用') { return 'SKIP' }
+    return $Verdict
+}
+
 function Get-HtmlMeta {
     $verdict = Get-Verdict
+    $cls = Get-VerdictClass $verdict
     $o = New-Object System.Collections.Generic.List[string]
     [void]$o.Add('<div class="meta">')
-    [void]$o.Add('<span>总判定：<b class="v-' + $verdict + '">' + $verdict + '</b></span>')
+    [void]$o.Add('<span>总判定：<b class="v-' + $cls + '">' + $verdict + '</b></span>')
     [void]$o.Add('<span>机型：' + (ConvertTo-HtmlText (Or-Default ([string]$script:EnvInfo['model']))) + '</span>')
     [void]$o.Add('<span>序列号：' + (ConvertTo-HtmlText (Or-Default ([string]$script:EnvInfo['serial']))) + '</span>')
     [void]$o.Add('<span>主机名：' + (ConvertTo-HtmlText (Or-Default ([string]$script:RunInfo['hostname']))) + '</span>')
@@ -948,6 +1147,8 @@ function Get-HtmlMeta {
     [void]$o.Add('<span>阶段：' + (ConvertTo-HtmlText ([string]$script:RunInfo['phase'])) + '</span>')
     [void]$o.Add('<span>模式：' + (ConvertTo-HtmlText ([string]$script:RunInfo['mode'])) + '</span>')
     [void]$o.Add('<span>生成时间：' + (ConvertTo-HtmlText ([DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss'))) + '</span>')
+    $note = Get-VerdictNote
+    if ($note -ne '') { [void]$o.Add('<span>结论：' + (ConvertTo-HtmlText $note) + '</span>') }
     [void]$o.Add('</div>')
     return ($o -join "`n")
 }
@@ -960,7 +1161,10 @@ function Get-HtmlKpi {
     [void]$o.Add('<div class="kpi k-info"><div class="num">' + (Get-StatusCount 'INFO') + '</div><div class="lbl">INFO 记录</div></div>')
     [void]$o.Add('<div class="kpi k-skip"><div class="num">' + (Get-StatusCount 'SKIP') + '</div><div class="lbl">SKIP 跳过</div></div>')
     $verdict = Get-Verdict
-    [void]$o.Add('<div class="kpi k-verdict"><div class="num v-' + $verdict + '">' + $verdict + '</div><div class="lbl">总判定</div></div>')
+    $cls = Get-VerdictClass $verdict
+    $card = 'kpi k-verdict'
+    if ($verdict -ceq '不可用') { $card = 'kpi k-verdict k-skip' }
+    [void]$o.Add('<div class="' + $card + '"><div class="num v-' + $cls + '">' + $verdict + '</div><div class="lbl">总判定</div></div>')
     return ($o -join "`n")
 }
 
@@ -1030,172 +1234,60 @@ function Write-ReportHtml {
 }
 
 # ---------------------------------------------------------------------------
-# 基线对比（可选；口径与 lib/baseline.sh 的 baseline_diff 一致：findings id→status、指标、版本）
+# 基线 diff（设计 §7.4：diff 只在 Linux 侧做，本脚本不参与 diff）
 # ---------------------------------------------------------------------------
 
-# Find-LatestBaseline <基线目录> <machine_id> → 最新一份 json；没有返回 ''
-function Find-LatestBaseline {
-    param([string]$Dir, [string]$MachineId)
-    if ($Dir -eq '' -or -not (Test-Path -LiteralPath $Dir -PathType Container)) { return '' }
-    $sub = Join-Path $Dir (Get-SafeName $MachineId)
-    if (-not (Test-Path -LiteralPath $sub -PathType Container)) { return '' }
-    $files = @(Get-ChildItem -LiteralPath $sub -Filter '*.json' -File -ErrorAction SilentlyContinue | Sort-Object Name)
-    if ($files.Count -eq 0) { return '' }
-    return $files[$files.Count - 1].FullName
-}
-
-# Get-MetricValue <metrics 对象> <分组> <键> → 字符串值；没有返回 ''
-function Get-MetricValue {
-    param($Metrics, [string]$Group, [string]$Key)
-    $g = Get-Prop $Metrics $Group
-    if ($null -eq $g) { return '' }
-    $p = $g.PSObject.Properties[$Key]
-    if ($null -eq $p) { return '' }
-    return ([string]$p.Value)
-}
-
-function Write-BaselineDiff {
-    param([string]$BasePath, [string]$TargetPath, [string]$OutPath)
-
-    $o = New-Object System.Collections.Generic.List[string]
-    [void]$o.Add('== 基线差异 ==')
-    [void]$o.Add('基线: ' + $BasePath)
-    [void]$o.Add('本次: ' + $TargetPath)
-
-    $base = $null
-    $target = $null
-    try { $base = (Read-Text $BasePath | ConvertFrom-Json) } catch { throw ('基线文件不是合法 JSON：' + $BasePath) }
-    try { $target = (Read-Text $TargetPath | ConvertFrom-Json) } catch { throw ('本次 health.json 不是合法 JSON：' + $TargetPath) }
-
-    $bStat = @{}
-    $bOrder = New-Object System.Collections.Generic.List[string]
-    foreach ($f in @(Get-Prop $base 'findings')) {
-        if ($null -eq $f) { continue }
-        $id = [string]$f.id
-        if ($id -eq '') { continue }
-        if (-not $bStat.ContainsKey($id)) { $bStat[$id] = [string]$f.status; [void]$bOrder.Add($id) }
+# Copy-LinuxDiff：输入目录里已有 Linux 侧生成的 diff.txt 时**原样复制**进产物（逐字节，不重算、不改写）
+function Copy-LinuxDiff {
+    $src = ''
+    foreach ($d in @($script:PhaseDir, $script:OobPhaseDir)) {
+        if ([string]::IsNullOrWhiteSpace($d)) { continue }
+        $p = Join-Path $d 'diff.txt'
+        if (Test-Path -LiteralPath $p -PathType Leaf) { $src = $p; break }
     }
-    $tStat = @{}
-    $tOrder = New-Object System.Collections.Generic.List[string]
-    foreach ($f in @(Get-Prop $target 'findings')) {
-        if ($null -eq $f) { continue }
-        $id = [string]$f.id
-        if ($id -eq '') { continue }
-        if (-not $tStat.ContainsKey($id)) { $tStat[$id] = [string]$f.status; [void]$tOrder.Add($id) }
-    }
+    if ($src -eq '') { return }
 
-    $regress = 0
-    [void]$o.Add('-- 判定变化 --')
-    $chg = 0
-    foreach ($id in $tOrder) {
-        $s = $tStat[$id]
-        if (-not $bStat.ContainsKey($id)) {
-            [void]$o.Add(('新增：{0} {1}' -f $id, $s))
-            $chg++
-            if ($s -eq 'FAIL' -or $s -eq 'WARN') { $regress++ }
-        } elseif ($bStat[$id] -ne $s) {
-            if ((Get-BaselineRank $s) -gt (Get-BaselineRank $bStat[$id])) {
-                [void]$o.Add(('退化：{0} {1} → {2}' -f $id, $bStat[$id], $s))
-                $regress++
-            } else {
-                [void]$o.Add(('改善：{0} {1} → {2}' -f $id, $bStat[$id], $s))
-            }
-            $chg++
-        }
+    $dst = Join-Path $script:OutDir 'diff.txt'
+    $script:DiffCopied = $true
+    if ([IO.Path]::GetFullPath($src) -ceq [IO.Path]::GetFullPath($dst)) {
+        Write-Info ('diff.txt 已由 Linux 侧生成在输出目录，原样保留（本工具未做任何计算）：' + $dst)
+        return
     }
-    foreach ($id in $bOrder) {
-        if (-not $tStat.ContainsKey($id)) {
-            [void]$o.Add(('消失：{0} {1}' -f $id, $bStat[$id]))
-            $chg++
-        }
-    }
-    if ($chg -eq 0) { [void]$o.Add('（无）') }
-
-    [void]$o.Add('-- 指标变化 --')
-    $mchg = 0
-    $bMetrics = Get-Prop $base 'metrics'
-    $tMetrics = Get-Prop $target 'metrics'
-    foreach ($group in @('temps', 'fans', 'counters', 'smart', 'dmesg')) {
-        $tGroup = Get-Prop $tMetrics $group
-        if ($null -eq $tGroup) { continue }
-        foreach ($p in $tGroup.PSObject.Properties) {
-            $bv = Get-MetricValue $bMetrics $group $p.Name
-            $tv = [string]$p.Value
-            if ($bv -eq '') {
-                [void]$o.Add(('指标新增：{0}/{1} {2}' -f $group, $p.Name, $tv))
-                $mchg++
-                continue
-            }
-            if ($bv -ceq $tv) { continue }
-            if ($bv -match '^-?[0-9]+(\.[0-9]+)?$' -and $tv -match '^-?[0-9]+(\.[0-9]+)?$') {
-                $upWord = '计数上升'
-                if ($group -eq 'temps') { $upWord = '温度上升' }
-                elseif ($group -eq 'fans') { $upWord = '转速上升' }
-                elseif ($group -eq 'dmesg') { $upWord = '次数上升' }
-                $downWord = '计数下降'
-                if ($group -eq 'temps') { $downWord = '温度下降' }
-                elseif ($group -eq 'fans') { $downWord = '转速下降' }
-                elseif ($group -eq 'dmesg') { $downWord = '次数下降' }
-                if ([double]$tv -gt [double]$bv) {
-                    [void]$o.Add(('{0}：{1} {2} → {3}' -f $upWord, $p.Name, $bv, $tv))
-                    if ($group -eq 'temps') { $regress++ }
-                } else {
-                    [void]$o.Add(('{0}：{1} {2} → {3}' -f $downWord, $p.Name, $bv, $tv))
-                }
-            } else {
-                [void]$o.Add(('指标变更：{0}/{1} {2} → {3}' -f $group, $p.Name, $bv, $tv))
-            }
-            $mchg++
-        }
-        $bGroup = Get-Prop $bMetrics $group
-        if ($null -eq $bGroup) { continue }
-        foreach ($p in $bGroup.PSObject.Properties) {
-            if ($null -eq (Get-Prop $tGroup $p.Name)) {
-                [void]$o.Add(('指标消失：{0}/{1} {2}' -f $group, $p.Name, [string]$p.Value))
-                $mchg++
-            }
-        }
-    }
-    if ($mchg -eq 0) { [void]$o.Add('（无）') }
-
-    [void]$o.Add('-- 版本变化 --')
-    $labels = [ordered]@{ model = '机型'; serial = '序列号'; bios = 'BIOS'; bmc = 'BMC'; os = '操作系统'; kernel = '内核'; arch = '架构'; secure_boot = 'SecureBoot' }
-    $echg = 0
-    foreach ($key in $labels.Keys) {
-        $bv = Get-PropText (Get-Prop $base 'env') $key
-        $tv = Get-PropText (Get-Prop $target 'env') $key
-        if ($bv -eq '' -and $tv -eq '') { continue }
-        if ($bv -eq '') { [void]$o.Add(('版本新增：{0} {1}' -f $labels[$key], $tv)); $echg++; continue }
-        if ($tv -eq '') { [void]$o.Add(('版本消失：{0} {1}' -f $labels[$key], $bv)); $echg++; continue }
-        if ($bv -cne $tv) {
-            [void]$o.Add(('变更：{0} {1} → {2}' -f $labels[$key], $bv, $tv))
-            $echg++
-        }
-    }
-    if ($echg -eq 0) { [void]$o.Add('（无）') }
-
-    [void]$o.Add('-- 结论 --')
-    if ($regress -eq 0) {
-        [void]$o.Add('无退化（判定与指标均未变差）')
-    } else {
-        [void]$o.Add(('检测到 {0} 项退化' -f $regress))
-    }
-
-    Save-Text $OutPath (($o -join "`n") + "`n")
-    return ('检测到 ' + $regress + ' 项退化（判定变化 ' + $chg + ' 项 / 指标变化 ' + $mchg + ' 项）')
+    [IO.File]::WriteAllBytes($dst, [IO.File]::ReadAllBytes($src))
+    Write-Info ('已原样复制 Linux 侧的 diff.txt（本工具不做基线对比计算）：' + $dst)
 }
 
 # ---------------------------------------------------------------------------
 # 两档交付包
 # ---------------------------------------------------------------------------
 
+# Test-PackExcludedName <文件名> → 是否是"上一轮打包产物"（内部包自我嵌套的来源）
+#   口径与 lib/report.sh 的 tar --exclude 一致：*.tar.gz / *.zip / manifest.sha256 / pack/
+function Test-PackExcludedName {
+    param([string]$Name)
+    if ($Name -like '*.tar.gz') { return $true }
+    if ($Name -like '*.zip') { return $true }
+    if ($Name -ceq 'manifest.sha256') { return $true }
+    if ($Name -like 'manifest.sha256.tmp.*') { return $true }
+    return $false
+}
+
 # Copy-DirectoryContent <源目录> <目标目录>：含隐藏文件全量复制
+#   -SkipPackArtifacts：排除上一轮的包 / manifest / pack/ 暂存目录（-OobDir X -Out X 连跑两次不会自我嵌套）
 function Copy-DirectoryContent {
-    param([string]$Source, [string]$Destination)
+    param([string]$Source, [string]$Destination, [switch]$SkipPackArtifacts)
     if (-not (Test-Path -LiteralPath $Source -PathType Container)) { return }
     New-Item -ItemType Directory -Force -Path $Destination | Out-Null
     foreach ($item in (Get-ChildItem -LiteralPath $Source -Force)) {
-        Copy-Item -LiteralPath $item.FullName -Destination $Destination -Recurse -Force
+        if ($SkipPackArtifacts) {
+            if ($item.PSIsContainer -and $item.Name -ceq 'pack') { continue }
+            if (-not $item.PSIsContainer -and (Test-PackExcludedName $item.Name)) { continue }
+        }
+        if ($item.PSIsContainer) {
+            Copy-DirectoryContent -Source $item.FullName -Destination (Join-Path $Destination $item.Name) -SkipPackArtifacts:$SkipPackArtifacts
+        } else {
+            Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $Destination $item.Name) -Force
+        }
     }
 }
 
@@ -1257,7 +1349,7 @@ function Get-ProductNames {
     return @('summary.txt', 'health.json', 'report.html', 'diff.txt')
 }
 
-# Pack-Internal <临时目录> <归档路径>
+# Pack-Internal <临时目录> <归档路径> → @{ Path; Desc }（Desc 用于 summary 里的"实际打包格式"）
 function Pack-Internal {
     param([string]$TempRoot, [string]$Archive)
 
@@ -1270,7 +1362,7 @@ function Pack-Internal {
     if ($script:HasInBand) {
         foreach ($sub in @('raw', 'facts')) {
             $p = Join-Path $script:PhaseDir $sub
-            if (Test-Path -LiteralPath $p -PathType Container) { Copy-DirectoryContent $p (Join-Path $stage $sub) }
+            if (Test-Path -LiteralPath $p -PathType Container) { Copy-DirectoryContent $p (Join-Path $stage $sub) -SkipPackArtifacts }
         }
         foreach ($name in @('env.tsv', 'findings.tsv', 'NEXT-STEPS.txt')) {
             $p = Join-Path $script:PhaseDir $name
@@ -1278,23 +1370,25 @@ function Pack-Internal {
         }
     }
     if ($script:HasOob) {
-        Copy-DirectoryContent $script:OobPhaseDir (Join-Path $stage 'phase-oob')
+        Copy-DirectoryContent $script:OobPhaseDir (Join-Path $stage 'phase-oob') -SkipPackArtifacts
     }
 
     if ($script:TarExe -eq '') {
-        $fallback = [IO.Path]::ChangeExtension($Archive, '.zip')
+        # 内部包退化为同名 zip：去掉 .tar.gz 再拼 .zip，绝不产出 *.tar.zip 这种畸形名字
+        $base = [IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetFileNameWithoutExtension($Archive))
+        $fallback = Join-Path (Split-Path -Parent $Archive) ($base + '.zip')
         Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $fallback -Force -ErrorAction Stop
-        Write-Warn2 ('未找到 tar.exe（Windows 10 1803+ 自带）→ 内部全量包改为 zip：' + $fallback)
-        return $fallback
+        Write-Warn2 ('未找到 tar.exe（Windows 10 1803+ 自带）→ 内部全量包改用同名 zip：' + $fallback)
+        return [pscustomobject]@{ Path = $fallback; Desc = ('内部全量 ' + (Split-Path -Leaf $fallback) + '（tar.exe 缺失，已用 zip 替代）') }
     }
     $res = Invoke-TarGz -Archive $Archive -SourceDir $stage
     if (-not $res.Ok) {
         throw ('内部全量包打包失败（tar 退出异常）：' + $res.Reason)
     }
-    return $Archive
+    return [pscustomobject]@{ Path = $Archive; Desc = ('内部全量 ' + (Split-Path -Leaf $Archive)) }
 }
 
-# Pack-External <临时目录> <归档路径>
+# Pack-External <临时目录> <归档路径> → @{ Path; Desc }
 function Pack-External {
     param([string]$TempRoot, [string]$Archive)
 
@@ -1305,8 +1399,16 @@ function Pack-External {
         $p = Join-Path $script:OutDir $name
         if (Test-Path -LiteralPath $p -PathType Leaf) { Copy-Item -LiteralPath $p -Destination $stage -Force }
     }
+    # NEXT-STEPS.txt 与 lib/report.sh 的对外包一致：有就带进对外包
+    foreach ($d in @($script:PhaseDir, $script:OobPhaseDir)) {
+        if ([string]::IsNullOrWhiteSpace($d)) { continue }
+        $p = Join-Path $d 'NEXT-STEPS.txt'
+        if (Test-Path -LiteralPath $p -PathType Leaf) {
+            Copy-Item -LiteralPath $p -Destination (Join-Path $stage 'NEXT-STEPS.txt') -Force
+            break
+        }
+    }
 
-    $used = @{}
     $no = 1
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($f in (Get-SortedFindings)) {
@@ -1317,13 +1419,21 @@ function Pack-External {
                 if (-not $missing.Contains($pair.File)) { [void]$missing.Add($pair.File) }
                 continue
             }
-            $base = Split-Path -Leaf $pair.File
-            $dest = Join-Path $evDir $base
-            if ($used.ContainsKey($base)) {
-                $dest = Join-Path $evDir (($no.ToString()) + '-' + $base)
+            # 保留相对子目录：报告里写的 raw/sub/x.txt 在对外包里也是 evidence/raw/sub/x.txt
+            $rel = ($pair.File -replace '/', '\').TrimStart('\')
+            if ($rel -eq '' -or $rel -match '(^|\\)\.\.(\\|$)') {
+                if (-not $missing.Contains($pair.File)) { [void]$missing.Add($pair.File) }
+                continue
+            }
+            $dest = Join-Path $evDir $rel
+            if (Test-Path -LiteralPath $dest) {
+                $dest = Join-Path (Split-Path -Parent $dest) (($no.ToString()) + '-' + (Split-Path -Leaf $dest))
                 $no++
             }
-            $used[$base] = $true
+            $parent = Split-Path -Parent $dest
+            if (-not (Test-Path -LiteralPath $parent -PathType Container)) {
+                New-Item -ItemType Directory -Force -Path $parent | Out-Null
+            }
             Copy-SanitizedFile $src $dest
         }
     }
@@ -1332,7 +1442,20 @@ function Pack-External {
     }
 
     Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $Archive -Force -ErrorAction Stop
-    return $Archive
+    return [pscustomobject]@{ Path = $Archive; Desc = ('对外精简 ' + (Split-Path -Leaf $Archive)) }
+}
+
+# Add-PackFormatNote <说明>：把实际打包格式追加到 summary.txt（幂等，与 lib/report.sh 的 _report_note_pack_format 同口径）
+function Add-PackFormatNote {
+    param([string]$Description)
+    if ([string]::IsNullOrWhiteSpace($Description)) { return }
+    $p = Join-Path $script:OutDir 'summary.txt'
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return }
+    $text = Read-Text $p
+    foreach ($line in ($text -split "`n")) {
+        if ($line.TrimStart().StartsWith('实际打包格式：')) { return }
+    }
+    Save-Text $p ($text + '实际打包格式：' + $Description + "`n")
 }
 
 # Write-Manifest <目录>：sha256 + 相对路径（不含 manifest 自身）
@@ -1369,8 +1492,6 @@ function Resolve-PhaseDir {
     return [IO.Path]::GetFullPath($Run)
 }
 
-$script:BaselineDiffPath = ''
-$script:BaselineDiffSummary = ''
 $script:TarExe = ''
 
 function Invoke-Main {
@@ -1446,8 +1567,38 @@ function Invoke-Main {
     }
     $oobEnv = @{}
     if ($script:HasOob) { $oobEnv = Read-EnvTsv (Join-Path $script:OobPhaseDir 'env.tsv') }
+
     $health = $null
     if ($script:HasInBand) { $health = Find-InBandHealth $script:PhaseDir }
+
+    # ---- 跨机拦截（设计 §8.2 红线：绝不静默合并两台机器的数据） ----
+    #   带内身份取 env.tsv，env.tsv 缺键时用 health.json 的 run.machine_id / env.serial 兜底
+    if ($script:HasInBand -and $script:HasOob) {
+        $inbandIds = @{}
+        foreach ($key in @('machine_id', 'serial')) {
+            if ($inbandEnv.ContainsKey($key)) { $inbandIds[$key] = $inbandEnv[$key] }
+        }
+        if ($null -ne $health) {
+            if (-not $inbandIds.ContainsKey('machine_id')) {
+                $hv = Get-PropText (Get-Prop $health 'run') 'machine_id'
+                if ($hv -ne '') { $inbandIds['machine_id'] = $hv }
+            }
+            if (-not $inbandIds.ContainsKey('serial')) {
+                $hv = Get-PropText (Get-Prop $health 'env') 'serial'
+                if ($hv -ne '') { $inbandIds['serial'] = $hv }
+            }
+        }
+        $mismatch = Test-MachineMismatch $inbandIds $oobEnv
+        if ($mismatch -ne '') {
+            if (-not $AllowMachineMismatch) {
+                throw ('机器身份不一致：{0}。两端数据可能来自不同机器，已拒绝合并（请确认 -RunDir/-OobDir 是否指错；确认是同一台时加 -AllowMachineMismatch 显式放行）' -f $mismatch)
+            }
+            $script:MismatchIgnored = $true
+            $script:MismatchDetail = $mismatch
+            Write-Warn2 ('机器身份不一致：{0} —— 已按 -AllowMachineMismatch 忽略并继续（请在报告中自行确认）' -f $mismatch)
+        }
+    }
+
     Set-RunMeta -Health $health -InBandEnv $inbandEnv -OobEnv $oobEnv
     Set-EnvMeta -Health $health -InBandEnv $inbandEnv -OobEnv $oobEnv
     Set-AssetsAndMetrics -Health $health
@@ -1457,22 +1608,8 @@ function Invoke-Main {
     Write-HealthJson $healthPath
     Write-Info ('已生成 health.json：' + $healthPath)
 
-    # ---- 基线对比（可选） ----
-    if ($BaselineDir -ne '') {
-        if (-not (Test-Path -LiteralPath $BaselineDir -PathType Container)) {
-            Write-Warn2 ('-BaselineDir 不存在，跳过基线对比：' + $BaselineDir)
-        } else {
-            $latest = Find-LatestBaseline $BaselineDir ([string]$script:RunInfo['machine_id'])
-            if ($latest -eq '') {
-                Write-Warn2 ('基线目录里没有该机（{0}）的历史 health.json，跳过基线对比：{1}' -f $script:RunInfo['machine_id'], $BaselineDir)
-            } else {
-                $diffPath = Join-Path $script:OutDir 'diff.txt'
-                $script:BaselineDiffSummary = Write-BaselineDiff -BasePath $latest -TargetPath $healthPath -OutPath $diffPath
-                $script:BaselineDiffPath = $diffPath
-                Write-Info ('已生成 diff.txt：' + $diffPath)
-            }
-        }
-    }
+    # ---- 基线 diff：只在 Linux 侧做，这里只原样复制已有 diff.txt（设计 §7.4） ----
+    Copy-LinuxDiff
 
     Write-SummaryTxt (Join-Path $script:OutDir 'summary.txt')
     Write-ReportHtml (Join-Path $script:OutDir 'report.html')
@@ -1482,22 +1619,27 @@ function Invoke-Main {
     $safeId = Get-SafeName ([string]$script:RunInfo['machine_id'])
     $ts = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $script:TarExe = Resolve-TarExe
+    $packDescs = New-Object System.Collections.Generic.List[string]
     $tmpRoot = Join-Path $env:TEMP ('sh-merge-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
     try {
         if ($Mode -eq 'both' -or $Mode -eq 'internal') {
             $archive = Join-Path $script:OutDir ('server-health-' + $safeId + '-' + $ts + '.tar.gz')
             $made = Pack-Internal -TempRoot $tmpRoot -Archive $archive
-            Write-Info ('内部全量包：' + $made)
+            Write-Info ('内部全量包：' + $made.Path)
+            [void]$packDescs.Add($made.Desc)
         }
         if ($Mode -eq 'both' -or $Mode -eq 'external') {
             $zip = Join-Path $script:OutDir ('server-health-summary-' + $safeId + '-' + $ts + '.zip')
             $made = Pack-External -TempRoot $tmpRoot -Archive $zip
-            Write-Info ('对外精简包：' + $made)
+            Write-Info ('对外精简包：' + $made.Path)
+            [void]$packDescs.Add($made.Desc)
         }
     } finally {
         Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }
+    # 打包在 summary 之后发生，"实际是 tar.gz 还是 zip"只能在这里补记（与 lib/report.sh 一致）
+    Add-PackFormatNote ($packDescs -join '；')
 
     # ---- manifest.sha256（最后生成，覆盖全部产物） ----
     $manifest = Write-Manifest $script:OutDir

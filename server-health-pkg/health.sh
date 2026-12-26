@@ -318,8 +318,8 @@ write_next_steps() {
     printf '  - 在一台 Windows（或 WinPE）上执行带外采集（命令可直接复制）：\n'
     printf '      powershell -ExecutionPolicy Bypass -File .\\windows\\Collect-Bmc.ps1 -BmcUrl https://<BMC-IP> -Out .\\out\n'
     printf '  - 采集完成后合并出正式报告：\n'
-    printf '      powershell -ExecutionPolicy Bypass -File .\\windows\\Merge-Health.ps1 -In .\\out -Out .\\report\n'
-    printf '  - WinPE 里没有 bash/lspci/dmidecode：只跑带外（Collect-Bmc.ps1 -Mode bmc-only），产出 bmc-fragment.json 后回 Windows 合并\n'
+    printf '      powershell -ExecutionPolicy Bypass -File .\\windows\\Merge-Health.ps1 -OobDir .\\out -Out .\\report\n'
+    printf '  - WinPE 里没有 bash/lspci/dmidecode：只跑带外（windows\\Invoke-WinPE.cmd -Address <BMC-IP> -Out .\\out），回正常 Windows 后再用 Merge-Health.ps1 合并\n'
     printf '  - 需要重装/清盘：把本 run 目录与基线目录一起拷到 U 盘；重装前用 verify-pre 确认快照完整\n'
     printf '  - 输出目录在 U 盘上时请保留 original 路径：路径含空格也可用，命令里记得加引号\n'
     printf '======================================================\n'
@@ -1137,7 +1137,7 @@ _entry_print_bmc_cmd() {
  1) 带外采集（BMC 地址与只读账号只在交互里输入，不落盘不打印）：
     powershell -ExecutionPolicy Bypass -File .\windows\Collect-Bmc.ps1 -BmcUrl https://<BMC-IP> -Out .\out
  2) 合并出正式报告（不重新判定，只拼接与渲染）：
-    powershell -ExecutionPolicy Bypass -File .\windows\Merge-Health.ps1 -In .\out -Out .\report
+    powershell -ExecutionPolicy Bypass -File .\windows\Merge-Health.ps1 -OobDir .\out -Out .\report
  3) WinPE 里没有 PowerShell 时：优先用 ipmitool.exe 走 IPMI；两者都没有则手工在 BMC Web 导出 SEL 并截图
 需要的信息：BMC 管理口 IP、一个只读账号（账号密码不要写进命令历史）
 ==============================================================

@@ -914,6 +914,16 @@ _report_verdict_note() {
   fi
 }
 
+# _report_skip_note → SKIP>0 时的补充说明（「其中 N 项因缺数据源未判定」）；0 项时是空串
+#   口径：结论只覆盖"已判定项"，SKIP 占比高时不允许把整机说成"无异常"。
+_report_skip_note() {
+  local n_skip
+  n_skip=$(_report_status_count SKIP)
+  if [ "$n_skip" -gt 0 ]; then
+    printf '其中 %s 项因缺数据源未判定' "$n_skip"
+  fi
+}
+
 _report_summary_body() {
   local work phase_dir
   work=$(_report_work_dir)
@@ -961,7 +971,12 @@ _report_summary_body() {
         printf '说明：无 FAIL，存在 %s 项 WARN，建议本批跟进（不阻塞上线）。\n' "$n_warn"
         ;;
       *)
-        printf '说明：无 FAIL / WARN，无异常。\n'
+        # "无异常"只允许在没有任何 SKIP 时说：有 SKIP 就只覆盖"已判定项"，不给整机背书
+        if [ "$n_skip" -gt 0 ]; then
+          printf '说明：无 FAIL / WARN；%s（见第三段「跳过项」），结论仅覆盖已判定项。\n' "$(_report_skip_note)"
+        else
+          printf '说明：无 FAIL / WARN，无异常。\n'
+        fi
         ;;
     esac
   fi
@@ -974,6 +989,8 @@ _report_summary_body() {
       printf '无关键项：本档没有可比对的判定结果（见「一、总判定」）。\n'
     elif [ "$n_skip" -gt 0 ] && [ "$total" -eq "$n_skip" ]; then
       printf '无有效判定项（全部被跳过）。\n'
+    elif [ "$n_skip" -gt 0 ]; then
+      printf '无 FAIL / WARN：本档未发现 FAIL / WARN；%s（见第三段）。\n' "$(_report_skip_note)"
     else
       printf '无异常：本档未发现 FAIL / WARN。\n'
     fi
@@ -1405,6 +1422,32 @@ _report_pack_external_tgz() {
   return 1
 }
 
+# _report_next_steps_neutral <src> <dst> <phase_dir> <run_dir>
+#   对外包专用：把「发送方本机绝对路径」替换成中性文案（<运行目录> / <输出目录>），
+#   内部包仍保留原文。逐行用 bash 字面替换（不用 sed/awk 正则：路径里的 . 与 / 不会被当计量符）。
+_report_next_steps_neutral() {
+  local src=${1-} dst=${2-} phase=${3-} run=${4-} outdir='' line
+  if [ ! -r "$src" ]; then
+    return 1
+  fi
+  if [ -n "$run" ]; then
+    outdir=${run%/*}
+  fi
+  : >"$dst" || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    if [ -n "$phase" ] && [ "$phase" != "$run" ]; then
+      line=${line//"$phase"/<运行目录>/phase}
+    fi
+    if [ -n "$run" ]; then
+      line=${line//"$run"/<运行目录>}
+    fi
+    if [ -n "$outdir" ] && [ "$outdir" != "$run" ]; then
+      line=${line//"$outdir"/<输出目录>}
+    fi
+    printf '%s\n' "$line"
+  done <"$src" >>"$dst"
+}
+
 report_pack() {
   local run=${1-}
   if [ -z "$run" ] || [ ! -d "$run" ]; then
@@ -1470,6 +1513,14 @@ report_pack() {
   local f
   for f in summary.txt health.json report.html NEXT-STEPS.txt; do
     if [ -f "$phase/$f" ]; then
+      if [ "$f" = 'NEXT-STEPS.txt' ]; then
+        # 对外包不得带发送方的本机绝对路径（内部包保持原文）
+        if ! _report_next_steps_neutral "$phase/$f" "$stage/$f" "$phase" "$run"; then
+          log_warn "NEXT-STEPS.txt 去掉本机路径失败，退化为脱敏副本：$phase/$f"
+          sanitize_text <"$phase/$f" >"$stage/$f" 2>/dev/null || cp -f "$phase/$f" "$stage/$f"
+        fi
+        continue
+      fi
       cp -f "$phase/$f" "$stage/$f" 2>/dev/null || log_warn "复制失败: $phase/$f"
     fi
   done

@@ -714,3 +714,28 @@ testcase_summary_merges_raw_trim_notice() {
   assert_eq 0 "$?" "没有裁剪说明时也不报错"
   assert_not_contains "$(cat "$SH_TMP/trim.err")" 'ERR' "没有裁剪说明时不报错"
 }
+
+# ---------------------------------------------------------------------------
+# 26) SKIP>0 时总判定必须写明"N 项因缺数据源未判定"，且不许写"无异常"
+#     （实跑 generic-linux 快检 PASS 34 / SKIP 15，旧文案仍写"无异常"= 31% 未判定却给整机背书）
+# ---------------------------------------------------------------------------
+testcase_summary_skip_note_when_skip() {
+  seed_findings \
+    'NET-008|PASS|P0|正常项|1|期望：0|raw/f.txt:1|i|h|r|in-band' \
+    'BMC-002|SKIP|P2|传感器状态|无 ipmitool|—|—|—|—|—|in-band' \
+    'STO-003|SKIP|P0|SMART|无 smartctl|—|—|—|—|—|in-band'
+  report_summary "$SH_TMP/s_skipnote.txt" 2>/dev/null
+  assert_eq 0 "$?" "有 SKIP 时 summary 正常写出"
+  local txt
+  txt=$(cat "$SH_TMP/s_skipnote.txt")
+  assert_contains "$txt" '总判定：PASS' "无 FAIL/WARN 时总判定仍是 PASS"
+  assert_contains "$txt" '2 项因缺数据源未判定' "总判定里写明未判定项数"
+  assert_contains "$txt" '结论仅覆盖已判定项' "说明结论的覆盖范围"
+  assert_not_contains "$txt" '无异常' "SKIP>0 时不允许说无异常"
+
+  # SKIP==0 才允许说"无异常"（否则这句话就不能再出现）
+  seed_findings 'NET-008|PASS|P0|正常项|1|期望：0|raw/f.txt:1|i|h|r|in-band'
+  report_summary "$SH_TMP/s_noskip.txt" 2>/dev/null
+  assert_contains "$(cat "$SH_TMP/s_noskip.txt")" '无异常' "SKIP==0 时可以写无异常"
+}
+

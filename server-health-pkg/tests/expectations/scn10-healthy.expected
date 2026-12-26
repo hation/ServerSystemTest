@@ -1,14 +1,21 @@
-# ⑩ 正常机：49 条判定全部无 FAIL，且总判定 PASS
+# ⑩ 正常机：50 条判定全部无 FAIL，且总判定 PASS
 exit=0
 FAIL_COUNT=0
 WARN_COUNT=0
-ROWS=49
+ROWS=50
 SYS-001=PASS
 SYS-004=PASS
+# 快检不采 pci.* / 光模块：SKIP 原因必须点明"快检不含该项，请用 full 补齐"
 NET-001=SKIP
+PCI-002=SKIP
+PCI-002.actual~full
+NET-007=SKIP
+NET-007.actual~full
 NET-003=PASS
 NET-005=PASS
 NET-009=PASS
+# DNS 层：夹具 /etc/resolv.conf 有两个 nameserver → net.dns.count=2 → PASS
+NET-010=PASS
 STO-001=PASS
 STO-002=PASS
 STO-003=PASS
@@ -16,3 +23,6 @@ STO-005=PASS
 STO-009=PASS
 BMC-004=PASS
 summary~总判定：PASS
+# 有 SKIP 时禁止说"无异常"，必须写明未判定项数
+summary~项因缺数据源未判定
+summary!~无异常

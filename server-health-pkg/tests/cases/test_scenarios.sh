@@ -530,6 +530,18 @@ testcase_scn15_two_tier_package() {
     done < <(printf '%s\n' "$listing" | grep '^\./evidence/' | grep -v '/$')
     assert_eq '' "${bad# }" "对外 evidence/ 里的文件必须都是 FAIL/WARN 引用过的证据"
 
+    # 对外包的 NEXT-STEPS 不得带发送方本机绝对路径（内部包保持原文）
+    local nxt
+    nxt=''
+    case "$external" in
+      *.zip) nxt=$(unzip -p "$external" NEXT-STEPS.txt 2>/dev/null) ;;
+      *.tar.gz) nxt=$(tar -xzOf "$external" ./NEXT-STEPS.txt 2>/dev/null) ;;
+    esac
+    assert_contains "$nxt" '下一步' "对外包内含 NEXT-STEPS.txt"
+    assert_not_contains "$nxt" '/tmp/' "对外 NEXT-STEPS 不含发送方本机路径（/tmp/）"
+    assert_not_contains "$nxt" 'C:\' "对外 NEXT-STEPS 不含 Windows 本机路径（C:\\）"
+    assert_contains "$(cat "$phase/NEXT-STEPS.txt" 2>/dev/null)" "$phase" "内部包的 NEXT-STEPS 仍保留原始绝对路径"
+
     # 3) 产物名/格式说明与实际一致：summary 末行的「实际打包格式」必须点名实际文件
     local fmtline
     fmtline=$(grep '^实际打包格式：' "$phase/summary.txt" 2>/dev/null | tail -n 1)

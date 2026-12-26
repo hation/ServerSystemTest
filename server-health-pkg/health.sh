@@ -219,6 +219,18 @@ run_round() {
 
   : >"$WORK/collectors.tsv"
 
+  # 快检**压根没采**的 key 域（本模式不产出这些事实）：
+  #   pci.*            —— 快检不跑 collect_pcie（全设备 lspci -vv / 空桥 / 链路 / BAR）
+  #   net.*.module.*   —— 快检不跑 ethtool -m（光模块告警与温度）
+  # 规则层据此把相关 SKIP 的原因写成「快检不含该项，请用 full 补齐」：
+  # "没查"与"本机没有"必须能区分（dmesg 的 mlx5 事实由 collect_ras 在快检也采，故不在本清单里）。
+  if [ "$mode" = full ]; then
+    SH_SKIP_KEY_GLOBS=''
+  else
+    SH_SKIP_KEY_GLOBS='pci.* net.*.module.*'
+  fi
+  export SH_SKIP_KEY_GLOBS
+
   _entry_collect platform collect_platform
   _entry_collect ras collect_ras
   if [ "$mode" = full ]; then
@@ -1185,7 +1197,7 @@ cmd_menu() {
  5) 查看上次结论
  6) 生成 Windows 侧 BMC 采集指令（带外补采提醒）
  7) 按故障域深采（nic / storage / ras / gpu / software / bmc）
- 8) 基线管理（列出 / 清理 / 指定目录）
+ 8) 查看基线（列出已保存的基线与份数）
  9) 重新生成报告包（不重新采集）
  0) 退出
 

@@ -7,7 +7,7 @@
 #         id status severity title actual expected evidence impact hint runbook source
 #       返回 0 = 正常执行完；1 = 参数/规则目录/规则文件错误（绝不静默产出"全绿"）；
 #            2 = 参数非法（`--only` 给了空值：调用方 bug，不能当成"跑全部"）
-#       $FACTS_DIR 缺失或不是目录时打 log_warn（否则 48 条 SKIP + rc=0 看起来像"跑完了"）。
+#       $FACTS_DIR 缺失或不是目录时打 log_warn（否则 50 条 SKIP + rc=0 看起来像"跑完了"）。
 #   rules_summary
 #       打印 `PASS=n WARN=n FAIL=n INFO=n SKIP=n`（口径 = findings.tsv 里的行数）
 #
@@ -44,6 +44,10 @@
 #   - 期望比对分级（Profile）：profile_verified=no 的机型"期望不符"最高只能 WARN；
 #     kernel_lock=off → SKIP；base → 只比 X.Y.Z，补丁号差异降 WARN；exact → 严格比对。
 #   - 报告层（lib/report.sh）与基线层（lib/baseline.sh）按这 11 列消费，列序不得改。
+#   - SH_SKIP_KEY_GLOBS（可选环境变量，空格分隔的 key 通配）＝"本轮档位压根没采的域"，
+#     由编排层按 fast/full 设置（如快检不跑 collect_pcie → `pci.*`）。
+#     该域相关 id 退 SKIP 时，原因**前置**「快检不含该项，请用 full 补齐」：
+#     "没查"与"本机没有"必须能区分，且这段提示放在最前面，避免被 actual 200 字节截断吃掉。
 #
 # 依赖：lib/common.sh 的 log_err/log_warn、lib/facts.sh 的 FACTS_DIR 契约、
 #       lib/profile.sh 的 profile_*（未 source 时 profile 类算子退 SKIP，不做假判定）。
@@ -263,6 +267,7 @@ rules_run() {
     -v rules_f="$rf" \
     -v max_act="$SH_RULES_MAX_ACTUAL" \
     -v rawdir="$rawdir" \
+    -v skipglobs="${SH_SKIP_KEY_GLOBS:-}" \
     '
     # ---------------------------------------------------------------- 基础工具
     function trim(s) {
@@ -549,9 +554,24 @@ rules_run() {
     }
 
     # 注意：参数名不能用 awk 内建函数名（exp/log/int/split/... 都是内建），故用 expt
+    # skipglobs_hit <id>：该 id 的主 key 是否落在"本轮档位未采集"的域里（见 SH_SKIP_KEY_GLOBS）
+    function skipglobs_hit(id,    k, n, g, i) {
+      if (skipglobs == "") return 0
+      k = RKEY_OF[id]
+      if (k == "") return 0
+      n = split(skipglobs, g, " ")
+      for (i = 1; i <= n; i++) {
+        if (g[i] == "") continue
+        if (k ~ glob2re(g[i])) return 1
+      }
+      return 0
+    }
+
     function emit(id, st, sev, title, act, expt, ev, impact, hint, run, src) {
       if (src == "") src = "in-band"
       if (impact == "") impact = impact_default(sev)
+      # "没查"必须先说清楚：快检不采这些域，SKIP 不是"本机没有该类实例"
+      if (st == "SKIP" && skipglobs_hit(id)) act = "（快检不含该项，请用 full 补齐）" act
       # 护栏：FAIL/WARN 的 evidence 绝不允许为空（见 audit_ev）
       if (ev == "" && (st == "FAIL" || st == "WARN")) ev = audit_ev(id, st, sev, title, act, expt)
       printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \

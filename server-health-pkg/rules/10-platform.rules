@@ -8,7 +8,7 @@
 #   - severity ∈ P0|P1|P2|P3；runbook 形如 docs/runbook/<ID>.md
 #   - key 支持 `{inst}`（同 id 多行按实例绑定）与 `*`（单行通配聚合），两者不可混用
 #   - 同 id 多行 = AND；缺 key → SKIP（不是 FAIL，也不是 PASS），SKIP 必须写原因
-#   - op 取值：eq ne lt gt contains regex missing count_lt count_gt delta_gt
+#   - op 取值：eq ne lt gt contains in regex missing count_lt count_gt delta_gt
 #              profile_eq profile_pci profile_absent gt_profile vermagic_match
 #   - profile_eq 的 value 是 Profile 字段名（model/os/kernel/bios），读 Profile [target]；
 #     kernel 走 kernel_lock（off=SKIP、base=补丁号差异 WARN、exact=严格比对）

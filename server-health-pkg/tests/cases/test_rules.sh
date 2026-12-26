@@ -695,7 +695,7 @@ testcase_profile_absent_supports_disk_and_riser() {
   assert_not_contains "$(findings_actual RAS-006)" 'cpu' "没有对应事实的项不臆断（cpu 仍记 unk）"
 }
 
-# FACTS_DIR 缺失必须告警（否则 48 条 SKIP + rc=0 看起来像"跑完了"）；--only '' 属参数错误
+# FACTS_DIR 缺失必须告警（否则 50 条 SKIP + rc=0 看起来像"跑完了"）；--only '' 属参数错误
 testcase_facts_dir_missing_warns_and_empty_only_is_error() {
   _rules_unload_profile
   local FACTS_DIR='' err rc
@@ -708,3 +708,59 @@ testcase_facts_dir_missing_warns_and_empty_only_is_error() {
   rules_run "$RULES" --only '' >/dev/null 2>&1
   assert_eq 2 "$?" "--only 空值视为参数错误返回 2"
 }
+
+# "每条判定都有处置手册"这句承诺必须真的成立：
+#   rules/*.rules 引用的每个 id 都要有 docs/runbook/<id>.md；
+#   反向也不许有多余手册（多出来的多半是拼错 id，或是已删规则留下的死手册）。
+#   合法引用集合 = 规则 id ∪ windows/*.ps1 里引用的 runbook（BMC-005 这类带外专用 id 没有带内规则行）。
+testcase_every_rule_id_has_runbook() {
+  local ids refs md missing extra n_ids
+  mkdir -p "$SH_TMP/work"
+  ids="$SH_TMP/work/rule-ids.txt"
+  refs="$SH_TMP/work/rule-ids-and-oob.txt"
+  md="$SH_TMP/work/runbook-ids.txt"
+  awk -F'|' '!/^[[:space:]]*#/ && NF >= 10 {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", $1)
+      if ($1 != "") print $1
+    }' "$SH_PKG_DIR"/rules/*.rules | sort -u >"$ids"
+  {
+    cat "$ids"
+    # 带外侧把手册名拼在 $runbookBase 之后（'BMC-005.md'），所以按 <ID>.md 片段抓取
+    grep -oh '[A-Z][A-Z]*-[0-9][0-9]*\.md' "$SH_PKG_DIR"/windows/*.ps1 2>/dev/null \
+      | sed 's|\.md$||'
+  } | sort -u >"$refs"
+  ls "$SH_PKG_DIR/docs/runbook" 2>/dev/null | sed -n 's/^\(.*\)\.md$/\1/p' | sort -u >"$md"
+
+  n_ids=$(awk 'END { print NR + 0 }' "$ids")
+  assert_eq 1 "$([ "$n_ids" -ge 40 ] && echo 1 || echo 0)" "规则 id 数量应覆盖整包（实际 ${n_ids}）"
+
+  missing=$(comm -23 "$ids" "$md" | tr '\n' ' ')
+  assert_eq '' "${missing% }" "每个判定 id 都必须有 docs/runbook/<id>.md（缺：${missing% })"
+
+  extra=$(comm -13 "$refs" "$md" | tr '\n' ' ')
+  assert_eq '' "${extra% }" "docs/runbook 里不得有没被引用的手册（多：${extra% })"
+}
+
+# 快检不采的域（pci.* / net.*.module.*）：SKIP 原因必须点明"快检不含该项，请用 full 补齐"，
+# 否则「采集未产出」与「本机没有」会被读成同一句话（这是终审提出的 7 项恒 SKIP 问题）。
+testcase_fast_skip_reason_points_to_full() {
+  _rules_unload_profile
+  fact_reset
+  SH_SKIP_KEY_GLOBS='pci.* net.*.module.*'
+  export SH_SKIP_KEY_GLOBS
+  rules_run "$RULES"
+  assert_eq 0 "$?" "带快检跳过清单时规则仍正常执行（不是失败）"
+  assert_eq 'SKIP' "$(findings_status PCI-002)" "快检没有 pci 事实 → PCI-002 SKIP"
+  assert_contains "$(findings_actual PCI-002)" 'full' "PCI-002 的 SKIP 原因指向 full 补齐"
+  assert_contains "$(findings_actual PCI-002)" '快检不含该项' "原因写明是快检没采这个域"
+  assert_contains "$(findings_actual NET-006)" 'full' "NET-006（光模块告警）的 SKIP 原因指向 full 补齐"
+  assert_contains "$(findings_actual NET-007)" 'full' "NET-007（光模块温度）的 SKIP 原因指向 full 补齐"
+  unset SH_SKIP_KEY_GLOBS
+
+  # 没有该清单（全量取证）时不得凭空出现"快检"字样：SKIP 就是真的缺数据
+  fact_reset
+  rules_run "$RULES" --only 30-ras-pcie
+  assert_eq 'SKIP' "$(findings_status PCI-002)" "没有事实时 PCI-002 仍 SKIP"
+  assert_not_contains "$(findings_actual PCI-002)" '快检不含该项' "全量取证下 SKIP 原因不得提快检"
+}
+

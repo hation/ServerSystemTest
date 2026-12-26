@@ -14,7 +14,7 @@ server-health-pkg/
 ├── health.sh            唯一入口（Linux 侧；快检/全量/基线/自检）
 ├── lib/                 采集器、规则引擎、报告层、基线、Live 处理
 ├── profiles/            机型期望值（6 份，含通用配置 generic-linux）
-├── rules/               声明式判定规则（5 份文件 / 49 个判定 id；NET-004、PCI-002 各两行 AND）
+├── rules/               声明式判定规则（5 份文件 / 50 个判定 id；NET-004、PCI-002 各两行 AND）
 ├── share/report.tpl     HTML 报告模板（两端共用）
 ├── windows/             Windows 侧：Collect-Bmc.ps1 / Merge-Health.ps1 / Invoke-WinPE.cmd
 ├── docs/                本 README、操作手册、Windows 速查、runbook/（每条判定的处理手册）
@@ -86,7 +86,7 @@ $env:SH_BMC_PASS = '******'       # 口令；不写进命令行历史
 | `phase-pre/summary.txt` | 一页结论（中文三段：总判定 → 关键 FAIL/WARN → 统计与资产），贴工单就发它 |
 | `phase-pre/health.json` | 机器可读结论（基线对比、二次开发的输入） |
 | `phase-pre/report.html` | 给人看的报告，自包含（内联样式，无外链、无外部字体），双击即开 |
-| `phase-pre/NEXT-STEPS.txt` | 下一步清单：证据在哪、FAIL 什么、怎么发出去、怎么做前后对比、U 盘/WinPE 怎么接 |
+| `phase-pre/NEXT-STEPS.txt` | 下一步清单：证据在哪、FAIL 什么、怎么发出去、怎么做前后对比、U 盘/WinPE 怎么接（对外精简包里的同名文件会把发送方本机绝对路径替换成 `<运行目录>` / `<输出目录>`） |
 | `phase-pre/findings.tsv` | 判定明细（11 列 Tab，每条含实际/期望/证据/影响/建议/手册路径） |
 | `phase-pre/facts/` | 归一化事实（TSV，一条一行；判定只读这里） |
 | `phase-pre/raw/` | 原始命令输出（超 200MB 时非关键文件保留头尾各 200 行并在 summary 注明） |
@@ -121,7 +121,8 @@ Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2
 
 两条硬口径：
 
-- **`SKIP` 不是通过**。缺工具、非 root、设备不支持都会退成 `SKIP` 并写明原因。
+- **`SKIP` 不是通过**。缺工具、非 root、设备不支持都会退成 `SKIP` 并写明原因；快检不含的项（如 `PCI-*`、光模块）会在原因里写明「快检不含该项，请用 full 补齐」。
+- **有 `SKIP` 就不说"无异常"**。summary 的总判定会写明「其中 N 项因缺数据源未判定，结论仅覆盖已判定项」——只有 `SKIP=0` 时才允许出现"无异常"。
 - **全部判定项都 SKIP 时总判定为"不可用"**，spec 规定不允许写成 PASS（宁可不结论，不给假绿）。
 
 总判定口径：有任一 `FAIL` → FAIL；否则有 `WARN` → WARN；否则 PASS。
@@ -142,7 +143,7 @@ Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2
 
 - 现场完整流程（Live 带内 / WinPE 带外 / 排障）：`docs/operation-manual.md`
 - Windows 侧单页速查：`docs/win-usage.md`
-- 每条判定的处理手册：`docs/runbook/<判定 id>.md`（`findings.tsv` 第 9 列就是对应路径）
+- 每条判定的处理手册：`docs/runbook/<判定 id>.md`（`findings.tsv` 第 9 列就是对应路径；50 个判定 id 全部覆盖，`pack.ps1` 打包时逐 id 校验）
 
 重新打包（改完包内文件、或 `-Version` 覆盖）：
 

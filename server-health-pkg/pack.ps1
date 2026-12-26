@@ -18,7 +18,8 @@ server-health 巡检包打包脚本（PowerShell 5.1，零外部依赖，离线�
     server-health-baseline\、以及任何带本机绝对路径的东西；
   - 打包后自检：包内条目名不得出现 tests/、dist/、server-health-out、*.json、*.log、
     C:\、/Users/、/mnt/c/；必修成员（health.sh / rules / docs / windows / share / profiles /
-    VERSION / pack.ps1 / docs\runbook 至少一篇）必须齐全；不合格 → 中文原因 + exit 1。
+    VERSION / pack.ps1）必须齐全；**rules\*.rules 引用的每个判定 id 都要在包内有
+    docs\runbook\<id>.md**（缺哪篇就列哪篇）；不合格 → 中文原因 + exit 1。
   - zip 条目分隔符统一成 `/`：Compress-Archive 在 PS 5.1 下写的是 `\`，Linux 侧 unzip 会
     警告 "appears to use backslashes as path separators"，python3 -m zipfile 直接解成带反斜杠
     的文件名。故打包后把条目名规范化为 `/`（用 .NET 自带 ZipArchive，不引第三方库）。
@@ -232,7 +233,29 @@ try {
         if ($hit.Count -eq 0) { [void]$problems.Add('包内缺少必修成员：' + $r) }
     }
     $runbookCount = @($useEntries | Where-Object { $_.StartsWith($zipRootName + '/docs/runbook/') -and $_.EndsWith('.md') }).Count
-    if ($runbookCount -lt 1) { [void]$problems.Add('包内缺少 docs/runbook/*.md（判定手册）') }
+    # 判定手册覆盖：rules\*.rules 引用的**每个** id 都必须在包内有 docs/runbook/<id>.md
+    #   （"每条判定都有处置手册"是交付承诺，缺一篇就等于该条判定现场无处可查）
+    $ruleIds = New-Object System.Collections.Generic.List[string]
+    $rulesDir = Join-Path $pkgRoot 'rules'
+    foreach ($rf in @(Get-ChildItem -LiteralPath $rulesDir -Filter '*.rules' -File -ErrorAction SilentlyContinue)) {
+        foreach ($ln in [IO.File]::ReadAllLines($rf.FullName, (New-Object System.Text.UTF8Encoding($false)))) {
+            if ($ln -match '^\s*#') { continue }
+            if ($ln -match '^([A-Z]+-[0-9]+)\|') {
+                $id = $Matches[1]
+                if (-not $ruleIds.Contains($id)) { [void]$ruleIds.Add($id) }
+            }
+        }
+    }
+    if ($ruleIds.Count -eq 0) { [void]$problems.Add('无法从 rules\*.rules 解析出判定 id（自检失效）') }
+    $missingRunbook = New-Object System.Collections.Generic.List[string]
+    foreach ($id in $ruleIds) {
+        if (@($useEntries | Where-Object { $_ -eq ($zipRootName + '/docs/runbook/' + $id + '.md') }).Count -eq 0) {
+            [void]$missingRunbook.Add($id)
+        }
+    }
+    if ($missingRunbook.Count -gt 0) {
+        [void]$problems.Add('以下判定 id 在包内缺少 docs/runbook/<id>.md：' + ($missingRunbook -join '、'))
+    }
     if (@($useEntries | Where-Object { $_ -eq ($zipRootName + '/docs/README.md') }).Count -eq 0) {
         [void]$problems.Add('包内缺少 docs/README.md')
     }
@@ -262,6 +285,7 @@ try {
     Write-Host ('== 使用版：' + $useZip)
     Write-Host ('== 留档版：' + $bakZip)
     Write-Host ('== 条目数：使用版 ' + $useEntries.Count + ' / 留档版 ' + $bakEntries.Count)
+    Write-Host ('== 判定手册：包内 runbook ' + $runbookCount + ' 篇 / 规则判定 id ' + $ruleIds.Count + ' 个（每个 id 必须有对应手册）')
 
     if ($problems.Count -gt 0) {
         Write-Host ''

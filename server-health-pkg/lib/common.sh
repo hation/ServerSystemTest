@@ -148,9 +148,19 @@ json_escape() {
   printf '%s' "$out"
 }
 
+# 脱敏敏感词表（**全仓唯一来源**）：
+#   lib/live.sh 通过 sanitize_pattern / SH_SANITIZE_PATTERN 取用，不得在别处再复制一份
+#   （两处词表漂移会让某个写入点漏脱敏，形成凭据红线的假绿）。
+SH_SANITIZE_PATTERN=${SH_SANITIZE_PATTERN:-'password|passwd|token|secret|authorization|private[ _-]?key|psk'}
+
+# sanitize_pattern → 打印敏感词表（供 awk ENVIRON 与其它库按需取用）
+sanitize_pattern() {
+  printf '%s' "$SH_SANITIZE_PATTERN"
+}
+
 # sanitize_text：从 stdin 读，整行命中敏感词则丢弃（脱敏前置到写入时）
 sanitize_text() {
-  grep -avEi 'password|passwd|token|secret|authorization|private[ _-]?key|psk' || true
+  grep -avEi "$SH_SANITIZE_PATTERN" || true
 }
 
 # ts_now → %Y-%m-%dT%H:%M:%S%z

@@ -12,7 +12,7 @@
 #   health.sh version | help
 #
 # 编排流程（顺序写死，改需评审）：
-#   live_detect →（WinPE 只跑带外）→ live_resolve_out（不可写即中止，绝不退 /tmp）
+#   live_resolve_out（不可写即中止，绝不退 /tmp）→ live_detect →（WinPE 只跑带外）
 #   → Profile 加载（失败退 generic-linux 并 WARN）→ live_verify_pre 门禁
 #   → detect_env（先拿机器身份，run 目录名要用）→ run_round（各域采集，fast/full 分级）
 #   → rules_run → live_trim_raw → live_sanitize_dir

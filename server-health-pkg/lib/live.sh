@@ -8,15 +8,19 @@
 #   live_winpe_oob_only        → 0 = 本机是 WinPE，**只跑带外**（编排层据此跳过全部带内采集）
 #   live_mount_info <path>     → 打印 "<挂载点>|<fstype>|<挂载选项>"；查不到返回 1
 #   live_media_writable <dir>  → 0 = 可写；1 = 不可写（原因在 SH_WRITE_PROBE_REASON，中文）
-#   live_resolve_out [dir]     → 打印可写输出目录（默认 ./server-health-out）；0/1/2（2=参数非法）
+#   live_resolve_out [dir]     → 打印可写输出目录（默认 ./server-health-out）；0/1/2
+#                                （2 = 拒绝的路径：/ 、/proc、/sys、/dev 与系统目录 /etc /boot /usr
+#                                  /bin /sbin /lib /lib64 /root /var /opt）
 #   live_suggest_out           → 打印可写候选目录（每行一个，供人照抄到 --out）
 #   live_free_mb <dir>         → 打印该目录所在文件系统剩余 MB；读不到返回 1
 #   live_verify_pre [--profile X] [--out D] [--raw D] [--min-free-mb N]
 #                              → 逐项 PASS/WARN/FAIL（中文原因）；0=可继续 1=需中止 2=参数错
 #   live_trim_raw [raw_dir] [--limit-mb N] [--findings F] [--keep-lines N]
-#                              → raw 超限时"非关键文件保留头尾各 200 行"；0=已在上限内 1=仍超限
-#   live_sanitize_dir <dir>    → 整目录脱敏（幂等）；0=成功 2=参数/目录错误
-#   sanitize_stream            → stdin 行级过滤（与 lib/common.sh 的 sanitize_text 同规则）
+#                              → raw 超限时"非关键文件保留头尾各 N 行（默认 200）"；
+#                                0=已在上限内 1=仍超限 2=参数错误（含 raw 目录不存在）
+#   live_sanitize_dir <dir>    → 整目录脱敏（幂等）；*.json 整类跳过（交给报告层按字段脱敏）；
+#                                0=成功 2=参数/目录错误或**有文件写回失败**（绝不假绿）
+#   sanitize_stream            → stdin 行级过滤（与 lib/common.sh 的 sanitize_text 同一词表）
 #
 # 硬约束（违背即返工）：
 #   - 纯 bash 4 + GNU awk + coreutils，零运行时依赖（不引 jq/python/yq）。
@@ -32,12 +36,27 @@
 #   SH_OUT            输出目录（live_resolve_out 的默认请求值；仍受可写性校验）
 #   RAW_DIR           原始证据目录（live_trim_raw / live_verify_pre 的默认值）
 
-SH_SANITIZE_PATTERN=${SH_SANITIZE_PATTERN:-'password|passwd|token|secret|authorization|private[ _-]?key|psk'}
+# 敏感词表唯一来源是 lib/common.sh（本文件**不再复制一份**：两处词表漂移＝某处漏脱敏）
+if ! declare -F sanitize_pattern >/dev/null 2>&1; then
+  # shellcheck source=common.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+fi
+SH_SANITIZE_PATTERN=${SH_SANITIZE_PATTERN:-$(sanitize_pattern)}
 SH_SANITIZE_MARK=${SH_SANITIZE_MARK:-（已脱敏）}
-SH_RAW_LIMIT_MB=${SH_RAW_LIMIT_MB:-200}
-SH_PRE_MIN_FREE_MB=${SH_PRE_MIN_FREE_MB:-200}
-SH_TRIM_HEAD_LINES=${SH_TRIM_HEAD_LINES:-200}
-SH_TRIM_TAIL_LINES=${SH_TRIM_TAIL_LINES:-200}
+
+# _live_uint <值> <默认值>：非负整数校验（空/非数字 → 默认值；0 是合法值，测试用它强制触发裁剪）
+_live_uint() {
+  local v=${1-}
+  case "$v" in
+    '' | *[!0-9]*) printf '%s' "${2-0}" ;;
+    *) printf '%s' "$v" ;;
+  esac
+}
+
+SH_RAW_LIMIT_MB=$(_live_uint "${SH_RAW_LIMIT_MB:-}" 200)
+SH_PRE_MIN_FREE_MB=$(_live_uint "${SH_PRE_MIN_FREE_MB:-}" 200)
+SH_TRIM_HEAD_LINES=$(_live_uint "${SH_TRIM_HEAD_LINES:-}" 200)
+SH_TRIM_TAIL_LINES=$(_live_uint "${SH_TRIM_TAIL_LINES:-}" 200)
 
 SH_MODE=${SH_MODE:-inband}
 SH_MODE_REASON=${SH_MODE_REASON:-}
@@ -49,24 +68,40 @@ SH_SANITIZE_HITS=${SH_SANITIZE_HITS:-0}
 
 # ---------------------------------------------------------------- 脱敏
 
-# sanitize_stream：从 stdin 读，整行命中敏感词则丢弃（与 lib/common.sh 的 sanitize_text 同规则）
+# sanitize_stream：从 stdin 读，整行命中敏感词则丢弃（与 lib/common.sh 的 sanitize_text 同一词表）
 sanitize_stream() {
   grep -avEi "$SH_SANITIZE_PATTERN" || true
 }
 
 # _live_sanitize_textfile <file>：按行脱敏（就地改写），命中行整行剔除
-#   结果落 SH_SANITIZE_HITS（本次剔除的行数）
+#   结果落 SH_SANITIZE_HITS（本次剔除的行数）；0 = 已写回并校验通过，1 = 失败（调用方必须报错）
+#   两条硬约束：
+#     1) 写回后要**校验**（文件还在、行数没变多）：mv 失败不能静默 return 0，否则凭据仍在却报"脱敏完成"；
+#     2) 整文件命中时留一行占位说明：不能凭空产出 0 字节文件把证据抹掉。
 _live_sanitize_textfile() {
-  local file=${1-} tmp before after
+  local file=${1-} tmp before kept after
   tmp="$file.sh-sanitize.$$"
   before=$(wc -l <"$file" 2>/dev/null | tr -d ' ')
-  if ! sanitize_stream <"$file" >"$tmp"; then
-    rm -f "$tmp"
+  before=${before:-0}
+  if ! sanitize_stream <"$file" >"$tmp" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
     return 1
   fi
-  after=$(wc -l <"$tmp" 2>/dev/null | tr -d ' ')
-  mv -f "$tmp" "$file"
-  SH_SANITIZE_HITS=$(( ${before:-0} - ${after:-0} ))
+  kept=$(wc -l <"$tmp" 2>/dev/null | tr -d ' ')
+  kept=${kept:-0}
+  if [ "$kept" -eq 0 ] && [ "$before" -gt 0 ]; then
+    printf '[已脱敏：原文 %s 行全部命中敏感词，已整体剔除；如需原文请回现场重新采集]\n' "$before" >"$tmp"
+  fi
+  if ! mv -f "$tmp" "$file" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
+  after=$(wc -l <"$file" 2>/dev/null | tr -d ' ')
+  after=${after:-0}
+  if [ ! -e "$file" ] || [ "$after" -gt "$before" ]; then
+    return 1
+  fi
+  SH_SANITIZE_HITS=$((before - kept))
   return 0
 }
 
@@ -75,8 +110,10 @@ _live_sanitize_textfile() {
 #   整行删掉会丢判定/丢事实，比脱敏本身更危险。所以这里只替换命中单元格，列数恒定。
 #   用 split($0, f, "\t") 而不是 NF：行尾空列（如 facts 第 5 列为空）必须算一列。
 _live_sanitize_tsv() {
-  local file=${1-} tmp hits
+  local file=${1-} tmp hits before after
   tmp="$file.sh-sanitize.$$"
+  before=$(wc -l <"$file" 2>/dev/null | tr -d ' ')
+  before=${before:-0}
   hits=$(grep -acEi "$SH_SANITIZE_PATTERN" "$file" 2>/dev/null || true)
   if ! SH_SANITIZE_PATTERN="$SH_SANITIZE_PATTERN" SH_SANITIZE_MARK="$SH_SANITIZE_MARK" \
     awk '
@@ -102,26 +139,35 @@ _live_sanitize_tsv() {
         print out
       }
     ' "$file" >"$tmp"; then
-    rm -f "$tmp"
+    rm -f "$tmp" 2>/dev/null
     return 1
   fi
-  if [ ! -s "$tmp" ] && [ -s "$file" ]; then
-    # 原文非空但产出为空：宁可不动，也不产生空文件
-    rm -f "$tmp"
+  after=$(wc -l <"$tmp" 2>/dev/null | tr -d ' ')
+  after=${after:-0}
+  if [ "$after" -ne "$before" ]; then
+    # 列替换不得增删行（行数必须恒定）；不一致说明中间产物不完整，宁可不动也不写坏契约
+    rm -f "$tmp" 2>/dev/null
     return 1
   fi
-  mv -f "$tmp" "$file"
+  if ! mv -f "$tmp" "$file" 2>/dev/null; then
+    rm -f "$tmp" 2>/dev/null
+    return 1
+  fi
   SH_SANITIZE_HITS=${hits:-0}
   return 0
 }
 
 # live_sanitize_dir <dir>：对整个输出目录脱敏（幂等）
+#   - *.json → **整类跳过**并 WARN：health.json/redfish *.json 是"逐属性一行"的多行 JSON，
+#     命中对象最后一个属性（或键名）时删行会留下悬挂逗号 → 直接产出非法 JSON（JSONDecodeError）；
+#     这类文件的脱敏职责在 lib/report.sh 的字段级替换（redact）与 windows 侧 Protect-Text。
 #   - *.tsv → 按列替换（列数恒定）
-#   - 其它文本 → 按行剔除
+#   - 其它文本 → 按行剔除（整文件命中留一行占位说明）
 #   - 二进制/空文件跳过（不改内容）
 #   幂等：脱敏后不再有命中，第二遍产出与第一遍逐字节一致。
+#   返回：0 = 全部处理成功；2 = 参数/目录错误，或**有文件写回失败**（绝不假绿）
 live_sanitize_dir() {
-  local dir=${1-} f total=0 changed=0 skipped=0 lines=0 cells=0 hits=0
+  local dir=${1-} f total=0 changed=0 skipped=0 json_skipped=0 failed=0 lines=0 cells=0 hits=0
   if [ -z "$dir" ]; then
     log_err "live_sanitize_dir 需要目录参数"
     return 2
@@ -136,6 +182,13 @@ live_sanitize_dir() {
     case "${f##*/}" in
       .*sh-sanitize.* | *sh-sanitize.*) continue ;;
     esac
+    case "$f" in
+      *.json)
+        json_skipped=$((json_skipped + 1))
+        log_warn "跳过 JSON 文件（按行删会产生非法 JSON；脱敏由报告层按字段替换）：${f#"$dir"/}"
+        continue
+        ;;
+    esac
     if ! grep -Iq . "$f" 2>/dev/null; then
       skipped=$((skipped + 1))
       continue
@@ -147,26 +200,31 @@ live_sanitize_dir() {
         if _live_sanitize_tsv "$f"; then
           hits=$SH_SANITIZE_HITS
           cells=$((cells + hits))
+        else
+          failed=$((failed + 1))
+          log_err "脱敏未写回：${f#"$dir"/}（TSV 列替换失败或行数变了，原文件保持不动，不能当作已脱敏）"
         fi
         ;;
       *)
         if _live_sanitize_textfile "$f"; then
           hits=$SH_SANITIZE_HITS
           lines=$((lines + hits))
+        else
+          failed=$((failed + 1))
+          log_err "脱敏未写回：${f#"$dir"/}（写回失败，原文件里的凭据可能仍在，必须人工处理）"
         fi
         ;;
     esac
     if [ "${hits:-0}" -gt 0 ]; then
       changed=$((changed + 1))
-      case "$f" in
-        *.json)
-          log_warn "JSON 有 ${hits} 行命中敏感字段并已剔除：${f#"$dir"/}（JSON 应在采集写入时脱敏，此处仅兜底）"
-          ;;
-      esac
     fi
   done < <(find "$dir" -type f -print0 2>/dev/null)
 
-  log_info "脱敏完成：扫描 ${total} 个文件，改写 ${changed} 个（文本行 ${lines} / TSV 命中行 ${cells}），跳过二进制或空文件 ${skipped} 个"
+  log_info "脱敏完成：扫描 ${total} 个文件，改写 ${changed} 个（文本行 ${lines} / TSV 命中行 ${cells}），跳过二进制或空文件 ${skipped} 个、JSON ${json_skipped} 个（JSON 由报告层字段级脱敏）"
+  if [ "$failed" -gt 0 ]; then
+    log_err "脱敏未完成：${failed} 个文件写回失败（见上面 [ERR] 行；这些文件里的凭据可能仍在，不能当作已脱敏）"
+    return 2
+  fi
   return 0
 }
 
@@ -260,12 +318,38 @@ live_mount_info() {
   ' "$mf"
 }
 
+# _live_probe_fail_reason <path> <fstype> <挂载点> → 写不进去的中文原因
+#   按"能区分的先区分"排序（都只用只读手段判断，不试写第二遍）：
+#     剩余空间 0 → 磁盘已满；[ -w ] 为假 → 权限不足；可移动介质文件系统 → 介质写保护
+_live_probe_fail_reason() {
+  local path=${1-} fstype=${2-} mp=${3-} free
+  if free=$(live_free_mb "$path" 2>/dev/null) && [ "${free:-1}" = '0' ]; then
+    printf '磁盘已满：%s 所在文件系统剩余 0 MB（清理空间或换介质后再采集）' "$path"
+    return 0
+  fi
+  if [ ! -w "$path" ]; then
+    printf '权限不足：当前用户对 %s 没有写权限（换有权限的目录，或用 --out 指到可写位置）' "$path"
+    return 0
+  fi
+  case "$fstype" in
+    vfat | msdos | exfat | ntfs | ntfs3 | iso9660 | udf)
+      printf '介质写保护：%s 位于可移动介质 %s（%s），介质可能处于写保护（U 盘写保护开关 / 读卡器只读）' \
+        "$path" "${mp:-未知挂载点}" "$fstype"
+      ;;
+    *)
+      printf '写入探针失败：无法在 %s 创建文件（挂载点 %s，文件系统 %s；可能是只读挂载、介质写保护或权限不足）' \
+        "$path" "${mp:-未知}" "${fstype:-未知}"
+      ;;
+  esac
+}
+
 # live_media_writable <dir>：0 = 可写；1 = 不可写（中文原因写 SH_WRITE_PROBE_REASON）
 #   两级判定：
 #     1) 挂载层：落在 opts 含 ro 的挂载点 → 直接给"只读挂载点"的中文原因（root 也写不进去）；
 #     2) 探针实测：真建一个文件再删掉（**不用 [ -w ]**，root 下恒真，会假绿）。
+#   探针失败时按 _live_probe_fail_reason 区分磁盘满 / 权限 / 写保护，便于现场直接对症处理。
 live_media_writable() {
-  local dir=${1-} abs info mp rest fstype opts probe
+  local dir=${1-} abs info mp='' rest fstype='' opts='' probe
   SH_WRITE_PROBE_REASON=''
   if [ -z "$dir" ]; then
     SH_WRITE_PROBE_REASON='未提供目录'
@@ -298,7 +382,7 @@ live_media_writable() {
 
   probe="$abs/.sh-write-probe.$$"
   if ! ( : >"$probe" ) 2>/dev/null; then
-    SH_WRITE_PROBE_REASON="写入探针失败：无法在 ${abs} 创建文件（介质写保护、只读或权限不足）"
+    SH_WRITE_PROBE_REASON=$(_live_probe_fail_reason "$abs" "$fstype" "$mp")
     return 1
   fi
   rm -f "$probe" 2>/dev/null
@@ -366,8 +450,13 @@ live_resolve_out() {
       log_err "拒绝把输出写到伪文件系统：$abs（/proc、/sys、/dev 不是可写存储）"
       return 2
       ;;
-    /tmp | /tmp/* | /var/lib | /var/lib/*)
-      log_warn "注意：输出目录在 $abs（/tmp、/var/lib 会在重启或清理时丢失；本工具只按你显式指定的路径写，不会把它当默认值）"
+    /etc | /etc/* | /boot | /boot/* | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | \
+      /lib | /lib/* | /lib64 | /lib64/* | /root | /root/* | /var | /var/* | /opt | /opt/*)
+      log_err "拒绝把输出写到系统目录：$abs（/etc、/boot、/usr、/bin、/sbin、/lib、/lib64、/root、/var、/opt 属于目标系统盘；巡检严格只读，不往这里写）"
+      return 2
+      ;;
+    /tmp | /tmp/*)
+      log_warn "注意：输出目录在 $abs（/tmp 会在重启或清理时丢失；本工具只按你显式指定的路径写，不会把它当默认值）"
       ;;
   esac
 
@@ -392,8 +481,10 @@ live_resolve_out() {
 # live_detect：识别 Live（U 盘/ISO 引导）还是已安装系统
 #   强标记（Live 专有路径，存在即判 live）：/run/live、/lib/live/mount、/run/casper、
 #     /run/initramfs/live、/run/archiso
-#   弱标记（安装系统上也常有空目录，必须再确认是镜像/只读挂载）：/cdrom、/rofs、/media/cdrom
+#   弱标记（安装系统上也常有空目录/数据光盘，**单独不足以判 live**）：/cdrom、/rofs、/media/cdrom
 #   根文件系统：squashfs / iso9660 / udf，或只读 overlay → live
+#   判定顺序：强标记 → 根文件系统不是已安装系统 → 弱标记（仅在根也不是已安装系统时才判 live）。
+#   已安装系统插一张 iso9660 数据光盘会让 /media/cdrom 只读挂载，那不是 Live。
 #   注意：**输出目录不可写不再改 SH_MODE**（那是 live_resolve_out 的职责），
 #   否则会把"已安装系统但目录只读"错标成 Live，报告里的 rootfs 结论就假了。
 live_detect() {
@@ -446,12 +537,14 @@ live_detect() {
   if [ -n "$SH_LIVE_MARKERS" ]; then
     SH_MODE=live
     SH_MODE_REASON="检测到 Live 运行标记：$SH_LIVE_MARKERS"
-  elif [ -n "$weak_hit" ]; then
-    SH_MODE=live
-    SH_MODE_REASON="检测到只读启动介质：$weak_hit"
   elif [ "$rootfs_live" -eq 1 ]; then
     SH_MODE=live
-    SH_MODE_REASON="根文件系统为 ${rootfs_fstype}（${rootfs_opts}），不是已安装系统"
+    SH_MODE_REASON="根文件系统为 ${rootfs_fstype}（${rootfs_opts}），不是已安装系统${weak_hit:+；另有只读介质 $weak_hit}"
+  elif [ -n "$weak_hit" ]; then
+    # 弱标记只说明"有只读介质"，不能说明"这就是 Live"：已安装系统插一张数据光盘同样会命中。
+    # 根是已安装系统 → 判 inband，并把"为什么不算 live"写进原因，避免报告里 rootfs 结论失真。
+    SH_MODE=inband
+    SH_MODE_REASON="根文件系统为 ${rootfs_fstype:-未知}（已安装系统），只读介质 ${weak_hit} 不构成 Live 运行环境"
   else
     SH_MODE=inband
     if [ -n "$rootfs_fstype" ]; then
@@ -575,21 +668,39 @@ live_verify_pre() {
   local out_abs='' raw_abs='' free_mb missing='' cmd gnu_awk=''
 
   while [ "$#" -gt 0 ]; do
+    # 每个带值选项都必须先判 $# >= 2：`shift 2` 在 $#=1 时**不改变位置参数**，
+    # 而 health.sh 没有 set -e，会让 while 永久成立（现场表现是"卡死、零输出、rc=124"）。
     case "${1-}" in
       --profile)
-        profile=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--profile 缺少参数值（例：--profile h620-g50）'
+          return 2
+        fi
+        profile=$2
         shift 2
         ;;
       --out)
-        out=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--out 缺少参数值（例：--out /mnt/USB/server-health-out）'
+          return 2
+        fi
+        out=$2
         shift 2
         ;;
       --raw)
-        raw=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--raw 缺少参数值（例：--raw ./server-health-out/raw）'
+          return 2
+        fi
+        raw=$2
         shift 2
         ;;
       --min-free-mb)
-        minfree=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--min-free-mb 缺少参数值（例：--min-free-mb 200）'
+          return 2
+        fi
+        minfree=$2
         shift 2
         ;;
       -h | --help)
@@ -602,6 +713,8 @@ live_verify_pre() {
         ;;
     esac
   done
+
+  minfree=$(_live_uint "$minfree" 200)
 
   SH_PRE_PASS=0
   SH_PRE_WARN=0
@@ -743,26 +856,54 @@ _live_dir_kb() {
   printf '%s\n' "${kb:-0}"
 }
 
-# _live_critical_files <findings.tsv> → 逐行打印被判定引用的 raw 文件名（basename）
-#   证据列是第 7 列，可能一格多项（逗号/分号分隔），形如 `raw/x.txt:12-35`。
-_live_critical_files() {
-  local findings=${1-}
-  [ -r "$findings" ] || return 0
-  awk -F'\t' '
+# _live_critical_raws <文件> <列号> → 逐行打印该列引用的 raw 文件名（basename）
+#   为什么不用"按分隔符 split"：证据列在现场可能是逗号/分号/中文顿号/竖线/空格混用，
+#   少列一种分隔符就会漏保护（曾实测顿号分隔时前一个文件被裁）。这里改成**只认路径字符**：
+#   把不在 [A-Za-z0-9._/-] 里的字符（含 :区间、顿号、空格、逗号）统统当分隔符，
+#   再只保留带 "/" 的片段。路径字符集是 ASCII，不受 locale 影响（C locale 下也稳）。
+_live_critical_raws() {
+  local file=${1-} col=${2-7}
+  [ -r "$file" ] || return 0
+  SH_LIVE_CRIT_COL="$col" awk -F'\t' '
+    BEGIN { col = ENVIRON["SH_LIVE_CRIT_COL"] + 0 }
     {
-      cell = $7
-      n = split(cell, toks, /[,;]/)
+      cell = $col
+      gsub(/[^A-Za-z0-9._\/-]+/, "\n", cell)
+      n = split(cell, toks, "\n")
       for (i = 1; i <= n; i++) {
         t = toks[i]
-        gsub(/^[ \t]+/, "", t)
-        gsub(/[ \t]+$/, "", t)
-        if (t == "" || t == "—" || t == "-" || t == "无" || t == "n/a" || t == "N/A") { continue }
+        if (t == "" || index(t, "/") == 0) { continue }
         sub(/:[^:]*$/, "", t)
         sub(/^.*\//, "", t)
-        if (t != "") { print t }
+        if (t == "" || t == "." || t == "..") { continue }
+        print t
       }
     }
-  ' "$findings" 2>/dev/null | sort -u
+  ' "$file" 2>/dev/null
+}
+
+# _live_critical_files <findings.tsv> → 打印被判定引用的 raw 文件名（basename）
+#   证据列是第 7 列，可能一格多项，形如 `raw/x.txt:12-35、raw/y.txt:3`。
+_live_critical_files() {
+  local findings=${1-}
+  _live_critical_raws "$findings" 7
+}
+
+# _live_critical_collect <产品目录> <findings 路径> → 全部关键证据文件名（去重）
+#   两个来源都要护住：
+#     1) findings 第 7 列（判定引用，报告会把这些 raw 打进对外包）；
+#     2) facts/*.tsv 第 4 列（evidence，事实行也直接指向 raw，报告会引用）。
+_live_critical_collect() {
+  local out_dir=${1-} findings=${2-} f
+  if [ -n "$findings" ] && [ -r "$findings" ]; then
+    _live_critical_files "$findings"
+  elif [ -r "$out_dir/findings.tsv" ]; then
+    _live_critical_files "$out_dir/findings.tsv"
+  fi
+  for f in "$out_dir"/facts/*.tsv; do
+    [ -r "$f" ] || continue
+    _live_critical_raws "$f" 4
+  done
 }
 
 # _live_in_list <name> <换行分隔清单>：0 = 命中
@@ -821,26 +962,40 @@ _live_trim_one() {
 }
 
 # live_trim_raw [raw_dir] [--limit-mb N] [--findings F] [--keep-lines N]
-#   超过上限时按"非关键文件保留头尾各 200 行"裁剪；findings 引用的关键文件一个字节都不动。
-#   说明写在 raw/RAW-TRIM-NOTICE.txt 与 <run>/summary-raw-trim.txt（后者供 summary 侧拼接）。
-#   返回：0 = 已在上限内（含裁到上限内）；1 = 裁完仍超限（关键文件不能裁）；2 = 参数错误
+#   超过上限时按"非关键文件保留头尾各 N 行（默认 200）"裁剪；findings/facts 引用的关键文件一个字节都不动。
+#   说明写在 raw/RAW-TRIM-NOTICE.txt 与 <run>/summary-raw-trim.txt（后者供 summary 侧拼接），
+#   说明里的行数取**实际生效的** head/tail（--keep-lines 改过就写改过的值，不能写死 200）。
+#   返回：0 = 已在上限内（含裁到上限内）；1 = 裁完仍超限（关键文件不能裁）；2 = 参数错误（含 raw 目录不存在）
 live_trim_raw() {
   local raw=${RAW_DIR:-} limit=$SH_RAW_LIMIT_MB findings='' headn=$SH_TRIM_HEAD_LINES tailn=$SH_TRIM_TAIL_LINES
   local out_dir total_kb critical='' notice_body cand f kb before_kb after_kb trimmed=0 rc=0
 
   while [ "$#" -gt 0 ]; do
+    # 同 live_verify_pre：带值选项必须先判 $# >= 2，否则 shift 2 空转会死循环
     case "${1-}" in
       --limit-mb)
-        limit=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--limit-mb 缺少参数值（例：--limit-mb 200）'
+          return 2
+        fi
+        limit=$2
         shift 2
         ;;
       --findings)
-        findings=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--findings 缺少参数值（例：--findings <run>/findings.tsv）'
+          return 2
+        fi
+        findings=$2
         shift 2
         ;;
       --keep-lines)
-        headn=${2-}
-        tailn=${2-}
+        if [ "$#" -lt 2 ]; then
+          log_err '--keep-lines 缺少参数值（例：--keep-lines 200）'
+          return 2
+        fi
+        headn=$2
+        tailn=$2
         shift 2
         ;;
       -h | --help)
@@ -858,21 +1013,23 @@ live_trim_raw() {
     esac
   done
 
+  # 数值项一律校验：非数字回退 200（与 lib/report.sh 同口径），0 合法
+  limit=$(_live_uint "$limit" 200)
+  headn=$(_live_uint "$headn" 200)
+  tailn=$(_live_uint "$tailn" 200)
+
   if [ -z "$raw" ]; then
     log_err 'live_trim_raw 需要 raw 目录（参数或 RAW_DIR）'
     return 2
   fi
   if [ ! -d "$raw" ]; then
-    log_warn "raw 目录不存在，无需裁剪：${raw}"
-    return 1
+    # 用 2（参数/环境错误）而不是 1：1 的语义是"裁完仍超限"，否则编排层会误报一条裁剪 WARN
+    log_err "raw 目录不存在：${raw}（参数或 RAW_DIR 必须指向已存在的采集目录）"
+    return 2
   fi
   out_dir=$(dirname "$raw")
 
-  if [ -n "$findings" ] && [ -r "$findings" ]; then
-    critical=$(_live_critical_files "$findings")
-  elif [ -r "$out_dir/findings.tsv" ]; then
-    critical=$(_live_critical_files "$out_dir/findings.tsv")
-  fi
+  critical=$(_live_critical_collect "$out_dir" "$findings" | sed '/^$/d' | sort -u)
 
   total_kb=$(_live_dir_kb "$raw")
   total_kb=${total_kb:-0}
@@ -912,22 +1069,25 @@ live_trim_raw() {
     log_info "裁剪完成：改写 ${trimmed} 个文件，raw 现为 ${total_kb} KB（上限 ${limit} MB）"
   fi
 
-  _live_write_trim_notice "$raw" "$out_dir" "$limit" "$total_kb" "$trimmed" "$critical" "$notice_body" "$rc"
+  _live_write_trim_notice "$raw" "$out_dir" "$limit" "$total_kb" "$trimmed" "$critical" "$notice_body" "$rc" \
+    "$headn" "$tailn"
   rm -f "$notice_body" 2>/dev/null
   return "$rc"
 }
 
-# _live_trim_notice_text <limit> <total_kb> <trimmed> <critical> <明细文件> <rc>
+# _live_trim_notice_text <limit> <total_kb> <trimmed> <critical> <明细文件> <rc> <headn> <tailn>
 #   打印一份中文裁剪说明（供 raw/ 与 summary 侧两处各写一次，内容完全相同）
+#   headn/tailn 由调用方传入**实际生效值**（--keep-lines 改过就写改过的值，不能写死 200）。
 _live_trim_notice_text() {
   local limit=${1-} total_kb=${2-} trimmed=${3-} critical=${4-} body=${5-} rc=${6-} mb f
+  local headn=${7-200} tailn=${8-200}
   mb=$(awk -v k="${total_kb:-0}" 'BEGIN { printf "%.1f", k / 1024 }')
 
   printf '== 原始证据裁剪说明 ==\n'
   printf '生成时间：%s\n' "$(date +%Y-%m-%dT%H:%M:%S%z 2>/dev/null)"
   printf '原因：raw/ 总量超过上限 %s MB\n' "$limit"
-  printf '规则：非关键文件保留头尾各 %s / %s 行，中间以「[已裁剪]」标记；findings 引用的关键证据不裁。\n' \
-    "$SH_TRIM_HEAD_LINES" "$SH_TRIM_TAIL_LINES"
+  printf '规则：非关键文件保留头尾各 %s / %s 行，中间以「[已裁剪]」标记；findings 与 facts 引用的关键证据不裁。\n' \
+    "$headn" "$tailn"
   printf '本次裁剪 %s 个文件：\n' "$trimmed"
   if [ -s "${body:-}" ]; then
     cat "$body"
@@ -935,7 +1095,7 @@ _live_trim_notice_text() {
     printf '  （无）\n'
   fi
   if [ -n "$critical" ]; then
-    printf '未裁剪的关键证据（findings 引用，保留完整内容）：\n'
+    printf '未裁剪的关键证据（findings / facts 引用，保留完整内容）：\n'
     while IFS= read -r f; do
       [ -n "$f" ] && printf '  - %s\n' "$f"
     done <<<"$critical"
@@ -946,16 +1106,17 @@ _live_trim_notice_text() {
   fi
 }
 
-# _live_write_trim_notice <raw> <out_dir> <limit> <total_kb> <trimmed> <critical> <明细文件> <rc>
+# _live_write_trim_notice <raw> <out_dir> <limit> <total_kb> <trimmed> <critical> <明细文件> <rc> <headn> <tailn>
 #   写两份同样的中文说明：raw/ 内随包走，<run>/ 侧供 summary 拼接。
 _live_write_trim_notice() {
   local raw=${1-} out_dir=${2-} limit=${3-} total_kb=${4-} trimmed=${5-} critical=${6-} body=${7-} rc=${8-}
+  local headn=${9-200} tailn=${10-200}
   local notice_raw="$raw/RAW-TRIM-NOTICE.txt" notice_sum="$out_dir/summary-raw-trim.txt"
 
-  if ! _live_trim_notice_text "$limit" "$total_kb" "$trimmed" "$critical" "$body" "$rc" >"$notice_raw" 2>/dev/null; then
+  if ! _live_trim_notice_text "$limit" "$total_kb" "$trimmed" "$critical" "$body" "$rc" "$headn" "$tailn" >"$notice_raw" 2>/dev/null; then
     log_warn "无法写裁剪说明：$notice_raw（raw 目录不可写？）"
   fi
-  if ! _live_trim_notice_text "$limit" "$total_kb" "$trimmed" "$critical" "$body" "$rc" >"$notice_sum" 2>/dev/null; then
+  if ! _live_trim_notice_text "$limit" "$total_kb" "$trimmed" "$critical" "$body" "$rc" "$headn" "$tailn" >"$notice_sum" 2>/dev/null; then
     log_warn "无法写裁剪说明：$notice_sum（编排层可改用 raw/RAW-TRIM-NOTICE.txt）"
   fi
   log_info "裁剪说明已写：${notice_raw}（summary 侧：${notice_sum}）"

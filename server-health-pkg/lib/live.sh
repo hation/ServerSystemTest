@@ -10,7 +10,7 @@
 #   live_media_writable <dir>  → 0 = 可写；1 = 不可写（原因在 SH_WRITE_PROBE_REASON，中文）
 #   live_resolve_out [dir]     → 打印可写输出目录（默认 ./server-health-out）；0/1/2
 #                                （2 = 拒绝的路径：/ 、/proc、/sys、/dev 与系统目录 /etc /boot /usr
-#                                  /bin /sbin /lib /lib64 /root /var /opt）
+#                                  /bin /sbin /lib /lib64 /var/lib；/opt /root /var/log 允许但 WARN）
 #   live_suggest_out           → 打印可写候选目录（每行一个，供人照抄到 --out）
 #   live_free_mb <dir>         → 打印该目录所在文件系统剩余 MB；读不到返回 1
 #   live_verify_pre [--profile X] [--out D] [--raw D] [--min-free-mb N]
@@ -24,7 +24,9 @@
 #
 # 硬约束（违背即返工）：
 #   - 纯 bash 4 + GNU awk + coreutils，零运行时依赖（不引 jq/python/yq）。
-#   - 严格只读：不写目标系统盘、不改分区、**不 mount/remount**、不装包、不联网。
+#   - 严格只读：不写目标系统盘（/etc /boot /usr /bin /sbin /lib /lib64 /var/lib 一律拒绝；
+#     /opt /root /var/log 属于"工具装在 /opt、root 的 cwd 就是 /root"的常见现场，允许写但 WARN 提示落在系统盘）、
+#     不改分区、**不 mount/remount**、不装包、不联网。
 #   - 默认输出 ./server-health-out；**绝不静默退 /tmp 或 /var/lib**（不可写时给中文原因 + 替代建议）。
 #   - 可写性一律用"探针文件实测"，不用 [ -w ]（root 下恒真）。
 #   - 所有路径加引号；find 用 -print0 处理空格路径。
@@ -451,9 +453,14 @@ live_resolve_out() {
       return 2
       ;;
     /etc | /etc/* | /boot | /boot/* | /usr | /usr/* | /bin | /bin/* | /sbin | /sbin/* | \
-      /lib | /lib/* | /lib64 | /lib64/* | /root | /root/* | /var | /var/* | /opt | /opt/*)
-      log_err "拒绝把输出写到系统目录：$abs（/etc、/boot、/usr、/bin、/sbin、/lib、/lib64、/root、/var、/opt 属于目标系统盘；巡检严格只读，不往这里写）"
+      /lib | /lib/* | /lib64 | /lib64/* | /var/lib | /var/lib/*)
+      log_err "拒绝把输出写到系统目录：$abs（/etc、/boot、/usr、/bin、/sbin、/lib、/lib64、/var/lib 属于目标系统盘；巡检严格只读，不往这里写）"
       return 2
+      ;;
+    # 可用性口径：工具装在 /opt、以 root 的 cwd（/root）直接跑默认路径都是常见现场，
+    # 这三个位置**允许写但要让操作者知道"落在系统盘"**（重启/重装即丢，不是 U 盘）。
+    /opt | /opt/* | /root | /root/* | /var | /var/*)
+      log_warn "注意：输出目录在 $abs（系统盘而非 U 盘）：重装/清盘/清理会一并丢失，交付前请先拷到 U 盘"
       ;;
     /tmp | /tmp/*)
       log_warn "注意：输出目录在 $abs（/tmp 会在重启或清理时丢失；本工具只按你显式指定的路径写，不会把它当默认值）"

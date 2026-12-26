@@ -15,7 +15,7 @@
 #   live_resolve_out（不可写即中止，绝不退 /tmp）→ live_detect →（WinPE 只跑带外）
 #   → Profile 加载（失败退 generic-linux 并 WARN）→ live_verify_pre 门禁
 #   → detect_env（先拿机器身份，run 目录名要用）→ run_round（各域采集，fast/full 分级）
-#   → rules_run → live_trim_raw → live_sanitize_dir
+#   → rules_run → live_trim_raw → live_sanitize_dir（失败即拒出包并返回 2）
 #   → report_summary/report_json/report_html → 拼接 summary-raw-trim.txt
 #   → 基线（可选）→ write_next_steps → report_pack → report_manifest → 终端醒目块
 #
@@ -692,7 +692,11 @@ cmd_snapshot() {
   # 8) raw 裁剪（超 200MB 时）与脱敏兜底（都在报告之前，报告只读已脱敏结果）
   live_trim_raw "$RAW_DIR" --findings "$ENTRY_PHASE_DIR/findings.tsv" \
     || log_warn 'raw 裁剪未完全达标（关键证据不裁，详见 summary-raw-trim.txt）'
-  live_sanitize_dir "$ENTRY_PHASE_DIR" || log_warn '脱敏兜底未完成（采集层已脱敏过一次）'
+  if ! live_sanitize_dir "$ENTRY_PHASE_DIR"; then
+    log_err "脱敏兜底失败：$ENTRY_PHASE_DIR 里仍有未脱敏文件，本次拒绝出包（交付物不得带明文凭据）"
+    log_err "证据仍留在本机目录（未打包）：修好写权限/磁盘空间后，用菜单 9「重新生成报告包」重试。"
+    return 2
+  fi
 
   SH_DURATION_S=$(( $(date +%s) - t0 ))
   export SH_DURATION_S
@@ -1150,7 +1154,11 @@ _entry_regen() {
   [ -d "$phase" ] || phase="$run/phase-pre"
   [ -d "$phase" ] || phase=$run
   export WORK="$phase" FACTS_DIR="$phase/facts"
-  report_pack "$run" || log_warn '打包降级（见 <run>/pack/ 目录）'
+  if ! report_pack "$run"; then
+    log_err "报告包未能重新生成：该 run 的判定结果缺失或打包失败（原因见上），未产出交付包：$run"
+    log_err "处置：确认 $phase/findings.tsv 存在且有判定行；必要时回现场重跑采集。"
+    return 2
+  fi
   report_manifest "$run" >/dev/null || log_warn 'manifest.sha256 生成失败'
   log_info "报告包已重新生成：$run"
   return 0

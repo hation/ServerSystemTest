@@ -32,6 +32,8 @@
 #   - 状态五态：PASS / WARN / FAIL / INFO / SKIP；总判定取最差：有 FAIL→FAIL，有 WARN→WARN，否则 PASS。
 #   - 判定结果缺失（findings.tsv 不存在/不可读）**不算通过**：summary 写明「判定结果缺失，本档无法给出
 #     结论」并 log_err，report_summary 返回 1，report_pack 不产包、返回非 0（绝不把假绿做成交付物）。
+#   - **0 行判定**（findings.tsv 存在但一条可用行都没有：WinPE 的 `: > findings.tsv`、复制不完整的
+#     run 目录、判定层崩在中途）与"缺失"同档处理，理由同上：没有判定就不是"无异常"。
 #   - 全部判定项被跳过（n_pass==n_fail==n_warn==0 且 n_skip>0）：结论不可用，提示以 root 重跑。
 #   - findings 归一化时整体脱敏：title/actual/expected/evidence/impact/hint/runbook 命中敏感词就替换成
 #     「（已脱敏：本字段命中敏感词）」（不整行删除，否则会破坏表格与 JSON 结构），口径与
@@ -49,6 +51,13 @@
 #   - SH_RAW_LIMIT_MB 非数字时按 200 处理（0 是合法值，测试与编排层用它强制触发裁剪）。
 
 SH_RAW_LIMIT_MB=${SH_RAW_LIMIT_MB:-200}
+
+# 敏感词表唯一来源是 lib/common.sh（本文件**不再复制一份**：两处词表漂移＝某处漏脱敏）
+if ! declare -F sanitize_pattern >/dev/null 2>&1; then
+  # shellcheck source=common.sh
+  . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/common.sh"
+fi
+SH_SANITIZE_PATTERN=${SH_SANITIZE_PATTERN:-$(sanitize_pattern)}
 
 # _report_raw_limit → 校验过的上限（非数字一律回退 200；0 合法）
 _report_raw_limit() {
@@ -168,6 +177,22 @@ _report_findings_readable() {
   [ -r "$(_report_findings_file)" ]
 }
 
+# _report_findings_usable：判定结果可用（文件可读 **且** 归一化后至少 1 条）→ 0
+#   0 行 findings 与"文件缺失"同一档：都没有判定可写，不能落成 PASS／无异常。
+_report_findings_usable() {
+  _report_findings_readable || return 1
+  [ "$(_report_total)" -gt 0 ]
+}
+
+# _report_findings_missing_note → 判定不可用的统一说明（缺失 / 不可读 / 0 行共用一句结论）
+_report_findings_missing_note() {
+  if ! _report_findings_readable; then
+    printf '判定结果缺失，本档无法给出结论。'
+  else
+    printf '判定结果缺失（findings.tsv 里没有任何一条可用判定），本档无法给出结论。'
+  fi
+}
+
 # _report_findings_norm：把 findings.tsv 归一成**恰好 11 列**（缺列补空），去 CR、去首尾空白、
 #   丢掉 id 为空的行。
 #
@@ -186,7 +211,8 @@ _report_findings_norm() {
   if [ ! -r "$f" ]; then
     return 0
   fi
-  awk -F'\t' '
+  SH_SANITIZE_PATTERN="$SH_SANITIZE_PATTERN" awk -F'\t' '
+    BEGIN { pat = ENVIRON["SH_SANITIZE_PATTERN"] }
     function is_status(s) {
       return (s == "PASS" || s == "WARN" || s == "FAIL" || s == "INFO" || s == "SKIP")
     }
@@ -216,7 +242,7 @@ _report_findings_norm() {
       return 1
     }
     function redact(s, idx) {
-      if (tolower(s) ~ /password|passwd|token|secret|authorization|private[ _-]?key|psk/) {
+      if (tolower(s) ~ pat) {
         printf "[WARN] findings.tsv 第 %d 行第 %d 列命中敏感词，已脱敏（整体替换该字段，不删除整行，避免破坏结构与计数）\n", NR, idx \
           > "/dev/stderr"
         return "（已脱敏：本字段命中敏感词）"
@@ -872,10 +898,10 @@ _report_raw_line() {
 }
 
 # _report_verdict_note → 结论不可用的原因（空串 = 结论有效）
-#   判定结果缺失 / 全部判定项被跳过 时给出原因：这两种现场都不能写成 PASS／无异常。
+#   判定结果缺失（含 0 行）/ 全部判定项被跳过 时给出原因：这两种现场都不能写成 PASS／无异常。
 _report_verdict_note() {
-  if ! _report_findings_readable; then
-    printf '判定结果缺失，本档无法给出结论。'
+  if ! _report_findings_usable; then
+    printf '%s' "$(_report_findings_missing_note)"
     return 0
   fi
   local n_pass n_warn n_fail n_skip
@@ -1025,9 +1051,9 @@ report_summary() {
     log_err "无法创建 summary 的输出目录: $dir"
     return 1
   fi
-  # 判定结果缺失：绝不输出"PASS／无异常"（宁可显式报缺失，也不给假绿结论）
-  if ! _report_findings_readable; then
-    log_err "判定结果缺失：findings.tsv 不存在或不可读（$(_report_findings_file)），本档无法给出结论"
+  # 判定结果缺失（文件不可读 / 0 行判定）：绝不输出"PASS／无异常"（宁可显式报缺失，也不给假绿结论）
+  if ! _report_findings_usable; then
+    log_err "本档无法给出结论：$(_report_findings_missing_note)（$(_report_findings_file)）"
     _report_summary_missing >"$out" || {
       log_err "写 summary 失败: $out"
       return 1
@@ -1054,10 +1080,10 @@ _report_summary_missing() {
     "${SH_PHASE:-pre}" "${SH_MODE:-inband}" "${SH_DURATION_S:-0}" "${SH_VERSION:-unknown}"
   printf '\n== 一、总判定 ==\n'
   printf '总判定：不可用\n'
-  printf '说明：判定结果缺失，本档无法给出结论。\n'
-  printf '状态统计：不可用（没有读到 findings.tsv，无法统计）\n'
+  printf '说明：%s\n' "$(_report_findings_missing_note)"
+  printf '状态统计：不可用（没有读到可用的判定记录，无法统计）\n'
   printf '期望路径：%s\n' "$(_report_findings_file)"
-  printf '处置：确认判定层（rules_run）已跑完并产出 findings.tsv；本目录是否指错（WORK 环境变量）。\n'
+  printf '处置：确认判定层（rules_run）已跑完并产出 findings.tsv；WinPE 只做带外时本就没有带内判定；本目录是否指错（WORK 环境变量）。\n'
   printf '\n== 二、关键 FAIL 与 WARN ==\n'
   printf '无关键项：本档没有判定结果。\n'
   printf '\n== 三、统计与资产 ==\n'
@@ -1176,10 +1202,10 @@ _report_html_findings() {
     printf '</tr>\n'
   done < <(_report_findings_sorted)
   if [ "$rows" -eq 0 ]; then
-    if _report_findings_readable; then
+    if _report_findings_usable; then
       printf '<tr class="empty"><td colspan="11">无异常：本档未发现任何判定项（数据源缺失的项会记为 SKIP 并写明原因）</td></tr>\n'
     else
-      printf '<tr class="empty"><td colspan="11">判定结果缺失，本档无法给出结论（缺 findings.tsv）</td></tr>\n'
+      printf '<tr class="empty"><td colspan="11">判定结果缺失，本档无法给出结论（没有可用的判定记录）</td></tr>\n'
     fi
   fi
   printf '</tbody>\n'
@@ -1385,9 +1411,9 @@ report_pack() {
     log_err "report_pack 需要一个存在的 run 目录：${run:-<空>}"
     return 1
   fi
-  # 判定结果缺失 → 不出包：否则会把"PASS／无异常／共 0 项"的假绿做成对外交付物
-  if ! _report_findings_readable; then
-    log_err "判定结果缺失：findings.tsv 不存在或不可读（$(_report_findings_file)），不生成交付包"
+  # 判定结果缺失（含 0 行判定）→ 不出包：否则会把"PASS／无异常／共 0 项"的假绿做成对外交付物
+  if ! _report_findings_usable; then
+    log_err "不出包：$(_report_findings_missing_note)（$(_report_findings_file)）"
     return 1
   fi
 

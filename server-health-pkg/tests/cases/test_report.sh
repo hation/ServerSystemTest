@@ -6,7 +6,8 @@
 #   2) health.json 合法，且与 tests/fixtures/baseline/pre.json **同构**（字段名与嵌套层级一致）
 #   3) HTML 自包含（无外链、无外字体）、按状态着色、特殊字符被转义、<title>/<h1> 未被占位符吞掉
 #   4) 两档交付包：内部 tar.gz 含全量 raw；对外包只含 FAIL/WARN 引用的证据；路径含空格/子目录
-#   5) findings.tsv 缺失 → 明确"判定结果缺失"且不产包；空文件 → 写"无异常"；全部 SKIP → 结论不可用
+#   5) findings.tsv 缺失 → 明确"判定结果缺失"且不产包；0 行（空文件）→ 同档：写"无法给出结论"且不产包；
+#      全部 SKIP → 结论不可用
 #   6) 证据指向的 raw 文件不存在：不崩、有警告、包照样产出
 #   7) tar/zip 缺失或 zip 执行失败：降级并说明实际格式（不把 tar.gz 说成 zip）
 #   8) manifest.sha256：每行 sha256 + 相对路径（含尾斜杠 run 目录、不含 .tmp. 中间文件）
@@ -361,28 +362,66 @@ testcase_pack_two_tiers_with_space_path() {
 }
 
 # ---------------------------------------------------------------------------
-# 12) 空 findings 文件：不崩 + "无异常"
+# 12) 0 行 findings（WinPE 的 `: > findings.tsv` / 复制不完整的 run 目录）：与"缺文件"同档，
+#     必须给"无法给出结论"，且绝不能落成"总判定：PASS／无异常"（假绿）
 # ---------------------------------------------------------------------------
-testcase_findings_empty_says_clean() {
+testcase_findings_empty_no_conclusion() {
   seed_findings
-  assert_eq 0 "$([ -f "$(_findings_file)" ] && echo 0 || echo 1)" "findings.tsv 存在但为空"
+  assert_eq 0 "$([ -f "$(_findings_file)" ] && echo 0 || echo 1)" "findings.tsv 存在但为 0 行"
 
-  report_summary "$SH_TMP/s0.txt"
-  assert_eq 0 "$?" "空 findings 时 summary 不崩"
+  report_summary "$SH_TMP/s0.txt" 2>"$SH_TMP/s0.err"
+  assert_eq 1 "$?" "0 行判定时 summary 返回非 0（与缺文件同档）"
   local txt
   txt=$(cat "$SH_TMP/s0.txt")
-  assert_contains "$txt" '总判定：PASS' "无 FAIL/WARN 判 PASS"
-  assert_contains "$txt" '无异常' "明确写无异常"
-  assert_contains "$txt" '共 0 项' "统计口径为 0 项"
+  assert_not_contains "$txt" '总判定：PASS' "0 行判定不能判 PASS"
+  assert_contains "$txt" '无法给出结论' "明确写无法给出结论"
+  assert_contains "$txt" '判定结果缺失' "写明判定结果缺失"
+  assert_not_contains "$txt" '无异常' "0 行判定不能写无异常"
+  assert_contains "$(cat "$SH_TMP/s0.err")" '判定结果缺失' "同时 log_err"
 
+  # 结构化产物照契约输出（不崩、不编造），但 HTML 也不得写"无异常"
   report_json "$SH_TMP/h0.json"
-  assert_eq 0 "$?" "空 findings 时 JSON 不崩"
+  assert_eq 0 "$?" "0 行判定时 JSON 不崩"
   assert_exit 0 python3 -c 'import json,sys;json.load(open(sys.argv[1],encoding="utf-8"))' "$SH_TMP/h0.json"
   assert_contains "$(cat "$SH_TMP/h0.json")" '"findings": []' "空数组照契约输出"
 
   report_html "$SH_TMP/r0.html"
-  assert_eq 0 "$?" "空 findings 时 HTML 不崩"
-  assert_contains "$(cat "$SH_TMP/r0.html")" '无异常' "HTML 也写无异常"
+  assert_eq 0 "$?" "0 行判定时 HTML 不崩"
+  assert_contains "$(cat "$SH_TMP/r0.html")" '无法给出结论' "HTML 同步说明结论缺失"
+  assert_not_contains "$(cat "$SH_TMP/r0.html")" '无异常' "HTML 也不能写无异常"
+}
+
+# ---------------------------------------------------------------------------
+# 12b) 0 行 findings：照常出包＝假绿，report_pack 必须拒绝出包
+# ---------------------------------------------------------------------------
+testcase_pack_refuses_empty_findings() {
+  local run="$SH_TMP/run-empty-findings"
+  _report_seed_run "$run"
+  seed_findings
+  assert_eq 0 "$([ ! -s "$(_findings_file)" ] && echo 0 || echo 1)" "夹具：findings.tsv 为 0 字节"
+
+  local bin="$SH_TMP/bin-zip-empty"
+  mkdir -p "$bin"
+  _report_make_zip_stub "$bin/zip"
+
+  (PATH="$bin:$PATH"; report_pack "$run") 2>"$SH_TMP/pack_empty.err"
+  assert_eq 1 "$?" "0 行判定时 report_pack 返回非 0"
+  assert_eq 0 "$(ls "$run"/*.tar.gz 2>/dev/null | wc -l | tr -d ' ')" "不产出内部全量包"
+  assert_eq 0 "$(ls "$run"/*summary*.zip 2>/dev/null | wc -l | tr -d ' ')" "不产出对外精简包"
+  assert_eq 0 "$(ls "$run"/*summary*.tar.gz 2>/dev/null | wc -l | tr -d ' ')" "也不产出降级 tar.gz"
+  assert_contains "$(cat "$SH_TMP/pack_empty.err")" '判定结果缺失' "stderr 说明为什么不出包"
+}
+
+# ---------------------------------------------------------------------------
+# 12c) 敏感词表单一来源：report.sh 不得再复制一份词表（防两处漂移＝某处漏脱敏）
+# ---------------------------------------------------------------------------
+testcase_sanitize_pattern_single_source_in_report() {
+  local n
+  n=$(grep -c 'private\[ _-\]?key' "$SH_PKG_DIR/lib/report.sh" 2>/dev/null || true)
+  assert_eq 0 "${n:-0}" "lib/report.sh 不得内联敏感词表副本"
+  n=$(grep -c 'password|passwd|token' "$SH_PKG_DIR/lib/report.sh" 2>/dev/null || true)
+  assert_eq 0 "${n:-0}" "lib/report.sh 不得内联 password|passwd|token 形式的词表"
+  assert_eq "$(sanitize_pattern)" "$SH_SANITIZE_PATTERN" "report.sh 的敏感词表取自 lib/common.sh"
 }
 
 # ---------------------------------------------------------------------------

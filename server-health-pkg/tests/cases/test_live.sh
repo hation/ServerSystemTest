@@ -11,7 +11,8 @@
 #   7) sanitize-dir：整目录凭据剔除、幂等、不破坏 findings 11 列与 facts 5 列
 #   8) T13 评审修复：JSON 整类跳过（不再产出非法 JSON）、写失败必须报错、参数缺值不得死循环、
 #      已安装系统插数据光盘不判 live、--keep-lines 与说明口径一致、顿号/空格分隔的关键证据保护、
-#      系统目录拒绝写入、raw 目录不存在按参数错、敏感词表单一来源、整文件命中留占位、
+#      系统目录拒绝写入（/opt /root /var/log 改为允许 + WARN）、raw 目录不存在按参数错、
+#      敏感词表单一来源、整文件命中留占位、
 #      上限非数字回退 200、探针失败原因区分
 . "$SH_PKG_DIR/lib/live.sh"
 
@@ -698,13 +699,39 @@ testcase_resolve_out_rejects_system_dirs() {
   _live_reset_env
   local d dir txt rc
   d=$(_live_sandbox)
-  for dir in /etc /boot /usr /bin /sbin /lib /lib64 /root /var /opt; do
+  for dir in /etc /boot /usr /bin /sbin /lib /lib64 /var/lib; do
     txt=$(cd "$d" && live_resolve_out "$dir/sh-probe-t13" 2>&1)
     rc=$?
     assert_eq 2 "$rc" "拒绝把输出写到系统目录 $dir（参数错误码 2，不依赖权限）"
     assert_contains "$txt" '拒绝' "中文原因说明拒绝（$dir）"
   done
   assert_file_absent /etc/sh-probe-t13 "系统目录下不得真建出目录"
+}
+
+# ---------------------------------------------------------------------------
+# 14b) 可用性口径：/opt 与 /root（root 的 cwd）允许写但要提示"落在系统盘"
+#      工具装在 /opt、以 root 身份直接跑默认路径都是常见现场，硬拒会让工具没法用。
+# ---------------------------------------------------------------------------
+
+testcase_resolve_out_allows_opt_root_with_warn() {
+  _live_reset_env
+  local d dir txt rc
+  d=$(_live_sandbox)
+  for dir in /opt /root /var/log; do
+    # 只验"路径策略"：把写探针替换成恒可写，避免用例依赖测试机对 /opt、/root 的写权限
+    # （非 root 环境这两处本来不可写，但策略判定与权限无关）。
+    txt=$(cd "$d" && live_media_writable() { return 0; }; live_resolve_out "$dir/sh-probe-t14" 2>&1)
+    rc=$?
+    assert_eq 0 "$rc" "允许把输出写到 $dir（不依赖权限）"
+    assert_contains "$txt" '[WARN]' "允许但要提示（$dir）"
+    assert_contains "$txt" '系统盘' "提示写明输出落在系统盘、不是 U 盘（$dir）"
+    assert_not_contains "$txt" '拒绝' "不再硬拒（$dir）"
+  done
+  # /var/lib 仍在硬拒名单里（重启/清理即丢，且明确不许当输出）
+  txt=$(cd "$d" && live_resolve_out /var/lib/sh-probe-t14 2>&1)
+  rc=$?
+  assert_eq 2 "$rc" "/var/lib 仍硬拒（2）"
+  assert_contains "$txt" '拒绝' "/var/lib 给出中文拒绝原因"
 }
 
 # ---------------------------------------------------------------------------

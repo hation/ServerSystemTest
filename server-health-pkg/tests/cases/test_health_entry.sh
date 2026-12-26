@@ -11,6 +11,7 @@
 #   7) 非 tty 调 menu → 不挂死，按默认快检执行
 #   8) summary-raw-trim.txt 存在时被拼进 summary.txt（用 SH_RAW_LIMIT_MB=0 真实触发裁剪说明）；不存在时不报错
 #   9) NEXT-STEPS.txt 含证据路径与「发给」字样；verify-pre 子命令 0/1；快检→全量保留 history/fast；基线保存 + post 对比
+#  10) 脱敏兜底失败 → 拒绝出包并返回非 0；菜单 9 重打包在判定缺失时报失败（不再打印"已重新生成"）
 #
 # 说明：全部断言都跑在"假根 SH_ROOT + 夹具 bin"里，不读宿主机 /sys、不用真网卡真盘；
 #       health.sh 一律以子进程方式调用（与现场一致），断言只看产物与退出码。
@@ -352,7 +353,64 @@ testcase_fast_then_full_keeps_history() {
 }
 
 # ---------------------------------------------------------------------------
-# 10) 基线：pre 保存 → post 对比出 diff.txt；baseline list 可用
+# 11) 菜单 9「重新生成报告包」：判定缺失时必须报失败，不能再打印"已重新生成"
+# ---------------------------------------------------------------------------
+
+testcase_regen_missing_findings_no_false_success() {
+  # shellcheck source=../../health.sh
+  . "$SH_PKG_DIR/health.sh"
+
+  local out="$CASE_DIR/regen-out" run log
+  run="$out/server-health-regen-sn-20260101-000000"
+  mkdir -p "$run/phase-pre/facts" "$run/phase-pre/raw"
+  printf 'machine_id\tREGEN-SN-1\tin-band\t\t\n' >"$run/phase-pre/facts/env.tsv"
+  printf 'x\n' >"$run/phase-pre/raw/x.txt"
+  # 0 行 findings：等价于"复制不完整的 run 目录"（也是 WinPE 的 : > findings.tsv 现场）
+  : >"$run/phase-pre/findings.tsv"
+  log="$CASE_DIR/regen.log"
+
+  ( SH_OUT="$out"; _entry_regen ) >"$log" 2>&1
+  assert_eq 2 "$?" "判定缺失时重打包返回非 0（不再假成功）"
+
+  local txt
+  txt=$(cat "$log")
+  assert_not_contains "$txt" '已重新生成' "不能打印'报告包已重新生成'"
+  assert_contains "$txt" '未能重新生成' "打印中文失败原因"
+  assert_eq 0 "$(ls "$run"/*.tar.gz 2>/dev/null | wc -l | tr -d ' ')" "不产出内部全量包"
+  assert_eq 0 "$(ls "$run"/*summary*.zip 2>/dev/null | wc -l | tr -d ' ')" "不产出对外精简包"
+}
+
+# ---------------------------------------------------------------------------
+# 12) 脱敏兜底失败（假 mv 让写回失败）→ 拒绝出包，子命令返回非 0
+# ---------------------------------------------------------------------------
+
+testcase_sanitize_failure_refuses_pack() {
+  local root="$CASE_DIR/root-sanfail" out="$CASE_DIR/out-sanfail" pdir fake real_mv run
+  _entry_root "$root" detect-h620 net-four-down
+  real_mv=$(command -v mv)
+  # 只让"脱敏写回"用的临时文件命名失败，其余 mv 调用（打包/搬运）保持真实行为
+  fake=$(_entry_fake_bin sanfail mv "#!/usr/bin/env bash
+for a in \"\$@\"; do
+  case \"\$a\" in
+    *sh-sanitize.*) printf 'mv: 模拟写回失败\n' >&2; exit 1 ;;
+  esac
+done
+exec $real_mv \"\$@\"")
+  pdir="$fake:$(_entry_std_path sanfail)"
+
+  _entry_run sanfail "$root" "$pdir" "$CASE_DIR" snapshot --fast --out "$out"
+  assert_eq 2 "$?" "脱敏失败 → 子命令返回非 0（不再带未脱敏内容出包）"
+  assert_contains "$(_entry_log)" '[ERR]' "stderr 有 [ERR]"
+  assert_contains "$(_entry_log)" '脱敏' "中文说明脱敏失败"
+
+  run=$(find "$out" -maxdepth 1 -mindepth 1 -type d -name 'server-health-*' 2>/dev/null | sort | tail -n 1)
+  assert_eq 0 "$([ -n "$run" ] && echo 0 || echo 1)" "run 目录仍保留（证据不删）"
+  assert_eq 0 "$(ls "$run"/*.tar.gz 2>/dev/null | wc -l | tr -d ' ')" "不产出内部全量包"
+  assert_eq 0 "$(ls "$run"/*summary*.zip 2>/dev/null | wc -l | tr -d ' ')" "不产出对外精简包"
+}
+
+# ---------------------------------------------------------------------------
+# 13) 基线：pre 保存 → post 对比出 diff.txt；baseline list 可用
 # ---------------------------------------------------------------------------
 
 testcase_baseline_save_and_compare() {

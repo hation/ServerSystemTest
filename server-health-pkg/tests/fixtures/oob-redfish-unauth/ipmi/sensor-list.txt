@@ -1,0 +1,4 @@
+CPU0 Temp        | 45.000     | degrees C  | ok    | na        | 0.000     | 0.000     | 95.000    | 100.000   | 105.000
+FAN1             | 9000.000   | RPM        | ok    | na        | 300.000   | 500.000   | 25000.000 | 25500.000 | 26000.000
+DIMM_A1 Temp     | na         | degrees C  | na    | na        | na        | na        | na        | na        | na
+PS2 Status       | 0x0200     | discrete   | cr    | na        | na        | na        | na        | na        | na

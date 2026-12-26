@@ -1,0 +1,26 @@
+{
+  "Members@odata.count": 3,
+  "Members": [
+    {
+      "Id": "1",
+      "Name": "System Boot",
+      "Severity": "OK",
+      "Created": "2026-01-02T10:00:00+08:00",
+      "Message": "System transitioned to running"
+    },
+    {
+      "Id": "2",
+      "Name": "Fan FAN1",
+      "Severity": "Warning",
+      "Created": "2026-01-02T10:01:00+08:00",
+      "Message": "Lower non-critical going low"
+    },
+    {
+      "Id": "3",
+      "Name": "Power Supply PS1",
+      "Severity": "OK",
+      "Created": "2026-01-02T10:02:00+08:00",
+      "Message": "Presence detected"
+    }
+  ]
+}

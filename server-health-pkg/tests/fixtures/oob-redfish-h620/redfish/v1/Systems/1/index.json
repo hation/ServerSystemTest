@@ -1,0 +1,15 @@
+{
+  "@odata.id": "/redfish/v1/Systems/1",
+  "Id": "1",
+  "Name": "H620-G50",
+  "Manufacturer": "H3C",
+  "Model": "H620-G50",
+  "SerialNumber": "H620G50SNABC123",
+  "UUID": "3f2504e0-4f89-11d3-9a0c-0305e82c3301",
+  "PowerState": "On",
+  "Status": { "State": "Enabled", "Health": "OK" },
+  "Links": {
+    "Chassis": [ { "@odata.id": "/redfish/v1/Chassis/1" } ],
+    "ManagedBy": [ { "@odata.id": "/redfish/v1/Managers/1" } ]
+  }
+}

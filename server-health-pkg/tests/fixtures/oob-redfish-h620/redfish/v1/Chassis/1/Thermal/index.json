@@ -1,0 +1,13 @@
+{
+  "@odata.id": "/redfish/v1/Chassis/1/Thermal",
+  "Id": "Thermal",
+  "Temperatures": [
+    { "Name": "CPU1 Temp", "ReadingCelsius": 45, "Status": { "State": "Enabled", "Health": "OK" } },
+    { "Name": "CPU2 Temp", "ReadingCelsius": 47, "Status": { "State": "Enabled", "Health": "OK" } },
+    { "Name": "DIMM A1 Temp", "ReadingCelsius": 38, "Status": { "State": "Enabled", "Health": "OK" } }
+  ],
+  "Fans": [
+    { "Name": "FAN1", "Reading": 9000, "Status": { "State": "Enabled", "Health": "OK" } },
+    { "Name": "FAN2", "Reading": 8800, "Status": { "State": "Enabled", "Health": "OK" } }
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "@odata.id": "/redfish/v1/Managers/1",
+  "Id": "1",
+  "Name": "BMC",
+  "ManagerType": "BMC",
+  "FirmwareVersion": "2.30",
+  "Status": { "State": "Enabled", "Health": "OK" }
+}

@@ -1,0 +1,11 @@
+{
+  "@odata.id": "/redfish/v1/Chassis/1/Power",
+  "Id": "Power",
+  "PowerSupplies": [
+    { "Name": "PS1", "Model": "PSU-800W", "Status": { "State": "Enabled", "Health": "OK" } },
+    { "Name": "PS2", "Model": "PSU-800W", "Status": { "State": "Enabled", "Health": "OK" } }
+  ],
+  "Voltages": [
+    { "Name": "VRM1 Voltage", "ReadingVolts": 12.1, "Status": { "State": "Enabled", "Health": "OK" } }
+  ]
+}

@@ -1,0 +1,4 @@
+   1 | 01/02/2026 | 10:00:00 | Power Supply PS2 Status | Power Supply AC lost | Critical
+   2 | 01/02/2026 | 10:01:00 | Temperature CPU0 Temp | Upper Critical going high | Critical
+   3 | 01/02/2026 | 10:02:00 | System Event | Transition to Running | Informational
+   4 | 01/02/2026 | 10:03:00 | Fan FAN1 | Lower Non-critical going low | non-critical

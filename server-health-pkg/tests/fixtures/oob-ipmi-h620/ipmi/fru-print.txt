@@ -1,0 +1,10 @@
+FRU Device Description : Builtin FRU Device (ID 0)
+ Board Mfg             : H3C
+ Board Product         : H62M-08
+ Board Serial          : BRD00012345
+ Product Manufacturer  : H3C
+ Product Name          : H620-G50
+ Product Part Number   : 0235A1AB
+ Product Version       : 02
+ Product Serial        : H620G50SNABC999
+ Product Asset Tag     : 

@@ -1,0 +1,9 @@
+{
+  "Members@odata.count": 4,
+  "Members": [
+    { "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/BMC" },
+    { "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/BIOS" },
+    { "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/CPLD" },
+    { "@odata.id": "/redfish/v1/UpdateService/FirmwareInventory/PSU" }
+  ]
+}

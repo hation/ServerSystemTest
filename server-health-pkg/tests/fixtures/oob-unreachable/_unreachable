@@ -1,0 +1,2 @@
+模拟场景：BMC 完全不可达（连接超时）。本夹具用于验证 Collect-Bmc.ps1 不崩、不假绿，
+产出 bmc.available=no 与中文原因，而不是"0 条 critical"这种假 0。

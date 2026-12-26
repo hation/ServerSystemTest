@@ -1,0 +1,2 @@
+PS1 Status       | 01h | ok  | 10.1 | Presence detected
+PS2 Status       | 02h | cr  | 10.2 | Power Supply AC lost

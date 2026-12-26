@@ -1,0 +1,8 @@
+Device ID                 : 32
+Device Revision           : 1
+Firmware Revision         : 2.30
+IPMI Version              : 2.0
+Manufacturer Name         : H3C
+Product ID                : 0x0c1f
+Device Available          : yes
+Provides Device SDRs      : no

@@ -36,6 +36,28 @@ _scn_iso() {
   printf '%s' "$dir"
 }
 
+# _scn_pci_tree <假根>：在临时根里按 sysfs 真实形态构造 PCI 设备树
+#   BDF 里的冒号（0000:3b:00.0）在 Windows/NTFS 下无法作为被 git 检出的文件名，
+#   所以不入库：每次运行时重建 sys/bus/pci/devices/<bdf>/class 与 uevent，
+#   内容与现场一致（板载 igb 双口 3b:00.x + 25G mlx5 双口 5e:00.x，均 0x020000 以太网类）。
+_scn_pci_tree() {
+  local root=${1-}
+  local base="$root/sys/bus/pci/devices" d drv
+  (PATH="$_SCN_ORIG_PATH"; mkdir -p "$base/0000:3b:00.0" "$base/0000:3b:00.1" \
+    "$base/0000:5e:00.0" "$base/0000:5e:00.1")
+  for d in 0000:3b:00.0 0000:3b:00.1 0000:5e:00.0 0000:5e:00.1; do
+    case "$d" in
+      0000:3b:*) drv=igb ;;
+      *) drv=mlx5_core ;;
+    esac
+    (
+      PATH="$_SCN_ORIG_PATH"
+      printf '0x020000\n' >"$base/$d/class"
+      printf 'DRIVER=%s\nPCI_CLASS=20000\nPCI_SLOT_NAME=%s\n' "$drv" "$d" >"$base/$d/uevent"
+    )
+  done
+}
+
 # _scn_root <tag> [覆盖层夹具...] → 假根目录（健康机基线 + 覆盖层，后覆盖前）
 _scn_root() {
   local tag=${1-}
@@ -46,6 +68,7 @@ _scn_root() {
     [ -d "$SCN_FIXTURES/$fx/root" ] || continue
     (PATH="$_SCN_ORIG_PATH"; cp -a "$SCN_FIXTURES/$fx/root/." "$dest/")
   done
+  _scn_pci_tree "$dest"
   printf '%s' "$dest"
 }
 

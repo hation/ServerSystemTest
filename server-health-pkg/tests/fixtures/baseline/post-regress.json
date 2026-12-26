@@ -1,0 +1,111 @@
+{
+  "schema_version": "1.0",
+  "tool": {"name": "server-health", "version": "0.1.0"},
+  "run": {
+    "machine_id": "H620G50SNABC123",
+    "id_quality": "sn",
+    "hostname": "h620g50",
+    "phase": "post",
+    "mode": "inband",
+    "started_at": "2026-12-25T18:20:00+08:00",
+    "duration_s": 105,
+    "collectors": [
+      {"name": "network", "status": "partial", "reason": "eno2 链路抖动"},
+      {"name": "storage", "status": "ok", "reason": ""}
+    ]
+  },
+  "env": {
+    "model": "H620-G50",
+    "serial": "H620G50SNABC123",
+    "bios": "5.16",
+    "bmc": "2.30",
+    "os": "Ubuntu 24.04.1 LTS",
+    "kernel": "6.8.0-71-generic",
+    "arch": "x86_64",
+    "secure_boot": "disabled",
+    "tainted": []
+  },
+  "summary": {"PASS": 3, "WARN": 0, "FAIL": 2, "INFO": 1, "SKIP": 0},
+  "findings": [
+    {
+      "id": "CPU-001",
+      "status": "PASS",
+      "severity": "P1",
+      "title": "CPU 数量与 Profile 一致",
+      "actual": "2 路 64 核",
+      "expected": "期望：2 路 64 核",
+      "evidence": [{"file": "raw/lscpu.txt", "lines": "1-20"}],
+      "source": "in-band"
+    },
+    {
+      "id": "MEM-002",
+      "status": "PASS",
+      "severity": "P1",
+      "title": "内存容量与 Profile 一致",
+      "actual": "512GiB",
+      "expected": "期望：512GiB",
+      "evidence": [{"file": "raw/dmidecode-memory.txt", "lines": "1-40"}],
+      "source": "in-band"
+    },
+    {
+      "id": "NET-005",
+      "status": "FAIL",
+      "severity": "P0",
+      "title": "1G 管理网口在位数与 Profile 一致",
+      "actual": "1 口在位（eno2 消失）",
+      "expected": "期望：2 口",
+      "evidence": [{"file": "raw/lspci-nnk.txt", "lines": "40-44"}],
+      "source": "in-band"
+    },
+    {
+      "id": "SYS-002",
+      "status": "PASS",
+      "severity": "P2",
+      "title": "内核 taint 检查",
+      "actual": "tainted=0",
+      "expected": "期望：无 taint",
+      "evidence": [{"file": "raw/tainted.txt", "lines": "1"}],
+      "source": "in-band"
+    },
+    {
+      "id": "SYS-009",
+      "status": "FAIL",
+      "severity": "P0",
+      "title": "dmesg fatal 计数",
+      "actual": "1",
+      "expected": "期望：0",
+      "evidence": [{"file": "raw/dmesg-fatal.txt", "lines": "3"}],
+      "source": "in-band"
+    },
+    {
+      "id": "BMC-001",
+      "status": "INFO",
+      "severity": "P3",
+      "title": "BMC 固件版本记录",
+      "actual": "2.30",
+      "expected": "记录项",
+      "evidence": [{"file": "raw/ipmitool-mc-info.txt", "lines": "1-8"}],
+      "source": "oob-ipmi"
+    }
+  ],
+  "assets": {
+    "pci": [
+      "0000:01:00.0 15b3:101d mlx5_core",
+      "0000:01:00.1 15b3:101d mlx5_core",
+      "0000:03:00.0 1ff2:20a2 ps3stor",
+      "0000:5e:00.0 8086:1521 igb",
+      "0000:5e:00.1 8086:1521 igb"
+    ],
+    "netdev": ["enp1s0f0np0", "enp1s0f1np1", "enp2s0f0np0", "enp2s0f1np1", "eno1"],
+    "disks": ["sda 480GB SAMSUNG MZ7L3480", "nvme0n1 1.92TB SAMSUNG MZQL21T9"],
+    "cpus": ["CPU0 Intel Xeon Gold 6430", "CPU1 Intel Xeon Gold 6430"],
+    "dimms": ["DIMM_A1 64GiB", "DIMM_B1 64GiB"]
+  },
+  "metrics": {
+    "temps": {"CPU0": 46, "CPU1": 47, "mlx5_asic": 98},
+    "fans": {"FAN1": 7200, "FAN2": 8800},
+    "counters": {"ras.ce_count": 6, "ras.ue_count": 0, "dmesg.fatal_count": 1},
+    "smart": {"sda.reallocated_sector_ct": 0, "nvme0n1.media_errors": 0},
+    "dmesg": {"mlx5_core: High temperature": 3}
+  }
+}

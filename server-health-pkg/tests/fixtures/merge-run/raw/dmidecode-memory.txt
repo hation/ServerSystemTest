@@ -1,0 +1,6 @@
+Handle 0x0010, DMI type 17, 40 bytes
+Memory Device
+	Size: 64 GB
+	Locator: DIMM_A1
+	Manufacturer: Samsung
+	Part Number: M321R8GA0BB0-CQK

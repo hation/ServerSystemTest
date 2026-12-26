@@ -1,0 +1,16 @@
+[1042.118] mlx5_core 0000:01:00.0: firmware version 16.35.2000
+[1042.118] mlx5_core 0000:01:00.0: health poll: syndrome 0x0
+[2211.552] mlx5_core 0000:01:00.0: High temperature (synd 0x10)
+[2211.552] mlx5_core 0000:01:00.0: Fatal error, device may be unusable
+[2211.553] mlx5_core 0000:01:00.0: mlx5_health_fatal
+[2212.001] pcieport 0000:00:01.0: AER: correctable error received
+[2212.002] mlx5_core 0000:01:00.1: link down
+[2212.500] mlx5_core 0000:01:00.0: driver internal state: reset requested
+[2213.000] net enp1s0f0np0: link becomes ready
+[2213.010] mlx5_core 0000:01:00.1: High temperature (synd 0x10)
+[2213.020] bond0: no active slave
+[2213.030] mlx5_core 0000:01:00.0: health poll: syndrome 0x10
+[2213.040] sshd: session opened for user ops
+[2213.050] mlx5_core 0000:01:00.1: firmware assert
+[2213.060] password=NOT_A_REAL_SECRET_MLX5
+[2213.070] mlx5_core 0000:01:00.0: health poll: syndrome 0x10

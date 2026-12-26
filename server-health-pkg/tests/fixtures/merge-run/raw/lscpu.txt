@@ -1,0 +1,3 @@
+CPU(s):              64
+Model name:          Intel(R) Xeon(R) Gold 6430
+Socket(s):           2

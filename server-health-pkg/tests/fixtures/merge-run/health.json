@@ -1,0 +1,47 @@
+{
+  "schema_version": "1.0",
+  "tool": {"name": "server-health", "version": "0.1.0"},
+  "run": {
+    "machine_id": "H620G50SNABC123",
+    "id_quality": "sn",
+    "hostname": "h620g50",
+    "phase": "pre",
+    "mode": "inband",
+    "started_at": "2026-12-25T14:00:00+08:00",
+    "duration_s": 96,
+    "collectors": [
+      {"name": "network", "status": "ok", "reason": ""},
+      {"name": "storage", "status": "partial", "reason": "sda SMART 单盘超时"}
+    ]
+  },
+  "env": {
+    "model": "H620-G50",
+    "serial": "H620G50SNABC123",
+    "bios": "5.15",
+    "bmc": "2.30",
+    "os": "Ubuntu 24.04.1 LTS",
+    "kernel": "6.8.0-71-generic",
+    "arch": "x86_64",
+    "secure_boot": "disabled",
+    "tainted": ["tainted=1"]
+  },
+  "summary": {"PASS": 2, "WARN": 2, "FAIL": 1, "INFO": 1, "SKIP": 1},
+  "findings": [],
+  "assets": {
+    "pci": [
+      "0000:01:00.0 15b3:101d mlx5_core",
+      "0000:5e:00.0 8086:1521 igb"
+    ],
+    "netdev": ["enp1s0f0np0", "eno1"],
+    "disks": ["sda 480GB SAMSUNG MZ7L3480"],
+    "cpus": ["CPU0 Intel Xeon Gold 6430", "CPU1 Intel Xeon Gold 6430"],
+    "dimms": ["DIMM_A1 64GiB"]
+  },
+  "metrics": {
+    "temps": {"CPU0": 45, "CPU1": 47},
+    "fans": {"FAN1": 9000, "FAN2": 8800},
+    "counters": {"ras.ce_count": 3, "ras.ue_count": 0},
+    "smart": {"sda.reallocated_sector_ct": 0},
+    "dmesg": {"mlx5_health_fatal": 1}
+  }
+}

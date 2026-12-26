@@ -3,9 +3,11 @@
 # 格式（10 列，`|` 分隔）与语义见 10-platform.rules 文件头。
 # 两档阈值：使用率 > warn_pct（默认 85）记 WARN，> fail_pct（默认 90）记 FAIL；
 # 阈值取 Profile [thresholds]，Profile 未声明时用规则里的默认值（与设计 §4.4 一致）。
+# STO-003 的命中集合含 WARN：NVMe 兜底采集（nvme smart-log 的 critical_warning≠0）写的是
+# `health=WARN`（见 lib/collect-storage.sh），critical_warning≠0 是厂商定义的危险信号 → 仍判 FAIL。
 STO-001|FAIL|P0|storage.hba.{inst}.driver_missing_count|gt|0|HBA 卡未加载驱动|核对厂商驱动（如 ps3stor）是否安装、内核是否匹配；modinfo 查模块是否存在|docs/runbook/STO-001.md|HBA 无驱动时该卡下所有盘不可见，业务存储直接丢失
 STO-002|FAIL|P0|storage.hba.{inst}.modinfo.vermagic|vermagic_match|auto|HBA 驱动 vermagic 与运行内核不一致|重装与当前内核匹配的厂商驱动；或回退到 Profile 锁定的内核版本|docs/runbook/STO-002.md|vermagic 不符的模块不会加载，重启后盘会整批消失
-STO-003|FAIL|P0|storage.smart.{inst}.health|in|FAILED,BAD,NOT OK|磁盘 SMART 自评失败|立即备份该盘数据并更换；不要在同一背板槽位继续插新盘做验证|docs/runbook/STO-003.md|盘已自评失效，随时可能掉盘，数据有丢失风险
+STO-003|FAIL|P0|storage.smart.{inst}.health|in|FAILED,BAD,NOT OK,WARN|磁盘 SMART 自评失败|立即备份该盘数据并更换；不要在同一背板槽位继续插新盘做验证|docs/runbook/STO-003.md|盘已自评失效，随时可能掉盘，数据有丢失风险
 STO-004|WARN|P2|storage.smart.{inst}.reallocated|gt|0|磁盘出现重映射扇区|记录当前值做基线，观察增长；持续增长直接换盘|docs/runbook/STO-004.md|重映射扇区增长预示盘面劣化，会进一步发展为坏道
 STO-005|WARN|P2|storage.df.{inst}.use_pct|gt_profile|disk.usage_warn_pct:85|分区使用率超过警戒线|清理日志/归档/临时文件；按容量规划扩容或迁移数据|docs/runbook/STO-005.md|使用率过高会导致写入失败、数据库与日志服务异常
 STO-006|FAIL|P0|storage.df.{inst}.use_pct|gt_profile|disk.usage_fail_pct:90|分区使用率超过危险线|立即清理并腾出空间；恢复前不得重启核心业务（可能起不来）|docs/runbook/STO-006.md|空间耗尽会造成服务全面不可写，且往往需要停机恢复

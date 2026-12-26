@@ -7,7 +7,9 @@
 #   L3 未配置  = carrier=1、l3_configured=no
 NET-001|FAIL|P0|pci.*.count|profile_pci|net|期望网卡未全部枚举到|核对网卡是否插到位、BIOS 是否识别、内核是否支持该芯片（lspci 交叉验证）|docs/runbook/NET-001.md|网卡缺失直接导致业务网络不可用或只剩单路
 # 绑定层：网口拿不到对应 PCI BDF（虚拟网口 bond/vlan/bridge，或 sysfs 只读）
-NET-002|WARN|P2|net.{inst}.bdf|missing|-|网口无法映射到 PCI 设备|确认该口是否为 bond/vlan/bridge 等虚拟设备；否则检查 readlink 与 sysfs 可读性|docs/runbook/NET-002.md|无法映射时该口的 PCIe/驱动层判定不可用，只能看链路与 IP
+#   实例集合必须由 anchor（net.*.operstate）展开：缺 bdf 的网口自己不会有任何 key，
+#   若按 net.{inst}.bdf 自身展开，本规则永不触发（曾经是死规则）。
+NET-002|WARN|P2|net.{inst}.bdf|missing|anchor:net.*.operstate|网口无法映射到 PCI 设备|确认该口是否为 bond/vlan/bridge 等虚拟设备；否则检查 readlink 与 sysfs 可读性|docs/runbook/NET-002.md|无法映射时该口的 PCIe/驱动层判定不可用，只能看链路与 IP
 NET-003|FAIL|P0|nic.{inst}.netdev_count|eq|0|驱动已绑定但没有生成网口|dmesg 查 mlx5 health/fatal；lspci -vv 看链路；必要时重载驱动再做交叉换槽|docs/runbook/NET-003.md|网口不可用，业务网络中断且不影响其它口（单实例故障）
 # 链路层：管理 up 且物理 down（两行同 {inst} = AND）
 NET-004|WARN|P2|net.{inst}.admin_up|eq|yes|网口管理 up 但物理链路 down|查网线/光模块/对端交换口；ethtool 看 Link detected 与 -m 的功率|docs/runbook/NET-004.md|链路 down 的口无法通信，聚合口会掉带宽

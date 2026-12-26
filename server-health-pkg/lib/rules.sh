@@ -5,7 +5,9 @@
 #   rules_run <rules_dir> [--only <文件名前缀>] [--rules-file <单个规则文件>]
 #       读 $FACTS_DIR/*.tsv，产出 ${WORK:-$PWD}/findings.tsv，**11 列 Tab 分隔**：
 #         id status severity title actual expected evidence impact hint runbook source
-#       返回 0 = 正常执行完；1 = 参数/规则目录/规则文件错误（绝不静默产出"全绿"）
+#       返回 0 = 正常执行完；1 = 参数/规则目录/规则文件错误（绝不静默产出"全绿"）；
+#            2 = 参数非法（`--only` 给了空值：调用方 bug，不能当成"跑全部"）
+#       $FACTS_DIR 缺失或不是目录时打 log_warn（否则 48 条 SKIP + rc=0 看起来像"跑完了"）。
 #   rules_summary
 #       打印 `PASS=n WARN=n FAIL=n INFO=n SKIP=n`（口径 = findings.tsv 里的行数）
 #
@@ -19,13 +21,26 @@
 #     唯一例外是 op=missing（显式声明"这个 key 不存在本身就是问题"）。
 #   - `{inst}` 实例作用域：同 id 组内所有含 {inst} 的行用同一实例展开，
 #     **只有某实例在该组所有行上都命中**才把它算作命中实例（避免"四口坏一口"误报全部端口）。
-#     实例集合取自该组各行 key 展开的并集；并集为空 → SKIP（一条 fact 都没有）。
+#     实例集合取自该组各行 key 展开的并集（可用 anchor 另行指定，见下）；并集为空 → SKIP。
+#   - **实例缺 key 的处置**（曾经假绿过，勿改）：某个实例在组内任一 {inst} 行上缺 key（判定返回
+#     "不可判定"）时，该实例计入 **skip 集**（不算命中，也不算未命中）；若
+#     `命中实例数 == 0 且 skip > 0` → 整条 **SKIP**（actual 写明被跳过的实例与缺哪个 key）。
+#     只有"所有实例都完整判定过且未命中"才允许 PASS。
+#   - op=missing 的 value 有两种合法形态：
+#       `-`                        不声明锚点，实例集合由该行 key 展开；
+#       `anchor:<含 * 的 key 模式>` 实例集合改由该模式展开（如 anchor:net.*.operstate），
+#                                  用于"拿不到 bdf 的网口根本不会出现在 key 集合里"这类死规则。
+#     锚点只影响实例集合，缺 key 退 SKIP 的总体语义不受影响（两者不互相污染）。
 #   - `*` 只用于单行规则的聚合：对匹配到的**所有行**逐行判定，任一行命中即命中
 #     （同一 key 多行——多盘/多网口/多传感器——不会被"只取第一行"吞掉）。
 #   - 比较算子见下面 pred()；lt/gt 遇非数值 → 该行不可判定，整组退 SKIP（不猜）。
 #   - count_lt / count_gt 数的是**匹配到的 fact 行数**；0 行 → SKIP。
-#   - actual ≤200 字节（按 UTF-8 续字节回退，不产出半个汉字）；evidence 取被命中 fact 的
-#     真实 `<file>:<line>`，绝不编造；source 取该 fact 的 source 列。
+#   - actual ≤200 **字节**（截断点退到合法 UTF-8 字符边界，不产出半个汉字）；evidence 取被命中
+#     fact 的真实 `<file>:<line>`，绝不编造；source 取该 fact 的 source 列。
+#   - evidence 兜底（FAIL/WARN 不得空着）：先退到该域的主证据文件（pci → collect-pcie-dnnk.txt，
+#     net/nic → net-bdf-map.txt，文件不存在就不用）；仍拿不到则由引擎写
+#     `raw/rules-<id>.txt`（判定说明）并引用它，同时打 log_warn。
+#   - impact 为空 → 按 severity 映射默认文案（设计 §4.5）。
 #   - 期望比对分级（Profile）：profile_verified=no 的机型"期望不符"最高只能 WARN；
 #     kernel_lock=off → SKIP；base → 只比 X.Y.Z，补丁号差异降 WARN；exact → 严格比对。
 #   - 报告层（lib/report.sh）与基线层（lib/baseline.sh）按这 11 列消费，列序不得改。
@@ -99,6 +114,11 @@ rules_run() {
           return 1
         fi
         only=$2
+        if [ -z "$only" ]; then
+          # 空前缀若当成"不过滤"，调用方写错变量就会静默跑全部规则 → 必须当参数错误
+          log_err "rules_run: --only 的前缀不能为空"
+          return 2
+        fi
         shift 2
         ;;
       --rules-file)
@@ -193,6 +213,8 @@ rules_run() {
       [ -f "$f" ] || continue
       cat "$f" >>"$ff"
     done
+  else
+    log_warn "facts 目录不存在（FACTS_DIR=${FACTS_DIR:-未设置}）：全部判定项都会被跳过（SKIP），请先跑采集"
   fi
 
   # 2.3 Profile：meta / 期望 PCI / 期望缺失 / 阈值，四类行统一给 awk（未加载 Profile 时只有 loaded=0）
@@ -221,12 +243,18 @@ rules_run() {
   printf 'meta|loaded|%s\n' "$loaded" >>"$pf"
 
   # 3) 判定：单个 awk 进程完成分组/实例展开/比较/输出
-  local out
+  local out rawdir
   out="$(_rules_work_dir)/findings.tsv"
   if ! mkdir -p "${out%/*}"; then
     log_err "rules_run: 无法创建 findings 目录: ${out%/*}"
     rm -rf "$tmp"
     return 1
+  fi
+  # 证据兜底文件（raw/rules-<id>.txt）落在 RAW_DIR；未设时与 findings 同级的 raw/
+  rawdir=${RAW_DIR:-${out%/*}/raw}
+  if ! mkdir -p "$rawdir"; then
+    log_warn "rules_run: 无法创建 raw 目录: $rawdir（evidence 兜底将退化为不落文件）"
+    rawdir=''
   fi
 
   LC_ALL=C awk \
@@ -234,6 +262,7 @@ rules_run() {
     -v profile_f="$pf" \
     -v rules_f="$rf" \
     -v max_act="$SH_RULES_MAX_ACTUAL" \
+    -v rawdir="$rawdir" \
     '
     # ---------------------------------------------------------------- 基础工具
     function trim(s) {
@@ -289,6 +318,38 @@ rules_run() {
 
     function isnum(s) { return s ~ /^-?[0-9]+([.][0-9]+)?$/ }
 
+    # instkey <keypattern> <inst>：把 {inst} 换成具体实例名（actual/原因里必须能指到实例）
+    function instkey(kp, inst,    p) {
+      if (inst == "") return kp
+      p = index(kp, "{inst}")
+      if (p == 0) return kp
+      return substr(kp, 1, p - 1) inst substr(kp, p + 6)
+    }
+
+    # anchor_pat <anchor glob>：把锚点里的第一个 * 换成 {inst}，供 inst_of 解析
+    #   例：net.*.operstate → net.{inst}.operstate
+    function anchor_pat(g,    p) {
+      p = index(g, "*")
+      if (p == 0) return ""
+      return substr(g, 1, p - 1) "{inst}" substr(g, p + 1)
+    }
+
+    # anchor_glob <rule>：该行声明的实例锚点（op=missing 且 value=anchor:<pattern>），否则空串
+    function anchor_glob(ri,    v) {
+      if (ROP[ri] != "missing") return ""
+      v = RVAL[ri]
+      if (substr(v, 1, 7) != "anchor:") return ""
+      return substr(v, 8)
+    }
+
+    # glob_count <pattern>：匹配的 fact 行数（不做数值累加，用于"某个域/某类 key 是否存在"）
+    function glob_count(pat,    r, re, n) {
+      re = glob2re(pat)
+      n = 0
+      for (r = 1; r <= NK; r++) if (FK[r] ~ re) n++
+      return n
+    }
+
     # basever <version>：只取 X.Y.Z（内核基础版本）；取不到原样返回
     function basever(s) {
       if (match(s, /^[0-9]+\.[0-9]+\.[0-9]+/)) return substr(s, 1, RLENGTH)
@@ -325,16 +386,89 @@ rules_run() {
       return s
     }
 
-    # cut200：按字节截断，并回退掉被切开的 UTF-8 续字节（0x80-0xBF），不产出半个汉字
-    function cut200(s,    c) {
+    # cut200：按字节截断到 max_act，并退到合法 UTF-8 字符边界（不产出半个汉字）
+    #   口径：上限按**字节**计（LC_ALL=C 下 length() 就是字节数）；截断点落在多字节字符中间时
+    #   把整个不完整字符丢掉，所以实际长度可能略小于 max_act（绝不留悬挂前导字节）。
+    function cut200(s,    n, i, c, need) {
       if (length(s) <= max_act + 0) return s
       s = substr(s, 1, max_act + 0)
-      while (length(s) > 0) {
-        c = substr(s, length(s), 1)
-        if (c >= "\200" && c <= "\277") s = substr(s, 1, length(s) - 1)
-        else break
+      n = length(s)
+      i = n
+      while (i > 0) {
+        c = substr(s, i, 1)
+        if (c < "\200" || c > "\277") break   # 找到最后一个字符的起始字节
+        i--
       }
-      return s
+      if (i == 0) return ""                   # 整串都是续字节（异常输入），不硬截
+      c = substr(s, i, 1)
+      if (c < "\300") need = 1
+      else if (c < "\340") need = 2
+      else if (c < "\360") need = 3
+      else need = 4
+      if (n - i + 1 >= need) return s         # 末字符是完整的
+      return substr(s, 1, i - 1)              # 末字符被切断 → 整个丢掉
+    }
+
+    # impact_default <severity>：第 10 列留空时按级别给默认文案（设计 §4.5）
+    function impact_default(sev) {
+      if (sev == "P0") return "P0：直接影响业务可用性，须立即处理"
+      if (sev == "P1") return "P1：显著影响可靠性与可维护性，应尽快处理"
+      if (sev == "P2") return "P2：存在潜在风险，建议按计划处理"
+      if (sev == "P3") return "P3：提示项，不影响当前运行"
+      return "级别 " sev "：处置见 runbook"
+    }
+
+    # dom_of <key>：key 的域（第一段），用于挑选该域的主证据文件
+    function dom_of(k,    p) {
+      p = index(k, ".")
+      if (p == 0) return k
+      return substr(k, 1, p - 1)
+    }
+
+    # dom_rawfile <domain>：该域最可能承载"设备缺失类结论"的 raw 证据文件
+    function dom_rawfile(dom) {
+      if (dom == "pci") return "collect-pcie-dnnk.txt"
+      if (dom == "net" || dom == "nic") return "net-bdf-map.txt"
+      return ""
+    }
+
+    # raw_ev <raw 文件名>：raw 目录里**确实存在**该文件时给 `raw/<文件名>:1`，否则空串。
+    # 证据必须真实：文件不在就返回空，交给 audit_ev 回退到引擎自己的判定说明文件。
+    function raw_ev(f,    p, line) {
+      if (rawdir == "") return ""
+      p = rawdir "/" f
+      if ((getline line < p) < 0) { close(p); return "" }
+      close(p)
+      return "raw/" f ":1"
+    }
+
+    # audit_ev <id> ...：FAIL/WARN 但 evidence 为空时的兜底
+    #   ① 先退到该域主证据文件（如 pci → raw/collect-pcie-dnnk.txt:1）；
+    #   ② 仍拿不到 → 由引擎写 raw/rules-<id>.txt（判定说明）并引用它，同时 log_warn。
+    #   "卡没被枚举"这种结论最需要证据，绝不允许 evidence 空着。
+    function audit_ev(id, st, sev, title, act, expt,    dom, ev, p) {
+      dom = RDOM[id]
+      if (dom != "" && dom_rawfile(dom) != "") {
+        ev = raw_ev(dom_rawfile(dom))
+        if (ev != "") return ev
+      }
+      p = rawdir "/rules-" id ".txt"
+      if (rawdir == "") {
+        printf "[WARN] %s 判定为 %s 但 evidence 为空，且 raw 目录不可用\n", id, st > "/dev/stderr"
+        return "raw/rules-" id ".txt"
+      }
+      printf "# 规则引擎判定说明（自动生成）：本条结论没有可直接引用的 fact 证据行\n" > p
+      printf "id: %s\n", id >> p
+      printf "status: %s\n", st >> p
+      printf "severity: %s\n", sev >> p
+      printf "title: %s\n", title >> p
+      printf "key: %s\n", RKEY_OF[id] >> p
+      printf "expected: %s\n", expt >> p
+      printf "actual: %s\n", flat(act) >> p
+      printf "说明: 判定依据来自 facts 层的事实缺失或期望值比对；对应采集项没有产出可引用的证据行，故回退到本文件。\n" >> p
+      close(p)
+      printf "[WARN] %s 判定为 %s 但 evidence 为空，已回退到 raw/rules-%s.txt\n", id, st, id > "/dev/stderr"
+      return "raw/rules-" id ".txt:1"
     }
 
     function fmt_one(r) {
@@ -417,6 +551,9 @@ rules_run() {
     # 注意：参数名不能用 awk 内建函数名（exp/log/int/split/... 都是内建），故用 expt
     function emit(id, st, sev, title, act, expt, ev, impact, hint, run, src) {
       if (src == "") src = "in-band"
+      if (impact == "") impact = impact_default(sev)
+      # 护栏：FAIL/WARN 的 evidence 绝不允许为空（见 audit_ev）
+      if (ev == "" && (st == "FAIL" || st == "WARN")) ev = audit_ev(id, st, sev, title, act, expt)
       printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", \
         id, st, sev, title, cut200(flat(act)), expt, ev, impact, hint, run, src
     }
@@ -525,6 +662,9 @@ rules_run() {
     }
 
     # ev_profile_absent：Profile [expected_absent] 的组件命中后记 INFO（裸机/未装配场景，绝不 FAIL）
+    # 支持的 kind：cpu / dimm / disk / riser / PCI BDF（vendor:device 或 4 位 hex）。
+    #   disk  → 按 storage.disk.* 事实的存在性；riser → 按 pci.* 事实的存在性（插卡笼里有卡即算装配）。
+    #   该域一条事实都没有时不可判定（unk），绝不因为"没采到"就当成"确认不存在"。
     function ev_profile_absent(    i, kind, v, present, unk, act) {
       if (PLOADED != 1) { E_REASON = "未加载 Profile（先 profile_load 再跑规则）"; return 2 }
       if (NABS == 0) { E_REASON = "Profile 未声明 [expected_absent]"; return 2 }
@@ -534,6 +674,8 @@ rules_run() {
         v = -2
         if (kind == "cpu") { if (fact_has("platform.cpu.count")) v = fact_first("platform.cpu.count") + 0 }
         else if (kind == "dimm") { if (fact_has("platform.dimm.count")) v = fact_first("platform.dimm.count") + 0 }
+        else if (kind == "disk") { if (glob_count("storage.*") > 0) v = glob_count("storage.disk.*") }
+        else if (kind == "riser") { if (glob_count("pci.*") > 0) v = glob_count("pci.*") }
         else if (kind ~ /^[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F](:[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F])?$/) {
           if (index(kind, ":") > 0) { if (fact_has("pci." kind ".count")) v = fact_first("pci." kind ".count") + 0 }
           else v = sum_glob("pci." kind ":*.count")
@@ -541,11 +683,12 @@ rules_run() {
         if (v < 0) { unk++; continue }
         if (v > 0) {
           present++
-          act = (act == "") ? kind " 实际存在 " v " 项" : act "；" kind " 实际存在 " v " 项"
+          if (kind == "riser") act = (act == "") ? "riser 已有 PCI 设备 " v " 项" : act "；riser 已有 PCI 设备 " v " 项"
+          else act = (act == "") ? kind " 实际存在 " v " 项" : act "；" kind " 实际存在 " v " 项"
         }
       }
       if (present == 0 && unk == NABS) {
-        E_REASON = "expected_absent 的条目都没有对应事实（cpu/dimm/pci 未采集，或组件类型不支持）"
+        E_REASON = "expected_absent 的条目都没有对应事实（cpu/dimm/disk/riser/pci 未采集，或组件类型不支持）"
         return 2
       }
       if (present > 0) { E_HIT = 1; E_ACT = act; return 1 }
@@ -570,7 +713,8 @@ rules_run() {
 
       if (op == "missing") {
         if (n > 0) { E_ACT = fmt_rows(RWS, n, 2); E_EV = FEV[RWS[1]]; E_SRC = FSRC[RWS[1]]; return 0 }
-        E_ACT = "缺少事实 " kp
+        # 命中：actual 必须能指到实例（实例作用域下 kp 里还带着 {inst}）
+        E_ACT = "缺少事实 " instkey(kp, inst)
         return 1
       }
 
@@ -679,6 +823,13 @@ rules_run() {
       # expected 文案在规则全部读入后统一生成（Profile 类算子要引用 Profile 值）
       for (i = 1; i <= NRID; i++) REXP[i] = exp_text(i)
 
+      # 每个 id 的主 key 与域（evidence 兜底要按域挑 raw 证据文件）
+      for (gi = 1; gi <= NG; gi++) {
+        rr = GROW[gi, 1]
+        RKEY_OF[GORD[gi]] = RKEY[rr]
+        RDOM[GORD[gi]] = dom_of(RKEY[rr])
+      }
+
       # 逐 id 判定
       for (gi = 1; gi <= NG; gi++) {
         id = GORD[gi]
@@ -696,14 +847,22 @@ rules_run() {
         for (jj = 1; jj <= m; jj++) if (index(RKEY[GROW[gi, jj]], "{inst}") > 0) hasinst = 1
 
         if (hasinst) {
-          # 实例集合 = 该组各 {inst} 行展开出的实例并集
+          # 实例集合 = 该组各 {inst} 行展开出的实例并集；
+          # 声明了 anchor 的行（op=missing 且 value=anchor:<pattern>）按锚点模式展开，
+          # 否则"缺 bdf 的网口"永远不在集合里（NET-002 曾经是死规则）。
           split("", ISET)
           ni = 0
           for (jj = 1; jj <= m; jj++) {
             rr = GROW[gi, jj]; kp = RKEY[rr]
             if (index(kp, "{inst}") == 0) continue
+            apat = kp
+            ag = anchor_glob(rr)
+            if (ag != "") {
+              apat = anchor_pat(ag)
+              if (apat == "") continue
+            }
             for (r = 1; r <= NK; r++) {
-              x = inst_of(kp, FK[r])
+              x = inst_of(apat, FK[r])
               if (x == "" || (x in ISET)) continue
               ISET[x] = 1
               ni++
@@ -728,17 +887,31 @@ rules_run() {
             rc = eval_row(rr, "")
             if (rc != 1) { gok = 0; greason = (rc == 2) ? E_REASON : ""; break }
           }
+          # 逐实例判定：rc==2（缺 key/不可判定）的实例进 skip 集，**不算命中也不算未命中**。
+          # 曾经的 bug：rc==2 与 rc==0 一样被当成"未命中"，于是全组实例都缺 key 时输出 PASS（假绿）。
           hni = 0; hact = ""; hev = ""; hsrc = ""; hdown = ""
+          nskip = 0; skipkey = ""; skipreason = ""
           for (i = 1; i <= ni; i++) {
-            ok = 1; acc = ""; aev = ""; asrc = ""; adown = ""
+            ok = 1; iskip = 0; acc = ""; aev = ""; asrc = ""; adown = ""
             for (jj = 1; jj <= m; jj++) {
               rr = GROW[gi, jj]
               if (index(RKEY[rr], "{inst}") == 0) continue
               rc = eval_row(rr, INST[i])
+              if (rc == 2) {
+                iskip = 1
+                # 原因里写**规则里的 key 模板**（实例名已在同一句里列出）
+                if (skipkey == "") { skipkey = RKEY[rr]; skipreason = E_REASON }
+                break
+              }
               if (rc != 1) { ok = 0; break }
               acc = (acc == "") ? E_ACT : acc " " E_ACT
               if (aev == "") { aev = E_EV; asrc = E_SRC }
               if (E_DOWN != "") adown = E_DOWN
+            }
+            if (iskip) {
+              nskip++
+              SKIPI[nskip] = INST[i]
+              continue
             }
             if (ok && gok) {
               hni++
@@ -754,9 +927,23 @@ rules_run() {
               if (hni > 3) ilist = ilist " 等"
               hact = hact "（命中 " hni " 个实例：" ilist "）"
             }
+            if (nskip > 0) {
+              ilist = ""
+              for (i = 1; i <= nskip && i <= 3; i++) ilist = (ilist == "") ? SKIPI[i] : ilist ", " SKIPI[i]
+              if (nskip > 3) ilist = ilist " 等"
+              hact = hact "（另有 " nskip " 个实例缺事实未判定：" ilist "）"
+            }
             emit(id, (hdown != "" ? hdown : st), sv, ti, hact, gexp, hev, im, hi, ru, hsrc)
           } else if (!gok && greason != "") {
             emit(id, "SKIP", sv, ti, greason, gexp, "", im, hi, ru, "")
+          } else if (nskip > 0) {
+            # 命中 0 个但存在不可判定的实例 → SKIP（绝不 PASS："全都没问题"这句话不成立）
+            ilist = ""
+            for (i = 1; i <= nskip && i <= 3; i++) ilist = (ilist == "") ? SKIPI[i] : ilist ", " SKIPI[i]
+            if (nskip > 3) ilist = ilist " 等"
+            emit(id, "SKIP", sv, ti, \
+              "实例 " nskip " 个（" ilist "）缺判定所需事实，无法判定（不计入 PASS）；缺 key：" skipkey \
+              (skipreason == "" ? "" : "（" skipreason "）"), gexp, "", im, hi, ru, "")
           } else {
             ilist = ""
             for (i = 1; i <= ni && i <= 3; i++) ilist = (ilist == "") ? INST[i] : ilist ", " INST[i]

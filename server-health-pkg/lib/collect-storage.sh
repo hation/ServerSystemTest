@@ -42,7 +42,12 @@
 #   保证同一次采集里 `storage.df.*` 不会出现同 key 两行（规则层只取第一行，会随挂载顺序漂移）。
 #   表头（没有 `NN%`）不产生 fact；df 缺失/失败 → 整组不写（规则层退 SKIP）。
 #
-# storage.smart.<dev>.health（PASSED/FAILED/...）、.reallocated（只有 full 才有）
+# storage.smart.<dev>.health、.reallocated（只有 full 才有）
+#   health 取值域（写死，规则层按此判）：
+#     PASSED / FAILED / BAD / NOT OK —— smartctl -H 的原文判定（SATA/SAS）
+#     OK / WARN                     —— NVMe 兜底口径：critical_warning == 0 → OK，
+#                                      ≠ 0 → WARN（厂商定义的危险信号，规则 STO-003 判 FAIL）
+#   规则 STO-003 的命中集合 = FAILED,BAD,NOT OK,WARN，两类口径都必须被抓到。
 #   fast 只跑 `smartctl -H`；full 跑 `smartctl -a` 并附加 Reallocated_Sector_Ct 原始值。
 #   smartctl 退出码 **bit0-2 才算"没读到"**；bit3（8）= 盘自评 FAILED，输出仍可信，
 #   按"非零即丢弃"处理会把最该报的盘丢掉。
@@ -806,6 +811,8 @@ _sto_smart_run() {
 }
 
 # _sto_nvme_health <dev>：缺 smartctl 时的 NVMe 健康来源（critical_warning）
+#   health 口径：critical_warning == 0 → OK；≠ 0 → WARN（**WARN 就是"有问题"**，
+#   规则 STO-003 把 WARN 与 FAILED/BAD/NOT OK 一起判 FAIL；这里只写值，不在这里判定）。
 _sto_nvme_health() {
   local dev=${1-}
   local file="storage-nvme-smart-log-$dev.txt" rc line cw health

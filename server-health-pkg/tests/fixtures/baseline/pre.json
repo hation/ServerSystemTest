@@ -78,14 +78,14 @@
       "source": "in-band"
     },
     {
-      "id": "BMC-001",
+      "id": "BMC-004",
       "status": "INFO",
-      "severity": "P3",
-      "title": "BMC 固件版本记录",
-      "actual": "2.30",
-      "expected": "记录项",
-      "evidence": [{"file": "raw/ipmitool-mc-info.txt", "lines": "1-8"}],
-      "source": "oob-ipmi"
+      "severity": "P0",
+      "title": "BMC SEL 无 Critical 事件（历史记录项）",
+      "actual": "SEL 条目 12 条，Critical 0 条",
+      "expected": "期望：0 条 Critical",
+      "evidence": [{"file": "raw/ipmitool-sel.txt", "lines": "1-12"}],
+      "source": "in-band"
     }
   ],
   "assets": {

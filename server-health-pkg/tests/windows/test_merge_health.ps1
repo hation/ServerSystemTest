@@ -178,7 +178,7 @@ Test-Case 'merge_oob_only_annotated_not_fake_pass' {
     Assert-True ($null -ne $j) 'health.json 必须是合法 JSON'
     if ($null -eq $j) { return }
     Assert-Equal 'bmc-only' $j.run.mode '只有带外时 mode=bmc-only（不是 inband）'
-    Assert-Equal 5 @($j.findings).Count '5 条带外判定（BMC-001..005）'
+    Assert-Equal 5 @($j.findings).Count '5 条带外判定（BMC-002..006，BMC-001 只属带内）'
     foreach ($f in @($j.findings)) {
         Assert-True ((($f.source -ceq 'redfish') -or ($f.source -ceq 'oob-ipmi'))) ('带外 source 必须是 redfish|oob-ipmi：' + $f.id + '=' + $f.source)
     }
@@ -203,15 +203,15 @@ Test-Case 'merge_conflict_severity_wins_and_counts' {
     Assert-True ($null -ne $j) 'health.json 必须是合法 JSON'
     if ($null -eq $j) { return }
 
-    # 带内 7 + 带外 5 - 同 id（BMC-001）去重 1 = 11
+    # 带内 7 + 带外 5 - 同 id（BMC-004：带内 WARN / 带外 PASS）去重 1 = 11
     Assert-Equal 11 @($j.findings).Count '计数 = 两侧之和减去同 id 去重'
-    Assert-Equal 6 $j.summary.PASS 'PASS：带内 2 + 带外 4（BMC-001 带外那条被带内 WARN 顶掉）'
-    Assert-Equal 2 $j.summary.WARN 'WARN：SYS-002 与合并后的 BMC-001'
+    Assert-Equal 6 $j.summary.PASS 'PASS：带内 2 + 带外 4（BMC-004 带外那条被带内 WARN 顶掉）'
+    Assert-Equal 2 $j.summary.WARN 'WARN：SYS-002 与合并后的 BMC-004'
     Assert-Equal 1 $j.summary.FAIL 'FAIL：NET-008'
     Assert-Equal 1 $j.summary.INFO 'INFO：PROF-001'
     Assert-Equal 1 $j.summary.SKIP 'SKIP：FIRM-001'
 
-    $bmc = @(@($j.findings) | Where-Object { $_.id -ceq 'BMC-001' })
+    $bmc = @(@($j.findings) | Where-Object { $_.id -ceq 'BMC-004' })
     Assert-Equal 1 $bmc.Count '同 id 只能保留一条（不得静默丢两条，也不得重复两条）'
     if ($bmc.Count -eq 1) {
         Assert-Equal 'WARN' $bmc[0].status '两端同 id 冲突时严重者胜（WARN > PASS）'
@@ -220,7 +220,7 @@ Test-Case 'merge_conflict_severity_wins_and_counts' {
     }
     $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
     Assert-Contains $summary '合并冲突' 'summary 必须显式列出冲突'
-    Assert-Contains $summary 'BMC-001' 'summary 冲突段必须点名 id'
+    Assert-Contains $summary 'BMC-004' 'summary 冲突段必须点名 id'
     Assert-Contains $summary '状态统计：PASS 6 / WARN 2 / FAIL 1 / INFO 1 / SKIP 1（共 11 项）' '合并后五态计数'
 }
 
@@ -348,7 +348,7 @@ Test-Case 'merge_pack_two_tiers' {
     $evText = $evidence -join "`n"
     Assert-Contains $evText 'dmesg-mlx5.txt' '对外包含 FAIL 引用的证据'
     Assert-Contains $evText 'tainted.txt' '对外包含 WARN 引用的证据'
-    Assert-Contains $evText 'ipmitool-sel.txt' '对外包含合并后 BMC-001 引用的证据'
+    Assert-Contains $evText 'ipmitool-sel.txt' '对外包含合并后 BMC-004 引用的证据'
     Assert-NotContains $evText 'lscpu.txt' '对外包不得含 PASS 引用的证据'
     Assert-NotContains $evText 'unused-throughput.txt' '对外包不得含未被引用的证据'
     Assert-NotContains $evText 'redfish-power.json' '对外包不得含本次未被引用的带外证据'
@@ -407,7 +407,7 @@ Test-Case 'merge_baseline_diff_optional' {
     Assert-FileExists $diffPath '-BaselineDir 给定时必须产出 diff.txt'
     $diff = Read-TextUtf8 $diffPath
     Assert-Contains $diff '-- 判定变化 --' 'diff 必须按判定变化分段'
-    Assert-Contains $diff '退化：BMC-001' 'pre.json 的 BMC-001 INFO → 本次 WARN 应判为退化'
+    Assert-Contains $diff '退化：BMC-004' 'pre.json 的 BMC-004 INFO → 本次 WARN 应判为退化'
     Assert-Contains $diff '新增：NET-008' '只在本次出现的 FAIL 应记为新增'
     Assert-Contains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '基线' 'summary 必须提到基线对比'
 }

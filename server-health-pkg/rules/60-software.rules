@@ -10,7 +10,13 @@ SW-004|WARN|P2|sw.timesync|eq|unsynced|系统时间未同步|配置 NTP/chrony�
 SW-005|INFO|P3|sw.timesync|eq|unknown|时间同步状态无法判定|确认 systemd-timesyncd 或 chronyd 已安装并启用|docs/runbook/SW-005.md|无法判定时间同步，日志时序的可信度下降
 SW-006|WARN|P2|sw.pkg.mgr|eq|unknown|包管理器未知（dpkg 与 rpm 均缺失）|确认系统为 deb 还是 rpm 体系并装回对应工具（离线 rpm/deb）|docs/runbook/SW-006.md|无法做包完整性校验与依赖核对，问题定位手段缺失
 # 带内 IPMI：不可用本身只记 INFO（不是硬件故障），但必须提醒带外补采
+# 判定 id 口径（设计 §6，两端必须一致；BMC-00x 带内带外同一现象只能有一个 id/级别）：
+#   BMC-001 带内 IPMI 不可用（**只由带内产出**，Windows 侧 Collect-Bmc.ps1 不得使用该 id）
+#   BMC-002 传感器非 ok        BMC-003 PSU 冗余
+#   BMC-004 SEL Critical       BMC-005 采集降级（**只由带外产出**，本文件不设行）
+#   BMC-006 资产缺失/占位（带外为主；这里的行只作 SKIP 兜底：带内不产 bmc.asset.problem → 恒 SKIP）
 BMC-001|INFO|P2|bmc.available|eq|no|带内 IPMI 不可用（无 /dev/ipmi0 或无 ipmitool）|用 Windows 侧 Collect-Bmc.ps1 做带外采集；或加载 ipmi 驱动、安装 ipmitool|docs/runbook/BMC-001.md|带内拿不到 SEL 与传感器，硬件告警只剩 OS 侧视角
 BMC-002|WARN|P2|bmc.sensor.{inst}.status|ne|ok|BMC 传感器状态不是 ok|ipmitool sensor list 看具体传感器读数；按部件（风扇/电源/温度）现场检查|docs/runbook/BMC-002.md|传感器告警预示部件异常，可能已触发降频或保护
 BMC-003|WARN|P1|bmc.psu.redundancy|eq|degraded|PSU 冗余降级|检查两路市电与电源模块状态；更换故障 PSU 并复核冗余|docs/runbook/BMC-003.md|失去冗余后单路故障即整机掉电
-BMC-004|WARN|P1|bmc.sel.critical.count|gt|0|SEL 中存在 Critical 级事件|ipmitool sel elist 按时间线定位；与本次巡检时间对齐看是否仍在恶化|docs/runbook/BMC-004.md|SEL 记录硬件级事件，可能已造成降级或后续会复发
+BMC-004|FAIL|P0|bmc.sel.critical.count|gt|0|SEL 中存在 Critical 级事件|ipmitool sel elist 按时间线定位；与本次巡检时间对齐看是否仍在恶化|docs/runbook/BMC-004.md|SEL 记录硬件级事件，可能已造成降级或后续会复发
+BMC-006|WARN|P2|bmc.asset.problem|regex|.|BMC 资产信息缺失或为占位值|在 BMC Web 复核 FRU/Inventory；必要时补录资产信息（不改硬件）|docs/runbook/BMC-006.md|资产信息缺失会影响报修与资产核对，也可能说明 BMC FRU 未烧录

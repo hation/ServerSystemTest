@@ -20,18 +20,26 @@
 # 跨任务契约（与 Linux 侧 lib/facts.sh / lib/collect-bmc.sh 对齐，改动需评审）：
 #   - fact 的 source 白名单（带外只用两个）：redfish | oob-ipmi；key 只允许 [A-Za-z0-9._:-]
 #   - bmc 域 key 与带内采集器同名（规则可复用）：bmc.available / bmc.sel.critical.count /
-#     bmc.sensor.<name>.status / bmc.psu.count / bmc.psu.redundancy
+#     bmc.sel.deasserted.count / bmc.sensor.<name>.status / bmc.psu.count / bmc.psu.redundancy
 #   - 带外专有 key（带内没有，供报告与追溯）：bmc.protocol / bmc.requests.count /
-#     bmc.asset.model / bmc.asset.serial / bmc.firmware.count
-#   - 读不到就**不写该行**（判定层缺 key 退 SKIP），绝不写 0 条 critical 这类假 0
+#     bmc.asset.model / bmc.asset.serial / bmc.asset.problem / bmc.firmware.count
+#   - 读不到就**不写该行**（判定层缺 key 退 SKIP），绝不写 0 条 critical 这类假 0；
+#     SEL 响应带 Members@odata.nextLink（分页）时同样不写 bmc.sel.critical.count
 #   - findings 11 列与 Linux 侧 rules_run 输出一致
+#
+# 判定 id 口径（设计 §6 + rules/60-software.rules **唯一口径**，两端必须一致）：
+#   BMC-002 传感器非 ok（WARN/P2）        BMC-003 PSU 冗余 degraded（WARN/P1）
+#   BMC-004 SEL Critical（FAIL/P0）       BMC-005 采集降级（WARN/P2，只属带外）
+#   BMC-006 资产缺失/占位（WARN/P2，规则侧为 SKIP 兜底行）
+#   BMC-001 = 带内 IPMI 不可用，**只由带内产出**，带外不得使用该 id
 #
 # 硬约束（违背即返工）：
 #   - 只读：Redfish 只发 GET；IPMI 只用 mc info / fru print / sel elist / sensor list / sdr type
 #     （禁止 power/sel clear/sdr set/sensor thresh 等任何写操作）
-#   - 单次运行最多 40 个请求（-MaxRequests），每资源只取一次，失败重试 1 次后停止
-#   - 口令/令牌/Authorization 不打印、不落盘；raw 落盘前逐行脱敏
-#   - 退出码：0 无 FAIL；1 存在 FAIL；2 参数或运行错误
+#   - 单次运行最多 40 个请求（-MaxRequests，超过自动钳到 40），每资源只取一次，失败重试 1 次后停止
+#   - 口令/令牌/Authorization 不打印、不落盘；raw 落盘前逐行脱敏；
+#     IPMI 口令只经 `-E` + $env:IPMI_PASSWORD 传给子进程，不上命令行、不进异常消息
+#   - 退出码：0 无 FAIL；1 存在 FAIL；2 参数或运行错误（含未预期异常）
 #   - 不引入外部依赖：没有 ipmitool.exe 时优雅 SKIP 并说明原因（不报错、不假绿）
 
 [CmdletBinding()]
@@ -95,15 +103,21 @@ $script:IpmiReason = ''
 $script:Source = ''
 $script:Degraded = New-Object System.Collections.Generic.List[string]
 $script:Assets = @{}
+$script:AssetProblem = ''
 $script:Sensors = New-Object System.Collections.Generic.List[object]
+$script:SensorDegraded = New-Object System.Collections.Generic.List[string]
 $script:SelCount = $null
 $script:SelTotal = $null
+$script:SelDeasserted = $null
+$script:SelPaged = $false
+$script:SelEvidence = ''
 $script:PsuCount = $null
 $script:PsuRedundancy = ''
 $script:FirmwareCount = $null
 $script:Facts = New-Object System.Collections.Generic.List[object]
 $script:Findings = New-Object System.Collections.Generic.List[object]
 $script:PlainPassword = ''
+$script:RawLineCache = @{}
 
 # ---------------------------------------------------------------------------
 # 基础工具：日志 / 文本归一 / 脱敏
@@ -234,10 +248,14 @@ function Read-FileText {
     return [IO.File]::ReadAllText($Path, $script:Utf8NoBom)
 }
 
-# Add-RequestLog <资源> <结果>：请求流水（不含任何凭据，可安全进交付包）
+# Add-RequestLog <资源> <结果> [通道]：请求流水（不含任何凭据，可安全进交付包）
+#   通道必须写该请求**实际走的**通道（redfish / oob-ipmi）：Redfish 401 回退 IPMI 后，
+#   若仍按 -Protocol 标注，流水会显示成"2 Redfish mc info"，误导只读审计。
 function Add-RequestLog {
-    param([string]$Resource, [string]$Result)
-    $fields = @([string]$script:Requests, $script:Protocol, (ConvertTo-SingleLine $Resource), (ConvertTo-SingleLine $Result))
+    param([string]$Resource, [string]$Result, [string]$Channel = '')
+    $ch = $Channel
+    if ([string]::IsNullOrWhiteSpace($ch)) { $ch = $script:Protocol }
+    $fields = @([string]$script:Requests, $ch, (ConvertTo-SingleLine $Resource), (ConvertTo-SingleLine $Result))
     $line = ($fields -join "`t") + "`n"
     [IO.File]::AppendAllText($script:RequestLog, $line, $script:Utf8NoBom)
 }
@@ -341,7 +359,7 @@ function Invoke-RedfishResource {
         $res = Invoke-TransportOnce $Path
 
         if ($res.Ok) {
-            Add-RequestLog $Path ([string]$res.Status)
+            Add-RequestLog $Path ([string]$res.Status) 'redfish'
             $rawPath = Save-Raw $RawName $res.Text
             $json = ConvertFrom-JsonSafe $res.Text
             if ($null -eq $json) {
@@ -352,7 +370,7 @@ function Invoke-RedfishResource {
             return [pscustomobject]@{ Ok = $true; Status = $res.Status; Json = $json; Text = $res.Text; Reason = '' }
         }
 
-        Add-RequestLog $Path $res.Reason
+        Add-RequestLog $Path $res.Reason 'redfish'
         $last = $res
 
         # 认证失败与不存在的资源重试没有意义，直接停
@@ -399,9 +417,39 @@ function ConvertFrom-Health {
     }
 }
 
-# Add-Sensor <名称> <Health> <raw 文件> <明细>：同名传感器只写一次（与带内采集器一致）
+# Find-RawLine <raw 文件名> <片段>：该片段在 raw 文件里首次出现的 1 基行号；找不到返回 0
+#   证据行号必须能落到真实行（与带内 lib/collect-bmc.sh 用 NR 的口径一致），
+#   取不到才由 New-Evidence 退到 :1 并保留 excerpt 说明。
+function Find-RawLine {
+    param([string]$RawFile, [string]$Needle)
+    if ([string]::IsNullOrEmpty($Needle)) { return 0 }
+    $lines = $null
+    if ($script:RawLineCache.ContainsKey($RawFile)) {
+        $lines = $script:RawLineCache[$RawFile]
+    } else {
+        $lines = @()
+        $path = Join-Path $script:RawDir $RawFile
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $lines = @([IO.File]::ReadAllText($path, $script:Utf8NoBom) -split "`n")
+        }
+        $script:RawLineCache[$RawFile] = $lines
+    }
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        if ($lines[$i].Contains($Needle)) { return ($i + 1) }
+    }
+    return 0
+}
+
+# New-Evidence <raw 文件名> <行号>：行号有效就写真实行，否则退 :1
+function New-Evidence {
+    param([string]$RawFile, [int]$Line = 0)
+    if ($Line -lt 1) { $Line = 1 }
+    return ('raw/{0}:{1}' -f $RawFile, $Line)
+}
+
+# Add-Sensor <名称> <Health> <raw 文件> <明细> [行号]：同名传感器只写一次（与带内采集器一致）
 function Add-Sensor {
-    param([string]$Name, [string]$Health, [string]$RawFile, [string]$Detail)
+    param([string]$Name, [string]$Health, [string]$RawFile, [string]$Detail, [int]$Line = 0)
     $status = ConvertFrom-Health $Health
     if ($status -eq '') { return }
     $key = ConvertTo-SafeKey $Name
@@ -409,8 +457,9 @@ function Add-Sensor {
     foreach ($s in $script:Sensors) {
         if ($s.Key -ceq $key) { return }
     }
-    $evidence = 'raw/{0}:1' -f $RawFile
-    [void]$script:Sensors.Add([pscustomobject]@{ Key = $key; Status = $status; Detail = $Detail; Evidence = $evidence })
+    if ($Line -lt 1) { $Line = Find-RawLine $RawFile ('"' + $Name + '"') }
+    if ($Line -lt 1) { $Line = Find-RawLine $RawFile $Name }
+    [void]$script:Sensors.Add([pscustomobject]@{ Key = $key; Status = $status; Detail = $Detail; Evidence = (New-Evidence $RawFile $Line) })
 }
 
 # Set-AssetsFromSystem <System JSON> <raw 文件>
@@ -468,13 +517,20 @@ function Set-SensorsFromPower {
         }
     }
     # 有 PSU 状态缺失时不判冗余（宁可 SKIP，不可假 ok）
-    if ($known -eq $supplies.Count) {
-        if ($bad -gt 0) {
-            $script:PsuRedundancy = 'degraded'
-            $script:Assets['psu_bad'] = $firstBad
-        } else {
-            $script:PsuRedundancy = 'ok'
-        }
+    if ($known -ne $supplies.Count) { return }
+    # 只有 1 个 PSU 就没有"冗余"可比：判 ok 等于说"冗余正常"（假绿）
+    if ($supplies.Count -lt 2) {
+        $script:PsuRedundancy = 'unknown'
+        Save-Reason 'oob-psu-single.txt' ('仅 1 个 PSU（{0}），无可比冗余 → bmc.psu.redundancy=unknown（BMC-003 退 SKIP，不当成冗余正常）' -f (Get-PropText $supplies[0] 'Name'))
+        return
+    }
+    if ($bad -gt 0) {
+        $script:PsuRedundancy = 'degraded'
+        $script:Assets['psu_bad'] = $firstBad
+        $script:Assets['psu_bad_line'] = Find-RawLine $RawFile ('"' + $firstBad + '"')
+    } else {
+        $script:PsuRedundancy = 'ok'
+        $script:Assets['psu_bad_line'] = Find-RawLine $RawFile ('"' + (Get-PropText $supplies[0] 'Name') + '"')
     }
 }
 
@@ -491,15 +547,34 @@ function Set-SelFromEntries {
         return
     }
     $arr = @($members)
+    if ($null -eq $total) { $script:SelTotal = $arr.Count }
+
+    # 分页：只取到首页，后面的条目一条都没看过 → **不写** critical 计数（写首页算出的 0 是假绿 P0）
+    $nextLink = Get-Prop $EntriesJson 'Members@odata.nextLink'
+    if ($null -ne $nextLink -and ([string]$nextLink).Trim() -ne '') {
+        $script:SelPaged = $true
+        [void]$script:Degraded.Add('SEL 分页，仅取首页，Critical 未全量判定')
+        Save-Reason 'redfish-sel-paged.txt' ('SEL 条目共 {0} 条，响应带 Members@odata.nextLink（分页）；本次只取首页 {1} 条 → 不写 bmc.sel.critical.count（BMC-004 退 SKIP，不当成 0 条）' -f $script:SelTotal, $arr.Count)
+        return
+    }
+
     $critical = 0
+    $deasserted = 0
+    $firstCritical = ''
     foreach ($e in $arr) {
-        if ((Get-PropText $e 'Severity') -eq 'Critical') { $critical++ }
+        if ((Get-PropText $e 'Severity') -ne 'Critical') { continue }
+        # Deasserted（告警已消除）不是"正在发生"的 Critical，单记一条数，避免验收期误报 P0
+        $msg = (Get-PropText $e 'Message') + ' ' + (Get-PropText $e 'MessageId')
+        if ($msg -match '(?i)deassert|deasserted|cleared|resolved') { $deasserted++; continue }
+        $critical++
+        if ($firstCritical -eq '') { $firstCritical = Get-PropText $e 'Name' }
     }
     $script:SelCount = $critical
-    if ($null -eq $total) { $script:SelTotal = $arr.Count }
-    if ($null -ne (Get-Prop $EntriesJson 'Members@odata.nextLink')) {
-        [void]$script:Degraded.Add('SEL 条目存在分页（nextLink），本次只取了第一页')
-    }
+    $script:SelDeasserted = $deasserted
+    $line = 0
+    if ($firstCritical -ne '') { $line = Find-RawLine $RawFile ('"' + $firstCritical + '"') }
+    if ($line -lt 1) { $line = Find-RawLine $RawFile '"Severity": "Critical"' }
+    $script:SelEvidence = New-Evidence $RawFile $line
 }
 
 # Invoke-RedfishCollect：按 DMTF 标准路径只读采集（每资源只取一次）
@@ -552,13 +627,20 @@ function Invoke-RedfishCollect {
 
         $thermal = Invoke-RedfishResource $thermalRef 'redfish-thermal.json' 'Thermal'
         if ($thermal.Ok) { Set-SensorsFromThermal $thermal.Json 'redfish-thermal.json' }
-        else { [void]$script:Degraded.Add('Thermal 资源采集失败，传感器判定退 SKIP') }
+        else {
+            [void]$script:Degraded.Add('Thermal 资源采集失败，传感器判定退 SKIP')
+            [void]$script:SensorDegraded.Add('Thermal 资源采集失败（温度/风扇传感器缺失）')
+        }
 
         $power = Invoke-RedfishResource $powerRef 'redfish-power.json' 'Power'
         if ($power.Ok) { Set-SensorsFromPower $power.Json 'redfish-power.json' }
-        else { [void]$script:Degraded.Add('Power 资源采集失败，PSU 判定退 SKIP') }
+        else {
+            [void]$script:Degraded.Add('Power 资源采集失败，PSU 判定退 SKIP')
+            [void]$script:SensorDegraded.Add('Power 资源采集失败（电压/PSU 传感器缺失）')
+        }
     } else {
         [void]$script:Degraded.Add('取不到 Chassis，Thermal/Power 未采集')
+        [void]$script:SensorDegraded.Add('取不到 Chassis（温度/风扇/电压传感器均未采集）')
     }
 
     # 3) Managers → BMC 固件版本
@@ -596,9 +678,9 @@ function Invoke-RedfishCollect {
         $entriesPath = $selRef.TrimEnd('/') + '/Entries?$top=200'
         $entries = Invoke-RedfishResource $entriesPath 'redfish-sel-entries.json' 'SEL 条目'
         if ($entries.Ok) { Set-SelFromEntries $entries.Json 'redfish-sel-entries.json' }
-        else { [void]$script:Degraded.Add('SEL 条目采集失败，BMC-001 退 SKIP') }
+        else { [void]$script:Degraded.Add('SEL 条目采集失败，BMC-004 退 SKIP') }
     } else {
-        [void]$script:Degraded.Add('取不到 SEL 日志服务，BMC-001 退 SKIP')
+        [void]$script:Degraded.Add('取不到 SEL 日志服务，BMC-004 退 SKIP')
     }
 
     # 5) 固件清单（可选资源：缺失不算降级，只影响固件条数）
@@ -657,26 +739,40 @@ function Invoke-IpmiProcess {
     }
     $argLine = ($quoted -join ' ')
 
-    $tmpOut = Join-Path $env:TEMP ('sh-ipmi-' + [guid]::NewGuid().ToString('N') + '.out')
-    $tmpErr = Join-Path $env:TEMP ('sh-ipmi-' + [guid]::NewGuid().ToString('N') + '.err')
     $oldPass = $env:IPMI_PASSWORD
+    $proc = $null
+    $outTask = $null
+    $errTask = $null
     try {
         if ($script:PlainPassword -ne '') { $env:IPMI_PASSWORD = $script:PlainPassword }
-        $proc = Start-Process -FilePath $exe -ArgumentList $argLine -PassThru -NoNewWindow `
-            -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -ErrorAction Stop
-        $proc.EnableRaisingEvents = $true
+        # 必须用 ProcessStartInfo 而不是 Start-Process：PS 5.1 里 Start-Process -PassThru 的
+        # ExitCode 取不到（恒为 $null），会让 `$proc.ExitCode -ne 0` 永远成立 → 每次 IPMI 都假失败。
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = $exe
+        $psi.Arguments = $argLine
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $true
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $proc = New-Object System.Diagnostics.Process
+        $proc.StartInfo = $psi
+        [void]$proc.Start()
+        # 先异步读走管道，再等退出：ipmitool sensor list 输出远大于管道缓冲，先 WaitForExit 会死锁
+        $outTask = $proc.StandardOutput.ReadToEndAsync()
+        $errTask = $proc.StandardError.ReadToEndAsync()
         $ms = [int]([Math]::Max(1, $script:TimeoutSec) * 1000)
         if (-not $proc.WaitForExit($ms)) {
             try { & taskkill.exe /PID $proc.Id /T /F 2>$null | Out-Null } catch { }
             try { $proc.Kill() } catch { }
             return [pscustomobject]@{ Ok = $false; Text = ''; Reason = ('ipmitool 超时（超过 {0} 秒）' -f $script:TimeoutSec) }
         }
-        $outText = ''
-        if (Test-Path -LiteralPath $tmpOut) { $outText = [IO.File]::ReadAllText($tmpOut) }
-        $errText = ''
-        if (Test-Path -LiteralPath $tmpErr) { $errText = [IO.File]::ReadAllText($tmpErr) }
-        if ($proc.ExitCode -ne 0) {
-            $reason = ('ipmitool 退出码 {0}' -f $proc.ExitCode)
+        [void]$proc.WaitForExit()
+        $outText = [string]$outTask.Result
+        $errText = [string]$errTask.Result
+        $code = $proc.ExitCode
+        if ($null -eq $code) { $code = 0 }
+        if ([int]$code -ne 0) {
+            $reason = ('ipmitool 退出码 {0}' -f $code)
             if ($errText.Trim() -ne '') { $reason = $reason + '：' + $errText.Trim() }
             return [pscustomobject]@{ Ok = $false; Text = ($outText + $errText); Reason = $reason }
         }
@@ -684,9 +780,8 @@ function Invoke-IpmiProcess {
     } catch {
         return [pscustomobject]@{ Ok = $false; Text = ''; Reason = ('ipmitool 启动失败：' + $_.Exception.Message) }
     } finally {
+        if ($null -ne $proc) { try { $proc.Dispose() } catch { } }
         if ($null -eq $oldPass) { Remove-Item Env:IPMI_PASSWORD -ErrorAction SilentlyContinue } else { $env:IPMI_PASSWORD = $oldPass }
-        Remove-Item -LiteralPath $tmpOut -Force -ErrorAction SilentlyContinue
-        Remove-Item -LiteralPath $tmpErr -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -708,17 +803,17 @@ function Invoke-IpmiCommand {
     if ($script:UseMock) {
         $file = Join-Path (Join-Path $script:MockRoot 'ipmi') ($MockName + '.txt')
         if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
-            Add-RequestLog $Resource '夹具缺该命令输出'
+            Add-RequestLog $Resource '夹具缺该命令输出' 'oob-ipmi'
             return [pscustomobject]@{ Ok = $false; Text = ''; Reason = '夹具缺该命令输出' }
         }
         $text = Read-FileText $file
-        Add-RequestLog $Resource '200'
+        Add-RequestLog $Resource '200' 'oob-ipmi'
         [void](Save-Raw $RawName $text)
         return [pscustomobject]@{ Ok = $true; Text = $text; Reason = '' }
     }
 
     $res = Invoke-IpmiProcess $CommandArgs
-    Add-RequestLog $Resource $res.Reason
+    Add-RequestLog $Resource $res.Reason 'oob-ipmi'
     if (-not $res.Ok) {
         if ($res.Text -ne '') { [void](Save-Raw $RawName $res.Text) }
         return [pscustomobject]@{ Ok = $false; Text = $res.Text; Reason = $res.Reason }
@@ -727,16 +822,17 @@ function Invoke-IpmiCommand {
     return [pscustomobject]@{ Ok = $true; Text = $res.Text; Reason = '' }
 }
 
-# Add-IpmiSensor <名称> <ipmitool 状态码> <raw 文件>：状态码本身已是 ok/nc/cr/... 口径
+# Add-IpmiSensor <名称> <ipmitool 状态码> <raw 文件> <明细> [行号]：状态码本身已是 ok/nc/cr/... 口径
 function Add-IpmiSensor {
-    param([string]$Name, [string]$Status, [string]$RawFile, [string]$Detail)
+    param([string]$Name, [string]$Status, [string]$RawFile, [string]$Detail, [int]$Line = 0)
     $key = ConvertTo-SafeKey $Name
     if ($key -eq '') { return }
     foreach ($s in $script:Sensors) {
         if ($s.Key -ceq $key) { return }
     }
+    if ($Line -lt 1) { $Line = Find-RawLine $RawFile $Name }
     [void]$script:Sensors.Add([pscustomobject]@{
-        Key = $key; Status = $Status; Detail = $Detail; Evidence = ('raw/{0}:1' -f $RawFile)
+        Key = $key; Status = $Status; Detail = $Detail; Evidence = (New-Evidence $RawFile $Line)
     })
 }
 
@@ -755,7 +851,7 @@ function Invoke-IpmiCollect {
 
     $mc = Invoke-IpmiCommand 'mc info' 'mc-info' 'ipmi-mc-info.txt' @('mc', 'info')
     if (-not $mc.Ok) {
-        $script:IpmiReason = ('mc info 失败（已重试 1 次）：' + $mc.Reason)
+        $script:IpmiReason = ('mc info 失败：' + $mc.Reason)
         Save-Reason 'oob-ipmi-unreachable.txt' ('IPMI 探活失败：{0}；bmc.available=no，后续 SEL/传感器/PSU 请求全部放弃。' -f $mc.Reason)
         Write-Warn2 ('ipmitool mc info 失败（{0}）→ IPMI 通道不可用' -f $mc.Reason)
         return
@@ -789,38 +885,62 @@ function Invoke-IpmiCollect {
     if ($sel.Ok) {
         $total = 0
         $critical = 0
+        $deasserted = 0
+        $critLine = 0
+        $lineNo = 0
         foreach ($line in ($sel.Text -split "`n")) {
+            $lineNo++
             if ($line.IndexOf('|') -lt 0) { continue }
             $total++
             if ($line -match '(?i)non-?critical') { continue }
-            if ($line -match '(?i)(?<![A-Za-z0-9_-])critical') { $critical++ }
+            if ($line -notmatch '(?i)(?<![A-Za-z0-9_-])critical') { continue }
+            # Deasserted（告警消除）不是正在发生的 Critical，单记一条数
+            if ($line -match '(?i)deassert|cleared|resolved') { $deasserted++; continue }
+            $critical++
+            if ($critLine -eq 0) { $critLine = $lineNo }
         }
         $script:SelCount = $critical
         $script:SelTotal = $total
+        $script:SelDeasserted = $deasserted
+        $script:SelEvidence = New-Evidence 'ipmi-sel-elist.txt' $critLine
     } else {
-        [void]$script:Degraded.Add('sel elist 失败，BMC-001 退 SKIP')
+        [void]$script:Degraded.Add('sel elist 失败，BMC-004 退 SKIP')
     }
 
     $sensors = Invoke-IpmiCommand 'sensor list' 'sensor-list' 'ipmi-sensor-list.txt' @('sensor', 'list')
     if ($sensors.Ok) {
+        $lineNo = 0
+        $parsed = 0
         foreach ($line in ($sensors.Text -split "`n")) {
+            $lineNo++
             $cols = $line -split '\|'
             if ($cols.Count -lt 4) { continue }
             $name = $cols[0].Trim()
             $status = $cols[3].Trim()
             if ($name -eq '') { continue }
             if ($status -notmatch '^(ok|nc|cr|nr|lnr|lcr|lnc|unc|ucr|unr)$') { continue }
-            Add-IpmiSensor $name $status 'ipmi-sensor-list.txt' ('{0} = {1}' -f $name, $status)
+            $before = $script:Sensors.Count
+            Add-IpmiSensor $name $status 'ipmi-sensor-list.txt' ('{0} = {1}' -f $name, $status) $lineNo
+            if ($script:Sensors.Count -gt $before) { $parsed++ }
+        }
+        if ($parsed -eq 0) {
+            [void]$script:SensorDegraded.Add('sensor list 没有可判定的状态行（全是 na/ns 或离散值）')
+            Save-Reason 'ipmi-sensors-skip.txt' 'sensor list 没有可判定的状态行（全是 na/ns 或离散值）→ 未写 bmc.sensor.*，BMC-002 退 SKIP'
         }
     } else {
         [void]$script:Degraded.Add('sensor list 失败，传感器判定退 SKIP')
+        [void]$script:SensorDegraded.Add('sensor list 失败（传感器状态未采到）')
     }
 
     $psu = Invoke-IpmiCommand 'sdr type Power Supply' 'sdr-psu' 'ipmi-sdr-psu.txt' @('sdr', 'type', 'Power Supply')
     if ($psu.Ok) {
         $count = 0
         $bad = 0
+        $badLine = 0
+        $firstLine = 0
+        $lineNo = 0
         foreach ($line in ($psu.Text -split "`n")) {
+            $lineNo++
             $cols = $line -split '\|'
             if ($cols.Count -lt 3) { continue }
             $name = $cols[0].Trim()
@@ -828,13 +948,24 @@ function Invoke-IpmiCollect {
             if ($name -eq '') { continue }
             if ($status -notmatch '^(ok|nc|cr|nr|lnr|lcr|lnc|unc|ucr|unr)$') { continue }
             $count++
-            if ($status -ne 'ok') { $bad++ }
+            if ($firstLine -eq 0) { $firstLine = $lineNo }
+            if ($status -ne 'ok') {
+                $bad++
+                if ($badLine -eq 0) { $badLine = $lineNo }
+            }
         }
-        if ($count -gt 0) {
-            $script:PsuCount = $count
-            if ($bad -gt 0) { $script:PsuRedundancy = 'degraded' } else { $script:PsuRedundancy = 'ok' }
-        } else {
+        if ($count -eq 0) {
             [void]$script:Degraded.Add('SDR 里没有 Power Supply 行，PSU 判定退 SKIP')
+        } elseif ($count -lt 2) {
+            # 单 PSU 没有冗余可比：判 ok 等于说"冗余正常"（假绿）
+            $script:PsuCount = $count
+            $script:PsuRedundancy = 'unknown'
+            $script:Assets['psu_bad_line'] = $firstLine
+            Save-Reason 'oob-psu-single.txt' ('仅 1 个 PSU（SDR 只有 1 行 Power Supply），无可比冗余 → bmc.psu.redundancy=unknown（BMC-003 退 SKIP，不当成冗余正常）')
+        } else {
+            $script:PsuCount = $count
+            $script:Assets['psu_bad_line'] = $badLine
+            if ($bad -gt 0) { $script:PsuRedundancy = 'degraded' } else { $script:PsuRedundancy = 'ok' }
         }
     } else {
         [void]$script:Degraded.Add('sdr type "Power Supply" 失败，PSU 判定退 SKIP')
@@ -842,7 +973,7 @@ function Invoke-IpmiCollect {
 }
 
 # ---------------------------------------------------------------------------
-# 判定（仅带外，BMC-001..BMC-005）
+# 判定（仅带外：BMC-002..BMC-006；BMC-001 只属带内，见 rules/60-software.rules）
 # ---------------------------------------------------------------------------
 
 # New-TsvLine <key> <value> <source> <evidence> <excerpt>：5 列 TSV，字段内制表/换行压成空格
@@ -891,79 +1022,108 @@ function Publish-Verdicts {
     $available = ($script:RedfishOk -or $script:IpmiOk)
     $runbookBase = 'docs/runbook/'
 
+    # 判定 id 与 rules/60-software.rules 一一对应（同一现象两端同 id、同 status/severity）
     $selEvidence = 'raw/redfish-sel-entries.json:1'
     $psuEvidence = 'raw/redfish-power.json:1'
     if ($src -eq 'oob-ipmi') {
         $selEvidence = 'raw/ipmi-sel-elist.txt:1'
         $psuEvidence = 'raw/ipmi-sdr-psu.txt:1'
     }
+    if ($script:SelEvidence -ne '') { $selEvidence = $script:SelEvidence }
+    if ($null -ne $script:PsuCount -and $script:Assets['psu_bad_line']) {
+        $psuLine = [int]$script:Assets['psu_bad_line']
+        if ($psuLine -lt 1) { $psuLine = 1 }
+        if ($src -eq 'oob-ipmi') { $psuEvidence = New-Evidence 'ipmi-sdr-psu.txt' $psuLine }
+        else { $psuEvidence = New-Evidence 'redfish-power.json' $psuLine }
+    }
 
-    # BMC-001 SEL Critical
-    if ($null -ne $script:SelCount) {
+    # BMC-004 SEL Critical（与带内同一 id：rules BMC-004 = FAIL/P0）
+    if ($script:SelPaged) {
+        New-Finding 'BMC-004' 'SKIP' 'P0' 'BMC SEL Critical 事件未判定（分页未全量）' `
+            'SEL 分页，仅取首页，Critical 未全量判定' '期望：0 条 Critical' `
+            'raw/redfish-sel-paged.txt:1' 'SEL 明细不完整，不能据此判定"无 Critical"' `
+            '在 BMC Web 导出完整 SEL，或确认 Redfish 支持一次返回全部条目后重采' `
+            ($runbookBase + 'BMC-004.md') $src
+    } elseif ($null -ne $script:SelCount) {
+        $deassertedNote = ''
+        if ($null -ne $script:SelDeasserted -and [int]$script:SelDeasserted -gt 0) {
+            $deassertedNote = ('（另有 Deasserted（告警已消除）{0} 条未计入）' -f $script:SelDeasserted)
+        }
         if ($script:SelCount -gt 0) {
-            New-Finding 'BMC-001' 'FAIL' 'P0' 'BMC SEL 存在 Critical 事件' `
-                ('SEL 条目 {0} 条，其中 Critical {1} 条' -f $script:SelTotal, $script:SelCount) `
+            New-Finding 'BMC-004' 'FAIL' 'P0' 'BMC SEL 存在 Critical 事件' `
+                ('SEL 条目 {0} 条，其中 Critical {1} 条{2}' -f $script:SelTotal, $script:SelCount, $deassertedNote) `
                 '期望：0 条 Critical' $selEvidence `
                 'Critical 事件可能对应硬件故障（供电/温度/内存），需要现场核实' `
                 '在 BMC Web 导出 SEL 明细，按时间点核对；结合本文档的 RAS/温度判定交叉验证' `
-                ($runbookBase + 'BMC-001.md') $src
+                ($runbookBase + 'BMC-004.md') $src
         } else {
-            New-Finding 'BMC-001' 'PASS' 'P0' 'BMC SEL 无 Critical 事件' `
-                ('SEL 条目 {0} 条，Critical 0 条' -f $script:SelTotal) `
+            New-Finding 'BMC-004' 'PASS' 'P0' 'BMC SEL 无 Critical 事件' `
+                ('SEL 条目 {0} 条，Critical 0 条{1}' -f $script:SelTotal, $deassertedNote) `
                 '期望：0 条 Critical' $selEvidence `
-                '无带外告警事件' '无需处理' ($runbookBase + 'BMC-001.md') $src
+                '无带外告警事件' '无需处理' ($runbookBase + 'BMC-004.md') $src
         }
     } else {
         $reason = '未采到 SEL 明细（Redfish LogServices/Entries 或 ipmitool sel elist 失败）'
-        New-Finding 'BMC-001' 'SKIP' 'P0' 'BMC SEL Critical 事件未判定' $reason '期望：0 条 Critical' `
+        New-Finding 'BMC-004' 'SKIP' 'P0' 'BMC SEL Critical 事件未判定' $reason '期望：0 条 Critical' `
             'raw/oob-requests.log:1' 'SEL 未知，不能排除带外告警' '检查 BMC 是否开放 SEL/LogServices 权限后重采' `
-            ($runbookBase + 'BMC-001.md') $src
+            ($runbookBase + 'BMC-004.md') $src
     }
 
-    # BMC-002 传感器非 ok
+    # BMC-002 传感器非 ok（与带内同一 id：rules BMC-002 = WARN/P2）
     $bad = @($script:Sensors | Where-Object { $_.Status -ne 'ok' })
-    $badCritical = @($script:Sensors | Where-Object { $_.Status -eq 'cr' })
     if ($bad.Count -gt 0) {
         $detail = (($bad | ForEach-Object { $_.Key + '=' + $_.Status }) -join '，')
-        $status = 'WARN'
-        $severity = 'P1'
-        if ($badCritical.Count -gt 0) { $status = 'FAIL'; $severity = 'P0' }
-        New-Finding 'BMC-002' $status $severity 'BMC 传感器存在非 ok 状态' `
+        New-Finding 'BMC-002' 'WARN' 'P2' 'BMC 传感器存在非 ok 状态' `
             ('异常传感器 {0} 个：{1}' -f $bad.Count, $detail) '期望：全部传感器 ok' $bad[0].Evidence `
             '传感器告警通常先于硬件失效出现，需要现场确认散热/供电/部件在位' `
             '在 BMC Web 查看该传感器读数与阈值；清理风道/更换故障风扇或 PSU 后复查' `
             ($runbookBase + 'BMC-002.md') $src
+    } elseif ($script:Sensors.Count -gt 0 -and $script:SensorDegraded.Count -gt 0) {
+        # 有来源没采到：能判定的都 ok 也不能说"传感器全部正常"
+        New-Finding 'BMC-002' 'WARN' 'P2' 'BMC 传感器来源降级' `
+            ('可判定传感器 {0} 个全部 ok，但来源降级：{1}' -f $script:Sensors.Count, ($script:SensorDegraded -join '；')) `
+            '期望：全部传感器 ok' 'raw/oob-requests.log:1' `
+            '未采到的传感器可能有告警，不能据此判定散热/供电正常' `
+            '检查 BMC 是否暴露 Thermal/Power 资源（或 sensor list 是否被限制）后重采' `
+            ($runbookBase + 'BMC-002.md') $src
     } elseif ($script:Sensors.Count -gt 0) {
-        New-Finding 'BMC-002' 'PASS' 'P1' 'BMC 传感器全部 ok' `
+        New-Finding 'BMC-002' 'PASS' 'P2' 'BMC 传感器全部 ok' `
             ('共 {0} 个可判定传感器，全部 ok' -f $script:Sensors.Count) '期望：全部传感器 ok' `
             'raw/oob-requests.log:1' '无传感器告警' '无需处理' ($runbookBase + 'BMC-002.md') $src
     } else {
-        New-Finding 'BMC-002' 'SKIP' 'P1' 'BMC 传感器状态未判定' `
+        New-Finding 'BMC-002' 'SKIP' 'P2' 'BMC 传感器状态未判定' `
             '未采到可判定的传感器状态（Thermal/Power 或 sensor list 失败，或全是 na/离散值）' `
             '期望：全部传感器 ok' 'raw/oob-requests.log:1' '传感器未知，不能排除散热/供电异常' `
             '检查 BMC 是否暴露 Thermal/Power 资源后重采' ($runbookBase + 'BMC-002.md') $src
     }
 
-    # BMC-003 PSU 冗余
+    # BMC-003 PSU 冗余（与带内同一 id：rules BMC-003 = WARN/P1）
     if ($script:PsuRedundancy -eq 'degraded') {
         $badName = $script:Assets['psu_bad']
         $actual = 'PSU 冗余丢失'
         if ($badName) { $actual = ('PSU 冗余丢失（首个异常：{0}）' -f $badName) }
-        New-Finding 'BMC-003' 'FAIL' 'P0' 'PSU 冗余丢失' $actual '期望：全部 PSU 状态 ok（冗余完整）' $psuEvidence `
+        New-Finding 'BMC-003' 'WARN' 'P1' 'PSU 冗余丢失' $actual '期望：全部 PSU 状态 ok（冗余完整）' $psuEvidence `
             '单路供电故障会导致整机掉电风险' '检查 PSU 指示灯/电源线/PDU；确认两个 PSU 都接在独立回路' `
             ($runbookBase + 'BMC-003.md') $src
     } elseif ($script:PsuRedundancy -eq 'ok') {
-        New-Finding 'BMC-003' 'PASS' 'P0' 'PSU 冗余正常' `
+        New-Finding 'BMC-003' 'PASS' 'P1' 'PSU 冗余正常' `
             ('{0} 个 PSU 全部 ok' -f $script:PsuCount) '期望：全部 PSU 状态 ok（冗余完整）' $psuEvidence `
             '供电冗余完整' '无需处理' ($runbookBase + 'BMC-003.md') $src
+    } elseif ($script:PsuRedundancy -eq 'unknown') {
+        # 只有 1 个 PSU：不存在"冗余"这回事，绝不能判"冗余正常"
+        New-Finding 'BMC-003' 'SKIP' 'P1' 'PSU 冗余未判定（单 PSU）' `
+            ('仅 1 个 PSU，无可比冗余（PSU 数={0}）' -f $script:PsuCount) '期望：全部 PSU 状态 ok（冗余完整）' `
+            'raw/oob-psu-single.txt:1' '供电冗余未知（单 PSU 机型可能本就无冗余）' `
+            '确认机型是否配双 PSU；若配双 PSU 但只识别到 1 个，检查 PSU 在位与 FRU' `
+            ($runbookBase + 'BMC-003.md') $src
     } else {
-        New-Finding 'BMC-003' 'SKIP' 'P0' 'PSU 冗余未判定' `
+        New-Finding 'BMC-003' 'SKIP' 'P1' 'PSU 冗余未判定' `
             '未采到 PSU 状态（Power.PowerSupplies 缺失、状态不全或 SDR 无 Power Supply 行）' `
             '期望：全部 PSU 状态 ok（冗余完整）' 'raw/oob-requests.log:1' '供电冗余未知' `
             '确认 BMC 是否暴露 PSU 状态后重采' ($runbookBase + 'BMC-003.md') $src
     }
 
-    # BMC-004 资产缺失
+    # BMC-006 资产缺失/占位（带外为主；rules/60-software.rules 里只是 SKIP 兜底行）
     $model = [string]$script:Assets['model']
     $serial = [string]$script:Assets['serial']
     $hasAssetKey = ($script:Assets.ContainsKey('model') -or $script:Assets.ContainsKey('serial'))
@@ -976,22 +1136,23 @@ function Publish-Verdicts {
     }
     $assetEvidence = 'raw/oob-requests.log:1'
     if ($script:Assets['raw']) { $assetEvidence = [string]$script:Assets['raw'] }
+    $script:AssetProblem = ($badFields -join '，')
     if (-not $available -or -not $hasAssetKey) {
         # 完全采不到（BMC 不可达 / 资源没采到）→ SKIP，不能把"没查到"报成"资产缺失"
-        New-Finding 'BMC-004' 'SKIP' 'P2' 'BMC 资产信息未采到' `
+        New-Finding 'BMC-006' 'SKIP' 'P2' 'BMC 资产信息未采到' `
             '未取到型号/序列号（BMC 不可达，或 System 资源 / fru print 失败）' '期望：型号与序列号均为真实值' `
             'raw/oob-requests.log:1' '资产信息未知' '确认 BMC 可达性与 Redfish 权限后重采' `
-            ($runbookBase + 'BMC-004.md') $src
+            ($runbookBase + 'BMC-006.md') $src
     } elseif ($badFields.Count -gt 0) {
-        New-Finding 'BMC-004' 'WARN' 'P2' 'BMC 资产信息缺失或为占位值' `
+        New-Finding 'BMC-006' 'WARN' 'P2' 'BMC 资产信息缺失或为占位值' `
             ('资产字段异常：' + ($badFields -join '，')) '期望：型号与序列号均为真实值' $assetEvidence `
             '资产信息缺失会影响报修与资产核对，也可能说明 BMC FRU 未烧录' `
             '在 BMC Web 复核 FRU/Inventory；必要时补录资产信息（不改硬件）' `
-            ($runbookBase + 'BMC-004.md') $src
+            ($runbookBase + 'BMC-006.md') $src
     } else {
-        New-Finding 'BMC-004' 'PASS' 'P2' 'BMC 资产信息完整' `
+        New-Finding 'BMC-006' 'PASS' 'P2' 'BMC 资产信息完整' `
             ('型号={0}，序列号={1}' -f $model, $serial) '期望：型号与序列号均为真实值' $assetEvidence `
-            '资产可用于报修与基线比对' '无需处理' ($runbookBase + 'BMC-004.md') $src
+            '资产可用于报修与基线比对' '无需处理' ($runbookBase + 'BMC-006.md') $src
     }
 
     # BMC-005 采集降级
@@ -1037,10 +1198,18 @@ function Save-AllOutputs {
         if ($script:Assets['serial']) {
             [void]$factLines.Add((New-TsvLine 'bmc.asset.serial' ([string]$script:Assets['serial']) $script:Source ([string]$script:Assets['raw']) ''))
         }
+        if ($script:AssetProblem -ne '') {
+            # 结论 key：rules/60-software.rules 的 BMC-006 用它触发（带内不产该 key，恒 SKIP）
+            [void]$factLines.Add((New-TsvLine 'bmc.asset.problem' $script:AssetProblem $script:Source ([string]$script:Assets['raw']) '资产字段异常（型号/序列号为空或占位值）'))
+        }
         if ($null -ne $script:SelCount) {
             $selRaw = 'raw/redfish-sel-entries.json:1'
             if ($script:Source -eq 'oob-ipmi') { $selRaw = 'raw/ipmi-sel-elist.txt:1' }
+            if ($script:SelEvidence -ne '') { $selRaw = $script:SelEvidence }
             [void]$factLines.Add((New-TsvLine 'bmc.sel.critical.count' ([string]$script:SelCount) $script:Source $selRaw ('SEL 条目 {0} 条，Critical {1} 条' -f $script:SelTotal, $script:SelCount)))
+            if ($null -ne $script:SelDeasserted) {
+                [void]$factLines.Add((New-TsvLine 'bmc.sel.deasserted.count' ([string]$script:SelDeasserted) $script:Source $selRaw ('Deasserted（告警已消除）{0} 条，不计入 Critical' -f $script:SelDeasserted)))
+            }
         }
         foreach ($s in $script:Sensors) {
             [void]$factLines.Add((New-TsvLine ('bmc.sensor.{0}.status' -f $s.Key) $s.Status $script:Source $s.Evidence $s.Detail))
@@ -1048,9 +1217,19 @@ function Save-AllOutputs {
         if ($null -ne $script:PsuCount) {
             $psuRaw = 'raw/redfish-power.json:1'
             if ($script:Source -eq 'oob-ipmi') { $psuRaw = 'raw/ipmi-sdr-psu.txt:1' }
+            if ($script:Assets['psu_bad_line']) {
+                $pl = [int]$script:Assets['psu_bad_line']
+                if ($pl -lt 1) { $pl = 1 }
+                if ($script:Source -eq 'oob-ipmi') { $psuRaw = New-Evidence 'ipmi-sdr-psu.txt' $pl }
+                else { $psuRaw = New-Evidence 'redfish-power.json' $pl }
+            }
             [void]$factLines.Add((New-TsvLine 'bmc.psu.count' ([string]$script:PsuCount) $script:Source $psuRaw ('PSU 传感器 {0} 个' -f $script:PsuCount)))
             if ($script:PsuRedundancy -ne '') {
-                [void]$factLines.Add((New-TsvLine 'bmc.psu.redundancy' $script:PsuRedundancy $script:Source $psuRaw ''))
+                if ($script:PsuRedundancy -eq 'unknown') {
+                    [void]$factLines.Add((New-TsvLine 'bmc.psu.redundancy' $script:PsuRedundancy $script:Source 'raw/oob-psu-single.txt:1' '仅 1 个 PSU，无可比冗余'))
+                } else {
+                    [void]$factLines.Add((New-TsvLine 'bmc.psu.redundancy' $script:PsuRedundancy $script:Source $psuRaw ''))
+                }
             }
         }
         if ($null -ne $script:FirmwareCount) {
@@ -1105,9 +1284,9 @@ function Save-AllOutputs {
     if ($envLines.Count -gt 0) { $envText = ($envLines -join "`n") + "`n" }
     Save-Text $script:EnvPath $envText
 
-    # findings.tsv：11 列
+    # findings.tsv：11 列（按 id 升序输出，保证同一份数据多次运行字节一致）
     $findingLines = New-Object System.Collections.Generic.List[string]
-    foreach ($f in $script:Findings) {
+    foreach ($f in @($script:Findings | Sort-Object -Property Id)) {
         $fields = @(
             (ConvertTo-SingleLine $f.Id), (ConvertTo-SingleLine $f.Status), (ConvertTo-SingleLine $f.Severity),
             (ConvertTo-SingleLine $f.Title), (ConvertTo-SingleLine $f.Actual), (ConvertTo-SingleLine $f.Expected),
@@ -1127,13 +1306,26 @@ $script:IpmiHost = ''
 $script:IpmiPort = 623
 $script:IpmiUser = ''
 $script:IpmiExe = ''
-$script:IpmiToolPath = ''
+# 注意：-IpmiToolPath 也是 param 变量（同名同域），这里**不能**再赋初值，
+# 否则会把用户传进来的路径覆盖成空串 → 现场传了 ipmitool.exe 仍报"找不到 ipmitool"（已踩过的坑）。
 $script:AuthHeader = ''
 
 function Exit-WithError {
     param([string]$Message, [int]$Code = 2)
     Write-Host ('[错误] ' + $Message)
     exit $Code
+}
+
+# ConvertFrom-SecurePassword <SecureString>：安全字符串转明文（用完由调用方尽快丢弃）
+function ConvertFrom-SecurePassword {
+    param([System.Security.SecureString]$Secure)
+    if ($null -eq $Secure) { return '' }
+    $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
+    try {
+        return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
+    } finally {
+        [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
+    }
 }
 
 # Resolve-BaseUrl <地址>：裸 IP/主机名补 https://；带 scheme 的基地址原样用（去掉尾部 /redfish 之后的路径）
@@ -1186,6 +1378,11 @@ function Invoke-Main {
     if ($MaxRequests -lt 1) {
         Exit-WithError ('-MaxRequests 必须 ≥ 1（设计红线：单次运行最多 40 个请求，当前 {0}）' -f $MaxRequests) 2
     }
+    if ($MaxRequests -gt 40) {
+        # 设计红线 40：超限不报错（不至于让现场跑不成），但必须钳住并说明
+        Write-Warn2 ('-MaxRequests {0} 超过设计红线 40，已按硬上限 40 执行' -f $MaxRequests)
+        $MaxRequests = 40
+    }
     if ($TimeoutSec -lt 1) {
         Exit-WithError '-TimeoutSec 必须 ≥ 1 秒' 2
     }
@@ -1236,14 +1433,14 @@ function Invoke-Main {
     $script:IpmiUser = $user.Trim()
 
     if ($null -ne $Password) {
-        $bstr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Password)
-        try {
-            $script:PlainPassword = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($bstr)
-        } finally {
-            [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($bstr)
-        }
+        $script:PlainPassword = ConvertFrom-SecurePassword $Password
     } elseif (-not [string]::IsNullOrEmpty($env:SH_BMC_PASS)) {
         $script:PlainPassword = [string]$env:SH_BMC_PASS
+    } elseif (-not $script:UseMock -and -not [Console]::IsInputRedirected -and $env:SH_BMC_NO_PROMPT -ne '1') {
+        # 只在"真的有人在终端前"时才交互读口令：自动化/管道（IsInputRedirected=$true）
+        # 或显式 SH_BMC_NO_PROMPT=1 时保持告警，绝不因为等输入把巡检挂死。
+        $sec = Read-Host ('请输入 BMC 口令（用户 {0}；输入不回显、不落盘、不打印）' -f $script:IpmiUser) -AsSecureString
+        $script:PlainPassword = ConvertFrom-SecurePassword $sec
     }
 
     if ($script:PlainPassword -eq '') {
@@ -1315,4 +1512,10 @@ function Invoke-Main {
     exit 0
 }
 
-Invoke-Main
+try {
+    Invoke-Main
+} catch {
+    # 未预期异常一律 exit 2（与"存在 FAIL=1"区分）：不能带着半截数据退出 0，也不能当成"BMC 正常"
+    Write-Host ('[错误] 带外采集异常中止（未产出完整判定，绝不能当成"BMC 正常"）：' + $_.Exception.Message)
+    exit 2
+}

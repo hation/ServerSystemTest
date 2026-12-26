@@ -2,6 +2,6 @@ CPU-001	PASS	P1	CPU 数量与 Profile 一致	2 路 64 核	期望：2 路 64 核	
 MEM-002	PASS	P1	内存容量与 Profile 一致	512GiB	期望：512GiB	raw/dmidecode-memory.txt:1-40	无	无需处理	docs/runbook/MEM-002.md	in-band
 NET-008	FAIL	P0	Mellanox 报告高温或固件致命错误	dmesg 命中 'High temperature (synd 0x10)' 与 'Fatal error'	期望：无 High temperature / Fatal error	raw/dmesg-mlx5.txt:12-35	固件进入 fatal，网口可能消失	检查 ASIC 温度/风扇/风道；换槽交叉验证	docs/runbook/NET-008.md	in-band
 SYS-002	WARN	P2	内核 taint 检查	tainted=1（unsigned module ps3stor）	期望：无 taint	raw/tainted.txt:1	提示建议 sudo 重跑	重签或移除该模块后复查	docs/runbook/SYS-002.md	in-band
-BMC-001	WARN	P3	BMC SEL 存在 Warning 事件	SEL 条目 12 条，其中 Critical 0 条、Warning 2 条	期望：0 条 Critical	raw/ipmitool-sel.txt:1-12	SEL 有告警	以带外判定为准，参考 BMC Web 明细	docs/runbook/BMC-001.md	in-band
+BMC-004	WARN	P1	SEL 中存在 Critical 级事件	SEL 条目 12 条，其中 Critical 1 条	期望：0 条 Critical	raw/ipmitool-sel.txt:1-12	SEL 记录硬件级事件，可能已造成降级或后续会复发	以带外判定为准，参考 BMC Web 明细	docs/runbook/BMC-004.md	in-band
 FIRM-001	SKIP	P2	固件版本未采到	未找到 dmidecode（命令不存在）	期望：可读	—	固件版本未知	安装 dmidecode 后重跑	docs/runbook/FIRM-001.md	in-band
 PROF-001	INFO	P3	无机型 Profile，按通用阈值判定	profile=generic	记录项	—	记录项	无需处理	docs/runbook/PROF-001.md	in-band

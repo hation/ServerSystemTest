@@ -266,6 +266,30 @@ fi' "$FIXTURES/bmc-present/bin/ipmitool")
     "降级证据指向出问题的 PSU 原始行"
 }
 
+# 只有 1 个 PSU：不存在"冗余"可比 → 不写 bmc.psu.redundancy（BMC-003 缺 key 退 SKIP）
+testcase_bmc_single_psu_not_redundant_ok() {
+  local RAW_DIR="$SH_TMP/raw-bmc-single-psu"
+  local SH_ROOT="$FIXTURES/bmc-present/root"
+  local log="$SH_TMP/bmc-calls-single.txt"
+  : >"$log"
+  export BMC_CALL_LOG="$log"
+  local bin
+  bin=$(_sw_fake_cmd "$SH_TMP/bin-bmc-single-psu" ipmitool \
+    'if [ "$*" = "sdr type Power Supply" ]; then
+  printf "PS1 Status       | 01h | ok  | 10.1 | Presence detected\n"
+  exit 0
+fi' "$FIXTURES/bmc-present/bin/ipmitool")
+  local PATH="$bin:$PATH"
+  collect_bmc
+
+  assert_eq '1' "$(fact_get bmc 'bmc.psu.count')" "PSU 计数照写（1 个）"
+  fact_get bmc 'bmc.psu.redundancy' >/dev/null
+  assert_eq 1 "$?" "单 PSU 不得写 bmc.psu.redundancy（写 ok 等于判冗余正常）"
+  assert_eq 'yes' "$(_sw_exists "$RAW_DIR/bmc-psu-single.txt")" "raw 侧留存单 PSU 原因"
+  assert_contains "$(cat "$RAW_DIR/bmc-psu-single.txt" 2>/dev/null)" '仅 1 个 PSU' \
+    "原因写明只有一个 PSU，无可比冗余"
+}
+
 testcase_bmc_ipmitool_missing() {
   local RAW_DIR="$SH_TMP/raw-bmc-noipmitool"
   local SH_ROOT="$FIXTURES/bmc-present/root" # /dev/ipmi0 存在

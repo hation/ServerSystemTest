@@ -25,6 +25,10 @@ $script:PkgRoot = Split-Path -Parent $script:TestsRoot
 $script:FixturesRoot = Join-Path $script:TestsRoot 'fixtures'
 $script:CollectBmcScript = Join-Path $script:PkgRoot 'windows\Collect-Bmc.ps1'
 
+# 子进程（Collect-Bmc.ps1）在控制台里跑时不得因为"交互式读口令"卡住自动化：
+# 用环境变量显式关闭交互（非交互时脚本自己只告警，不读输入）。
+$env:SH_BMC_NO_PROMPT = '1'
+
 $script:Cases = New-Object System.Collections.Generic.List[object]
 $script:AssertFails = 0
 $script:TempDirs = New-Object System.Collections.Generic.List[string]

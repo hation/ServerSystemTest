@@ -73,6 +73,32 @@ testcase_missing_key_is_skip() {
   assert_contains "$(findings_actual NET-003)" 'nic.{inst}.driver' "SKIP 原因写明缺哪个 key"
 }
 
+# BMC-00x 的 id/status/severity 必须与带外 windows/Collect-Bmc.ps1 一致（设计 §6 唯一口径）。
+# 带外一侧由 tests/windows/test_collect_bmc.ps1 的 oob_ids_match_inband_rules 反向校验；
+# 改任一侧都必须同时改另一侧与这里。
+testcase_bmc_ids_aligned_with_oob() {
+  _rules_unload_profile
+  fact_reset
+  fact_add bmc 'bmc.available' 'no' 'raw/bmc-probe.txt:1' '无 /dev/ipmi0'
+  fact_add bmc 'bmc.sensor.CPU0_Temp.status' 'cr' 'raw/bmc-sensor-list.txt:3' 'CPU0 Temp = cr'
+  fact_add bmc 'bmc.psu.redundancy' 'degraded' 'raw/bmc-sdr-psu.txt:2' 'PS2 Status = cr'
+  fact_add bmc 'bmc.sel.critical.count' '2' 'raw/bmc-sel-elist.txt:2' 'SEL 条目 9 条，Critical 2 条'
+  rules_run "$RULES" --only 60-software
+  assert_eq 'INFO' "$(findings_status BMC-001)" "BMC-001=INFO（带内 IPMI 不可用，只提醒）"
+  assert_eq 'P2' "$(awk -F'\t' '$1 == "BMC-001" { print $3; exit }' "$WORK/findings.tsv")" \
+    "BMC-001 级别 P2"
+  assert_eq 'WARN' "$(findings_status BMC-002)" "BMC-002=WARN（传感器非 ok，与带外一致）"
+  assert_eq 'P2' "$(awk -F'\t' '$1 == "BMC-002" { print $3; exit }' "$WORK/findings.tsv")" \
+    "BMC-002 级别 P2（Critical 传感器也不升级，两端同口径）"
+  assert_eq 'WARN' "$(findings_status BMC-003)" "BMC-003=WARN（PSU 冗余降级）"
+  assert_eq 'P1' "$(awk -F'\t' '$1 == "BMC-003" { print $3; exit }' "$WORK/findings.tsv")" \
+    "BMC-003 级别 P1"
+  assert_eq 'FAIL' "$(findings_status BMC-004)" "BMC-004=FAIL（SEL Critical，与带外一致）"
+  assert_eq 'P0' "$(awk -F'\t' '$1 == "BMC-004" { print $3; exit }' "$WORK/findings.tsv")" \
+    "BMC-004 级别 P0"
+  assert_eq 'SKIP' "$(findings_status BMC-006)" "带内不产 bmc.asset.problem → BMC-006 恒 SKIP（兜底行）"
+}
+
 # 值里含 | 与中文不得破坏 11 列
 testcase_value_with_pipe_and_chinese() {
   _rules_unload_profile

@@ -17,8 +17,10 @@
 #                           lnc/unc/ucr/unr）；na/ns（未安装/不可读）与离散传感器的 0x0100
 #                           不写 —— 写了会把"没装内存"误判成传感器异常。
 #   bmc.psu.count           `sdr type "Power Supply"` 的 PSU 传感器行数；解析不出则不写。
-#   bmc.psu.redundancy      ok | degraded —— 全部 PSU 状态 ok → ok；任一非 ok → degraded
-#                           （这是从 PSU 传感器状态推导的冗余结论，不是 BMC 的冗余模式本身）。
+#   bmc.psu.redundancy      ok | degraded —— **至少 2 个 PSU** 才判：全部 PSU 状态 ok → ok；
+#                           任一非 ok → degraded（这是从 PSU 传感器状态推导的冗余结论，不是 BMC
+#                           的冗余模式本身）。只有 1 个 PSU 时**不写**（没有"冗余"可比，
+#                           判 ok 等于说"冗余正常" → BMC-003 缺 key 退 SKIP）。
 #
 # 硬约束（违背即返工）：
 #   - **单次运行最多 40 个请求**（SH_BMC_MAX_REQUESTS 可覆盖，仅测试用），
@@ -293,6 +295,14 @@ _bmc_psu() {
   ln=$(_bmc_dump "$dump" "psu.count = $count")
   _bmc_add bmc bmc.psu.count "$count" "$(_bmc_evidence bmc-psu-summary.txt "$ln")" \
     "PSU 传感器 $count 个"
+
+  # 只有 1 个 PSU：不存在"冗余"，判 ok 就是"冗余正常"的假绿 → 不写 bmc.psu.redundancy
+  if [ "$count" -lt 2 ]; then
+    _bmc_note "$raw/bmc-psu-single.txt" \
+      "仅 1 个 PSU（sdr type \"Power Supply\" 只识别到 1 行），无可比冗余 → 未写 bmc.psu.redundancy（BMC-003 退 SKIP，不当成冗余正常）"
+    log_info "仅识别到 1 个 PSU → 不写 bmc.psu.redundancy（BMC-003 退 SKIP）"
+    return 0
+  fi
 
   if [ "$red" = degraded ]; then
     evidence=$(_bmc_evidence bmc-sdr-psu.txt "$first_bad")

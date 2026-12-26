@@ -107,7 +107,7 @@ $env:SH_BMC_PASS = '******'       # 口令；不写进命令行历史
 | `2` | 参数或运行错误（输出目录不可写、自检未通过、报告写失败、规则引擎失败等） | 按终端中文原因修条件后重跑；**不要**把 2 当通过 |
 | `3` | 保留 | 当前版本不会返回 |
 
-Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2；`Invoke-WinPE.cmd` 恒退出 0（除非缺 `Collect-Bmc.ps1` 返回 2），避免因为环境不全中断重装现场。
+Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2；`Invoke-WinPE.cmd` 在"有 PowerShell"分支把退出码原样透传（0/1/2），在"只有 ipmitool"和"两者都没有"两个分支恒退 `0`，避免因为环境不全中断重装现场。
 
 ## 六、五态语义
 
@@ -143,6 +143,7 @@ Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2
 
 | 文档 | 给谁看 / 什么时候看 |
 | --- | --- |
+| [quickstart.md](quickstart.md) | **一页纸一键上手**：Linux 带内 / U 盘 Live / Windows 带外 / WinPE / 合并，各一条命令 + 三步读结论 |
 | [README.md](README.md) | 本文件：包结构、5 分钟上手、退出码与五态口径、常见坑 |
 | [architecture.md](architecture.md) | 架构与设计说明：分层、契约（`facts/*.tsv`、`findings.tsv` 11 列、health.json schema）、判定与报告的职责边界 |
 | [usage-manual.md](usage-manual.md) | **现场工程师**：按场景选做法（快检 / 全量取证 / 修前修后对比 / U 盘 Live / WinPE 只跑带外），含怎么读报告、交付包怎么发、排障与红线 |

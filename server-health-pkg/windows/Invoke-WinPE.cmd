@@ -116,14 +116,23 @@ call :do_ipmi "mc info" "ipmi-mc-info.txt"
 call :do_ipmi "fru print" "ipmi-fru-print.txt"
 call :do_ipmi "sel elist" "ipmi-sel-elist.txt"
 call :do_ipmi "sensor list" "ipmi-sensor-list.txt"
+call :do_ipmi_sdr "Power Supply" "ipmi-sdr-psu.txt"
 set "IPMI_PASSWORD="
 echo.
 echo [完成] 带外只读采集结束，产物在：%OUT_DIR%\raw
-echo         回 Windows 后用 Merge-Health.ps1 合并：Merge-Health.ps1 -In "%OUT_DIR%" -Out .\report
+echo         回 Windows 后把 Linux 侧运行目录与本次带外目录一起合并（两个参数都要给）：
+echo           powershell -NoProfile -ExecutionPolicy Bypass -File Merge-Health.ps1 -RunDir "D:\run\server-health-xxx" -OobDir "%OUT_DIR%" -Out .\report
 exit /b 0
 
 :do_ipmi
 echo         - ipmitool %~1
 "%IPMI%" %IPMI_ARGS% %~1 > "%OUT_DIR%\raw\%~2" 2>&1
 if errorlevel 1 echo [WARN] 只读命令失败：%~1。原因已写入 %~2
+exit /b 0
+
+rem sdr type 需要带引号的传感器类型参数，单独一个子过程，避免嵌套引号在 cmd 里被吃掉
+:do_ipmi_sdr
+echo         - ipmitool sdr type "%~1"
+"%IPMI%" %IPMI_ARGS% sdr type "%~1" > "%OUT_DIR%\raw\%~2" 2>&1
+if errorlevel 1 echo [WARN] 只读命令失败：sdr type %~1。原因已写入 %~2
 exit /b 0

@@ -38,8 +38,12 @@
 #   - 只有带外时 run.mode=bmc-only，summary/HTML 明确写"未做带内采集"，绝不假装带内 PASS。
 #   - 全部判定项被跳过（PASS/WARN/FAIL 都为 0 且 SKIP>0）→ 总判定「不可用」+ 提示以 root 重跑，
 #     绝不写成 PASS／无异常（与 lib/report.sh 的 _report_verdict_note 同口径）。
+#   - findings.tsv 存在但 0 行有效判定（total=0）→ 与"全 SKIP"同档：总判定「不可用」+ 中文原因，
+#     并**不产两档交付包**（与 bash 侧 report_pack「判定结果缺失不产包」同口径），退出码 2，绝不假绿。
 #   - 两端机器身份（env.tsv 的 machine_id / serial）都有值且完全不重叠 → 中文报错 + 退出码 2，
 #     绝不静默合并两台机器的数据（设计 §8.2 红线）；确认同一台时用 -AllowMachineMismatch 显式放行并在 summary 顶部标注。
+#   - 任一侧 id_quality=placeholder（BMC 可达但 FRU/DMI 取不到 SN 的正常产物）时，该侧身份值**不计入**比对集合，
+#     改为在 summary 顶部写 [注意] 说明已跳过一致性校验；只有两侧都是真实值且不重叠才拒绝合并。
 #   - findings.tsv 的行级容错与 lib/report.sh 同口径：列数不足 / 状态非法的行**丢弃 + [注意] 告警 + 继续**；
 #     超列（>11）以第 2 列（状态）为锚点重排，多余列并入 actual（若 evidence 整格都是路径则并入 evidence），
 #     定位失败则丢弃并告警。缺 findings.tsv 一律中文原因 + 退出码 2。
@@ -100,6 +104,7 @@ $script:Version = 'unknown'
 $script:DiffCopied = $false
 $script:MismatchIgnored = $false
 $script:MismatchDetail = ''
+$script:IdentityPlaceholder = ''
 
 # ---------------------------------------------------------------------------
 # 基础工具
@@ -489,13 +494,16 @@ function Get-SortedFindings {
 }
 
 # Get-VerdictNote → 结论不可用的原因（空串 = 结论有效）
-#   全部判定项被跳过（PASS/WARN/FAIL 都为 0 且 SKIP>0）时结论不可用：这种现场不能写成 PASS／无异常
-#   （与 lib/report.sh 的 _report_verdict_note 同口径）
+#   0 行判定（findings.tsv 存在但没有有效行）/ 全部判定项被跳过（PASS/WARN/FAIL 都为 0 且 SKIP>0）
+#   时结论不可用：这两种现场都不能写成 PASS／无异常（与 lib/report.sh 的 _report_verdict_note 同口径）
 function Get-VerdictNote {
     $nPass = Get-StatusCount 'PASS'
     $nWarn = Get-StatusCount 'WARN'
     $nFail = Get-StatusCount 'FAIL'
     $nSkip = Get-StatusCount 'SKIP'
+    if ($script:Merged.Count -eq 0) {
+        return '本档判定结果为空（findings.tsv 存在但没有任何有效判定行），结论不可用，请检查上游采集与规则是否执行，并重新跑一次巡检。'
+    }
     if ($nPass -eq 0 -and $nWarn -eq 0 -and $nFail -eq 0 -and $nSkip -gt 0) {
         return '本档全部判定项被跳过（缺数据源/权限），结论不可用，请以 root 重跑。'
     }
@@ -642,11 +650,24 @@ function Get-IdentityValues {
     return $vals
 }
 
-# Test-MachineMismatch <带内 env> <带外 env> → ''（同一台/无法判定）或中文说明
+# Test-PlaceholderIdentity <env 哈希> → 该侧身份是否为占位值（id_quality=placeholder）
+#   现场常见：BMC 可达但 FRU 取不到 SN，带外 machine_id 只能退化成管理口 IP；DMI 取不到 SN 时带内同理。
+#   这种占位身份不是"另一台机器"的证据，否则会误拒合法合并。
+function Test-PlaceholderIdentity {
+    param($Map)
+    if ($null -eq $Map) { return $false }
+    $q = Get-MapValue $Map 'id_quality'
+    if ([string]::IsNullOrWhiteSpace($q)) { return $false }
+    return ($q.Trim() -eq 'placeholder')
+}
+
+# Test-MachineMismatch <带内 env> <带外 env> → ''（同一台/无法判定/占位身份）或中文说明
 #   两侧身份值**完全不重叠**才判定为"两台机器"：同一台机器的 machine_id 与 serial 口径可能不同，
 #   只要有一个值对得上就按同一台处理（不误报），并在需要时由 -AllowMachineMismatch 显式放行。
+#   任一侧 id_quality=placeholder 时该侧身份值不计入比对集合（占位值不是"另一台机器"的证据）。
 function Test-MachineMismatch {
     param($InBandEnv, $OobEnv)
+    if ((Test-PlaceholderIdentity $InBandEnv) -or (Test-PlaceholderIdentity $OobEnv)) { return '' }
     $a = Get-IdentityValues $InBandEnv
     $b = Get-IdentityValues $OobEnv
     if (@($a).Count -eq 0 -or @($b).Count -eq 0) { return '' }
@@ -976,6 +997,10 @@ function Write-SummaryTxt {
     if ($script:MismatchIgnored) {
         [void]$o.Add('机器身份：已忽略机器身份不一致（' + $script:MismatchDetail + '）—— 本次按 -AllowMachineMismatch 显式放行合并，请自行确认两端确为同一台机器。')
     }
+    if ($script:IdentityPlaceholder -ne '') {
+        [void]$o.Add('[注意] 机器身份为占位值（placeholder），已跳过一致性校验（' + $script:IdentityPlaceholder +
+            '侧身份值未参与比对，请人工核对机型/序列号；占位值不代表两端是不同机器）。')
+    }
     [void]$o.Add('机型：' + (Or-Default ([string]$script:EnvInfo['model'])) +
                  '    序列号：' + (Or-Default ([string]$script:EnvInfo['serial'])) +
                  '    主机名：' + (Or-Default ([string]$script:RunInfo['hostname'])) +
@@ -1186,7 +1211,11 @@ function Get-HtmlFindings {
             '</td><td class="mono">' + (ConvertTo-HtmlText $f.Source) + '</td></tr>')
     }
     if ($rows -eq 0) {
-        [void]$o.Add('<tr class="empty"><td colspan="11">无异常：本档未发现任何判定项（数据源缺失的项会记为 SKIP 并写明原因）</td></tr>')
+        if ((Get-VerdictNote) -ne '') {
+            [void]$o.Add('<tr class="empty"><td colspan="11">结论不可用：本档没有可给出的判定结果（findings.tsv 存在但没有有效判定行）</td></tr>')
+        } else {
+            [void]$o.Add('<tr class="empty"><td colspan="11">无异常：本档未发现任何判定项（数据源缺失的项会记为 SKIP 并写明原因）</td></tr>')
+        }
     }
     [void]$o.Add('</tbody>')
     [void]$o.Add('</table>')
@@ -1556,8 +1585,6 @@ function Invoke-Main {
     }
 
     $script:Merged = Merge-Findings -InBand $inbandFindings -Oob $oobFindings
-    Write-Info ('合并完成：带内 {0} 条 + 带外 {1} 条 → 同 id 去重后 {2} 条（冲突 {3} 项）' -f `
-        $script:InBandCount, $script:OobCount, $script:Merged.Count, $script:Conflicts.Count)
 
     # ---- 元信息（全部只读上游） ----
     $inbandEnv = @{}
@@ -1572,10 +1599,11 @@ function Invoke-Main {
     if ($script:HasInBand) { $health = Find-InBandHealth $script:PhaseDir }
 
     # ---- 跨机拦截（设计 §8.2 红线：绝不静默合并两台机器的数据） ----
-    #   带内身份取 env.tsv，env.tsv 缺键时用 health.json 的 run.machine_id / env.serial 兜底
+    #   带内身份取 env.tsv，env.tsv 缺键时用 health.json 的 run.machine_id / env.serial 兜底；
+    #   任一侧 id_quality=placeholder 时该侧身份值不计入比对集合（占位值不是"另一台机器"的证据）
     if ($script:HasInBand -and $script:HasOob) {
         $inbandIds = @{}
-        foreach ($key in @('machine_id', 'serial')) {
+        foreach ($key in @('machine_id', 'serial', 'id_quality')) {
             if ($inbandEnv.ContainsKey($key)) { $inbandIds[$key] = $inbandEnv[$key] }
         }
         if ($null -ne $health) {
@@ -1587,6 +1615,17 @@ function Invoke-Main {
                 $hv = Get-PropText (Get-Prop $health 'env') 'serial'
                 if ($hv -ne '') { $inbandIds['serial'] = $hv }
             }
+            if (-not $inbandIds.ContainsKey('id_quality')) {
+                $hv = Get-PropText (Get-Prop $health 'run') 'id_quality'
+                if ($hv -ne '') { $inbandIds['id_quality'] = $hv }
+            }
+        }
+        $placeholderSides = New-Object System.Collections.Generic.List[string]
+        if (Test-PlaceholderIdentity $inbandIds) { [void]$placeholderSides.Add('带内') }
+        if (Test-PlaceholderIdentity $oobEnv) { [void]$placeholderSides.Add('带外') }
+        if ($placeholderSides.Count -gt 0) {
+            $script:IdentityPlaceholder = ($placeholderSides -join '与')
+            Write-Warn2 ('机器身份为占位值（placeholder），已跳过一致性校验：{0}侧身份值不计入比对集合（请人工核对机型/序列号）' -f $script:IdentityPlaceholder)
         }
         $mismatch = Test-MachineMismatch $inbandIds $oobEnv
         if ($mismatch -ne '') {
@@ -1614,6 +1653,13 @@ function Invoke-Main {
     Write-SummaryTxt (Join-Path $script:OutDir 'summary.txt')
     Write-ReportHtml (Join-Path $script:OutDir 'report.html')
     Write-Info '已生成 summary.txt 与 report.html'
+
+    # ---- 0 行判定：结论不可用，且不产交付包（与 bash 侧 report_pack「判定结果缺失不产包」同口径） ----
+    #   绝不把"共 0 项 / 无异常"做成对外交付物；报告照写，退出码 2 让调用方立刻发现上游没出判定。
+    if ($script:Merged.Count -eq 0) {
+        Write-Warn2 '判定结果为空（findings.tsv 存在但没有任何有效判定行）：总判定不可用，已跳过两档交付包，请检查上游采集与规则后重跑。'
+        return 2
+    }
 
     # ---- 两档交付包 ----
     $safeId = Get-SafeName ([string]$script:RunInfo['machine_id'])
@@ -1644,6 +1690,10 @@ function Invoke-Main {
     # ---- manifest.sha256（最后生成，覆盖全部产物） ----
     $manifest = Write-Manifest $script:OutDir
     Write-Info ('已生成 manifest.sha256：' + $manifest)
+
+    # 成功提示放在全部校验与产物写完之后（被拒时不得先报"合并完成"再报错）
+    Write-Info ('合并完成：带内 {0} 条 + 带外 {1} 条 → 同 id 去重后 {2} 条（冲突 {3} 项）' -f `
+        $script:InBandCount, $script:OobCount, $script:Merged.Count, $script:Conflicts.Count)
 
     $verdict = Get-Verdict
     Write-Info ('总判定 {0}：PASS={1} WARN={2} FAIL={3} INFO={4} SKIP={5}（共 {6} 项）' -f `

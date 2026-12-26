@@ -583,6 +583,9 @@ Test-Case 'ipmitool_path_missing_reason' {
 Test-Case 'ipmi_process_password_env_and_timeout' {
     # 直接从被测脚本里取出 Invoke-IpmiProcess 的真实实现（避免测试复制一份逻辑而测不到真身）
     $text = Read-TextUtf8 (Join-Path $script:PkgRoot 'windows\Collect-Bmc.ps1')
+    $mCode = [regex]::Match($text, '(?ms)^function Get-ProcessExitCode\b.*?^\}')
+    Assert-True $mCode.Success '必须能从 Collect-Bmc.ps1 里取到 Get-ProcessExitCode 函数定义'
+    if ($mCode.Success) { Invoke-Expression $mCode.Value }
     $m = [regex]::Match($text, '(?ms)^function Invoke-IpmiProcess\b.*?^\}')
     Assert-True $m.Success '必须能从 Collect-Bmc.ps1 里取到 Invoke-IpmiProcess 函数定义'
     if (-not $m.Success) { return }
@@ -736,6 +739,39 @@ Test-Case 'unexpected_error_exits_2' {
     Assert-Equal 2 $r.ExitCode '未预期异常必须退出 2（与"存在 FAIL=1"区分）'
     Assert-Contains $r.Output '异常中止' '必须用中文说明运行错误'
     Assert-False (Test-Path -LiteralPath (Join-Path $out 'phase-oob\findings.tsv')) '异常时不得留下看似正常的 findings.tsv'
+}
+
+Test-Case 'exit_code_unavailable_fails_closed' {
+    # 取不到退出码绝不能当成成功（fail-open 会把被杀/异常退出的 ipmitool 当成"采集成功"）
+    $text = Read-TextUtf8 (Join-Path $script:PkgRoot 'windows\Collect-Bmc.ps1')
+    $mCode = [regex]::Match($text, '(?ms)^function Get-ProcessExitCode\b.*?^\}')
+    Assert-True $mCode.Success '退出码读取必须收敛成 Get-ProcessExitCode（便于回归 fail-open）'
+    $mProc = [regex]::Match($text, '(?ms)^function Invoke-IpmiProcess\b.*?^\}')
+    Assert-True $mProc.Success '必须能从 Collect-Bmc.ps1 里取到 Invoke-IpmiProcess 函数定义'
+    if (-not ($mCode.Success -and $mProc.Success)) { return }
+    Assert-False ($mProc.Value -match '\$null\s+-eq\s+\$code\)\s*\{\s*\$code\s*=\s*0') '取不到退出码时不得再兜底成 0（fail-open 已修）'
+
+    Invoke-Expression $mCode.Value
+    Invoke-Expression $mProc.Value
+
+    # 真实"取不到退出码"的进程：未启动的 Process 读 ExitCode 会抛异常
+    $never = New-Object System.Diagnostics.Process
+    Assert-True ($null -eq (Get-ProcessExitCode $never)) '未启动进程取不到退出码时必须返回 $null（不得返回 0）'
+    Assert-True ($null -eq (Get-ProcessExitCode $null)) '进程对象为空时必须返回 $null'
+
+    # 桩进程不给退出码（覆盖成"取不到"）→ 必须判失败，不写成功原因
+    $exe = New-IpmiStubExe 'nocode'
+    $script:IpmiExe = $exe
+    $script:IpmiHost = '127.0.0.1'
+    $script:IpmiPort = 623
+    $script:IpmiUser = 'svc-oob'
+    $script:PlainPassword = ''
+    $script:TimeoutSec = 5
+    function Get-ProcessExitCode { param($Proc) return $null }
+    $bad = Invoke-IpmiProcess @('mc', 'info')
+    Assert-False $bad.Ok '取不到退出码必须判失败（不得 fail-open 当成功）'
+    Assert-Contains $bad.Reason '退出码' '原因要说明退出码取不到'
+    Assert-Contains $bad.Reason '失败' '原因要写明按失败处理'
 }
 
 Test-Case 'script_files_use_crlf' {

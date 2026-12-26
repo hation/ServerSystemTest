@@ -715,6 +715,21 @@ function Resolve-IpmiTool {
     return ''
 }
 
+# Get-ProcessExitCode <Process> → 进程退出码；取不到返回 $null（**绝不 fail-open 当成功**）
+#   PS 5.1 里 Start-Process -PassThru 的 ExitCode 恒为 $null；进程未正常结束/已 Dispose 时读 ExitCode 会抛异常。
+#   这两种情况都按"取不到退出码"处理，由调用方判失败并写中文原因。
+function Get-ProcessExitCode {
+    param($Proc)
+    if ($null -eq $Proc) { return $null }
+    try {
+        $code = $Proc.ExitCode
+        if ($null -eq $code) { return $null }
+        return [int]$code
+    } catch {
+        return $null
+    }
+}
+
 # Invoke-IpmiProcess <参数数组>：带超时执行 ipmitool（超时即杀，不挂死巡检）
 function Invoke-IpmiProcess {
     param([string[]]$CommandArgs)
@@ -769,8 +784,13 @@ function Invoke-IpmiProcess {
         [void]$proc.WaitForExit()
         $outText = [string]$outTask.Result
         $errText = [string]$errTask.Result
-        $code = $proc.ExitCode
-        if ($null -eq $code) { $code = 0 }
+        $code = Get-ProcessExitCode $proc
+        if ($null -eq $code) {
+            # 取不到退出码 = 无法证明命令成功 → 按失败处理（fail-closed），原因写中文
+            $reason = 'ipmitool 退出码取不到（进程未正常结束），无法确认采集成功，按失败处理'
+            if ($errText.Trim() -ne '') { $reason = $reason + '：' + $errText.Trim() }
+            return [pscustomobject]@{ Ok = $false; Text = ($outText + $errText); Reason = $reason }
+        }
         if ([int]$code -ne 0) {
             $reason = ('ipmitool 退出码 {0}' -f $code)
             if ($errText.Trim() -ne '') { $reason = $reason + '：' + $errText.Trim() }

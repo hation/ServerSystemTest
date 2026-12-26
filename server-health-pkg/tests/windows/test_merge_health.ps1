@@ -76,6 +76,36 @@ function New-MergeCrossMachineOob {
     return $oob
 }
 
+# New-MergePlaceholderOob <标签>：带外身份是占位值（只有 BMC 地址 + id_quality=placeholder）
+#   现场常见产物：BMC 可达、但 FRU 里取不到 SN → machine_id 只能退化成管理口 IP
+function New-MergePlaceholderOob {
+    param([string]$Tag = 'placeholder')
+    $oob = New-MergeOobDir $Tag
+    $rows = @(
+        ('model' + "`t" + 'H620-G50' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('serial' + "`t" + 'Not Specified' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('machine_id' + "`t" + '10.0.0.5' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1'),
+        ('id_quality' + "`t" + 'placeholder' + "`t" + 'redfish' + "`t" + 'raw/redfish-system.json:1')
+    )
+    Set-TextUtf8NoBom (Join-Path $oob.Phase 'env.tsv') (($rows -join "`n") + "`n")
+    return $oob
+}
+
+# Set-MergeInBandPlaceholder <run 目录>：把带内身份改成占位值（DMI 取不到 SN 的现场）
+function Set-MergeInBandPlaceholder {
+    param([string]$Run)
+    $envPath = Join-Path (Join-Path $Run 'facts') 'env.tsv'
+    $rows = New-Object System.Collections.Generic.List[string]
+    foreach ($line in (Get-FileLines $envPath)) {
+        $cols = @($line -split "`t")
+        if ($cols[0] -ceq 'machine_id') { $line = @('machine_id', 'To be filled by O.E.M.', 'in-band', 'raw/dmidecode-system.txt:1', '') -join "`t" }
+        elseif ($cols[0] -ceq 'serial') { $line = @('serial', 'To be filled by O.E.M.', 'in-band', 'raw/dmidecode-system.txt:5', '') -join "`t" }
+        elseif ($cols[0] -ceq 'id_quality') { $line = @('id_quality', 'placeholder', 'in-band', 'raw/dmidecode-system.txt:1', '') -join "`t" }
+        [void]$rows.Add($line)
+    }
+    Set-TextUtf8NoBom $envPath (($rows -join "`n") + "`n")
+}
+
 # Expand-MergeZip <zip 路径> <标签> → 解包目录（对外包断言用）
 function Expand-MergeZip {
     param([string]$Zip, [string]$Tag)
@@ -151,6 +181,7 @@ Test-Case 'merge_inband_only_products' {
 
     Assert-Equal 1 $r.ExitCode '带内夹具含 1 项 FAIL → 退出码 1'
     Assert-NotContains $r.Output 'Exception' '不得抛栈'
+    Assert-Contains $r.Output '合并完成' '正常路径必须报告合并结果'
     foreach ($name in @('summary.txt', 'health.json', 'report.html', 'manifest.sha256')) {
         Assert-FileExists (Join-Path $out $name) ('必须产出 ' + $name)
     }
@@ -258,27 +289,29 @@ Test-Case 'merge_conflict_severity_wins_and_counts' {
     Assert-Contains $summary '状态统计：PASS 6 / WARN 2 / FAIL 1 / INFO 1 / SKIP 1（共 11 项）' '合并后五态计数'
 }
 
-Test-Case 'merge_empty_findings_no_issue' {
-    $run = New-MergeRunCopy 'empty'
+Test-Case 'merge_zero_row_findings_verdict_unavailable' {
+    # findings.tsv 存在但 0 行有效判定：与"全 SKIP"同档 → 结论不可用，且不产交付包
+    # （与 bash 侧 report_pack「判定结果缺失不产包」同口径；绝不把"无异常"做成对外交付物）
+    $run = New-MergeRunCopy 'zerorow'
     Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') ''
-    $out = Join-Path (New-TestTempDir 'merge-empty') 'out'
+    $out = Join-Path (New-TestTempDir 'merge-zerorow') 'out'
     $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
 
-    Assert-Equal 0 $r.ExitCode '无 finding 即无 FAIL → 退出码 0'
-    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
-    Assert-True ($null -ne $j) '空 findings 时 health.json 仍必须合法'
-    if ($null -eq $j) { return }
-    Assert-Equal 0 @($j.findings).Count 'findings 必须为空数组'
-    Assert-Equal 0 $j.summary.FAIL 'FAIL 计数 0'
-    Assert-Equal 0 $j.summary.WARN 'WARN 计数 0'
-    Assert-Equal 0 $j.summary.SKIP 'SKIP 计数 0'
-
+    Assert-Equal 2 $r.ExitCode '0 行判定必须拒绝出包（退出码 2），不得假绿'
+    Assert-Contains $r.Output '不可用' '必须中文说明结论不可用'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
     $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
-    Assert-Contains $summary '总判定：PASS' '无 FAIL/WARN → 总判定 PASS'
-    Assert-Contains $summary '无异常' '空 findings 必须给"无异常"结论'
+    Assert-Contains $summary '总判定：不可用' '0 行判定 → 总判定不可用（不得判 PASS）'
+    Assert-NotContains $summary '总判定：PASS' '不得判 PASS'
+    Assert-NotContains $summary '无异常' '0 行判定时不得出现"无异常"'
     $html = Read-TextUtf8 (Join-Path $out 'report.html')
     Assert-Equal 0 ([regex]::Matches($html, 'https?://').Count) 'HTML 不得有外链'
-    Assert-Contains $html '无异常' 'HTML 空表要有说明行'
+    Assert-Contains $html '不可用' 'HTML 必须与 summary 同口径显示不可用'
+    Assert-NotContains $html '无异常' 'HTML 不得给"无异常"结论'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 仍必须是合法 JSON'
+    if ($null -ne $j) { Assert-Equal 0 @($j.findings).Count 'findings 必须为空数组' }
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $out -Filter 'server-health-*' -File -ErrorAction SilentlyContinue).Count '0 行判定不得产两档交付包'
 }
 
 Test-Case 'merge_escaping_special_chars' {
@@ -338,7 +371,9 @@ Test-Case 'merge_path_with_spaces' {
 Test-Case 'merge_oob_bad_tsv_and_missing_file' {
     $oob = New-MergeOobDir 'bad'
     # 只留 4 列：列数不足的行必须【丢弃 + 告警 + 继续】（与 lib/report.sh 的 _report_findings_norm 同口径）
-    Set-TextUtf8NoBom (Join-Path $oob.Phase 'findings.tsv') (('BMC-001' + "`t" + 'PASS' + "`t" + 'P0' + "`t" + '列数不足' + "`n"))
+    # 同时给一条合法行，保证"丢弃脏行后仍有判定"（0 行判定另有专门用例）
+    $goodRow = @('BMC-005', 'PASS', 'P2', '采集完整', '资源全采到', '期望：无降级', '—', '无', '无需处理', 'docs/runbook/BMC-005.md', 'redfish') -join "`t"
+    Set-TextUtf8NoBom (Join-Path $oob.Phase 'findings.tsv') (($goodRow + "`n") + ('BMC-001' + "`t" + 'PASS' + "`t" + 'P0' + "`t" + '列数不足' + "`n"))
     $out = Join-Path (New-TestTempDir 'merge-badtsv') 'out'
     $r = Invoke-MergeHealth @('-OobDir', $oob.Phase, '-Out', $out)
     Assert-Equal 0 $r.ExitCode '列数不足的行只丢弃不中断（与 bash 口径一致，不再 exit 2）'
@@ -349,7 +384,8 @@ Test-Case 'merge_oob_bad_tsv_and_missing_file' {
     $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
     Assert-True ($null -ne $j) 'health.json 必须合法'
     if ($null -ne $j) {
-        Assert-Equal 0 @($j.findings).Count '被丢弃的行不得参与计数'
+        Assert-Equal 1 @($j.findings).Count '被丢弃的行不得参与计数'
+        Assert-Equal 'BMC-005' (@($j.findings)[0].id) '只保留合法行'
     }
 
     # 缺 findings.tsv
@@ -487,6 +523,41 @@ Test-Case 'merge_all_skip_verdict_unavailable' {
     if ($null -ne $j) { Assert-Equal 5 $j.summary.SKIP '5 条 SKIP 原样计数' }
 }
 
+Test-Case 'merge_placeholder_identity_not_blocked' {
+    # 带外只有 BMC 地址 + id_quality=placeholder（BMC 可达但 FRU 取不到 SN 的正常产物）：
+    # 占位侧身份值不计入比对集合，不得因此误拒合法合并
+    $oob = New-MergePlaceholderOob 'ph-oob'
+    $out = Join-Path (New-TestTempDir 'merge-ph') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $script:MergeRunFixture, '-OobDir', $oob.Phase, '-Out', $out)
+
+    Assert-Equal 1 $r.ExitCode '占位身份不得误拒合并（带内仍有 1 项 FAIL → 退出码 1）'
+    Assert-NotContains $r.Output '机器身份不一致' '占位身份不得报"机器身份不一致"'
+    Assert-Contains $r.Output 'placeholder' '必须说明跳过了占位身份校验'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    foreach ($name in @('summary.txt', 'health.json', 'report.html')) {
+        Assert-FileExists (Join-Path $out $name) ('占位身份时必须正常产出 ' + $name)
+    }
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '机器身份为占位值（placeholder），已跳过一致性校验' 'summary 顶部必须标注跳过占位身份校验'
+    $j = ConvertFrom-MergeJson (Join-Path $out 'health.json')
+    Assert-True ($null -ne $j) 'health.json 必须合法'
+    if ($null -ne $j) { Assert-Equal 11 @($j.findings).Count '占位身份下两侧判定照常合并（7 + 5 - 同 id 去重 1）' }
+}
+
+Test-Case 'merge_inband_placeholder_identity_not_blocked' {
+    # 反向：带内身份是占位值（DMI 取不到 SN）、带外是真实 SN → 同样不得拒绝
+    $run = New-MergeRunCopy 'ph-inband'
+    Set-MergeInBandPlaceholder $run
+    $oob = New-MergeOobDir 'ph-inband'
+    $out = Join-Path (New-TestTempDir 'merge-ph-inband') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-OobDir', $oob.Phase, '-Out', $out)
+
+    Assert-Equal 1 $r.ExitCode '带内占位身份不得误拒合并（带内仍有 1 项 FAIL → 退出码 1）'
+    Assert-NotContains $r.Output '机器身份不一致' '带内占位身份不得报"机器身份不一致"'
+    Assert-FileExists (Join-Path $out 'summary.txt') '带内占位身份时必须正常产出 summary.txt'
+    Assert-Contains (Read-TextUtf8 (Join-Path $out 'summary.txt')) '机器身份为占位值（placeholder），已跳过一致性校验' 'summary 顶部必须标注跳过占位身份校验'
+}
+
 Test-Case 'merge_machine_mismatch_blocks' {
     # C2：设计 §8.2 红线——两台机器的数据绝不静默合并
     $oob = New-MergeCrossMachineOob 'block'
@@ -498,6 +569,7 @@ Test-Case 'merge_machine_mismatch_blocks' {
     Assert-Contains $r.Output 'H999DIFFERENT' '报错要点名两端身份'
     Assert-Contains $r.Output 'AllowMachineMismatch' '必须提示显式放行开关'
     Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    Assert-NotContains $r.Output '合并完成' '被拒时不得先报"合并完成"再报错（成功提示必须在全部校验与产物写完之后）'
     Assert-False (Test-Path -LiteralPath (Join-Path $out 'health.json')) '拒绝合并时不得留下看似正常的报告（不假绿）'
 }
 

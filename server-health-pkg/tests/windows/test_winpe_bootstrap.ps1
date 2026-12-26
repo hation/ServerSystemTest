@@ -174,7 +174,7 @@ Test-Case 'winpe_without_powershell_uses_ipmitool_readonly' {
     Assert-FileExists $log '桩必须被真实调用'
     if (-not (Test-Path -LiteralPath $log -PathType Leaf)) { return }
     $argvText = @((Read-TextUtf8 $log) -split "`r?`n" | Where-Object { $_ -like 'ARGV=*' }) -join ' '
-    foreach ($cmd in @('mc info', 'fru print', 'sel elist', 'sensor list')) {
+    foreach ($cmd in @('mc info', 'fru print', 'sel elist', 'sensor list', 'sdr type')) {
         Assert-Contains $argvText $cmd ('必须执行只读命令：' + $cmd)
     }
     foreach ($bad in @('power off', 'power cycle', 'power reset', 'sel clear', 'sdr set', 'sensor thresh')) {
@@ -187,6 +187,24 @@ Test-Case 'winpe_without_powershell_uses_ipmitool_readonly' {
     Assert-FileExists (Join-Path $out 'raw\ipmi-mc-info.txt') '只读命令结果必须落盘'
     Assert-Contains (Read-TextUtf8 (Join-Path $out 'raw\ipmi-mc-info.txt')) 'Device ID' '落盘内容是命令真实输出'
     Assert-FileExists (Join-Path $out 'raw\ipmi-sel-elist.txt') 'SEL 结果必须落盘'
+    Assert-FileExists (Join-Path $out 'raw\ipmi-sdr-psu.txt') 'PSU 判定所需的 sdr type 结果必须落盘'
+}
+
+Test-Case 'winpe_cmd_merge_hint_and_sdr_type' {
+    # M：合并提示必须给真实参数（Merge-Health.ps1 没有 -In），且分支 ③ 必须补上 sdr type（PSU 判定需要）
+    Assert-FileExists $script:WinPeCmd '必须提供 windows\Invoke-WinPE.cmd'
+    if (-not (Test-Path -LiteralPath $script:WinPeCmd -PathType Leaf)) { return }
+    $text = Read-TextUtf8 $script:WinPeCmd
+
+    Assert-NotContains $text '-In ' '合并提示不得再写不存在的 -In 参数'
+    Assert-Contains $text '-RunDir' '合并提示必须给出真实参数 -RunDir'
+    Assert-Contains $text '-OobDir' '合并提示必须给出真实参数 -OobDir'
+    Assert-Contains $text 'Merge-Health.ps1' '合并提示要点名脚本'
+    Assert-Contains $text 'sdr type' '分支 ③ 必须补上 sdr type "Power Supply"（WinPE 路径才拿得到 PSU 数）'
+    Assert-Contains $text 'Power Supply' 'sdr type 必须限定 Power Supply 传感器类型'
+    foreach ($bad in @('power off', 'power cycle', 'power reset', 'sel clear', 'sdr set', 'sensor thresh', 'fru write')) {
+        Assert-NotContains $text $bad ('签名里不得出现写操作：' + $bad)
+    }
 }
 
 Test-Case 'winpe_cmd_is_crlf_utf8' {

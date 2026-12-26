@@ -1,0 +1,16 @@
+# L5 软件与服务 + L1 带内 IPMI 判定项（设计 §6 L5/L1：APP 系统类、SW-*、BMC-*）
+#
+# 格式（10 列，`|` 分隔）与语义见 10-platform.rules 文件头。
+# 采集侧约定：查不到就**不写 fact**（缺工具 ≠ 0 个失败服务），所以这里的计数类规则
+# 在缺 key 时一律 SKIP，绝不把"没查成"当成"没问题"。
+SW-001|FAIL|P1|sw.failed_units.count|gt|0|存在失败的 systemd 单元|systemctl --failed 看单元名；按 journalctl -u <unit> 逐个修复后 enabled 重启|docs/runbook/SW-001.md|关键服务未启动，对应业务功能不可用
+SW-002|WARN|P2|sw.journal_err.count|gt|50|本次启动的错误日志条目过多|journalctl -p err -b 按出现次数排序看 TOP 条目（见 sw.journal_err.top）|docs/runbook/SW-002.md|大量错误日志通常伴随服务反复重启或硬件间歇性故障
+SW-003|WARN|P2|sw.pkg.audit.count|gt|0|软件包完整性校验存在异常|dpkg -C / rpm -Va 核对具体包；用离线源重装异常包|docs/runbook/SW-003.md|包被篡改或缺文件会导致程序加载失败、行为不可预期
+SW-004|WARN|P2|sw.timesync|eq|unsynced|系统时间未同步|配置 NTP/chrony（离线环境指向内网源）；确认 123/udp 未被防火墙拦截|docs/runbook/SW-004.md|时间漂移会让日志时序与监控告警错乱，证书校验失败
+SW-005|INFO|P3|sw.timesync|eq|unknown|时间同步状态无法判定|确认 systemd-timesyncd 或 chronyd 已安装并启用|docs/runbook/SW-005.md|无法判定时间同步，日志时序的可信度下降
+SW-006|WARN|P2|sw.pkg.mgr|eq|unknown|包管理器未知（dpkg 与 rpm 均缺失）|确认系统为 deb 还是 rpm 体系并装回对应工具（离线 rpm/deb）|docs/runbook/SW-006.md|无法做包完整性校验与依赖核对，问题定位手段缺失
+# 带内 IPMI：不可用本身只记 INFO（不是硬件故障），但必须提醒带外补采
+BMC-001|INFO|P2|bmc.available|eq|no|带内 IPMI 不可用（无 /dev/ipmi0 或无 ipmitool）|用 Windows 侧 Collect-Bmc.ps1 做带外采集；或加载 ipmi 驱动、安装 ipmitool|docs/runbook/BMC-001.md|带内拿不到 SEL 与传感器，硬件告警只剩 OS 侧视角
+BMC-002|WARN|P2|bmc.sensor.{inst}.status|ne|ok|BMC 传感器状态不是 ok|ipmitool sensor list 看具体传感器读数；按部件（风扇/电源/温度）现场检查|docs/runbook/BMC-002.md|传感器告警预示部件异常，可能已触发降频或保护
+BMC-003|WARN|P1|bmc.psu.redundancy|eq|degraded|PSU 冗余降级|检查两路市电与电源模块状态；更换故障 PSU 并复核冗余|docs/runbook/BMC-003.md|失去冗余后单路故障即整机掉电
+BMC-004|WARN|P1|bmc.sel.critical.count|gt|0|SEL 中存在 Critical 级事件|ipmitool sel elist 按时间线定位；与本次巡检时间对齐看是否仍在恶化|docs/runbook/BMC-004.md|SEL 记录硬件级事件，可能已造成降级或后续会复发

@@ -1,0 +1,19 @@
+# L4 网络判定项（NET-001..009：枚举 → 绑定 → netdev → 链路 → IP/路由 → 光模块 → DNS → fatal）
+#
+# 格式（10 列，`|` 分隔）与语义见 10-platform.rules 文件头。
+# 三种 down 必须分清（判据全在事实里，规则不得混判）：
+#   管理 down  = admin_up=no（NET-004 的两行 AND 天然排除它）
+#   物理 down  = admin_up=yes 且 operstate=down
+#   L3 未配置  = carrier=1、l3_configured=no
+NET-001|FAIL|P0|pci.*.count|profile_pci|net|期望网卡未全部枚举到|核对网卡是否插到位、BIOS 是否识别、内核是否支持该芯片（lspci 交叉验证）|docs/runbook/NET-001.md|网卡缺失直接导致业务网络不可用或只剩单路
+# 绑定层：网口拿不到对应 PCI BDF（虚拟网口 bond/vlan/bridge，或 sysfs 只读）
+NET-002|WARN|P2|net.{inst}.bdf|missing|-|网口无法映射到 PCI 设备|确认该口是否为 bond/vlan/bridge 等虚拟设备；否则检查 readlink 与 sysfs 可读性|docs/runbook/NET-002.md|无法映射时该口的 PCIe/驱动层判定不可用，只能看链路与 IP
+NET-003|FAIL|P0|nic.{inst}.netdev_count|eq|0|驱动已绑定但没有生成网口|dmesg 查 mlx5 health/fatal；lspci -vv 看链路；必要时重载驱动再做交叉换槽|docs/runbook/NET-003.md|网口不可用，业务网络中断且不影响其它口（单实例故障）
+# 链路层：管理 up 且物理 down（两行同 {inst} = AND）
+NET-004|WARN|P2|net.{inst}.admin_up|eq|yes|网口管理 up 但物理链路 down|查网线/光模块/对端交换口；ethtool 看 Link detected 与 -m 的功率|docs/runbook/NET-004.md|链路 down 的口无法通信，聚合口会掉带宽
+NET-004|WARN|P2|net.{inst}.operstate|eq|down|网口管理 up 但物理链路 down|查网线/光模块/对端交换口；ethtool 看 Link detected 与 -m 的功率|docs/runbook/NET-004.md|链路 down 的口无法通信，聚合口会掉带宽
+NET-005|WARN|P2|net.route.default.count|eq|0|没有任何默认路由|核对网关地址与 netplan/nmcli 配置；确认 not 被 NetworkManager 回滚|docs/runbook/NET-005.md|无默认路由时跨网段业务与 BMC/NTP 全部不可达
+NET-006|WARN|P2|net.{inst}.module.alarm|eq|yes|光模块上报告警|ethtool -m 看 RX/TX power 与温度；清洁光纤端面或更换模块/光纤|docs/runbook/NET-006.md|模块告警会导致链路不稳定、闪断，最终掉口
+NET-007|WARN|P2|net.{inst}.module.temp_c|gt_profile|temp.module_warn_c:70|光模块温度过高|检查机箱风道与模块兼容性；必要时换工业级模块|docs/runbook/NET-007.md|高温会触发模块保护性下线，链路中断
+NET-008|FAIL|P0|dmesg.mlx5.health_fatal|eq|1|Mellanox 报告高温或固件致命错误|mget_temp 看 ASIC 温度；查散热片与风道；换槽交叉验证；按需升级固件|docs/runbook/NET-008.md|固件进入 fatal 状态后网口可能消失，业务网络中断
+NET-009|WARN|P2|net.{inst}.l3_configured|eq|no|网口未配置可路由地址（只有链路本地/回环）|按规划配置 IP；若为 bond/team 成员口则本条可忽略|docs/runbook/NET-009.md|没有可路由地址的口无法承载业务流量

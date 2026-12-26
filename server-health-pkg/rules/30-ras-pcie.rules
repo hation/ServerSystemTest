@@ -1,0 +1,19 @@
+# L2 内存 / RAS / PCIe 判定项（设计 §6 L2：RAS-001/002、PCI-001..005、空桥 PresDet+、BAR no space）
+#
+# 格式（10 列，`|` 分隔）与语义见 10-platform.rules 文件头；本文件只用 {inst} 实例作用域与单行规则。
+# 实例作用域口径：同一实例必须在同 id 的全部行上都命中，才产出该实例的证据
+# （避免"四口坏一口"或"某个控制器有 UE"被放大成所有实例都坏）。
+RAS-001|FAIL|P0|ras.edac.{inst}.ue|ne|0|内存出现不可纠正错误（UE）|立即报修：用 edac mc 编号与 dmidecode -t 17 对照到具体槽位，换成对的条|docs/runbook/RAS-001.md|UE 表示数据已错且无法纠正，会造成进程崩溃或静默数据损坏
+RAS-002|WARN|P2|ras.edac.{inst}.ce|gt|100|内存可纠正错误（CE）过多|记录当前 CE 计数做基线，观察增速；增长快直接换条，稳定则持续观察|docs/runbook/RAS-002.md|CE 持续增长是内存条劣化的早期信号
+RAS-003|FAIL|P0|ras.mce.count|gt|0|内核报告 Machine Check 错误|按 dmesg 的 MCE bank 与 CPU 编号定位来源（CPU/内存/PCIe），交叉换件验证|docs/runbook/RAS-003.md|MCE 是硬件级错误，可能已造成静默数据错误，禁止直接用业务压测
+RAS-004|FAIL|P0|ras.aer.fatal.count|gt|0|PCIe 出现 AER Fatal 错误|按 dmesg 的 BDF 定位设备；换槽/换线/换卡交叉验证|docs/runbook/RAS-004.md|AER Fatal 通常伴随链路重建或设备掉线，设备随时会消失
+RAS-005|WARN|P2|dmesg.oom.count|gt|0|内核发生过内存不足（OOM）|核对业务内存占用与 overcommit 设置；结合 dmesg 的 oom-kill 目标进程确认影响|docs/runbook/RAS-005.md|OOM 杀进程会造成业务中断，且常被误判成应用 bug
+# 裸机/未装配 Profile 的 [expected_absent] 命中后记 INFO，绝不产生 FAIL
+RAS-006|INFO|P3|pci.*.count|profile_absent|*|期望不存在的组件实际存在|核对 Profile [expected_absent] 与实机装配；装配与设计不一致时更新 Profile|docs/runbook/RAS-006.md|装配与 Profile 不一致会让其它期望值（数量/驱动/阈值）全部失真
+PCI-001|FAIL|P1|pci.*.count|profile_pci|*|PCI 设备清单与 Profile 期望不符|按 actual 里的缺失/多余项核对槽位：网卡/HBA 是否插到位、BIOS 是否识别、槽位归属是否正确|docs/runbook/PCI-001.md|设备缺失或数量不符说明装配与 Profile 不一致，业务网络/存储可能只剩单路
+# 空桥：桥的下游总线没有任何设备，但槽位状态报了 PresDet+（在位却链路没起来）
+PCI-002|FAIL|P0|pci.{inst}.downstream_empty|eq|1|桥下挂设备缺失（槽位在位但链路未建立）|现场核对该槽位设备是否插到位、riser 是否装好；换槽交叉验证|docs/runbook/PCI-002.md|空桥说明 PCIe 链路没起来，该槽位上的设备完全不可用
+PCI-002|FAIL|P0|pci.{inst}.presence_detected|eq|1|桥下挂设备缺失（槽位在位但链路未建立）|现场核对该槽位设备是否插到位、riser 是否装好；换槽交叉验证|docs/runbook/PCI-002.md|空桥说明 PCIe 链路没起来，该槽位上的设备完全不可用
+PCI-003|WARN|P2|pci.{inst}.link_width|eq|x1|PCIe 链路宽度降级为 x1|核对 LnkCap 期望宽度；检查插槽/转接卡/riser 与金手指清洁度|docs/runbook/PCI-003.md|链路宽度降级会让设备带宽远低于设计能力（如 25G 网卡跑不满）
+PCI-004|FAIL|P1|pci.bar.no_space.count|gt|0|PCIe BAR 地址空间分配失败|检查 BIOS 的 Above 4G Decoding / Resizable BAR 设置，减少同域直通设备数量|docs/runbook/PCI-004.md|BAR 分配失败会让设备初始化失败或部分功能不可用
+PCI-005|WARN|P2|pci.{inst}.link_speed|eq|2.5GT/s|PCIe 链路速率回落到 2.5GT/s|链路训练失败后的降速；重插设备、换线/换 riser，必要时查 BIOS 的 PCIe 速率设置|docs/runbook/PCI-005.md|速率回落通常意味着链路质量或插槽问题，性能与稳定性都受影响

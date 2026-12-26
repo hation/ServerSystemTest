@@ -1,0 +1,29 @@
+# L0 平台与固件判定项（设计 §6 L0：机型/固件/内核/Secure Boot/taint/启动参数）
+#
+# 格式（10 列，`|` 分隔，列数固定）：
+#   id|status|severity|key|op|value|title|hint|runbook|impact
+#   - 字段里**不允许**再出现 `|` 与制表符（`|` 是列分隔符，制表符会破坏 TSV）
+#   - `#` 开头为注释，空行忽略
+#   - status = 判定条件**命中**时的结论；未命中时该 id 输出 PASS
+#   - severity ∈ P0|P1|P2|P3；runbook 形如 docs/runbook/<ID>.md
+#   - key 支持 `{inst}`（同 id 多行按实例绑定）与 `*`（单行通配聚合），两者不可混用
+#   - 同 id 多行 = AND；缺 key → SKIP（不是 FAIL，也不是 PASS），SKIP 必须写原因
+#   - op 取值：eq ne lt gt contains regex missing count_lt count_gt delta_gt
+#              profile_eq profile_pci profile_absent gt_profile vermagic_match
+#   - profile_eq 的 value 是 Profile 字段名（model/os/kernel/bios），读 Profile [target]；
+#     kernel 走 kernel_lock（off=SKIP、base=补丁号差异 WARN、exact=严格比对）
+#   - gt_profile 的 value 形如 <阈值key>:<默认值>，阈值取 Profile [thresholds]
+#
+# 资产身份：机型不符会让 PCI/驱动/阈值等所有期望值整体失真，故 P1
+SYS-001|FAIL|P1|model|profile_eq|model|机型与 Profile 期望不一致|核对 Profile [target] model 与 DMI product_name；白牌机单独建 Profile，不要改通用 Profile|docs/runbook/SYS-001.md|机型错配时后续期望值全部失真，判定结论整体不可用
+# 固件版本：与 Profile [target] bios 比对；Profile 未声明期望固件版本 → SKIP（不猜、不臆断）。
+# 缺 key 一律 SKIP，本文件不使用 missing 算子（"没采到"与"有问题"必须能区分）
+SYS-002|FAIL|P2|platform.bios.version|profile_eq|bios|BIOS 固件版本与 Profile 期望不一致|按 Profile 指定的 BIOS 版本升级；升级前先记录当前版本与资产信息|docs/runbook/SYS-002.md|固件与基线不符会让已知缺陷复现，且厂商只支持 Profile 声明的版本
+SYS-003|FAIL|P0|kernel|profile_eq|kernel|内核版本不符合 Profile 锁定要求|按 Profile 指定的内核重装（Ubuntu 需固定 meta 包）；麒麟用 yum 保持内核版本|docs/runbook/SYS-003.md|内核不匹配会导致厂商 HBA/网卡模块 vermagic 失效、驱动不加载
+SYS-004|FAIL|P0|secure_boot|eq|enabled|Secure Boot 处于开启状态|进 BIOS 关闭 Secure Boot；已开启时 MOK 未注册的第三方模块一律加载失败|docs/runbook/SYS-004.md|Safe Boot 开启会让 ps3stor/mlx5 等第三方内核模块无法加载
+SYS-005|WARN|P2|platform.tainted|ne|0|内核 taint 标志非零|按 taint 位解码（bit0=专有模块、bit12=外部模块、bit13=unsigned 模块等）定位来源|docs/runbook/SYS-005.md|taint 非零会掩盖真实故障，部分厂商以 taint 拒绝提供支持
+SYS-006|WARN|P2|platform.kernel.cmdline|contains|iommu=off|启动参数关闭了 IOMMU|检查 GRUB_CMDLINE_LINUX 是否被手工加了 iommu=off 并重生成 grub|docs/runbook/SYS-006.md|IOMMU 关闭会影响设备直通与部分高速网卡的性能调优
+# 安全启动状态无法判定（mokutil 不可用且无 SecureBoot efivar）：系统类，放在本文件
+APP-001|WARN|P2|secure_boot|eq|unknown|Secure Boot 状态无法判定|宿主机确认是否走 UEFI 启动；非 UEFI 时该项不适用，可忽略|docs/runbook/APP-001.md|厂商模块能否加载的风险未知，无人可保证判定结论
+APP-002|INFO|P3|virtual|ne|none|运行在虚拟化/容器环境|本工具面向物理服务器；虚拟机上 PCI/传感器/SMART 判定仅供参考|docs/runbook/APP-002.md|虚拟机里的假告警不得当成硬件故障处理
+APP-003|WARN|P2|id_quality|eq|placeholder|机器身份不可信（SN/UUID 为占位串）|在 BIOS 里补录产品序列号（Product Serial）；白牌机至少配唯一 UUID|docs/runbook/APP-003.md|身份占位会让基线对比把不同机器当成同一台，前后对比结论失效

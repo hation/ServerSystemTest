@@ -7,14 +7,20 @@
 #      + docs/README.md + docs/runbook/*.md
 #   4) 包内不含 tests/、dist/、server-health-out、*.json 运行数据、*.log
 #   5) 包内条目名不含本机绝对路径（C:\ / C:/ / /Users/ / /mnt/c/），分隔符统一为 /
-#   6) runbook 里引用的判定 id 都真实存在于 rules/*.rules；文档为 LF（不得混入 CRLF）
+#   6) runbook 与 rules/*.rules 的判定 id 双向对齐（带外专用 id 走白名单）；文档为 LF（不得混入 CRLF）
 #
 # 说明：pack.ps1 用 -OutDir 指到测试临时目录，绝不污染仓库里的 dist/。
 
 $script:PackScript = Join-Path $script:PkgRoot 'pack.ps1'
 $script:PackRulesDir = Join-Path $script:PkgRoot 'rules'
 $script:PackDocsDir = Join-Path $script:PkgRoot 'docs'
+$script:PackRunbookDir = Join-Path $script:PackDocsDir 'runbook'
 $script:PackCache = $null
+
+# 带外专用判定 id：只有带外（BMC）通道产出，带内 rules/*.rules 里没有规则行——
+#   BMC-005「带外采集降级」由 windows\Collect-Bmc.ps1 判定，带内 rules 不可能有它的行。
+#   与 bash 侧 tests\cases\test_rules.sh 的口径一致（合法引用集合 = 规则 id ∪ windows 脚本引用的 runbook）。
+$script:OutOfBandOnlyIds = @('BMC-005')
 
 # Get-ZipEntryNames <zip>：条目名列表（读不出来返回空数组，由用例显式断言）
 function Get-ZipEntryNames {
@@ -72,6 +78,18 @@ function Test-IdInRules {
         if ([regex]::IsMatch($text, $pattern)) { return $true }
     }
     return $false
+}
+
+# Get-RuleIds → rules/*.rules 里出现过的判定 id（行首 "ID|"，去重排序）
+function Get-RuleIds {
+    $ids = New-Object System.Collections.Generic.List[string]
+    foreach ($f in @(Get-ChildItem -LiteralPath $script:PackRulesDir -Filter '*.rules' -File -ErrorAction SilentlyContinue)) {
+        foreach ($m in [regex]::Matches((Read-TextUtf8 $f.FullName), '(?m)^([A-Z][A-Z]*-[0-9]+)\|')) {
+            $id = $m.Groups[1].Value
+            if (-not $ids.Contains($id)) { [void]$ids.Add($id) }
+        }
+    }
+    return @($ids | Sort-Object)
 }
 
 Test-Case 'pack_creates_two_zips' {
@@ -132,14 +150,31 @@ Test-Case 'pack_has_no_absolute_paths' {
 }
 
 Test-Case 'runbook_ids_exist_in_rules' {
-    $files = @(Get-ChildItem -LiteralPath (Join-Path $script:PackDocsDir 'runbook') -Filter '*.md' -File -ErrorAction SilentlyContinue)
+    # 正向：带外的每篇手册（带外专用 id 除外）都要有带内规则行，否则手册承诺的处理项根本不会被判定
+    $files = @(Get-ChildItem -LiteralPath $script:PackRunbookDir -Filter '*.md' -File -ErrorAction SilentlyContinue)
     Assert-True ($files.Count -ge 15) ('docs/runbook 篇数过少：' + $files.Count)
     $missing = New-Object System.Collections.Generic.List[string]
     foreach ($f in $files) {
         $id = [System.IO.Path]::GetFileNameWithoutExtension($f.Name)
+        if ($script:OutOfBandOnlyIds -contains $id) { continue }
         if (-not (Test-IdInRules $id)) { [void]$missing.Add($id) }
     }
-    Assert-Equal 0 $missing.Count ('runbook 引用了 rules/*.rules 里不存在的判定 id：' + ($missing -join ', '))
+    Assert-Equal 0 $missing.Count ('runbook 引用了 rules/*.rules 里不存在的判定 id（带外专用 id 白名单：' +
+        ($script:OutOfBandOnlyIds -join ', ') + '）：' + ($missing -join ', '))
+
+    # 反向：规则里的每个 id 都必须有 docs/runbook/<id>.md（缺了现场遇到该条就没有处置步骤）
+    $orphan = New-Object System.Collections.Generic.List[string]
+    foreach ($id in (Get-RuleIds)) {
+        if (-not (Test-Path -LiteralPath (Join-Path $script:PackRunbookDir ($id + '.md')) -PathType Leaf)) {
+            [void]$orphan.Add($id)
+        }
+    }
+    Assert-Equal 0 $orphan.Count ('rules/*.rules 里的判定 id 缺少 docs/runbook/<id>.md（缺：' + ($orphan -join ', ') + '）')
+
+    # 白名单不得成为"手册缺失"的挡箭牌：白名单里的 id 同样必须有手册
+    foreach ($id in $script:OutOfBandOnlyIds) {
+        Assert-FileExists (Join-Path $script:PackRunbookDir ($id + '.md')) ('带外专用判定 id 也必须有处置手册：' + $id)
+    }
 }
 
 Test-Case 'docs_and_runbooks_are_lf' {

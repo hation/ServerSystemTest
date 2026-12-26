@@ -523,6 +523,51 @@ Test-Case 'merge_all_skip_verdict_unavailable' {
     if ($null -ne $j) { Assert-Equal 5 $j.summary.SKIP '5 条 SKIP 原样计数' }
 }
 
+Test-Case 'merge_partial_skip_not_claim_clean' {
+    # C1-B：SKIP>0 但并非全部跳过时，结论只覆盖"已判定项"，不得把整机写成"无异常"
+    # （与 lib/report.sh 的 _report_skip_note / summary 同口径；summary 与 HTML 都要改）
+    $run = New-MergeRunCopy 'partial-skip'
+    $rows = New-Object System.Collections.Generic.List[string]
+    foreach ($i in @(1, 2, 3)) {
+        [void]$rows.Add((@(('OK-00' + $i), 'PASS', 'P1', ('已判定 ' + $i), '正常', '期望：正常', 'raw/lscpu.txt:1', '无', '无需处理', ('docs/runbook/SYS-00' + $i + '.md'), 'in-band') -join "`t"))
+    }
+    foreach ($i in @(1, 2)) {
+        [void]$rows.Add((@(('SKIP-00' + $i), 'SKIP', 'P2', ('缺数据源 ' + $i), '命令不存在，未采到', '期望：可读', '—', '该项未知', '安装工具后重跑', ('docs/runbook/SKIP-00' + $i + '.md'), 'in-band') -join "`t"))
+    }
+    Set-TextUtf8NoBom (Join-Path $run 'findings.tsv') (($rows -join "`n") + "`n")
+    $out = Join-Path (New-TestTempDir 'merge-partial-skip') 'out'
+    $r = Invoke-MergeHealth @('-RunDir', $run, '-Out', $out)
+
+    Assert-Equal 0 $r.ExitCode '只有 PASS/SKIP、无 FAIL → 退出码 0'
+    Assert-NotContains $r.Output 'Exception' '不得崩栈'
+    $summary = Read-TextUtf8 (Join-Path $out 'summary.txt')
+    Assert-Contains $summary '总判定：PASS' '有 PASS 项且无 FAIL/WARN → 总判定 PASS'
+    Assert-Contains $summary '其中 2 项因缺数据源未判定' 'SKIP>0 时必须写明未判定项数与原因'
+    Assert-Contains $summary '结论仅覆盖已判定项' 'SKIP>0 时必须限定结论范围'
+    Assert-NotContains $summary '无异常' 'SKIP>0 时 summary 不得写"无异常"'
+
+    $html = Read-TextUtf8 (Join-Path $out 'report.html')
+    Assert-Contains $html '其中 2 项因缺数据源未判定' 'HTML 必须与 summary 同口径写明未判定项数'
+    Assert-Contains $html '结论仅覆盖已判定项' 'HTML 必须限定结论范围'
+    Assert-NotContains $html '无异常' 'SKIP>0 时 HTML 也不得写"无异常"'
+
+    # 反例：真的没有 SKIP 时仍允许"无异常"（口径不能被改成一概不敢下结论）
+    $run2 = New-MergeRunCopy 'no-skip'
+    $rows2 = New-Object System.Collections.Generic.List[string]
+    foreach ($i in @(1, 2, 3)) {
+        [void]$rows2.Add((@(('OK-01' + $i), 'PASS', 'P1', ('已判定 ' + $i), '正常', '期望：正常', 'raw/lscpu.txt:1', '无', '无需处理', ('docs/runbook/SYS-00' + $i + '.md'), 'in-band') -join "`t"))
+    }
+    Set-TextUtf8NoBom (Join-Path $run2 'findings.tsv') (($rows2 -join "`n") + "`n")
+    $out2 = Join-Path (New-TestTempDir 'merge-no-skip') 'out'
+    $r2 = Invoke-MergeHealth @('-RunDir', $run2, '-Out', $out2)
+
+    Assert-Equal 0 $r2.ExitCode '全 PASS → 退出码 0'
+    $summary2 = Read-TextUtf8 (Join-Path $out2 'summary.txt')
+    Assert-Contains $summary2 '无异常' 'SKIP==0 时仍可写"无异常"'
+    Assert-NotContains $summary2 '未判定' 'SKIP==0 时不得出现"未判定"'
+    Assert-NotContains (Read-TextUtf8 (Join-Path $out2 'report.html')) '未判定' 'SKIP==0 时 HTML 不得出现"未判定"'
+}
+
 Test-Case 'merge_placeholder_identity_not_blocked' {
     # 带外只有 BMC 地址 + id_quality=placeholder（BMC 可达但 FRU 取不到 SN 的正常产物）：
     # 占位侧身份值不计入比对集合，不得因此误拒合法合并

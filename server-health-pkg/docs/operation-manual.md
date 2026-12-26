@@ -128,21 +128,23 @@ WinPE 的 PowerShell 常常只是可选组件，所以入口先用 `Invoke-WinPE
 ```bat
 set SH_BMC_ADDR=192.168.1.20        :: BMC 管理口地址
 set SH_BMC_USER=svc-oob             :: 只读账号
-set SH_BMC_PASS=******              :: 口令（分支 2 用）
-set SH_WINPE_OUT=D:\oob             :: 分支 3 的输出目录，默认 <包目录>\server-health-winpe-out
+set SH_BMC_PASS=******              :: 口令（分支② 用）
+set SH_WINPE_OUT=D:\oob             :: 分支② 的输出目录，默认 <包目录>\server-health-winpe-out
 ```
 
-环境判定：系统盘是 `X:`、或存在 `%SystemRoot%\System32\winpe.jpg` / `winpe.ini` → 判为 WinPE（也会打印判定依据）。然后走三个分支之一：
+环境判定：系统盘是 `X:`、或存在 `%SystemRoot%\System32\winpe.jpg` / `winpe.ini` → 判为 WinPE（也会打印判定依据）。然后走三个分支之一（编号与 `.cmd` 注释、`docs\win-usage.md` 表格一致）：
 
 | 分支 | 命中条件 | 动作 | 退出码 |
 | --- | --- | --- | --- |
-| 1 | 有 `powershell.exe` | 转调 `windows\Collect-Bmc.ps1`（只带外、只读），参数原样透传 | 透传 Collect-Bmc 的 0/1/2 |
-| 2 | 无 PowerShell，但有 `ipmitool.exe`（`SH_WINPE_IPMITOOL` → `<包目录>\tools\ipmitool.exe` → PATH） | 只用只读命令 `mc info` / `fru print` / `sel elist` / `sensor list`，输出落到 `%SH_WINPE_OUT%\raw\` | 恒 0 |
-| 3 | 两者都没有，或没设 `SH_BMC_ADDR` | 打印中文手工记录清单（可抄的只读 IPMI 命令 + BMC Web 导出项 + 工单记录表） | 恒 0 |
+| 分支①（PowerShell 转调） | 有 `powershell.exe`（且未设 `SH_WINPE_NO_PS=1`） | 转调 `windows\Collect-Bmc.ps1`（只带外、只读），参数原样透传 | 透传 Collect-Bmc 的 `0` / `1` / `2` |
+| 分支②（ipmitool 只读） | 无 PowerShell，但有 `ipmitool.exe`（`SH_WINPE_IPMITOOL` → `<包目录>\tools\ipmitool.exe` → PATH） | 只用只读命令 `mc info` / `fru print` / `sel elist` / `sensor list` / `sdr type "Power Supply"`，输出落到 `%SH_WINPE_OUT%\raw\` | 恒 `0` |
+| 分支③（手工清单） | 两者都没有，或没设 `SH_BMC_ADDR` | 打印中文手工记录清单（可抄的只读 IPMI 命令 + BMC Web 导出项 + 工单记录表） | 恒 `0` |
 
-分支 2、3 恒退 0 是**有意设计**：环境不全不许中断重装/清盘现场流程。分支 1 的 `1` 表示存在 FAIL、`2` 表示参数或运行错误，需要看输出。
+分支②③ 恒退 `0` 是**有意设计**：现场环境不全（WinPE 缺 PowerShell、没有 ipmitool）不许中断重装/清盘流程，采集不到也要把现场流程走完、把手工记录带回去。分支① 的 `1` 表示存在 FAIL、`2` 表示参数或运行错误，需要看输出。
 
-分支 3 的手工记录表（抄进工单）包含：机器型号、序列号、BMC 地址、BMC 固件、采集时间、采集人、SEL 关键事件条数、异常传感器、PSU 数量、是否单电源运行。
+分支②只产 `raw\` 原始证据（`ipmi-*.txt`），**不产 findings.tsv**：这些 txt 只能人工查阅或直接附在报告后，**不能**把该目录当 `-OobDir` 交给 `Merge-Health.ps1`（会以"带外目录里找不到 findings.tsv"退出 2）。要并进正式报告，回到正常 Windows / Linux 后用 `Collect-Bmc.ps1 -Protocol Ipmi` 重新采一次带外（会产 `phase-oob\findings.tsv`），再合并。
+
+分支③ 的手工记录表（抄进工单）包含：机器型号、序列号、BMC 地址、BMC 固件、采集时间、采集人、SEL 关键事件条数、异常传感器、PSU 数量、是否单电源运行。
 
 ### 2.3 `windows\Collect-Bmc.ps1` 参数
 
@@ -239,7 +241,7 @@ Get-Content .\oob\phase-oob\raw\oob-ipmi-unreachable.txt # IPMI 探活失败原�
 3. IPMI over LAN 是否允许（BMC Web 里"IPMI over LAN"开关）；
 4. 账号是否只读但仍有 SEL/传感器读权限；
 5. 自签证书导致 TLS 失败 → 加 `-SkipCertCheck`；BMC 慢 → `-TimeoutSec 15`；
-6. 全都不通：按 `Invoke-WinPE.cmd` 分支 3 的手工清单在 BMC Web 导出 SEL / 截图，并把 readme 里记录的字段抄进工单。
+6. 全都不通：按 `Invoke-WinPE.cmd` 分支③ 的手工清单在 BMC Web 导出 SEL / 截图，并把 readme 里记录的字段抄进工单。
 
 **此时不要**把"带外全 SKIP"当成"BMC 正常"。
 

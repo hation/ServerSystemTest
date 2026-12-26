@@ -510,6 +510,15 @@ function Get-VerdictNote {
     return ''
 }
 
+# Get-SkipNote → SKIP>0 时的补充说明「其中 N 项因缺数据源未判定」；SKIP=0 时是空串
+#   口径与 lib/report.sh 的 _report_skip_note 一致：结论只覆盖"已判定项"，
+#   SKIP>0 时不允许把整机写成"无异常"。
+function Get-SkipNote {
+    $nSkip = Get-StatusCount 'SKIP'
+    if ($nSkip -le 0) { return '' }
+    return ('其中 {0} 项因缺数据源未判定' -f $nSkip)
+}
+
 # Get-Verdict → 总判定（不可用 > FAIL > WARN > PASS）
 function Get-Verdict {
     if ((Get-VerdictNote) -ne '') { return '不可用' }
@@ -1028,7 +1037,13 @@ function Write-SummaryTxt {
     } elseif ($verdict -ceq 'WARN') {
         [void]$o.Add(('说明：无 FAIL，存在 {0} 项 WARN，建议本批跟进（不阻塞上线）。' -f $nWarn))
     } else {
-        [void]$o.Add('说明：无 FAIL / WARN，无异常。')
+        # "无异常"只允许在没有任何 SKIP 时说：有 SKIP 就只覆盖"已判定项"，不给整机背书
+        $skipNote = Get-SkipNote
+        if ($skipNote -ne '') {
+            [void]$o.Add(('说明：无 FAIL / WARN；{0}（见第三段「跳过项」），结论仅覆盖已判定项。' -f $skipNote))
+        } else {
+            [void]$o.Add('说明：无 FAIL / WARN，无异常。')
+        }
     }
     [void]$o.Add(('状态统计：PASS {0} / WARN {1} / FAIL {2} / INFO {3} / SKIP {4}（共 {5} 项）' -f `
         $nPass, $nWarn, $nFail, $nInfo, $nSkip, $total))
@@ -1041,8 +1056,13 @@ function Write-SummaryTxt {
     [void]$o.Add('')
     [void]$o.Add(('== 二、关键 FAIL 与 WARN（按严重度排序，共 {0} 项）==' -f $key.Count))
     if ($key.Count -eq 0) {
+        $skipNote = Get-SkipNote
         if ($note -ne '') {
             [void]$o.Add('无关键项：本档没有可比对的判定结果（见「一、总判定」）。')
+        } elseif ($nSkip -gt 0 -and $total -eq $nSkip) {
+            [void]$o.Add('无有效判定项（全部被跳过）。')
+        } elseif ($skipNote -ne '') {
+            [void]$o.Add(('无 FAIL / WARN：本档未发现 FAIL / WARN；{0}（见第三段）。' -f $skipNote))
         } else {
             [void]$o.Add('无异常：本档未发现 FAIL / WARN。')
         }
@@ -1174,6 +1194,11 @@ function Get-HtmlMeta {
     [void]$o.Add('<span>生成时间：' + (ConvertTo-HtmlText ([DateTimeOffset]::Now.ToString('yyyy-MM-dd HH:mm:ss'))) + '</span>')
     $note = Get-VerdictNote
     if ($note -ne '') { [void]$o.Add('<span>结论：' + (ConvertTo-HtmlText $note) + '</span>') }
+    # 与 summary 同口径：SKIP>0 时不得让本页读成"整机无异常"，只覆盖已判定项
+    $skipNote = Get-SkipNote
+    if ($note -eq '' -and $skipNote -ne '') {
+        [void]$o.Add('<span>结论口径：' + (ConvertTo-HtmlText ($skipNote + '（findings 表里为 SKIP），结论仅覆盖已判定项')) + '</span>')
+    }
     [void]$o.Add('</div>')
     return ($o -join "`n")
 }

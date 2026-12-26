@@ -226,21 +226,29 @@ Test-Case 'winpe_cmd_merge_hint_is_actionable' {
 
 Test-Case 'winpe_branch_numbering_consistent' {
     # 分支编号全包一致：① PowerShell 转调 / ② ipmitool 只读 / ③ 手工清单
-    # （.cmd 注释与提示、docs\win-usage.md 表格、本测试文案共用同一套编号）
+    # （.cmd 注释与提示、docs\win-usage.md 表格、docs\operation-manual.md 表格、本测试文案共用同一套编号）
     Assert-FileExists $script:WinPeCmd '必须提供 windows\Invoke-WinPE.cmd'
     if (-not (Test-Path -LiteralPath $script:WinPeCmd -PathType Leaf)) { return }
     $text = Read-TextUtf8 $script:WinPeCmd
     $docPath = Join-Path $script:PkgRoot 'docs\win-usage.md'
     $doc = Read-TextUtf8 $docPath
+    $manualPath = Join-Path $script:PkgRoot 'docs\operation-manual.md'
+    $manual = Read-TextUtf8 $manualPath
+    Assert-True ($manual -ne '') '必须提供 docs\operation-manual.md'
 
     foreach ($name in @('分支①（PowerShell 转调）', '分支②（ipmitool 只读）', '分支③（手工清单）')) {
         Assert-Contains $text $name ('Invoke-WinPE.cmd 必须用统一分支编号：' + $name)
         Assert-Contains $doc $name ('docs\win-usage.md 必须用统一分支编号：' + $name)
+        Assert-Contains $manual $name ('docs\operation-manual.md 必须用统一分支编号：' + $name)
     }
     foreach ($bad in @('分支 2', '分支 3', '分支 4', '分支 ②', '分支 ③', '分支 ④', '分支 1）')) {
         Assert-NotContains $text $bad ('.cmd 不得残留旧分支编号：' + $bad)
         Assert-NotContains $doc $bad ('docs\win-usage.md 不得残留旧分支编号：' + $bad)
+        Assert-NotContains $manual $bad ('docs\operation-manual.md 不得残留旧分支编号：' + $bad)
     }
+    # 分支②不产 findings.tsv：手册不得把该目录当 -OobDir 直接合并（走不通的引导）
+    Assert-Contains $manual '不产 findings.tsv' '手册必须写明分支②不产 findings.tsv'
+    Assert-Contains $manual 'Collect-Bmc.ps1 -Protocol Ipmi' '手册必须给出现场真能走通的重新采集命令'
 }
 
 Test-Case 'win_usage_matches_scripts' {

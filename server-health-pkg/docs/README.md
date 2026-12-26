@@ -17,7 +17,7 @@ server-health-pkg/
 ├── rules/               声明式判定规则（5 份文件 / 50 个判定 id；NET-004、PCI-002 各两行 AND）
 ├── share/report.tpl     HTML 报告模板（两端共用）
 ├── windows/             Windows 侧：Collect-Bmc.ps1 / Merge-Health.ps1 / Invoke-WinPE.cmd
-├── docs/                本 README、操作手册、Windows 速查、runbook/（每条判定的处理手册）
+├── docs/                本 README、架构说明、使用手册、命令行参考、操作手册、Windows 速查、runbook/（每条判定的处理手册）
 ├── VERSION              包版本
 └── pack.ps1             打 zip 包（体积很小，留着便于现场重新打包分发）
 ```
@@ -139,11 +139,17 @@ Windows 侧同一套语义：`Collect-Bmc.ps1` / `Merge-Health.ps1` 也是 0/1/2
 8. **占位序列号**（`To be filled by O.E.M.` / `Default string` / `Not Specified` / 全 0 / 空）：机器身份不可信 → `APP-003` WARN，且基线对比会把不同机器当成同一台。处理：先在 BIOS 里补录产品序列号（Product Serial），白牌机至少配唯一 UUID，再重跑。
 9. **同一 `--out` 下多次运行**：不会覆盖旧结论，每次新建 `server-health-<id>-<ts>/` 目录；`full` 只复用"上一轮同阶段快检"的那一个。
 
-## 八、下一步
+## 八、文档索引
 
-- 现场完整流程（Live 带内 / WinPE 带外 / 排障）：`docs/operation-manual.md`
-- Windows 侧单页速查：`docs/win-usage.md`
-- 每条判定的处理手册：`docs/runbook/<判定 id>.md`（`findings.tsv` 第 9 列就是对应路径；50 个判定 id 全部覆盖，`pack.ps1` 打包时逐 id 校验）
+| 文档 | 给谁看 / 什么时候看 |
+| --- | --- |
+| [README.md](README.md) | 本文件：包结构、5 分钟上手、退出码与五态口径、常见坑 |
+| [architecture.md](architecture.md) | 架构与设计说明：分层、契约（`facts/*.tsv`、`findings.tsv` 11 列、health.json schema）、判定与报告的职责边界 |
+| [usage-manual.md](usage-manual.md) | **现场工程师**：按场景选做法（快检 / 全量取证 / 修前修后对比 / U 盘 Live / WinPE 只跑带外），含怎么读报告、交付包怎么发、排障与红线 |
+| [cli-reference.md](cli-reference.md) | **逐参数速查**：`health.sh`、`baseline`、`verify-pre`、`Collect-Bmc.ps1`、`Merge-Health.ps1`、`Invoke-WinPE.cmd`、`pack.ps1` 的语法/参数表/退出码/产物/示例，以及环境变量表、错误对照表、文件清单 |
+| [operation-manual.md](operation-manual.md) | 完整现场流程：路径①（U 盘 Linux Live 带内）与路径②（WinPE 带外）、合并、五大排障场景 |
+| [win-usage.md](win-usage.md) | Windows 侧单页速查：三条典型命令、三个分支、参数表、产物清单 |
+| [runbook/](runbook/) | 每条判定的处理手册 `runbook/<判定 id>.md`（`findings.tsv` 第 9 列就是对应路径；50 个判定 id 全部覆盖，另有带外专有的 `BMC-005`，共 51 篇；`pack.ps1` 打包时逐 id 校验） |
 
 重新打包（改完包内文件、或 `-Version` 覆盖）：
 

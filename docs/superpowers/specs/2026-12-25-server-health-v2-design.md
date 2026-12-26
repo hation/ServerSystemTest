@@ -335,7 +335,7 @@ health.sh verify-pre --snapshot-dir DIR           # T0 门禁：0=完整，非0=
 | L1 带内 BMC | `ipmitool mc info`、`fru print`、`sel elist`、`sdr elist`、`sensor list`（仅 /dev/ipmi0 可用时） | BMC-001 带内 IPMI 不可用（INFO/P2，仅带内）、BMC-002 传感器非 ok（WARN/P2）、BMC-003 PSU 冗余 degraded（WARN/P1，单 PSU 两端都 SKIP）、BMC-004 SEL Critical（FAIL/P0，分页未全量判 → SKIP）、BMC-006 带内恒 SKIP 兜底 |
 | L2 RAS/PCIe | dmesg 错误签名（mce/edac/aer/hardware error）、EDAC ce/ue、`lspci -Dnnk`、`lspci -tv`、关键设备 `-vv`（LnkCap/LnkSta/DevSta/SltSta）、AER sysfs | RAS-001/002、PCI-001..005（含空桥 PresDet+、BAR no space） |
 | L3 存储 | `lsblk -o ...`、`lsscsi -g`、`df -hP/-iP`、LVM/mdadm/multipath、smartctl（快检只取 `-H`，全量 `-a`/`-x`）、nvme smart-log/error-log、根盘是否在 HBA 后 | STO-001..007 |
-| L4 网络 | `ip -br link/addr/route`、sysfs operstate/carrier/speed、netdev→BDF 映射、`ethtool`、`ethtool -i`、`-m`、`-S`、`--show-fec`、`devlink health`、dmesg mlx5、netplan/nmcli 配置、DNS | NET-001..009（分层：枚举→绑定→netdev→链路→IP/路由→DNS） |
+| L4 网络 | `ip -br link/addr/route`、sysfs operstate/carrier/speed、netdev→BDF 映射、`ethtool`、`ethtool -i`、`-m`、`-S`、`--show-fec`、`devlink health`、dmesg mlx5、netplan/nmcli 配置、DNS（`/etc/resolv.conf` 的 nameserver 计数） | NET-001..010（分层：枚举→绑定→netdev→链路→IP/路由→光模块→DNS；`net.dns.count=0` 即 NET-010 WARN，DNS 层不留在"采集了但没人判"的状态） |
 | L5 软件 | `systemctl --failed`、`journalctl -p err -b`（截取）、df/inode、timedatectl/chrony、resolvectl、**apt/dpkg 与 dnf/rpm 双分支**（`dpkg --audit` / `rpm -Va --nofiles --nodigest`）、内核 taint | APP-001..005 |
 | L6 带外（Windows） | Redfish：ServiceRoot→Systems/Chassis/Managers/FirmwareInventory/LogServices/Thermal/Power/Storage/Ethernet；回退 `ipmitool.exe -I lanplus` | BMC-002 传感器非 ok、BMC-003 PSU 冗余、BMC-004 SEL Critical（分页未全量判 → SKIP）、BMC-005 带外采集降级（WARN/P2，仅带外）、BMC-006 资产缺失（WARN/P2，仅带外）；BMC-001 只属带内 |
 

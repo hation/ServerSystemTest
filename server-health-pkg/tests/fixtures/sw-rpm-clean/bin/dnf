@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# 夹具：假 dnf（sw-rpm-clean）
+#
+# dnf 在本包里**不允许被调用**：所有 dnf 子命令（含 makecache / check-update）
+# 都可能联网并改写元数据缓存。夹具一旦被调用就在当前目录留下 dnf-called 证据，
+# 用例据此断言"包审计只走 rpm -Va，不碰 dnf"。
+: >"${PWD}/dnf-called"
+printf 'dnf: 只读巡检不调用包管理器（出现本次调用即为违规）\n' >&2
+exit 1

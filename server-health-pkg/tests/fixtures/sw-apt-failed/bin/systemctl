@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# 夹具：假 systemctl（sw-apt-failed，Ubuntu/apt 分支）
+#
+# 只实现巡检需要的那一条只读查询：`systemctl --failed --no-legend --plain`
+# （两个 failed unit → sw.failed_units.count=2）。
+# 其它子命令一律非零退出：巡检是只读的，绝不允许 start/stop/restart/enable。
+case "$*" in
+  '--failed --no-legend --plain')
+    cat <<'EOF'
+nginx.service loaded failed failed A high performance web server and a reverse proxy server
+postfix.service loaded failed failed Postfix Mail Transport Agent
+EOF
+    ;;
+  *)
+    printf 'systemctl: 只读夹具不支持该子命令: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

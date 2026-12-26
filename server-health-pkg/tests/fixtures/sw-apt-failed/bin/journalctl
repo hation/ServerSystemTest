@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 夹具：假 journalctl（sw-apt-failed）
+#
+# 同一条 AER 错误重复 3 次 + 另一条 nvme 错误 1 次：
+# 原始输出 4 行，按消息体去重后必须是 2 条（sw.journal_err.count=2），
+# top 必须是重复 3 次的那条。参数一律忽略（-o cat 已由实现保证只留消息体）。
+cat <<'EOF'
+pcieport 0000:00:1c.0: AER: Corrected error received: 0000:01:00.0
+pcieport 0000:00:1c.0: AER: Corrected error received: 0000:01:00.0
+pcieport 0000:00:1c.0: AER: Corrected error received: 0000:01:00.0
+nvme nvme0: I/O 12 QID 1 timeout, aborting
+EOF

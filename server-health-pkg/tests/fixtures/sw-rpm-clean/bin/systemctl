@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 夹具：假 systemctl（sw-rpm-clean，Kylin V10/rpm 分支）
+#
+# 没有失败单元：`systemctl --failed --no-legend --plain` 只打印汇总行
+# "0 loaded units listed." → sw.failed_units.count=0（rc=0 时的 0 是事实）。
+case "$*" in
+  '--failed --no-legend --plain')
+    printf '0 loaded units listed.\n'
+    ;;
+  *)
+    printf 'systemctl: 只读夹具不支持该子命令: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

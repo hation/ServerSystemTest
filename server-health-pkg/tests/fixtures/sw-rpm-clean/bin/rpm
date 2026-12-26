@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# 夹具：假 rpm（sw-rpm-clean）
+#
+# `rpm -Va --nofiles --nodigest` 无输出、rc=0 → sw.pkg.audit.count=0（干净）。
+# 任何安装/擦除子命令（-i / -U / -e）一律非零退出：巡检只读。
+case "$*" in
+  '-Va --nofiles --nodigest' | '-Va') exit 0 ;;
+  *)
+    printf 'rpm: 只读夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

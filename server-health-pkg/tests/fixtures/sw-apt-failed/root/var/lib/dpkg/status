@@ -1,0 +1,19 @@
+Package: bash
+Status: install ok installed
+Priority: required
+Section: shells
+Installed-Size: 1546
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: amd64
+Version: 5.1-6ubuntu1.2
+Description: GNU Bourne Again SHell
+
+Package: nginx-common
+Status: install ok installed
+Priority: optional
+Section: httpd
+Installed-Size: 121
+Maintainer: Ubuntu Developers <ubuntu-devel-discuss@lists.ubuntu.com>
+Architecture: all
+Version: 1.18.0-6ubuntu14.4
+Description: small, powerful, scalable web/proxy server - common files

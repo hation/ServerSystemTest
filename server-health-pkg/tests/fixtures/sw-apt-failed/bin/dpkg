@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# 夹具：假 dpkg（sw-apt-failed）
+#
+# 只支持只读审计 `dpkg -C`（等价 --audit）：无异常输出、rc=0
+# —— 这是"0 条异常"这个事实的来源，不是"没查到所以写 0"。
+# --verify / -V 会遍历所有已装文件的 md5，夹具里同样给空输出（实现不得依赖它做唯一判据）。
+# 任何写操作（--configure / -i / --unpack）一律非零退出。
+case "$1" in
+  -C | --audit | -V | --verify) exit 0 ;;
+  *)
+    printf 'dpkg: 只读夹具不支持该参数: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# 夹具：假 journalctl（sw-rpm-clean）
+#
+# 本次启动没有任何 err 级日志（输出为空、rc=0）→ sw.journal_err.count=0 是事实。
+exit 0

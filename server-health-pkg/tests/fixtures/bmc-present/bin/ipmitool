@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# 夹具：假 ipmitool（带内 IPMI，bmc-present）
+#
+# 只实现巡检要用的 4 个只读资源，每个资源一份固定输出：
+#   mc info / sel elist / sensor list / sdr type "Power Supply"
+# BMC_CALL_LOG 指向文件时每次调用追加一行：用例据此验证
+#   "每资源只取一次"（正常 4 次）、"失败重试 1 次即停"（2 次）、"请求上限不被突破"。
+# 其它子命令一律非零退出（巡检绝不改 BMC：无 power/reset/sel delete/sdr set）。
+if [ -n "${BMC_CALL_LOG:-}" ]; then
+  printf '%s\n' "$*" >>"$BMC_CALL_LOG"
+fi
+
+case "$*" in
+  'mc info')
+    cat <<'EOF'
+Device ID                 : 32
+Device Revision           : 1
+Firmware Revision         : 2.19
+IPMI Version              : 2.0
+Manufacturer ID           : 20980
+Manufacturer Name         : Unknown (0x51FE)
+Product ID                : 32769
+Device Available          : yes
+Provides Device SDRs      : no
+EOF
+    ;;
+  'sel elist')
+    cat <<'EOF'
+   1 | 12/20/2026 | 03:11:07 | Power Supply #0x51 | Power Supply AC lost | Asserted
+   2 | 12/21/2026 | 09:02:44 | Critical Interrupt #0x20 | PCI PERR | Asserted
+   3 | 12/22/2026 | 11:15:00 | Temperature #0x01 | Upper Non-critical going high | Asserted
+EOF
+    ;;
+  'sensor list')
+    cat <<'EOF'
+CPU0 Temp        | 45.000     | degrees C  | ok    | na        | na        | na        | 90.000    | 95.000    | na
+DIMM A1 Temp     | na         | degrees C  | na    | na        | na        | na        | 85.000    | 90.000    | na
+PS1 Status       | 0x01       | discrete   | 0x0100| na        | na        | na        | na        | na        | na
+FAN1             | 7200.000   | RPM        | ok    | 300.000   | 500.000   | 600.000   | na        | na        | na
+FAN2             | 0.000      | RPM        | cr    | 300.000   | 500.000   | 600.000   | na        | na        | na
+EOF
+    ;;
+  'sdr type Power Supply')
+    cat <<'EOF'
+PS1 Status       | 01h | ok  | 10.1 | Presence detected
+PS2 Status       | 02h | ok  | 10.2 | Presence detected
+EOF
+    ;;
+  *)
+    printf 'ipmitool: 只读夹具不支持该子命令: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

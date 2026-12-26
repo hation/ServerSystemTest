@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 夹具：旧内核 5.15（ConnectX-6 Dx 在该内核上没有枚举出来）
+case "${1-}" in
+  -r) printf '5.15.0-105-generic\n' ;;
+  -m) printf 'x86_64\n' ;;
+  *) printf 'Linux\n' ;;
+esac

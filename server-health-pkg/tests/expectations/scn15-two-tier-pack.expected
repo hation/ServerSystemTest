@@ -1,0 +1,5 @@
+# ⑮ 两档交付包：用一台有 FAIL 的机器验证内部全量 / 对外精简（包内容在用例里逐项断言）
+exit=1
+SYS-004=FAIL
+summary~总判定：FAIL
+summary~实际打包格式

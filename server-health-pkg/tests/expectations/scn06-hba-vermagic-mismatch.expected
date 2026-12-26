@@ -1,0 +1,5 @@
+# ⑥ HBA 驱动 vermagic 与运行内核不符：重启后盘会整批消失 → STO-002 FAIL
+exit=1
+STO-002=FAIL
+STO-002.actual~vermagic
+STO-001=PASS

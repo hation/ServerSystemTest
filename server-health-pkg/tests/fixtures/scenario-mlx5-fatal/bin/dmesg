@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 夹具：dmesg 里有 mlx5 health 致命签名（高温）—— NET-008 必须 FAIL
+case "${1-}" in
+  -T | '' | -t)
+    cat <<'EOT'
+[Thu Dec 24 09:00:00 2026] Linux version 6.8.0-71-generic (buildd@lcy02) #71-Ubuntu SMP PREEMPT_DYNAMIC
+[Thu Dec 24 09:12:31 2026] mlx5_core 0000:5e:00.0: Health issue severity: fatal, syndrome 0x10 (high temperature)
+[Thu Dec 24 09:12:31 2026] mlx5_core 0000:5e:00.0: health issue, error type: high temperature
+[Thu Dec 24 09:12:33 2026] mlx5_core 0000:5e:00.0: NIC link is down
+EOT
+    ;;
+  *)
+    printf 'dmesg: 只读夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

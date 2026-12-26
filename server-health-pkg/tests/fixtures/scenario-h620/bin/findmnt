@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 findmnt —— 根文件系统在 HBA 之后的 sda2（现场"根盘在 HBA 后，禁止 rmmod"）
+case "$*" in
+  '-no SOURCE /' | '-n -o SOURCE /') printf '/dev/sda2\n' ;;
+  *) printf 'findmnt: 夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

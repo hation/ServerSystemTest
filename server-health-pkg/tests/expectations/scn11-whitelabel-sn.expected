@@ -1,0 +1,6 @@
+# ⑪ 白牌占位序列号：资产不完整只 WARN（APP-003），不得因身份占位 FAIL
+exit=0
+FAIL_COUNT=0
+APP-003=WARN
+APP-003.actual~placeholder
+SYS-001=SKIP

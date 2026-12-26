@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# 夹具：假 dmesg（健康机）—— 无 MCE / AER Fatal / OOM / mlx5 health 故障 / BAR 分配失败
+case "${1-}" in
+  -T | '' | -t)
+    cat <<'EOT'
+[Thu Dec 24 09:00:00 2026] Linux version 6.8.0-71-generic (buildd@lcy02) #71-Ubuntu SMP PREEMPT_DYNAMIC
+[Thu Dec 24 09:00:00 2026] Command line: BOOT_IMAGE=/vmlinuz-6.8.0-71-generic root=/dev/sda2 ro quiet
+[Thu Dec 24 09:00:01 2026] ps3stor: loading out-of-tree module taints kernel.
+[Thu Dec 24 09:00:02 2026] mlx5_core 0000:5e:00.0: firmware version: 16.35.2000
+[Thu Dec 24 09:00:03 2026] mlx5_core 0000:5e:00.0: health polling enabled
+[Thu Dec 24 09:00:04 2026] igb 0000:3b:00.0 eno1: Link is Up 1000 Mbps Full Duplex
+EOT
+    ;;
+  *)
+    printf 'dmesg: 只读夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

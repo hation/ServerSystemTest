@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：Secure Boot 已开启（未签名厂商模块无法加载）
+case "${1-}" in
+  --sb-state) printf 'SecureBoot enabled\n' ;;
+  *) printf 'mokutil: 只读夹具不支持该子命令: %s\n' "$*" >&2; exit 1 ;;
+esac

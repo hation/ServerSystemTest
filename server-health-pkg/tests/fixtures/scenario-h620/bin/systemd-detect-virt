@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 夹具：物理机（rc=0 + none）
+printf 'none\n'

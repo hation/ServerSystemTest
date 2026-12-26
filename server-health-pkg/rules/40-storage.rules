@@ -5,6 +5,8 @@
 # 阈值取 Profile [thresholds]，Profile 未声明时用规则里的默认值（与设计 §4.4 一致）。
 # STO-003 的命中集合含 WARN：NVMe 兜底采集（nvme smart-log 的 critical_warning≠0）写的是
 # `health=WARN`（见 lib/collect-storage.sh），critical_warning≠0 是厂商定义的危险信号 → 仍判 FAIL。
+# STO-009 的命中集合含 unknown：根盘链路解析不出来（缺 lspci/findmnt、链路不含 pci 路径）时
+# 不是"没问题"，而是"接法没确认"→ 一律 WARN 提示人工核对，不允许沉默判 PASS。
 STO-001|FAIL|P0|storage.hba.{inst}.driver_missing_count|gt|0|HBA 卡未加载驱动|核对厂商驱动（如 ps3stor）是否安装、内核是否匹配；modinfo 查模块是否存在|docs/runbook/STO-001.md|HBA 无驱动时该卡下所有盘不可见，业务存储直接丢失
 STO-002|FAIL|P0|storage.hba.{inst}.modinfo.vermagic|vermagic_match|auto|HBA 驱动 vermagic 与运行内核不一致|重装与当前内核匹配的厂商驱动；或回退到 Profile 锁定的内核版本|docs/runbook/STO-002.md|vermagic 不符的模块不会加载，重启后盘会整批消失
 STO-003|FAIL|P0|storage.smart.{inst}.health|in|FAILED,BAD,NOT OK,WARN|磁盘 SMART 自评失败|立即备份该盘数据并更换；不要在同一背板槽位继续插新盘做验证|docs/runbook/STO-003.md|盘已自评失效，随时可能掉盘，数据有丢失风险
@@ -13,4 +15,4 @@ STO-005|WARN|P2|storage.df.{inst}.use_pct|gt_profile|disk.usage_warn_pct:85|分�
 STO-006|FAIL|P0|storage.df.{inst}.use_pct|gt_profile|disk.usage_fail_pct:90|分区使用率超过危险线|立即清理并腾出空间；恢复前不得重启核心业务（可能起不来）|docs/runbook/STO-006.md|空间耗尽会造成服务全面不可写，且往往需要停机恢复
 STO-007|FAIL|P1|storage.md.degraded.count|gt|0|软 RAID 阵列降级|mdadm --detail 定位失效成员盘并更换；重建期间避免断电与重启|docs/runbook/STO-007.md|阵列降级期间再坏一块盘即丢数据
 STO-008|FAIL|P1|storage.df.{inst}.inode_pct|gt_profile|disk.inode_fail_pct:95|分区 inode 使用率超过危险线|清理小文件（日志轮转、缓存、邮件队列、session 目录）|docs/runbook/STO-008.md|inode 耗尽可能导致无法创建任何新文件，业务报错但磁盘看起来还有空间
-STO-009|WARN|P2|storage.root.on_hba|eq|no|根盘不在 HBA 之后（直连芯片组/板载）|确认系统盘接法与设计一致；根盘在 HBA 后时严禁在线 rmmod 厂商驱动|docs/runbook/STO-009.md|根盘直连时驱动操作不影响系统盘，反之一次 rmmod 即宕机
+STO-009|WARN|P2|storage.root.on_hba|in|no,unknown|根盘不在 HBA 之后或接法无法确认|确认系统盘接法与设计一致（unknown 多为缺 lspci/findmnt 或链路不含 PCI 路径，需人工核对）；根盘在 HBA 后时严禁在线 rmmod 厂商驱动|docs/runbook/STO-009.md|根盘直连时驱动操作不影响系统盘，反之一次 rmmod 即宕机；接法无法确认时同样要人工核对，不能默认安全

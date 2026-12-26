@@ -1,0 +1,5 @@
+# ② Mellanox 高温 fatal：dmesg 的 mlx5 health 致命签名必须判 FAIL
+exit=1
+NET-008=FAIL
+NET-008.actual~1
+RAS-003=PASS

@@ -1,0 +1,8 @@
+# 契约守卫允许清单（tests/cases/test_scenarios.sh 的 testcase_contract_rule_keys_covered_by_facts）
+#
+# 只允许登记"带内健康机刻意产不出来"的规则 key，并且必须给出：
+#   <规则 key>|<约定产出方（相对 server-health-pkg）>|<该文件里必须仍能 grep 到的字面串>|<原因>
+# 采集侧或规则侧任何一侧把 key 改名，第 3 列就会 grep 不到 → 守卫报红。
+pci.{inst}.presence_detected|lib/collect-ras.sh|presence_detected|只在"槽位在位但链路没起来"的故障桥上出现，健康机不产；采集侧由 tests/fixtures/pci-empty-bridge + tests/cases/test_collect_ras.sh 覆盖
+pci.{inst}.downstream_empty|lib/collect-ras.sh|downstream_empty|同上：空桥只在故障机上出现，健康机不产；由 pci-empty-bridge 夹具覆盖
+bmc.asset.problem|windows/Collect-Bmc.ps1|bmc.asset.problem|带内采集刻意不产该 key（BMC-006 只作 SKIP 兜底），只有带外 Collect-Bmc.ps1 会写

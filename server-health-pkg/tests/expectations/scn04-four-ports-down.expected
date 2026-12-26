@@ -1,0 +1,8 @@
+# ④ 四口全 DOWN 且无 IP：只有 WARN，绝不允许 FAIL（把"没插线"判成硬件坏就是误报）
+exit=0
+FAIL_COUNT=0
+NET-004=WARN
+NET-005=WARN
+NET-009=WARN
+NET-003=PASS
+NET-008=PASS

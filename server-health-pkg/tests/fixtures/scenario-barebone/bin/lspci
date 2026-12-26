@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 夹具：裸机只有板载 1G 网卡，没有 HBA、没有 25G 卡
+case "${1-}" in
+  -Dnnk)
+    cat <<'EOT'
+0000:00:00.0 Host bridge [0600]: Advanced Micro Devices, Inc. [AMD] Device [1022:1490]
+0000:3b:00.0 Ethernet controller [0200]: Intel Corporation I350 Gigabit Network Connection [8086:1521] (rev 01)
+	Kernel driver in use: igb
+0000:3b:00.1 Ethernet controller [0200]: Intel Corporation I350 Gigabit Network Connection [8086:1521] (rev 01)
+	Kernel driver in use: igb
+EOT
+    ;;
+  -vv)
+    cat <<'EOT'
+0000:3b:00.0 Ethernet controller: Intel Corporation I350 Gigabit Network Connection (rev 01)
+	Capabilities: [70] Express (v2) Endpoint, MSI 00
+		LnkSta:	Speed 5GT/s, Width x1
+EOT
+    ;;
+  *)
+    printf 'lspci: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# 夹具：四口 admin UP 但都没协商上（DOWN），且没有 IP、没有默认路由
+case "$*" in
+  '-br link')
+    cat <<'EOT'
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+enp94s0f0np0     DOWN           3c:fd:fe:b1:22:10 <BROADCAST,MULTICAST,UP>
+enp94s0f1np1     DOWN           3c:fd:fe:b1:22:11 <BROADCAST,MULTICAST,UP>
+eno1             DOWN           3c:fd:fe:b1:22:12 <BROADCAST,MULTICAST,UP>
+eno2             DOWN           3c:fd:fe:b1:22:13 <BROADCAST,MULTICAST,UP>
+EOT
+    ;;
+  '-br addr')
+    cat <<'EOT'
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp94s0f0np0     DOWN
+enp94s0f1np1     DOWN
+eno1             DOWN
+eno2             DOWN
+EOT
+    ;;
+  'route show default' | '-4 route show default' | '-6 route show default')
+    : # 查成了，但确实 0 条默认路由（rc=0 → 0 是事实，不是"采不到"）
+    ;;
+  *)
+    printf 'ip: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

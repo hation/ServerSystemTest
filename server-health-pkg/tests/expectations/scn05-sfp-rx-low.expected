@@ -1,0 +1,5 @@
+# ⑤ 光模块 RX 低告警：NET-006 WARN（full 模式才采 ethtool -m）
+exit=0
+FAIL_COUNT=0
+NET-006=WARN
+NET-007=PASS

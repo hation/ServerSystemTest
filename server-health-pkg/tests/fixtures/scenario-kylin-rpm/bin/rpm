@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 夹具：假 rpm —— `rpm -Va --nofiles --nodigest` 干净（0 条异常）
+case "$*" in
+  '-Va --nofiles --nodigest') exit 0 ;;
+  '-q --qf %{VERSION} kernel') printf '4.19.90-52.22.v2207.ky10.x86_64\n' ;;
+  *) printf 'rpm: 只读夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# 夹具：裸机没有插内存（全部 No Module Installed）
+case "$*" in
+  '-t 17')
+    cat <<'EOT'
+# dmidecode 3.5
+Handle 0x0011, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Size: No Module Installed
+	Locator: DIMM000
+
+Handle 0x0012, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Size: No Module Installed
+	Locator: DIMM001
+EOT
+    ;;
+  *)
+    printf 'dmidecode: 夹具只支持 -t 17（收到 %s）\n' "$*" >&2
+    exit 1
+    ;;
+esac

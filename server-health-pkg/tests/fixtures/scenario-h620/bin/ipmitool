@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# 夹具：假 ipmitool（健康机）—— 四个只读资源全部正常：
+#   mc info 有固件版本；sel elist 无 Critical；sensor list 全 ok；PSU 两个都 ok。
+case "$*" in
+  'mc info')
+    cat <<'EOT'
+Device ID                 : 32
+Device Revision           : 1
+Firmware Revision         : 2.19
+IPMI Version              : 2.0
+Manufacturer ID           : 20980
+Product ID                : 32769
+Device Available          : yes
+EOT
+    ;;
+  'sel elist')
+    cat <<'EOT'
+   1 | 12/20/2026 | 03:11:07 | Power Supply #0x51 | Power Supply AC lost | Deasserted
+   2 | 12/21/2026 | 09:02:44 | Temperature #0x01 | Upper Non-critical going high | Deasserted
+EOT
+    ;;
+  'sensor list')
+    cat <<'EOT'
+CPU0 Temp        | 45.000     | degrees C  | ok    | na        | na        | na        | 90.000    | 95.000    | na
+FAN1             | 7200.000   | RPM        | ok    | 300.000   | 500.000   | 600.000   | na        | na        | na
+FAN2             | 7100.000   | RPM        | ok    | 300.000   | 500.000   | 600.000   | na        | na        | na
+EOT
+    ;;
+  'sdr type Power Supply')
+    cat <<'EOT'
+PS1 Status       | 01h | ok  | 10.1 | Presence detected
+PS2 Status       | 02h | ok  | 10.2 | Presence detected
+EOT
+    ;;
+  *)
+    printf 'ipmitool: 只读夹具不支持该子命令: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

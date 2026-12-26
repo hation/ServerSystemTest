@@ -1,0 +1,9 @@
+# ⑬ Kylin/rpm：rpm -Va 生效、dnf 缺失不影响、Profile 不锁内核
+exit=0
+FAIL_COUNT=0
+SW-006=PASS
+SW-003=PASS
+SW-001=PASS
+SW-004=PASS
+SYS-003=SKIP
+SYS-001=SKIP

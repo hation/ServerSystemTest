@@ -31,7 +31,8 @@
 #               出现某块 HBA 的 BDF → yes；
 #               **只有**"每个叶子都确认是物理盘、链路里有 pci 路径、HBA 集合可信且都没命中"
 #               → no；其余（下钻/校验/readlink 失败、链路不含 pci）→ unknown
-#               （**不猜 no**：unknown 只会让规则层退 SKIP，猜 no 会放过"禁止 rmmod"这条）
+#               （**不猜 no**：unknown 由规则层 STO-009 判 WARN 提示人工确认；猜 no 会放过
+#               "禁止 rmmod"这条，猜 yes 会漏报真直连的机器）
 #
 # storage.df.<mount>.<use_pct|inode_pct>
 #   `df -hP` / `df -iP` 的行格式固定为 "...容量% <挂载点>"，挂载点一律取**行尾原文**：

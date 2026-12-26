@@ -1,0 +1,7 @@
+# ⑭ 四口只坏一口：NET-003 只在坏的那个实例上 FAIL（{inst} 作用域）
+exit=1
+NET-003=FAIL
+NET-003.actual~0000:3b:00.1
+NET-002=PASS
+NET-004=PASS
+NET-009=PASS

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 systemctl —— 没有失败单元（rc=0 时的 0 是事实）
+case "$*" in
+  '--failed --no-legend --plain') printf '0 loaded units listed.\n' ;;
+  *) printf 'systemctl: 只读夹具不支持该子命令: %s\n' "$*" >&2; exit 1 ;;
+esac

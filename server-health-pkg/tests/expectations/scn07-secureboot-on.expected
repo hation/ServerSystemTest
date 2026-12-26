@@ -1,0 +1,5 @@
+# ⑦ Secure Boot 开启：厂商模块无法加载 → SYS-004 FAIL
+exit=1
+SYS-004=FAIL
+SYS-004.actual~enabled
+FAIL_COUNT=1

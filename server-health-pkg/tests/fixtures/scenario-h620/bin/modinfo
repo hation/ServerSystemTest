@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 夹具：假 modinfo —— ps3stor 与当前内核匹配（健康机）
+case "$*" in
+  '-F vermagic ps3stor') printf '6.8.0-71-generic SMP mod_unload modversions \n' ;;
+  '-F version ps3stor') printf '2.9.0.13\n' ;;
+  *) printf 'modinfo: 夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

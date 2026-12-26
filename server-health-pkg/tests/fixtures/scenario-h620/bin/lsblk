@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 lsblk —— SCSI 盘序列号（sysfs 已有时不会被调用）
+case "$*" in
+  '-dno SERIAL /dev/sda') printf '9XJ0A1B2C3D4\n' ;;
+  *) printf 'lsblk: 夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

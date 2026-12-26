@@ -1,0 +1,15 @@
+processor	: 0
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model		: 1
+model name	: Hygon C86 7390 32-core Processor
+stepping	: 1
+cpu MHz		: 2400.000
+
+processor	: 1
+vendor_id	: AuthenticAMD
+cpu family	: 25
+model		: 1
+model name	: Hygon C86 7390 32-core Processor
+stepping	: 1
+cpu MHz		: 2400.000

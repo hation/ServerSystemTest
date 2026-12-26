@@ -1,0 +1,12 @@
+# ⑧ 缺工具（smartctl / ipmitool / lspci）：对应项一律 SKIP，其余正常，退出码 0
+exit=0
+FAIL_COUNT=0
+STO-001=SKIP
+STO-002=SKIP
+STO-003=SKIP
+NET-001=SKIP
+BMC-001=INFO
+# 没有 lspci 时 HBA 集合不可信 → on_hba=unknown：修复后必须 WARN（不许沉默 PASS）
+STO-009=WARN
+STO-009.actual~unknown
+SW-001=PASS

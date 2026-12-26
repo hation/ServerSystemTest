@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# 夹具：假 lspci —— 旧内核没枚举到 15b3:101d（期望 2 个，实到 0 个）
+case "${1-}" in
+  -Dnnk)
+    cat <<'EOT'
+0000:00:00.0 Host bridge [0600]: Advanced Micro Devices, Inc. [AMD] Device [1022:1490]
+	Kernel driver in use: amd_host
+0000:3b:00.0 Ethernet controller [0200]: Intel Corporation I350 Gigabit Network Connection [8086:1521] (rev 01)
+	Kernel driver in use: igb
+	Kernel modules: igb
+0000:3b:00.1 Ethernet controller [0200]: Intel Corporation I350 Gigabit Network Connection [8086:1521] (rev 01)
+	Kernel driver in use: igb
+	Kernel modules: igb
+0000:3c:00.0 RAID bus controller [0104]: H3C Technologies Co., Ltd. Device [1ff2:20a2]
+	Kernel driver in use: ps3stor
+	Kernel modules: ps3stor
+0000:86:00.0 RAID bus controller [0104]: H3C Technologies Co., Ltd. Device [1ff2:20a2]
+	Kernel driver in use: ps3stor
+	Kernel modules: ps3stor
+EOT
+    ;;
+  -vv)
+    cat <<'EOT'
+0000:3b:00.0 Ethernet controller: Intel Corporation I350 Gigabit Network Connection (rev 01)
+	Subsystem: H3C Technologies Co., Ltd. Device 0000
+	Capabilities: [70] Express (v2) Endpoint, MSI 00
+		LnkCap:	Port #1, Speed 5GT/s, Width x1
+		LnkSta:	Speed 5GT/s, Width x1
+
+0000:3c:00.0 RAID bus controller: H3C Technologies Co., Ltd. Device 20a2
+	Subsystem: H3C Technologies Co., Ltd. Device 20a2
+	Capabilities: [70] Express (v2) Endpoint, MSI 00
+		LnkSta:	Speed 16GT/s, Width x8
+EOT
+    ;;
+  *)
+    printf 'lspci: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

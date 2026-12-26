@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# 夹具：假 dmidecode —— 只支持 `-t 17`；4 条 32GB 已插 DIMM + 4 个空槽
+case "$*" in
+  '-t 17')
+    cat <<'EOT'
+# dmidecode 3.5
+Getting SMBIOS data from sysfs.
+SMBIOS 3.3.0 present.
+
+Handle 0x0011, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Error Information Handle: Not Provided
+	Total Width: 72 bits
+	Data Width: 64 bits
+	Size: 32 GB
+	Form Factor: DIMM
+	Locator: DIMM000
+	Speed: 3200 MT/s
+
+Handle 0x0012, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Total Width: 72 bits
+	Data Width: 64 bits
+	Size: 32 GB
+	Form Factor: DIMM
+	Locator: DIMM001
+	Speed: 3200 MT/s
+
+Handle 0x0013, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Total Width: 72 bits
+	Data Width: 64 bits
+	Size: 32 GB
+	Form Factor: DIMM
+	Locator: DIMM010
+	Speed: 3200 MT/s
+
+Handle 0x0014, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Total Width: 72 bits
+	Data Width: 64 bits
+	Size: 32 GB
+	Form Factor: DIMM
+	Locator: DIMM011
+	Speed: 3200 MT/s
+
+Handle 0x0015, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Total Width: Unknown
+	Data Width: Unknown
+	Size: No Module Installed
+	Form Factor: DIMM
+	Locator: DIMM020
+
+Handle 0x0016, DMI type 17, 92 bytes
+Memory Device
+	Array Handle: 0x0010
+	Size: No Module Installed
+	Locator: DIMM021
+EOT
+    ;;
+  *)
+    printf 'dmidecode: 夹具只支持 -t 17（收到 %s）；非 root 跑 dmidecode 会失败，对应项应退 SKIP\n' "$*" >&2
+    exit 1
+    ;;
+esac

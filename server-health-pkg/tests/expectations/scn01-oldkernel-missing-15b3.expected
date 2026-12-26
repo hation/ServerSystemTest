@@ -1,0 +1,7 @@
+# ① 旧内核（5.15）没枚举到 ConnectX-6 Dx：期望 PCI 缺失必须报出来，而不是沉默
+exit=1
+SYS-003=FAIL
+SYS-003.actual~5.15.0-105
+NET-001=FAIL
+NET-001.actual~15b3
+PCI-001=FAIL

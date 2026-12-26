@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# 夹具：假 journalctl —— 本次启动没有 err 级日志
+exit 0

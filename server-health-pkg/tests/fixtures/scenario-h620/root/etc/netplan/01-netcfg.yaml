@@ -1,0 +1,5 @@
+network:
+  version: 2
+  ethernets:
+    eno1:
+      addresses: [10.20.30.10/24]

@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# 夹具：光模块收光功率过低，硬件已置告警位（RX power low alarm: On）→ NET-006 WARN
+_if_drv() {
+  case "${1-}" in
+    enp94s0f0np0 | enp94s0f1np1) printf 'mlx5_core' ;;
+    eno1 | eno2) printf 'igb' ;;
+    *) printf '' ;;
+  esac
+}
+case "${1-}" in
+  -i)
+    printf 'driver: %s\nversion: 24.10-1.1.1\nfirmware-version: 16.35.2000\n' "$(_if_drv "${2-}")"
+    ;;
+  -S)
+    cat <<'EOT'
+NIC statistics:
+     rx_packets: 123456
+     rx_crc_errors_phy: 0
+     rx_symbol_err_phy: 0
+     link_down_events_phy: 0
+EOT
+    ;;
+  -m)
+    cat <<'EOT'
+Identifier                                : 0x03 (SFP)
+Vendor name                               : Mellanox
+Vendor PN                                 : MFM1T02A-SR
+Receiver signal average optical power     : 0.0063 mW / -22.01 dBm
+Module temperature                        : 44.00 degrees C / 111.20 degrees F
+RX power low alarm                        : On
+RX power low warning                      : On
+Module temperature high alarm             : Off
+EOT
+    ;;
+  --show-fec)
+    printf 'FEC parameters for %s:\n\tActive FEC encoding: RS\n' "${2-}"
+    ;;
+  *)
+    printf 'ethtool: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# 夹具：假 df —— 容量 30% / inode 20%（都低于默认阈值），不随宿主机漂移
+case "${1-}" in
+  -hP)
+    cat <<'EOT'
+Filesystem      Size  Used Avail Capacity Mounted on
+/dev/sda2       446G  120G  305G      30% /
+/dev/sda1      1022M  110M  841M      12% /boot
+EOT
+    ;;
+  -iP)
+    cat <<'EOT'
+Filesystem    Inodes IUsed  IFree IUse% Mounted on
+/dev/sda2    1310720 262144 1048576   20% /
+/dev/sda1      65536   1024   64512    2% /boot
+EOT
+    ;;
+  -Pk)
+    cat <<'EOT'
+Filesystem     1024-blocks     Used Available Capacity Mounted on
+/dev/sda2        467664896 125829120 317194240      30% /
+EOT
+    ;;
+  *)
+    printf 'df: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# 夹具：假 readlink —— 提供"网口→BDF"与"根盘→PCI 链路"两件事（真实 sysfs 里是软链）
+case "${1-}" in
+  -f | -e | -m | -n) path=${2-} ;;
+  *) path=${1-} ;;
+esac
+case "$path" in
+  */sys/class/net/enp94s0f0np0/device) printf '/sys/devices/pci0000:00/0000:00:02.0/0000:5e/0000:5e:00.0\n' ;;
+  */sys/class/net/enp94s0f1np1/device) printf '/sys/devices/pci0000:00/0000:00:02.0/0000:5e/0000:5e:00.1\n' ;;
+  */sys/class/net/eno1/device) printf '/sys/devices/pci0000:00/0000:00:02.2/0000:3b/0000:3b:00.0\n' ;;
+  */sys/class/net/eno2/device) printf '/sys/devices/pci0000:00/0000:00:02.2/0000:3b/0000:3b:00.1\n' ;;
+  */sys/block/sda | */sys/block/sda/device)
+    printf '/sys/devices/pci0000:00/0000:00:1c.0/0000:3c/0000:3c:00.0/0000:3d:00.0/host0/target0:0:0/0:0:0:0/block/sda\n'
+    ;;
+  */sys/block/*/device)
+    printf 'readlink: %s: No such file or directory\n' "$path" >&2
+    exit 1
+    ;;
+  *) printf '%s\n' "$path" ;;
+esac

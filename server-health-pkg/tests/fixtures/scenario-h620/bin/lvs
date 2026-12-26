@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 lvs —— 只作 raw 证据
+case "$*" in
+  '--noheadings -o lv_name,vg_name') printf '  lv_root vg_root\n' ;;
+  *) printf 'lvs: 只读夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

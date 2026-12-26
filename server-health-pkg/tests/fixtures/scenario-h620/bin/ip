@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# 夹具：假 ip（健康机）—— 四口全 up 且都配了可路由地址；默认出口 eno1（mgmt）
+case "$*" in
+  '-br link')
+    cat <<'EOT'
+lo               UNKNOWN        00:00:00:00:00:00 <LOOPBACK,UP,LOWER_UP>
+enp94s0f0np0     UP             3c:fd:fe:b1:22:10 <BROADCAST,MULTICAST,UP,LOWER_UP>
+enp94s0f1np1     UP             3c:fd:fe:b1:22:11 <BROADCAST,MULTICAST,UP,LOWER_UP>
+eno1             UP             3c:fd:fe:b1:22:12 <BROADCAST,MULTICAST,UP,LOWER_UP>
+eno2             UP             3c:fd:fe:b1:22:13 <BROADCAST,MULTICAST,UP,LOWER_UP>
+EOT
+    ;;
+  '-br addr')
+    cat <<'EOT'
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp94s0f0np0     UP             10.30.1.11/24 fe80::3efd:feff:feb1:2210/64
+enp94s0f1np1     UP             10.30.1.12/24 fe80::3efd:feff:feb1:2211/64
+eno1             UP             10.20.30.10/24 fe80::3efd:feff:feb1:2212/64
+eno2             UP             10.20.30.11/24 fe80::3efd:feff:feb1:2213/64
+EOT
+    ;;
+  'route show default' | '-4 route show default')
+    printf 'default via 10.20.30.1 dev eno1 proto static metric 100\n'
+    ;;
+  '-6 route show default')
+    : # 无 IPv6 默认路由（rc=0：查成了，确实是 0 条）
+    ;;
+  *)
+    printf 'ip: 夹具不支持该参数组合: %s\n' "$*" >&2
+    exit 1
+    ;;
+esac

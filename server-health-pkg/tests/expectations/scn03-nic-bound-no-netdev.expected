@@ -1,0 +1,6 @@
+# ③ 驱动已绑定但没生成网口：NET-003 必须 FAIL，且只落在该实例上
+exit=1
+NET-003=FAIL
+NET-003.actual~0000:5e:00.1
+NET-003.actual!~0000:5e:00.0
+NET-002=PASS

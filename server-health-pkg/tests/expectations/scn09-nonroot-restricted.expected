@@ -1,0 +1,11 @@
+# ⑨ 非 root（受限）：受影响项 SKIP 且写明中文原因，不得假 PASS
+exit=0
+FAIL_COUNT=0
+SYS-001=SKIP
+SYS-002=SKIP
+STO-003=SKIP
+STO-003.actual~缺少事实
+NET-001=SKIP
+# 定位不到根盘链路 → on_hba=unknown，属"无法确认"，必须 WARN 而不是 PASS
+STO-009=WARN
+STO-009.actual~unknown

@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 dpkg —— `dpkg -C`（完整性审计）干净无输出；其它子命令不支持（巡检只读）
+case "${1-}" in
+  -C | --audit) exit 0 ;;
+  *) printf 'dpkg: 只读夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

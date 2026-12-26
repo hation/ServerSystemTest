@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# 夹具：假 vgs —— 1 个 VG
+case "$*" in
+  '--noheadings -o vg_name') printf '  vg_root\n' ;;
+  *) printf 'vgs: 只读夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

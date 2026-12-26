@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# 夹具：ps3stor 是按老内核（3.10.0-1160.el7）编译的，vermagic 与运行内核不符
+case "$*" in
+  '-F vermagic ps3stor') printf '3.10.0-1160.el7.x86_64 SMP mod_unload modversions \n' ;;
+  '-F version ps3stor') printf '2.7.1.9\n' ;;
+  *) printf 'modinfo: 夹具不支持该参数组合: %s\n' "$*" >&2; exit 1 ;;
+esac

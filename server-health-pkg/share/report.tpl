@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{TITLE}}</title>
+<title>
+{{TITLE}}
+</title>
 <style>
 :root {
   --pass: #1b7f3b;
@@ -115,7 +117,9 @@ footer .dim { color: #7b848f; word-break: break-all; }
 </head>
 <body>
 <header>
-<h1>{{TITLE}}</h1>
+<h1>
+{{TITLE}}
+</h1>
 {{META}}
 </header>
 <main>

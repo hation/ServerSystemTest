@@ -68,6 +68,7 @@ _baseline_machine_id() {
 #   F<TAB>id<TAB>status      findings
 #   M<TAB>group<TAB>key<TAB>value    metrics（只认 temps/fans/counters/smart/dmesg）
 #   E<TAB>field<TAB>value     env 版本字段
+#   U<TAB>id                 findings 不成对（id 没有配对的 status）→ baseline_diff 整份判不可解析
 # 整份文件当一条记录（RS=\001）后压平空白，这样多行缩进写法和单行紧凑写法都能解析。
 _baseline_extract() {
   awk '
@@ -90,6 +91,9 @@ _baseline_extract() {
 
       # findings：按出现顺序把 "id" 与紧随其后的 "status" 配对；
       # run.collectors 里没有 id 的 status 会被自动丢掉。
+      # 成对性保护：一条 finding 必须 `id` + `status` 成对出现，否则说明压平后的文本里有伪造/截断的
+      # 片段（例如 finding 正文里混进 `"status":`），配对照样会错位 —— 这时输出 U 行，让调用方整份判
+      # 不可解析，而不是给出错误的 diff。
       cur = ""
       s = text
       fre = "\"(id|status)\"[ ]*:[ ]*\"[^\"]*\""
@@ -103,12 +107,14 @@ _baseline_extract() {
         sub(/^"[^"]*"[ ]*:[ ]*"/, "", v)
         sub(/"$/, "", v)
         if (k == "id") {
+          if (cur != "") printf "U\t%s\n", cur
           cur = v
         } else if (cur != "") {
           printf "F\t%s\t%s\n", cur, v
           cur = ""
         }
       }
+      if (cur != "") printf "U\t%s\n", cur
 
       # metrics：先定位分组对象，再按深度感知切逗号取 "key": value
       m = split(GROUPS, gs, " ")
@@ -287,6 +293,14 @@ baseline_diff() {
 
   _baseline_extract "$base" >"$tmpd/base.tsv"
   _baseline_extract "$target" >"$tmpd/target.tsv"
+
+  # findings 成对性保护（M7）：有 U 行说明"id 有、status 没有"或反之，压平配对会错配，
+  # 整份判不可解析，绝不拿错配结果去报"退化/改善"。
+  if awk -F'\t' '$1 == "U" { f = 1 } END { exit(f ? 0 : 1) }' "$tmpd/base.tsv" "$tmpd/target.tsv"; then
+    log_err "health.json 的 findings 段落不可解析：id 与 status 不成对（疑似字段被截断或正文混进 status 片段），已停止比较"
+    rm -rf "$tmpd"
+    return 1
+  fi
 
   printf '== 基线差异 ==\n基线: %s\n本次: %s\n' "$base" "$target"
 

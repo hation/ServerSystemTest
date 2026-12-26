@@ -393,33 +393,9 @@ _entry_baseline_compare() {
 
 # ---------------------------------------------------------------- 收尾（报告 → 基线 → NEXT-STEPS → 打包）
 
-# _entry_merge_trim_notice <phase_dir>：把 summary-raw-trim.txt 拼进 summary.txt
-#   report.sh 只提示不裁剪、不读该文件（职责分离），拼接由编排层负责。
-_entry_merge_trim_notice() {
-  local dir=${1-}
-  # 注意：不能写成 `local dir=${1-} notice="$dir/..."` —— bash 先展开再执行 local，
-  # 同一句里引用正在声明的变量会触发 set -u 的 unbound variable。
-  local notice="$dir/summary-raw-trim.txt"
-  if [ ! -s "$notice" ]; then
-    return 0
-  fi
-  if [ ! -r "$dir/summary.txt" ]; then
-    log_warn "有 raw 裁剪说明但缺少 summary.txt → 跳过拼接（$dir）"
-    return 0
-  fi
-  if {
-    printf '\n'
-    cat "$notice"
-  } >>"$dir/summary.txt" 2>/dev/null; then
-    log_info "已把 raw 裁剪说明拼进 summary.txt（$notice）"
-  else
-    log_warn "裁剪说明拼接失败：$dir/summary.txt"
-  fi
-  return 0
-}
-
 # _entry_finish <out_abs> <run_dir> <phase_dir> <save:0|1> <compare:0|1>
-#   报告 → 裁剪说明拼接 → 基线 → NEXT-STEPS → 打包 → manifest → 终端块
+#   报告 → 基线 → NEXT-STEPS → 打包 → manifest → 终端块
+#   raw 裁剪说明（summary-raw-trim.txt）由 report_summary 自己拼接，这里不再二次追加（否则会重复）。
 #   返回 0 = 交付完整；2 = 报告层写失败（交付不完整，不能报"一切正常"）
 _entry_finish() {
   local out_abs=${1-} run=${2-} phase_dir=${3-} want_save=${4:-0} want_compare=${5:-0}
@@ -432,7 +408,6 @@ _entry_finish() {
     log_err '报告生成不完整（summary.txt / health.json / report.html 至少一个写失败）：本次交付不完整'
     return 2
   fi
-  _entry_merge_trim_notice "$phase_dir"
 
   if [ "$want_compare" = 1 ]; then
     _entry_baseline_compare "$out_abs" "$phase_dir"
@@ -1162,13 +1137,19 @@ _entry_diagnose_hint() {
 
 # _entry_regen：菜单 9「重新生成报告包（不重新采集）」
 _entry_regen() {
-  local out_abs run
+  local out_abs run phase
   out_abs=$(_live_abs "${SH_OUT:-$DEFAULT_OUT}" 2>/dev/null) || out_abs=$DEFAULT_OUT
   run=$(find "$out_abs" -maxdepth 1 -mindepth 1 -type d -name 'server-health-*' 2>/dev/null | sort | tail -n 1)
   if [ -z "$run" ]; then
     log_warn "没有可重新生成报告的 run 目录：$out_abs"
     return 0
   fi
+  # 重打包只读该 run 的产物：WORK/FACTS_DIR 指回它自己的 phase 目录，
+  # 否则报告层在 $PWD 里找不到 findings.tsv 会拒绝出包（判定结果缺失时不出包是有意设计）
+  phase="$run/phase-post"
+  [ -d "$phase" ] || phase="$run/phase-pre"
+  [ -d "$phase" ] || phase=$run
+  export WORK="$phase" FACTS_DIR="$phase/facts"
   report_pack "$run" || log_warn '打包降级（见 <run>/pack/ 目录）'
   report_manifest "$run" >/dev/null || log_warn 'manifest.sha256 生成失败'
   log_info "报告包已重新生成：$run"

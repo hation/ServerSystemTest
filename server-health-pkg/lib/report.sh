@@ -27,19 +27,37 @@
 #   - 路径一律加引号：现场 U 盘挂载点可能是 /mnt/My USB。
 #   - HTML 模板占位符 **必须独占一行**（{{TITLE}} {{META}} {{KPI}} {{FINDINGS}} {{FOOTER}}）：
 #     报告正文里可能含 `&`，用 ${var//pat/repl} 替换会被 bash 5.2 的 patsub_replacement 吃掉，
-#     所以这里按行整体替换，正文原样 printf 输出。
+#     所以这里按行整体替换，正文原样 printf 输出。**占位符不能和标签同行**（否则整行被替换，
+#     `<title>`/`<h1>` 标签会被一起吞掉），模板里一律让占位符单独成行。
 #   - 状态五态：PASS / WARN / FAIL / INFO / SKIP；总判定取最差：有 FAIL→FAIL，有 WARN→WARN，否则 PASS。
-#   - 对外包只带 FAIL/WARN 引用的那些 raw，复制前过 sanitize_text（脱敏二次兜底）；
+#   - 判定结果缺失（findings.tsv 不存在/不可读）**不算通过**：summary 写明「判定结果缺失，本档无法给出
+#     结论」并 log_err，report_summary 返回 1，report_pack 不产包、返回非 0（绝不把假绿做成交付物）。
+#   - 全部判定项被跳过（n_pass==n_fail==n_warn==0 且 n_skip>0）：结论不可用，提示以 root 重跑。
+#   - findings 归一化时整体脱敏：title/actual/expected/evidence/impact/hint/runbook 命中敏感词就替换成
+#     「（已脱敏：本字段命中敏感词）」（不整行删除，否则会破坏表格与 JSON 结构），口径与
+#     windows/Merge-Health.ps1 的 Protect-Text 一致。
+#   - 对外包只带 FAIL/WARN 引用的那些 raw（按相对路径保留子目录），复制前过 sanitize_text（脱敏二次兜底）；
 #     内部包带 raw 全量原文（raw 本身已在采集层脱敏过一次）。
 #   - 工具降级一律 log_warn 说明并继续，不让报告层把整轮巡检判失败：
 #       tar 缺失 → 内部包退化为目录 <run>/pack/internal/；
-#       zip 缺失 → 对外包退化为目录 <run>/pack/external/ + 同名 tar.gz（便于外发）；
+#       zip 缺失或 zip 执行失败 → 对外包退化为目录 <run>/pack/external/ + 同名 tar.gz（便于外发）；
 #       sha256sum/shasum/md5sum 都缺失 → manifest 只记录文件清单并注明无法校验。
-#   - report_pack 发现 summary.txt / health.json / report.html 缺失时自己补生成（菜单 9「重新生成报告包」）。
-#   - raw 总量超过 200MB：summary 里注明需按"保留头尾各 200 行"裁剪（裁剪归属编排层，本层不代做，
-#     避免报告层擅自改动现场证据）。
+#   - report_pack 发现 summary.txt / health.json / report.html 缺失时自己补生成（菜单 9「重新生成报告包」）；
+#     打包前先清 <run>/pack/，并排除上一次的包与 manifest，避免"把自己打进内部包"。
+#   - raw 总量超过上限：summary 只提示，裁剪由编排层（lib/live.sh 的 live_trim_raw）完成后写
+#     <phase>/summary-raw-trim.txt，report_summary 负责把该段整段拼进 summary。
+#   - SH_RAW_LIMIT_MB 非数字时按 200 处理（0 是合法值，测试与编排层用它强制触发裁剪）。
 
 SH_RAW_LIMIT_MB=${SH_RAW_LIMIT_MB:-200}
+
+# _report_raw_limit → 校验过的上限（非数字一律回退 200；0 合法）
+_report_raw_limit() {
+  local v=${SH_RAW_LIMIT_MB:-200}
+  case "$v" in
+    '' | *[!0-9]*) v=200 ;;
+  esac
+  printf '%s' "$v"
+}
 
 # ---------------------------------------------------------------- 基础取值
 
@@ -145,11 +163,23 @@ _report_run_id() {
 
 # ---------------------------------------------------------------- findings 归一化
 
+# _report_findings_readable：findings.tsv 存在且可读 → 0；缺失/不可读 → 1
+_report_findings_readable() {
+  [ -r "$(_report_findings_file)" ]
+}
+
 # _report_findings_norm：把 findings.tsv 归一成**恰好 11 列**（缺列补空），去 CR、去首尾空白、
 #   丢掉 id 为空的行。
 #
-# 超列口径（写死）：多出来的列一律并入第 5 列 actual —— 11 列里只有 actual 会带命令原文，
-#   现场偶发未被采集层压平的制表符会落在这里；按"丢到末列"处理会让 evidence/source 整体错位。
+# 校验口径（与 windows/Merge-Health.ps1 一致，改需评审）：
+#   - 状态必须 ∈ 五态、列数必须 ≥ 11，否则**丢弃该行**并在 stderr 说明（绝不带着错位继续统计，
+#     否则各状态计数会自相矛盾且与 Windows 侧行为相反）。
+#   - 超列（>11）以**第 2 列（状态）为锚点**重排：允许多余制表符落在 id 里（此时状态右移 k 列，
+#     k 取"该列 ∈ 五态且其后至少还有 9 列"的第一个偏移）。多余列并入 evidence（第 7 列）——
+#     它是契约里唯一的多项列（`文件:行号,文件:行号`），用逗号连接，这样证据路径不会因错位而丢失；
+#     若并入 evidence 后不像路径（说明多余列其实落在 actual 的命令原文里），则退回归并 actual（第 5 列）。
+#   - 脱敏：title/actual/expected/evidence/impact/hint/runbook 命中敏感词时整体替换成
+#     「（已脱敏：本字段命中敏感词）」，并在 stderr 说明。
 _report_findings_norm() {
   local f
   f=$(_report_findings_file)
@@ -157,29 +187,83 @@ _report_findings_norm() {
     return 0
   fi
   awk -F'\t' '
+    function is_status(s) {
+      return (s == "PASS" || s == "WARN" || s == "FAIL" || s == "INFO" || s == "SKIP")
+    }
+    # 11 列里某列在多列布局下的取值：多余的列并入 fld（第 fld 列与其后 surplus 列合并）
+    function mappos(i, fld, p, surplus) {
+      return (i > fld) ? p + (i - 2) + surplus : p + (i - 2)
+    }
+    function mapval(i, fld, p, surplus,   pos, j, s, sep) {
+      pos = mappos(i, fld, p, surplus)
+      if (i != fld || surplus <= 0) return $pos
+      sep = (fld == 7) ? "," : " "
+      s = $pos
+      for (j = 1; j <= surplus; j++) s = s sep $(pos + j)
+      return s
+    }
+    # evidence 单元格是否"整格都是证据路径"（`路径` 或 `路径:行号`，逗号/分号分隔）
+    function all_pathlike(s,   n, a, i, t) {
+      n = split(s, a, /[,;]/)
+      if (n < 1) return 0
+      for (i = 1; i <= n; i++) {
+        t = a[i]
+        sub(/^[ ]+/, "", t)
+        sub(/[ ]+$/, "", t)
+        if (t == "") return 0
+        if (t !~ /^[^ ]+:[0-9][0-9-]*$/ && t !~ /^[^ ]+\//) return 0
+      }
+      return 1
+    }
+    function redact(s, idx) {
+      if (tolower(s) ~ /password|passwd|token|secret|authorization|private[ _-]?key|psk/) {
+        printf "[WARN] findings.tsv 第 %d 行第 %d 列命中敏感词，已脱敏（整体替换该字段，不删除整行，避免破坏结构与计数）\n", NR, idx \
+          > "/dev/stderr"
+        return "（已脱敏：本字段命中敏感词）"
+      }
+      return s
+    }
     {
       n = NF
-      extra = (n > 11) ? n - 11 : 0
+      # 锚点：第 2 列是状态；若状态前的 id 里混了制表符，状态会右移 k 列
+      p = 0
+      for (k = 0; k <= n - 11; k++) {
+        if (is_status($(2 + k)) && (n - (2 + k) >= 9)) { p = 2 + k; break }
+      }
+      if (p == 0) {
+        if (n < 11) {
+          printf "[WARN] findings.tsv 丢弃第 %d 行：列数不足（%d 列 < 11 列）\n", NR, n > "/dev/stderr"
+        } else {
+          printf "[WARN] findings.tsv 丢弃第 %d 行：状态非法（第 2 列起找不到 PASS/WARN/FAIL/INFO/SKIP）\n", NR \
+            > "/dev/stderr"
+        }
+        next
+      }
+
+      surplus = n - p - 9
+      fld = 5
+      if (surplus > 0 && all_pathlike(mapval(7, 7, p, surplus))) {
+        fld = 7
+      }
+      if (surplus > 0) {
+        printf "[WARN] findings.tsv 第 %d 行有 %d 个多余列（共 %d 列），按第 2 列锚点重排：多余列并入第 %d 列（%s）\n", \
+          NR, surplus, n, fld, (fld == 7 ? "evidence" : "actual") > "/dev/stderr"
+      }
+
       for (i = 1; i <= 11; i++) v[i] = ""
-      for (i = 1; i <= 4 && i <= n; i++) v[i] = $i
+      id = $1
+      for (i = 2; i < p; i++) id = id " " $i
+      v[1] = id
+      v[2] = $p
+      for (i = 3; i <= 11; i++) v[i] = mapval(i, fld, p, surplus)
 
-      merged = ""
-      for (i = 5; i <= 5 + extra && i <= n; i++) {
-        if (merged == "") merged = $i
-        else merged = merged " " $i
-      }
-      v[5] = merged
-
-      for (k = 6; k <= 11; k++) {
-        i = 5 + extra + (k - 5)
-        if (i <= n) v[k] = $i
-      }
       for (i = 1; i <= 11; i++) {
         gsub(/\r/, " ", v[i])
         sub(/^[ ]+/, "", v[i])
         sub(/[ ]+$/, "", v[i])
       }
       if (v[1] == "") next
+      for (i = 4; i <= 10; i++) v[i] = redact(v[i], i)
       line = v[1]
       for (i = 2; i <= 11; i++) line = line "\t" v[i]
       print line
@@ -474,12 +558,15 @@ _report_jstr() {
 }
 
 # _report_jnum <str> → 数字原样，非数字退化成字符串（metrics 里可能混进非数值文本）
+#   只有严格形如 `-?digits[.digits][e±digits]` 才算数字：`1-2`、`1.2.3` 这类"只含数字符号"的串
+#   必须带引号输出，否则整份 health.json 非法（Windows 侧 ConvertFrom-Json 也会跟着失败）。
 _report_jnum() {
   local v=${1-}
-  case "$v" in
-    '' | *[!0-9.eE+-]*) _report_jstr "$v" ;;
-    *) printf '%s' "$v" ;;
-  esac
+  if [[ $v =~ ^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$ ]]; then
+    printf '%s' "$v"
+  else
+    _report_jstr "$v"
+  fi
 }
 
 # _report_json_array：从 stdin 读多行，输出 JSON 字符串数组（无元素输出 []）
@@ -672,9 +759,16 @@ _report_json_body() {
   printf '}\n'
 }
 
-# _report_os_text → "Ubuntu 24.04.1 LTS" 这类人读串（os.id + os.version，缺一个就用另一个）
+# _report_os_text → "Ubuntu 24.04.1 LTS" 这类人读串
+#   口径（与 Windows 侧一致）：优先 detect 层给出的 os.pretty_name；没有则拼 os.id + os.version
+#   （真实链路只写 id/version，pretty_name 存在时才是完整的发行版名）。
 _report_os_text() {
-  local id ver
+  local pretty id ver
+  pretty=$(_report_env_get os.pretty_name)
+  if [ -n "$pretty" ]; then
+    printf '%s' "$pretty"
+    return 0
+  fi
   id=$(_report_env_get os.id)
   ver=$(_report_env_get os.version)
   if [ -n "$id" ] && [ -n "$ver" ]; then
@@ -756,10 +850,12 @@ _report_collectors_line() {
   printf '%s' "$out"
 }
 
-# _report_raw_line <phase_dir> → 原始证据体量说明（含 200MB 上限提示）
+# _report_raw_line <phase_dir> → 原始证据体量说明（含上限提示）
 _report_raw_line() {
   local phase=${1-}
   local raw="$phase/raw"
+  local limit
+  limit=$(_report_raw_limit)
   if [ ! -d "$raw" ]; then
     printf '原始证据：raw/ 未生成（本档无原始输出）\n'
     return 0
@@ -768,10 +864,27 @@ _report_raw_line() {
   files=$(find "$raw" -type f 2>/dev/null | wc -l | tr -d ' ')
   kb=$(du -sk "$raw" 2>/dev/null | awk '{ print $1 + 0 }')
   mb=$(awk -v k="${kb:-0}" 'BEGIN { printf "%.1f", k / 1024 }')
-  printf '原始证据：raw/ 共 %s 个文件，合计 %s MB（上限 %s MB）\n' "$files" "$mb" "$SH_RAW_LIMIT_MB"
-  if [ "${kb:-0}" -gt $((SH_RAW_LIMIT_MB * 1024)) ]; then
-    printf '提示：raw 总量超过 %s MB 上限 —— 外发前请按「非关键文件保留头尾各 200 行」裁剪；\n' "$SH_RAW_LIMIT_MB"
-    printf '      本摘要与两档交付包不代做裁剪（避免报告层改动现场证据）。\n'
+  printf '原始证据：raw/ 共 %s 个文件，合计 %s MB（上限 %s MB）\n' "$files" "$mb" "$limit"
+  if [ "${kb:-0}" -gt $((limit * 1024)) ]; then
+    printf '提示：raw 总量超过 %s MB 上限 —— 裁剪由编排层完成后在本节列明；\n' "$limit"
+    printf '      报告层只读现场证据，不代做裁剪（两档交付包按裁剪后的内容打包）。\n'
+  fi
+}
+
+# _report_verdict_note → 结论不可用的原因（空串 = 结论有效）
+#   判定结果缺失 / 全部判定项被跳过 时给出原因：这两种现场都不能写成 PASS／无异常。
+_report_verdict_note() {
+  if ! _report_findings_readable; then
+    printf '判定结果缺失，本档无法给出结论。'
+    return 0
+  fi
+  local n_pass n_warn n_fail n_skip
+  n_pass=$(_report_status_count PASS)
+  n_warn=$(_report_status_count WARN)
+  n_fail=$(_report_status_count FAIL)
+  n_skip=$(_report_status_count SKIP)
+  if [ "$n_pass" -eq 0 ] && [ "$n_fail" -eq 0 ] && [ "$n_warn" -eq 0 ] && [ "$n_skip" -gt 0 ]; then
+    printf '本档全部判定项被跳过（缺数据源/权限），结论不可用，请以 root 重跑。'
   fi
 }
 
@@ -780,14 +893,18 @@ _report_summary_body() {
   work=$(_report_work_dir)
   phase_dir=$(_report_phase_dir "$work")
 
-  local n_pass n_warn n_fail n_info n_skip key_total verdict
+  local n_pass n_warn n_fail n_info n_skip key_total verdict note total
   n_pass=$(_report_status_count PASS)
   n_warn=$(_report_status_count WARN)
   n_fail=$(_report_status_count FAIL)
   n_info=$(_report_status_count INFO)
   n_skip=$(_report_status_count SKIP)
+  total=$(_report_total)
   key_total=$((n_fail + n_warn))
-  if [ "$n_fail" -gt 0 ]; then
+  note=$(_report_verdict_note)
+  if [ -n "$note" ]; then
+    verdict='不可用'
+  elif [ "$n_fail" -gt 0 ]; then
     verdict='FAIL'
   elif [ "$n_warn" -gt 0 ]; then
     verdict='WARN'
@@ -807,23 +924,33 @@ _report_summary_body() {
 
   printf '\n== 一、总判定 ==\n'
   printf '总判定：%s\n' "$verdict"
-  case "$verdict" in
-    FAIL)
-      printf '说明：存在 %s 项 FAIL，需按下方「证据」与「手册」逐项定位处理。\n' "$n_fail"
-      ;;
-    WARN)
-      printf '说明：无 FAIL，存在 %s 项 WARN，建议本批跟进（不阻塞上线）。\n' "$n_warn"
-      ;;
-    *)
-      printf '说明：无 FAIL / WARN，无异常。\n'
-      ;;
-  esac
+  if [ -n "$note" ]; then
+    printf '说明：%s\n' "$note"
+  else
+    case "$verdict" in
+      FAIL)
+        printf '说明：存在 %s 项 FAIL，需按下方「证据」与「手册」逐项定位处理。\n' "$n_fail"
+        ;;
+      WARN)
+        printf '说明：无 FAIL，存在 %s 项 WARN，建议本批跟进（不阻塞上线）。\n' "$n_warn"
+        ;;
+      *)
+        printf '说明：无 FAIL / WARN，无异常。\n'
+        ;;
+    esac
+  fi
   printf '状态统计：PASS %s / WARN %s / FAIL %s / INFO %s / SKIP %s（共 %s 项）\n' \
-    "$n_pass" "$n_warn" "$n_fail" "$n_info" "$n_skip" "$(_report_total)"
+    "$n_pass" "$n_warn" "$n_fail" "$n_info" "$n_skip" "$total"
 
   printf '\n== 二、关键 FAIL 与 WARN（按严重度排序，共 %s 项）==\n' "$key_total"
   if [ "$key_total" -eq 0 ]; then
-    printf '无异常：本档未发现 FAIL / WARN。\n'
+    if [ -n "$note" ]; then
+      printf '无关键项：本档没有可比对的判定结果（见「一、总判定」）。\n'
+    elif [ "$n_skip" -gt 0 ] && [ "$total" -eq "$n_skip" ]; then
+      printf '无有效判定项（全部被跳过）。\n'
+    else
+      printf '无异常：本档未发现 FAIL / WARN。\n'
+    fi
   else
     local idx=0 id status severity title actual expected evidence impact hint runbook source
     while IFS=$'\t' read -r id status severity title actual expected evidence impact hint runbook source; do
@@ -875,6 +1002,15 @@ _report_summary_body() {
     "$(_report_metric_count temps)" "$(_report_metric_count fans)" "$(_report_metric_count counters)" \
     "$(_report_metric_count smart)" "$(_report_metric_count dmesg)"
   _report_raw_line "$phase_dir"
+  printf '交付包：内部全量 server-health-*.tar.gz（raw 全量）/ 对外 server-health-summary-*.zip（含 evidence/）；\n'
+  printf '        目标机没有 zip 命令或 zip 打包失败时，对外包退化为同名 .tar.gz（内容相同）。\n'
+
+  # raw 裁剪由编排层（live_trim_raw）完成后写 summary-raw-trim.txt，本层只负责整段拼接
+  local trim_notice="$phase_dir/summary-raw-trim.txt"
+  if [ -s "$trim_notice" ]; then
+    printf '\n'
+    cat "$trim_notice" 2>/dev/null || true
+  fi
 }
 
 report_summary() {
@@ -889,11 +1025,44 @@ report_summary() {
     log_err "无法创建 summary 的输出目录: $dir"
     return 1
   fi
+  # 判定结果缺失：绝不输出"PASS／无异常"（宁可显式报缺失，也不给假绿结论）
+  if ! _report_findings_readable; then
+    log_err "判定结果缺失：findings.tsv 不存在或不可读（$(_report_findings_file)），本档无法给出结论"
+    _report_summary_missing >"$out" || {
+      log_err "写 summary 失败: $out"
+      return 1
+    }
+    return 1
+  fi
   if ! _report_summary_body >"$out"; then
     log_err "写 summary 失败: $out"
     return 1
   fi
   return 0
+}
+
+# _report_summary_missing：判定结果缺失时的 summary 正文（只说明缺失，不给任何结论）
+_report_summary_missing() {
+  printf '================ 服务器健康巡检摘要 ================\n'
+  printf '生成时间：%s\n' "$(ts_now)"
+  printf '机型：%s    序列号：%s    主机名：%s（身份可信度：%s）\n' \
+    "$(_report_or_default "$(_report_env_get model)")" \
+    "$(_report_or_default "$(_report_env_get serial)")" \
+    "$(_report_or_default "$(_report_env_get hostname)")" \
+    "$(_report_or_default "$(_report_env_get id_quality)" 'unknown')"
+  printf '运行：阶段 %s / 模式 %s / 耗时 %s 秒 / 包版本 %s\n' \
+    "${SH_PHASE:-pre}" "${SH_MODE:-inband}" "${SH_DURATION_S:-0}" "${SH_VERSION:-unknown}"
+  printf '\n== 一、总判定 ==\n'
+  printf '总判定：不可用\n'
+  printf '说明：判定结果缺失，本档无法给出结论。\n'
+  printf '状态统计：不可用（没有读到 findings.tsv，无法统计）\n'
+  printf '期望路径：%s\n' "$(_report_findings_file)"
+  printf '处置：确认判定层（rules_run）已跑完并产出 findings.tsv；本目录是否指错（WORK 环境变量）。\n'
+  printf '\n== 二、关键 FAIL 与 WARN ==\n'
+  printf '无关键项：本档没有判定结果。\n'
+  printf '\n== 三、统计与资产 ==\n'
+  printf '采集器：%s\n' "$(_report_collectors_line)"
+  printf '资产与指标：不可用（缺判定结果，本摘要不给结论）\n'
 }
 
 # ---------------------------------------------------------------- report.html
@@ -942,12 +1111,19 @@ _report_html_meta() {
   printf '<span>BMC：%s</span>\n' "$(_html_escape "$(_report_or_default "$(_report_env_get bmc.version)")")"
   printf '<span>阶段：%s</span>\n' "$(_html_escape "${SH_PHASE:-pre}")"
   printf '<span>生成时间：%s</span>\n' "$(_html_escape "$(ts_now)")"
+  local note
+  note=$(_report_verdict_note)
+  if [ -n "$note" ]; then
+    printf '<span>结论：%s</span>\n' "$(_html_escape "$note")"
+  fi
   printf '</div>\n'
 }
 
-# _report_verdict → 总判定（FAIL > WARN > PASS）
+# _report_verdict → 总判定（FAIL > WARN > PASS；判定缺失/全部跳过时是「不可用」）
 _report_verdict() {
-  if [ "$(_report_status_count FAIL)" -gt 0 ]; then
+  if [ -n "$(_report_verdict_note)" ]; then
+    printf '不可用'
+  elif [ "$(_report_status_count FAIL)" -gt 0 ]; then
     printf 'FAIL'
   elif [ "$(_report_status_count WARN)" -gt 0 ]; then
     printf 'WARN'
@@ -1000,7 +1176,11 @@ _report_html_findings() {
     printf '</tr>\n'
   done < <(_report_findings_sorted)
   if [ "$rows" -eq 0 ]; then
-    printf '<tr class="empty"><td colspan="11">无异常：本档未发现任何判定项（数据源缺失的项会记为 SKIP 并写明原因）</td></tr>\n'
+    if _report_findings_readable; then
+      printf '<tr class="empty"><td colspan="11">无异常：本档未发现任何判定项（数据源缺失的项会记为 SKIP 并写明原因）</td></tr>\n'
+    else
+      printf '<tr class="empty"><td colspan="11">判定结果缺失，本档无法给出结论（缺 findings.tsv）</td></tr>\n'
+    fi
   fi
   printf '</tbody>\n'
   printf '</table>\n'
@@ -1011,7 +1191,8 @@ _report_html_footer() {
   phase_dir=$(_report_phase_dir "$(_report_work_dir)")
   printf '<p>本报告由 server-health %s 自动生成：全部结论来自只读采集，未改动目标系统。</p>\n' \
     "$(_html_escape "${SH_VERSION:-unknown}")"
-  printf '<p>原始证据：对外包在 <code>evidence/</code>（只含 FAIL/WARN 引用文件），内部包在 <code>raw/</code>（全量）。</p>\n'
+  printf '<p>原始证据：对外包在 <code>evidence/</code>（只含 FAIL/WARN 引用文件，保留相对路径），内部包在 <code>raw/</code>（全量）。</p>\n'
+  printf '<p>对外交付包：有 <code>zip</code> 时为 <code>server-health-summary-*.zip</code>；无 <code>zip</code> 命令或打包失败时退化为同名 <code>.tar.gz</code>（内容相同，实际格式见 summary 与打包日志）。</p>\n'
   printf '<p>采集器：%s</p>\n' "$(_html_escape "$(_report_collectors_line)")"
   printf '<p>留存提示：建议与 <code>summary.txt</code> 一并留存；处置步骤见各条「手册」列。</p>\n'
   printf '<p class="dim">输出目录：%s</p>\n' "$(_html_escape "$phase_dir")"
@@ -1067,6 +1248,14 @@ report_manifest() {
     log_err "report_manifest 需要一个存在的 run 目录：${run:-<空>}"
     return 1
   fi
+  # 调用方可能传尾斜杠（`report_manifest "$run/"`）：先归一化，否则 ${f#"$run"/} 剥不掉前缀，
+  # 清单里会出现绝对路径
+  run=${run%/}
+  local prefix="${run}/"
+  if [ -z "$run" ]; then
+    run='/'
+    prefix='/'
+  fi
 
   local tool=''
   if have sha256sum; then
@@ -1089,7 +1278,7 @@ report_manifest() {
 
   local f rel hash
   while IFS= read -r f; do
-    rel=${f#"$run"/}
+    rel=${f#"$prefix"}
     case "$rel" in
       manifest.sha256 | manifest.sha256.tmp.*) continue ;;
     esac
@@ -1161,10 +1350,44 @@ _report_ensure_outputs() {
   fi
 }
 
+# _report_note_pack_format <phase> <实际格式说明>：把真实打包格式追加到 summary.txt（幂等）
+#   打包在 summary 之后发生，所以"实际是 zip 还是 tar.gz"只能在这里补记；已有该行就不再追加。
+_report_note_pack_format() {
+  local phase=${1-} desc=${2-}
+  local f="$phase/summary.txt"
+  if [ ! -r "$f" ]; then
+    return 0
+  fi
+  if grep -q '^实际打包格式：' "$f" 2>/dev/null; then
+    return 0
+  fi
+  printf '实际打包格式：%s\n' "$desc" >>"$f" 2>/dev/null || log_warn "无法把实际打包格式写进 summary：$f"
+  return 0
+}
+
+# _report_pack_external_tgz <stage> <out.tgz>：对外包降级为 tar.gz；成功 0
+_report_pack_external_tgz() {
+  local stage=${1-} out=${2-}
+  if ! have tar; then
+    return 1
+  fi
+  if tar -czf "$out" -C "$stage" . 2>/dev/null; then
+    log_info "对外精简包（tar.gz 替代）：$out"
+    return 0
+  fi
+  rm -f "$out"
+  return 1
+}
+
 report_pack() {
   local run=${1-}
   if [ -z "$run" ] || [ ! -d "$run" ]; then
     log_err "report_pack 需要一个存在的 run 目录：${run:-<空>}"
+    return 1
+  fi
+  # 判定结果缺失 → 不出包：否则会把"PASS／无异常／共 0 项"的假绿做成对外交付物
+  if ! _report_findings_readable; then
+    log_err "判定结果缺失：findings.tsv 不存在或不可读（$(_report_findings_file)），不生成交付包"
     return 1
   fi
 
@@ -1179,18 +1402,27 @@ report_pack() {
   local external_zip="$run/server-health-summary-$mid-$ts.zip"
   local external_tgz="$run/server-health-summary-$mid-$ts.tar.gz"
 
+  # 上一次打包留下的暂存目录先清掉：它就在 run 里，不清会被这次 tar 打进去
+  rm -rf "$run/pack"
+
   # 1) 内部全量包：summary + health.json + report.html + raw/ 全量 + facts/
-  #    先打到临时目录再搬回来：phase 可能就是 run 本身，直接写进 run 会让 tar 读到自己
+  #    先打到临时目录再搬回来：phase 可能就是 run 本身，直接写进 run 会让 tar 读到自己；
+  #    同时排除上一次的包、pack/ 暂存目录与 manifest（否则重复打包会"把自己打进内部包"）
+  local internal_desc=''
   if have tar; then
     local tmpd
     tmpd=$(mktemp -d "${TMPDIR:-/tmp}/sh-pack.XXXXXX") || tmpd=''
-    if [ -n "$tmpd" ] && tar -czf "$tmpd/internal.tar.gz" -C "$phase" . 2>/dev/null \
+    if [ -n "$tmpd" ] \
+      && tar --exclude='*.tar.gz' --exclude='*.zip' --exclude='pack' --exclude='manifest.sha256' \
+        --exclude='manifest.sha256.tmp.*' -czf "$tmpd/internal.tar.gz" -C "$phase" . 2>/dev/null \
       && mv -f "$tmpd/internal.tar.gz" "$internal"; then
       log_info "内部全量包：$internal"
+      internal_desc="内部全量 $(basename "$internal")"
     else
       log_warn "tar 打包失败 → 内部全量包降级为目录 $run/pack/internal/（内容相同，需自行打包）"
       rm -f "$internal"
       _report_dir_copy "$phase" "$run/pack/internal"
+      internal_desc="内部全量目录 $run/pack/internal/"
     fi
     if [ -n "$tmpd" ]; then
       rm -rf "$tmpd"
@@ -1198,6 +1430,7 @@ report_pack() {
   else
     log_warn "未找到 tar 命令 → 内部全量包降级为目录 $run/pack/internal/（内容相同，需自行打包）"
     _report_dir_copy "$phase" "$run/pack/internal"
+    internal_desc="内部全量目录 $run/pack/internal/"
   fi
 
   # 2) 对外精简包：summary + health.json + report.html + evidence/（只含 FAIL/WARN 引用文件）
@@ -1215,18 +1448,23 @@ report_pack() {
     fi
   done
 
-  local ev src base dst n=1
+  local ev src dst dir n=1
   while IFS= read -r ev; do
     if [ -z "$ev" ]; then
       continue
     fi
     src="$phase/$ev"
     if [ -f "$src" ]; then
-      base=$(basename "$ev")
-      dst="$stage/evidence/$base"
+      # 保留相对子目录：报告里写的 raw/sub/x.txt 在对外包里也是 evidence/raw/sub/x.txt
+      dst="$stage/evidence/$ev"
       if [ -e "$dst" ]; then
-        dst="$stage/evidence/$n-$base"
+        dst="$stage/evidence/$n-$ev"
         n=$((n + 1))
+      fi
+      dir=$(dirname "$dst")
+      if ! mkdir -p "$dir" 2>/dev/null; then
+        log_warn "无法创建对外证据目录：$dir（跳过 $ev）"
+        continue
       fi
       # 对外件二次脱敏：只发出去的文件才做，内部包保持 raw 原文
       sanitize_text <"$src" >"$dst" 2>/dev/null || cp -f "$src" "$dst" 2>/dev/null
@@ -1235,6 +1473,7 @@ report_pack() {
     fi
   done < <(_report_evidence_list)
 
+  local external_desc=''
   if have zip; then
     local -a zargs=()
     local nfiles=0 line
@@ -1250,20 +1489,27 @@ report_pack() {
     fi
     if [ "$zip_ok" -eq 1 ]; then
       log_info "对外精简包：$external_zip"
+      external_desc="对外精简 $(basename "$external_zip")"
     else
-      log_warn "zip 打包失败 → 对外精简包降级为目录 $stage（可自行压缩后外发）"
+      # zip 存在但执行失败：和"没有 zip"一样回退 tar.gz，不能只留一个目录就对外说打包成功
       rm -f "$external_zip"
+      log_warn "zip 打包失败 → 对外精简包降级为目录 $stage，另产出同名 tar.gz 便于外发"
+      if _report_pack_external_tgz "$stage" "$external_tgz"; then
+        external_desc="对外精简 $(basename "$external_tgz")（本机 zip 打包失败，已用 tar.gz 替代）"
+      else
+        external_desc="对外精简目录 $stage（未能压缩，可自行压缩后外发）"
+      fi
     fi
   else
     log_warn "未找到 zip 命令 → 对外精简包降级为目录 $stage；另产出同名 tar.gz 便于外发"
-    if have tar; then
-      if tar -czf "$external_tgz" -C "$stage" . 2>/dev/null; then
-        log_info "对外精简包（tar.gz 替代）：$external_tgz"
-      else
-        rm -f "$external_tgz"
-      fi
+    if _report_pack_external_tgz "$stage" "$external_tgz"; then
+      external_desc="对外精简 $(basename "$external_tgz")（本机无 zip 命令，已用 tar.gz 替代）"
+    else
+      external_desc="对外精简目录 $stage（未能压缩，可自行压缩后外发）"
     fi
   fi
+
+  _report_note_pack_format "$phase" "$internal_desc；$external_desc"
 
   return 0
 }

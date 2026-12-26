@@ -159,6 +159,11 @@ _findings_file() {
   printf '%s/findings.tsv' "${WORK:-$PWD}"
 }
 
+# unseed_findings：删掉 ${WORK:-$PWD}/findings.tsv（造"判定层没产出"的现场）
+unseed_findings() {
+  rm -f "$(_findings_file)"
+}
+
 # findings_count <id>：findings.tsv 里该 id 的行数（没有文件或没有匹配 → 0）
 findings_count() {
   local f

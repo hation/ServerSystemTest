@@ -122,6 +122,17 @@ testcase_baseline_latest_picks_newest() {
   assert_eq 1 "$?" "没有基线返回 1"
 }
 
+# findings 段落里出现"有 id 没有 status"这类不成对的情况（字段被截断 / 文本里混进 `"status":`）时，
+# 压平+正则配对会错配，整份 JSON 必须判为不可解析而不是给出错误的 diff。
+testcase_diff_unpaired_findings_unparsable() {
+  printf '{"findings":[{"id":"X-1","title":"缺 status 的条目"}]}' >"$SH_TMP/unpaired.json"
+  printf '{"findings":[{"id":"X-1","status":"PASS"}]}' >"$SH_TMP/paired.json"
+  baseline_diff "$SH_TMP/unpaired.json" "$SH_TMP/paired.json" \
+    >"$SH_TMP/unpaired.txt" 2>"$SH_TMP/unpaired.err"
+  assert_eq 1 "$?" "findings 不成对时整份判不可解析（返回 1）"
+  assert_contains "$(cat "$SH_TMP/unpaired.err")" '不可解析' "stderr 说明不可解析"
+}
+
 # 夹具自身必须是合法 JSON（仅测试代码用 python3，运行时库不依赖）
 testcase_fixture_json_is_valid() {
   command -v python3 >/dev/null 2>&1 || return 0

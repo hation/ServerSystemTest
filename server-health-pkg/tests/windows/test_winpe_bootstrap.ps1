@@ -1,10 +1,12 @@
 ﻿# WinPE 引导脚本回归（离线，不联网；不进真实 WinPE，用环境变量开关模拟）
 #
-# 被测对象：windows\Invoke-WinPE.cmd（设计 §8.3）
-#   ① 判定是否 WinPE；② 有 PowerShell → 转调 Collect-Bmc.ps1（只带外）；
-#   ③ 无 PowerShell 但 ipmitool.exe 在 → 只跑只读 IPMI 命令；④ 两者皆无 → 打印中文手工清单并 exit 0。
+# 被测对象：windows\Invoke-WinPE.cmd（设计 §8.3）+ docs\win-usage.md（参数速查）
+#   先判定是否 WinPE，然后三选一（分支编号与 .cmd、docs\win-usage.md 全文一致）：
+#   分支①（PowerShell 转调）有 PowerShell → 转调 Collect-Bmc.ps1（只带外）；
+#   分支②（ipmitool 只读）无 PowerShell 但 ipmitool.exe 在 → 只跑只读 IPMI 命令；
+#   分支③（手工清单）两者皆无 → 打印中文手工清单并 exit 0。
 # 口径：
-#   - 分支 ③/④ 一律退出 0：绝不因为环境不全中断重装/清盘现场流程；
+#   - 分支②/③ 一律退出 0：绝不因为环境不全中断重装/清盘现场流程；
 #   - .cmd 必须是 UTF-8（无 BOM）+ CRLF，且正文第一行就 chcp 65001：
 #     控制台默认 936 或被设成 65001（本 runner 就是）时中文都不乱码；
 #   - 只读：签名里不得出现 power off / sel clear / sdr set / sensor thresh 这类写操作。
@@ -12,7 +14,7 @@
 # 测试专用开关（只在本用例里设，绝不进交付物）：
 #   SH_WINPE_NO_PS=1            视为"没有 PowerShell"
 #   SH_WINPE_IPMITOOL=<路径>     指定 ipmitool.exe（给不存在的路径等价于"没装"）
-#   SH_WINPE_OUT=<目录>          分支 ③ 的输出目录
+#   SH_WINPE_OUT=<目录>          分支② 的输出目录
 
 $script:WinPeCmd = Join-Path $script:PkgRoot 'windows\Invoke-WinPE.cmd'
 
@@ -191,7 +193,7 @@ Test-Case 'winpe_without_powershell_uses_ipmitool_readonly' {
 }
 
 Test-Case 'winpe_cmd_merge_hint_and_sdr_type' {
-    # M：合并提示必须给真实参数（Merge-Health.ps1 没有 -In），且分支 ③ 必须补上 sdr type（PSU 判定需要）
+    # M：合并提示必须给真实参数（Merge-Health.ps1 没有 -In），且分支② 必须补上 sdr type（PSU 判定需要）
     Assert-FileExists $script:WinPeCmd '必须提供 windows\Invoke-WinPE.cmd'
     if (-not (Test-Path -LiteralPath $script:WinPeCmd -PathType Leaf)) { return }
     $text = Read-TextUtf8 $script:WinPeCmd
@@ -200,11 +202,77 @@ Test-Case 'winpe_cmd_merge_hint_and_sdr_type' {
     Assert-Contains $text '-RunDir' '合并提示必须给出真实参数 -RunDir'
     Assert-Contains $text '-OobDir' '合并提示必须给出真实参数 -OobDir'
     Assert-Contains $text 'Merge-Health.ps1' '合并提示要点名脚本'
-    Assert-Contains $text 'sdr type' '分支 ③ 必须补上 sdr type "Power Supply"（WinPE 路径才拿得到 PSU 数）'
+    Assert-Contains $text 'sdr type' '分支② 必须补上 sdr type "Power Supply"（WinPE 路径才拿得到 PSU 数）'
     Assert-Contains $text 'Power Supply' 'sdr type 必须限定 Power Supply 传感器类型'
     foreach ($bad in @('power off', 'power cycle', 'power reset', 'sel clear', 'sdr set', 'sensor thresh', 'fru write')) {
         Assert-NotContains $text $bad ('签名里不得出现写操作：' + $bad)
     }
+}
+
+Test-Case 'winpe_cmd_merge_hint_is_actionable' {
+    # 分支② 只产 raw 原始证据（没有 findings.tsv），把该目录直接喂给 -OobDir 必然被
+    # Merge-Health.ps1 以"找不到 findings.tsv"退出 2 —— 提示必须是现场真能走通的路：
+    # 在 Windows 上用 Collect-Bmc.ps1 -Protocol Ipmi 重新采集（会产 phase-oob\findings.tsv）后再合并。
+    Assert-FileExists $script:WinPeCmd '必须提供 windows\Invoke-WinPE.cmd'
+    if (-not (Test-Path -LiteralPath $script:WinPeCmd -PathType Leaf)) { return }
+    $text = Read-TextUtf8 $script:WinPeCmd
+
+    Assert-Contains $text 'Collect-Bmc.ps1 -Protocol Ipmi' '提示必须给出真实可行的重新采集命令（Collect-Bmc.ps1 -Protocol Ipmi -Out ...）'
+    Assert-Contains $text 'Merge-Health.ps1' '提示必须点名合并脚本'
+    Assert-NotContains $text '-OobDir "%OUT_DIR%"' '分支② 没有 findings.tsv，不得提示拿该目录直接 -OobDir 合并（死路）'
+    Assert-NotContains $text '两个参数都要给' '旧的"一起合并（两个参数都要给）"死路文案必须删掉'
+    Assert-Contains $text '人工查阅' '已有的 raw 证据要说明可人工查阅 / 附在报告后'
+}
+
+Test-Case 'winpe_branch_numbering_consistent' {
+    # 分支编号全包一致：① PowerShell 转调 / ② ipmitool 只读 / ③ 手工清单
+    # （.cmd 注释与提示、docs\win-usage.md 表格、本测试文案共用同一套编号）
+    Assert-FileExists $script:WinPeCmd '必须提供 windows\Invoke-WinPE.cmd'
+    if (-not (Test-Path -LiteralPath $script:WinPeCmd -PathType Leaf)) { return }
+    $text = Read-TextUtf8 $script:WinPeCmd
+    $docPath = Join-Path $script:PkgRoot 'docs\win-usage.md'
+    $doc = Read-TextUtf8 $docPath
+
+    foreach ($name in @('分支①（PowerShell 转调）', '分支②（ipmitool 只读）', '分支③（手工清单）')) {
+        Assert-Contains $text $name ('Invoke-WinPE.cmd 必须用统一分支编号：' + $name)
+        Assert-Contains $doc $name ('docs\win-usage.md 必须用统一分支编号：' + $name)
+    }
+    foreach ($bad in @('分支 2', '分支 3', '分支 4', '分支 ②', '分支 ③', '分支 ④', '分支 1）')) {
+        Assert-NotContains $text $bad ('.cmd 不得残留旧分支编号：' + $bad)
+        Assert-NotContains $doc $bad ('docs\win-usage.md 不得残留旧分支编号：' + $bad)
+    }
+}
+
+Test-Case 'win_usage_matches_scripts' {
+    # docs\win-usage.md 必须与脚本实际行为一致：
+    #   Redfish 用 Invoke-WebRequest -Method Get（不是 Invoke-RestMethod）；
+    #   Invoke-WinPE.cmd 的分支② 只认环境变量 SH_WINPE_OUT（没有 -Address/-Out 传参）；
+    #   参数表不得写不存在的东西（Merge-Health.ps1 没有 -In / -Mode bmc-only）。
+    $docPath = Join-Path $script:PkgRoot 'docs\win-usage.md'
+    Assert-FileExists $docPath '必须提供 docs\win-usage.md'
+    if (-not (Test-Path -LiteralPath $docPath -PathType Leaf)) { return }
+    $doc = Read-TextUtf8 $docPath
+
+    Assert-Contains $doc 'Invoke-WebRequest' 'Collect-Bmc.ps1 实际用 Invoke-WebRequest -Method Get'
+    Assert-NotContains $doc 'Invoke-RestMethod' '不得再写实现里没有的 Invoke-RestMethod'
+    Assert-Contains $doc 'SH_WINPE_OUT' '分支② 的输出目录只认环境变量 SH_WINPE_OUT'
+    Assert-NotContains $doc 'Invoke-WinPE.cmd -Address' 'Invoke-WinPE.cmd 只认环境变量，不得示范 -Address/-Out 传参'
+
+    foreach ($p in @('-Address', '-Host', '-Protocol', '-Out', '-User', '-Password',
+                     '-MaxRequests', '-TimeoutSec', '-SkipCertCheck', '-IpmiToolPath', '-MockFixture')) {
+        Assert-Contains $doc $p ('Collect-Bmc.ps1 参数表缺：' + $p)
+    }
+    foreach ($p in @('-RunDir', '-OobDir', '-Mode', '-AllowMachineMismatch')) {
+        Assert-Contains $doc $p ('Merge-Health.ps1 参数表缺：' + $p)
+    }
+    Assert-NotContains $doc '-Mode bmc-only' 'Merge-Health.ps1 的 -Mode 只有 both/internal/external'
+    Assert-NotContains $doc '-In ' 'Merge-Health.ps1 没有 -In 参数'
+
+    # .md 硬约束：LF（不得出现 CR）
+    $bytes = [IO.File]::ReadAllBytes($docPath)
+    $cr = 0
+    for ($i = 0; $i -lt $bytes.Length; $i++) { if ($bytes[$i] -eq 13) { $cr++ } }
+    Assert-Equal 0 $cr 'docs\win-usage.md 必须用 LF 分行（不得出现 CR）'
 }
 
 Test-Case 'winpe_cmd_is_crlf_utf8' {

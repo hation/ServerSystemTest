@@ -2,26 +2,43 @@
 
 一页纸：参数表、三条典型命令、产物清单。细节与排障见 `docs/operation-manual.md` 路径 ②。
 
-环境要求：Windows PowerShell 5.1（Win10/11、Server 2016+、WinPE）。零外部依赖：Redfish 走 `Invoke-RestMethod`，打包用 `tar.exe` / `Compress-Archive`；`ipmitool.exe` 只是可选的回退通道。
+环境要求：Windows PowerShell 5.1（Win10/11、Server 2016+、WinPE）。零外部依赖：Redfish 请求走 `Invoke-WebRequest -Method Get`（只发 GET），打包用 `tar.exe`（缺失时退 `Compress-Archive`）；`ipmitool.exe` 只是可选的回退通道。
 
 ---
 
 ## 一、三条典型命令
 
 ```powershell
-# ① 只采带外（最常用）：采完得到 <Out>\phase-oob\
+# 1) 只采带外（最常用）：采完得到 <Out>\phase-oob\
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\Collect-Bmc.ps1 `
     -Address 192.168.1.20 -Out .\oob -SkipCertCheck
 
-# ② 带内 + 带外合并成正式报告（Linux 侧 run 目录拷过来）
+# 2) 带内 + 带外合并成正式报告（Linux 侧 run 目录拷过来）
 powershell -NoProfile -ExecutionPolicy Bypass -File .\windows\Merge-Health.ps1 `
     -RunDir 'D:\sh-out\server-health-<机器>-<时间>' -OobDir .\oob -Out .\report
 
-# ③ WinPE 里不确定环境（自动判定：PowerShell / ipmitool / 手工清单三选一）
+# 3) WinPE 里不确定环境（自动判定走哪个分支，见下方「三个分支」表）
 set SH_BMC_ADDR=192.168.1.20
 set SH_BMC_USER=svc-oob
-windows\Invoke-WinPE.cmd -Address %SH_BMC_ADDR% -Out D:\oob
+set SH_WINPE_OUT=D:\oob
+windows\Invoke-WinPE.cmd
 ```
+
+### `windows\Invoke-WinPE.cmd` 三个分支
+
+先判定 WinPE（系统盘 `X:` / `System32\winpe.jpg` / `winpe.ini`），再三选一。分支编号与 `.cmd` 注释、测试文案一致：
+
+| 分支 | 命中条件 | 动作 | 退出码 |
+| --- | --- | --- | --- |
+| 分支①（PowerShell 转调） | 有 `powershell.exe`（且未设 `SH_WINPE_NO_PS=1`） | 转调 `windows\Collect-Bmc.ps1`，只做带外采集；`-Address` / `-Out` / `-MockFixture` 等参数原样透传 | `0` 无 FAIL / `1` 存在 FAIL / `2` 参数或运行错误 |
+| 分支②（ipmitool 只读） | 无 PowerShell，但有 `ipmitool.exe`（`SH_WINPE_IPMITOOL` → `<包目录>\tools\ipmitool.exe` → PATH） | 只跑 `mc info` / `fru print` / `sel elist` / `sensor list` / `sdr type "Power Supply"`，结果落 `<SH_WINPE_OUT>\raw\` | 恒 `0` |
+| 分支③（手工清单） | 两者都没有，或没有 `SH_BMC_ADDR` | 打印中文只读命令清单 + 记录表（抄进工单） | 恒 `0` |
+
+分支②/③ 恒退 `0` 是有意设计：环境不全不许中断重装/清盘现场流程。
+
+输入只走环境变量（`.cmd` 自己**不解析** `-Address` / `-Out`）：`SH_BMC_ADDR`、`SH_BMC_USER`、`SH_BMC_PASS`（分支② 用）、`SH_WINPE_OUT`（分支② 输出目录，默认 `<包目录>\server-health-winpe-out`）。
+
+**分支② 的产物不能直接合并**：它只产原始证据（`raw\ipmi-*.txt`），**没有 `findings.tsv`**，直接拿该目录去 `Merge-Health.ps1 -OobDir` 会以「带外目录里找不到 findings.tsv」退出 `2`。该目录的 raw 只作人工查阅或附在报告后；要进正式报告，回 Windows 用 `Collect-Bmc.ps1 -Protocol Ipmi -Out D:\oob` 重新采一次（才有 `phase-oob\findings.tsv`），再 `Merge-Health.ps1 -RunDir <带内 run 目录> -OobDir D:\oob -Out <输出目录>`。
 
 口令入口（二选一，都不落盘、不打印）：
 
@@ -42,8 +59,8 @@ $env:SH_BMC_PASS = '******'     # 口令
 | `-Out` | `<当前目录>\server-health-out` | 产物在 `<Out>\phase-oob\` |
 | `-User` | 空（退 `SH_BMC_USER`） | 只读账号 |
 | `-Password` | 空（退 `SH_BMC_PASS`） | `SecureString`；IPMI 通道只用 `-E` + `IPMI_PASSWORD` 传给子进程 |
-| `-MaxRequests` | `40` | 请求硬上限（超过自动钳到 40）；每资源只取一次，失败重试 1 次后停止 |
-| `-TimeoutSec` | `5` | 单请求超时秒数 |
+| `-MaxRequests` | `40` | 请求硬上限（超过自动钳到 40；小于 1 直接退出 `2`）；每资源只取一次，失败重试 1 次后停止 |
+| `-TimeoutSec` | `5` | 单请求超时秒数（小于 1 直接退出 `2`） |
 | `-SkipCertCheck` | 关 | 放行 BMC 自签证书 |
 | `-MockFixture` | 空 | 测试专用（本地响应，不联网） |
 | `-IpmiToolPath` | 空 | 测试专用（显式指定 ipmitool.exe） |
@@ -58,7 +75,7 @@ $env:SH_BMC_PASS = '******'     # 口令
 | --- | --- | --- |
 | `-RunDir` | 空 | Linux 侧运行目录（读 `phase-post\findings.tsv` > `phase-pre\findings.tsv` > `findings.tsv`） |
 | `-OobDir` | 空 | 带外目录（`<dir>\phase-oob` 或 `<dir>` 本身，须含 `findings.tsv`） |
-| `-Out` | 沿用 `-RunDir` | 产物目录 |
+| `-Out` | 沿用 `-RunDir` | 产物目录；只给 `-OobDir` 时默认取 `phase-oob` 的上一级 |
 | `-Mode` | `both` | `both` / `internal`（只内部 tar.gz）/ `external`（只对外 zip） |
 | `-AllowMachineMismatch` | 关 | 放行"两端机器身份不一致"（默认拒绝并退出 2） |
 

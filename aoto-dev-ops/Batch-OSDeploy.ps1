@@ -1,5 +1,6 @@
 ﻿# Batch-OSDeploy.ps1
 # 单入口：只做参数解析与分发，业务逻辑放在 scripts/。
+# install/retry 支持 -NfsHostExe <Aoto-DevOps-Gui.exe>（XorcoreBMC NFS 宿主；未传时自动在脚本目录/scripts/当前目录查找）。
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Command,
@@ -274,6 +275,7 @@ function Invoke-PrepareCommand {
     $outputDir = Require-CliValue -Map $Map -Name 'OutputDir'
     $profile = Get-CliValue -Map $Map -Name 'Profile'
     $credentialsFile = Get-CliValue -Map $Map -Name 'CredentialsFile'
+    $template = Get-CliValue -Map $Map -Name 'Template'
 
     if (-not $Mock) {
         if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) {
@@ -287,7 +289,7 @@ function Invoke-PrepareCommand {
         }
     }
 
-    $plan = New-BatPlan -Os $os -Iso $iso -HostsCsv $hostsCsv -Profile $profile -CredentialsFile $credentialsFile -OutputDir $outputDir
+    $plan = New-BatPlan -Os $os -Iso $iso -HostsCsv $hostsCsv -Profile $profile -CredentialsFile $credentialsFile -OutputDir $outputDir -Template $template
     if (-not $Mock) {
         # Spec 5.5：ISO 必须位于共享目录内（部署时只按文件名拼 cifs URI）。
         Assert-BatIsoInSharePath -IsoPath $iso -SharePath ([string]$plan.share.path)
@@ -331,6 +333,7 @@ function Invoke-InstallCommand {
     $yes = [bool](Test-CliSwitch -Map $Map -Name 'Yes')
     $stopOnError = [bool](Test-CliSwitch -Map $Map -Name 'StopOnError')
     $onlyFailed = $ForceOnlyFailed -or [bool](Test-CliSwitch -Map $Map -Name 'OnlyFailed')
+    $nfsHostExe = Get-CliValue -Map $Map -Name 'NfsHostExe'
 
     $runner = $null
     if ($MockRuntime) {
@@ -352,7 +355,7 @@ function Invoke-InstallCommand {
         Import-BatVendorForRealRun
     }
 
-    $result = Invoke-BatInstall -Plan $plan -Concurrency $concurrency -OnlyFailed:$onlyFailed -StopOnError:$stopOnError -Yes:$yes -InstallTimeoutSec $timeoutSec -PlanDir $planDir -HostRunner $runner
+    $result = Invoke-BatInstall -Plan $plan -Concurrency $concurrency -OnlyFailed:$onlyFailed -StopOnError:$stopOnError -Yes:$yes -InstallTimeoutSec $timeoutSec -PlanDir $planDir -NfsHostExe $nfsHostExe -HostRunner $runner
     Save-BatPlan -Plan $plan -Path $planPath
     $summaryPaths = @(Write-BatSummary -Plan $plan -OutputDir $planDir)
     $status = Get-BatBatchStatus -Plan $plan

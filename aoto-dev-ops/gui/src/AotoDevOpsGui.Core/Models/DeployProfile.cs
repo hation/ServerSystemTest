@@ -23,6 +23,12 @@ public sealed class DeployProfile
 
     public string WindowsImageName { get; set; } = "Windows Server 2022 SERVERSTANDARD";
 
+    /// <summary>deploy.json 根级 <c>templates.kylin</c>；保存各 OS 上一次选择的模板 id，空白用默认。</summary>
+    public string KylinTemplate { get; set; } = "kylin-v10sp3-desktop";
+
+    /// <summary>deploy.json 根级 <c>templates.windows</c>；保存各 OS 上一次选择的模板 id，空白用默认。</summary>
+    public string WindowsTemplate { get; set; } = "windows-server2022";
+
     /// <summary>
     /// 根级 <c>callback</c> 的 JSON 文本（可为对象、数组或字符串）。
     /// <c>null</c> 表示未编辑、按 <see cref="Raw"/> 原样保留；空白表示删除该键（CLI 不写入）。

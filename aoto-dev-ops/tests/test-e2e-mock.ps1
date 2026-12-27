@@ -109,6 +109,19 @@ try {
     $planObject = $planRaw | ConvertFrom-Json
     Assert-Equal @($planObject.hosts).Count 2 '计划应包含 2 台主机'
     Assert-True (@($planObject.hosts | Where-Object { $_.allowed -ne $true }).Count -eq 0) '计划主机应全部 allowed'
+    Assert-Equal 'kylin-v10sp3-desktop' ([string]$planObject.template) '默认 Kylin 计划应记录默认模板 id'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$planObject.templateFile)) '默认 Kylin 计划应记录 templateFile'
+
+    # prepare -Template 用例：显式模板 id 写入 plan.template。
+    $outDirTpl = Join-Path $tmp 'out-tpl'
+    New-Item -ItemType Directory -Path $outDirTpl -Force | Out-Null
+    $prepareTpl = Invoke-Cli @('prepare', '-Os', 'kylin', '-Iso', (Join-Path $tmp 'none.iso'), '-Hosts', $csvPath, '-Profile', $profilePath, '-CredentialsFile', $credsPath, '-OutputDir', $outDirTpl, '-Template', 'kylin-v10sp3-minimal', '-Mock')
+    Assert-Equal $prepareTpl.Code 0 ("prepare -Mock -Template 应成功 / stderr={0}" -f $prepareTpl.StdErr)
+    $planTplFile = @(Get-ChildItem -LiteralPath $outDirTpl -Filter 'plan-*.json' -File)
+    Assert-True ($planTplFile.Count -eq 1) '带 -Template 的 prepare 应生成 1 个计划文件'
+    $planTpl = (Get-Content -LiteralPath $planTplFile[0].FullName -Raw -Encoding UTF8) | ConvertFrom-Json
+    Assert-Equal 'kylin-v10sp3-minimal' ([string]$planTpl.template) '带 -Template 的计划应记录模板 id'
+    Assert-True ([string]$planTpl.templateFile -like '*kylin-v10sp3-minimal.template') '带 -Template 的计划应记录 minimal 模板文件路径'
 
     # 第 2 组：非 Mock 时 ISO 不存在应失败（退出码 2），且不生成计划。
     Start-Group 'prepare 非 Mock 校验 ISO 缺失'
@@ -236,7 +249,9 @@ try {
     Assert-True ($entryNames -contains 'README.md') 'zip 应包含 README.md'
     Assert-True ($entryNames -contains 'docs/operation-manual.md') 'zip 应包含 docs/operation-manual.md'
     Assert-True (@($entryNames | Where-Object { $_ -like 'templates/*' }).Count -ge 1) 'zip 应包含 templates/'
-    Assert-True ($entryNames -contains 'templates/kylin-ks.template') 'zip 应包含 kylin-ks.template'
+    Assert-True ($entryNames -contains 'templates/kylin-v10sp3-desktop.template') 'zip 应包含 kylin-v10sp3-desktop.template'
+    Assert-True ($entryNames -contains 'templates/kylin-v10sp3-minimal.template') 'zip 应包含 kylin-v10sp3-minimal.template'
+    Assert-True ($entryNames -contains 'templates/windows-server2022.template') 'zip 应包含 windows-server2022.template'
     Assert-Equal @($entryNames | Where-Object { $_ -like 'tests/*' }).Count 0 'zip 不应包含 tests/'
     Assert-Equal @($entryNames | Where-Object { $_ -like 'docs/superpowers/*' }).Count 0 'zip 不应包含 docs/superpowers/'
     Assert-Equal @($entryNames | Where-Object { $_ -like 'dist/*' -or $_ -like 'outputs/*' }).Count 0 'zip 不应包含 dist/ 或 outputs/'

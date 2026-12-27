@@ -137,11 +137,13 @@ function Show-BatHelp {
     Write-Output '常用参数:'
     Write-Output '  discover    [-User <账号>] [-Pass <口令>] [-Brands h3c,sugon] [-Subnets <范围>] [-Ports 443,80] [-TimeoutSec <秒>] [-Json]'
     Write-Output '  prepare     -Os <kylin|windows> -Iso <ISO路径> -Hosts <hosts.csv> -OutputDir <目录>'
-    Write-Output '              [-Profile <deploy.json>] [-CredentialsFile <credentials.json>] [-Json]'
+    Write-Output '              [-Profile <deploy.json>] [-CredentialsFile <credentials.json>] [-Template <模板ID|模板文件路径>] [-Json]'
+    Write-Output '              模板：templates/<os>-<名称>.template；默认 kylin=kylin-v10sp3-desktop、windows=windows-server2022'
     Write-Output '  install     -Plan <plan-*.json> [-Concurrency 8] [-InstallTimeoutSec 3600]'
-    Write-Output '              [-Yes] [-OnlyFailed] [-StopOnError] [-Json]'
+    Write-Output '              [-NfsHostExe <Aoto-DevOps-Gui.exe>] [-Yes] [-OnlyFailed] [-StopOnError] [-Json]'
     Write-Output '  status      -Plan <plan-*.json> [-Json]'
-    Write-Output '  retry       -Plan <plan-*.json> [-Concurrency 8] [-Yes] [-StopOnError] [-Json]'
+    Write-Output '  retry       -Plan <plan-*.json> [-Concurrency 8] [-NfsHostExe <Aoto-DevOps-Gui.exe>] [-Yes] [-StopOnError] [-Json]'
+    Write-Output '              -NfsHostExe 为 XorcoreBMC NFS 宿主程序；未传时自动在脚本目录/scripts/当前目录查找 Aoto-DevOps-Gui.exe'
     Write-Output '  cleanup     -Plan <plan-*.json> [-Yes] [-Json]'
     Write-Output '  bmc-account -Plan <plan-*.json> -Action EnsureOps -User <账号> -NewPass <新口令>'
     Write-Output '              [-Role Administrator] [-Concurrency 1] [-StopOnError] [-Yes] [-Json]'
@@ -159,7 +161,7 @@ function Show-BatHelp {
 function ConvertFrom-BatCliArgs {
     param([AllowNull()]$Arguments)
 
-    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands', 'Subnets', 'Ports', 'ConfigPath', 'FruSet')
+    $stringNames = @('Os', 'Iso', 'Hosts', 'Profile', 'CredentialsFile', 'OutputDir', 'Plan', 'User', 'Pass', 'NewPass', 'Role', 'Action', 'Brands', 'Subnets', 'Ports', 'ConfigPath', 'FruSet', 'NfsHostExe', 'Template')
     $numberNames = @('Concurrency', 'InstallTimeoutSec', 'TimeoutSec')
     $switchNames = @('Yes', 'Json', 'Mock', 'MockRuntime', 'OnlyFailed', 'StopOnError')
 

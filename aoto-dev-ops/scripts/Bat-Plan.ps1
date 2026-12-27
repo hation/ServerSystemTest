@@ -54,6 +54,7 @@ function Import-BatHostsCsv {
             diskIndex      = $diskIndex
             allowReinstall = $allowReinstall
             note           = ([string]$row.note).Trim()
+            template       = ([string]$row.template).Trim()
         })
     }
     return $result.ToArray()
@@ -103,7 +104,8 @@ function New-BatPlan {
         [Parameter(Mandatory = $true)][string]$HostsCsv,
         [string]$Profile = '',
         [string]$CredentialsFile = '',
-        [Parameter(Mandatory = $true)][string]$OutputDir
+        [Parameter(Mandatory = $true)][string]$OutputDir,
+        [string]$Template = ''
     )
 
     $hosts = @(Import-BatHostsCsv -Path $HostsCsv)
@@ -141,9 +143,26 @@ function New-BatPlan {
         }
     }
 
+    # 计划级模板（Spec 4.3.4）：-Template > profile.templates.<os> > OS 默认（'' 由 Resolve-BatTemplate 取默认）。
+    $planTemplateName = ''
+    if (-not [string]::IsNullOrWhiteSpace($Template)) {
+        $planTemplateName = $Template.Trim()
+    } elseif ($null -ne $p -and ($p.PSObject.Properties.Name -contains 'templates') -and $null -ne $p.templates) {
+        $osKey = $Os.ToLowerInvariant()
+        foreach ($prop in @($p.templates.PSObject.Properties)) {
+            if ($prop.Name -ieq $osKey) {
+                $propValue = ([string]$prop.Value).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($propValue)) { $planTemplateName = $propValue }
+                break
+            }
+        }
+    }
+    $planTemplate = Resolve-BatTemplate -Os $Os -Name $planTemplateName
+
     $isWindows = ($Os -ieq 'windows')
     $planHosts = @()
-    foreach ($h in $hosts) {
+    for ($i = 0; $i -lt $hosts.Count; $i++) {
+        $h = $hosts[$i]
         $entry = [ordered]@{
             ip             = $h.ip
             brand          = $h.brand
@@ -151,10 +170,20 @@ function New-BatPlan {
             bmcCredRef     = $h.ip
             diskIndex      = $h.diskIndex
             allowReinstall = $h.allowReinstall
-            allowed        = $true
-            state          = 'DISCOVERED'
-            attempts       = 0
         }
+        # hosts.csv 行 template 覆盖（Spec 4.3.3）：非空才写 template/templateFile，插在 allowReinstall 之后。
+        if (-not [string]::IsNullOrWhiteSpace(([string]$h.template))) {
+            try {
+                $hostTemplate = Resolve-BatTemplate -Os $Os -Name ([string]$h.template)
+            } catch {
+                throw "hosts.csv 第 $($i + 2) 行（$($h.ip)）模板无效：$($_.Exception.Message)"
+            }
+            $entry['template'] = $hostTemplate.Id
+            $entry['templateFile'] = $hostTemplate.Path
+        }
+        $entry['allowed'] = $true
+        $entry['state'] = 'DISCOVERED'
+        $entry['attempts'] = 0
         if ($isWindows) { $entry['imageName'] = [string]$windows.imageName }
         $planHosts += [pscustomobject]$entry
     }
@@ -164,6 +193,8 @@ function New-BatPlan {
         planId          = $planId
         os              = $Os
         iso             = $Iso
+        template        = $planTemplate.Id
+        templateFile    = $planTemplate.Path
         share           = [pscustomobject]$share
         credentialsFile = $CredentialsFile
         raid            = [pscustomobject]$raid

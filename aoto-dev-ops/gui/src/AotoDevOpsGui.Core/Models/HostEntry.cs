@@ -37,6 +37,9 @@ public sealed class HostEntry : IDataErrorInfo
 
     public string Note { get; set; } = string.Empty;
 
+    /// <summary>该主机覆盖的模板 id 或路径；留空跟随计划级模板。</summary>
+    public string Template { get; set; } = string.Empty;
+
     /// <summary>未知列的原始列名 → 原始值（保持加载顺序）。</summary>
     public IDictionary<string, string> Extra { get; } =
         new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

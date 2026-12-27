@@ -74,6 +74,8 @@
                                   Binding="{Binding AllowReinstall, UpdateSourceTrigger=PropertyChanged}"/>
           <DataGridTextColumn x:Name="NoteColumn" Header="备注" Width="*" Visibility="Collapsed"
                               Binding="{Binding Note, UpdateSourceTrigger=PropertyChanged}"/>
+          <DataGridTextColumn x:Name="TemplateColumn" Header="模板" Width="160" Visibility="Collapsed"
+                              Binding="{Binding Template, UpdateSourceTrigger=PropertyChanged}"/>
         </DataGrid.Columns>
       </DataGrid>
     </Grid>
@@ -89,6 +91,10 @@
             <ComboBoxItem Content="kylin"/>
             <ComboBoxItem Content="windows"/>
           </ComboBox>
+
+          <TextBlock Text="系统模板" FontSize="{StaticResource FontSize.Caption}"
+                     Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>
+          <ComboBox x:Name="TemplateCombo" IsEditable="True" VerticalContentAlignment="Center"/>
 
           <TextBlock Text="ISO 路径" FontSize="{StaticResource FontSize.Caption}"
                      Foreground="{DynamicResource SecondaryTextBrush}" Margin="0,6,0,2"/>

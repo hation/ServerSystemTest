@@ -2,6 +2,7 @@
 # 计划、白名单与逐台凭据仓库的契约测试。
 . "$PSScriptRoot/Bat-TestHelpers.ps1"
 . "$PSScriptRoot/../scripts/Bat-Common.ps1"
+. "$PSScriptRoot/../scripts/Bat-AnswerMedia.ps1"
 . "$PSScriptRoot/../scripts/Bat-Plan.ps1"
 
 $tmp = Join-Path $env:TEMP ("batplan-" + [guid]::NewGuid().ToString('N'))
@@ -140,6 +141,68 @@ ip,brand,hostname,diskIndex,allowReinstall,note
     Assert-Equal $planWin.windows.imageName 'Windows Server 2022 SERVERSTANDARD' 'windows.imageName 默认 Standard'
     Assert-Equal $planWin.hosts[0].imageName 'Windows Server 2022 SERVERSTANDARD' 'os=windows 时每台主机带 imageName'
     Assert-True ($null -eq $plan.hosts[0].PSObject.Properties['imageName']) '非 windows 计划不写 host.imageName'
+
+    # 安装模板机制：计划级模板（-Template > profile.templates.<os> > OS 默认）
+    Assert-Equal 'kylin-v10sp3-desktop' $plan.template '默认 Kylin 计划应记录默认模板 id'
+    Assert-True ([string]$plan.templateFile -like '*kylin-v10sp3-desktop.template') '默认 Kylin 计划 templateFile 应指向桌面模板'
+    Assert-True (Test-Path -LiteralPath $plan.templateFile -PathType Leaf) '默认模板文件应真实存在'
+    $planPropNames = @($plan.PSObject.Properties.Name)
+    Assert-Equal ($planPropNames.IndexOf('iso') + 1) $planPropNames.IndexOf('template') 'template 字段应插在 iso 之后'
+    Assert-Equal ($planPropNames.IndexOf('template') + 1) $planPropNames.IndexOf('templateFile') 'templateFile 应紧跟在 template 之后'
+
+    $planMin = New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp -Template 'kylin-v10sp3-minimal'
+    Assert-Equal 'kylin-v10sp3-minimal' $planMin.template '-Template 应覆盖计划级模板 id'
+    Assert-True ([string]$planMin.templateFile -like '*kylin-v10sp3-minimal.template') '-Template 的 templateFile 应指向 minimal 模板'
+
+    $profileTpl = Join-Path $tmp 'deploy-templates.json'
+    '{"templates":{"kylin":"kylin-v10sp3-minimal"}}' | Set-Content -LiteralPath $profileTpl -Encoding UTF8
+    $planProf = New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csv -Profile $profileTpl -OutputDir $tmp
+    Assert-Equal 'kylin-v10sp3-minimal' $planProf.template 'profile.templates.kylin 应作为计划级模板'
+    $planProfCli = New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csv -Profile $profileTpl -OutputDir $tmp -Template 'kylin-v10sp3-desktop'
+    Assert-Equal 'kylin-v10sp3-desktop' $planProfCli.template '同时传 -Template 时 -Template 优先于 profile.templates'
+
+    # hosts.csv template 列：只覆盖填了该列的行，未填行不写模板字段
+    $csvTpl = Join-Path $tmp 'hosts-tpl.csv'
+    @'
+ip,brand,hostname,diskIndex,allowReinstall,note,template
+192.168.1.21,H3C,node-021,0,true,,kylin-v10sp3-minimal
+192.168.1.22,H3C,node-022,0,true,,
+'@ | Set-Content -LiteralPath $csvTpl -Encoding UTF8
+    $planTplHosts = New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csvTpl -Profile '' -OutputDir $tmp
+    Assert-Equal 'kylin-v10sp3-minimal' $planTplHosts.hosts[0].template 'hosts.csv template 列应写入 host.template'
+    Assert-True ([string]$planTplHosts.hosts[0].templateFile -like '*kylin-v10sp3-minimal.template') 'host.templateFile 应指向 minimal 模板'
+    Assert-True (Test-Path -LiteralPath $planTplHosts.hosts[0].templateFile -PathType Leaf) 'host 模板文件应存在'
+    Assert-True ($null -eq $planTplHosts.hosts[1].PSObject.Properties['template']) '未填 template 列的行不应带 template 字段'
+
+    # 非法模板：计划级非法 id、跨 OS id、hosts.csv 行非法模板
+    $threw = $false
+    $msg = ''
+    try { New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp -Template 'no-such' | Out-Null } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw '非法模板 id 应抛错'
+    Assert-True ($msg -match '未找到模板') '非法模板 id 报错应含"未找到模板"'
+    $threw = $false
+    $msg = ''
+    try { New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp -Template 'windows-server2022' | Out-Null } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw '跨 OS 模板应抛错'
+    Assert-True ($msg -match '未找到模板') '跨 OS 模板报错应含"未找到模板"'
+    $csvTplBad = Join-Path $tmp 'hosts-tpl-bad.csv'
+    @'
+ip,brand,hostname,diskIndex,allowReinstall,note,template
+192.168.1.31,H3C,node-031,0,true,,kylin-v10sp3-minimal
+192.168.1.32,H3C,node-032,0,true,,no-such-template
+'@ | Set-Content -LiteralPath $csvTplBad -Encoding UTF8
+    $threw = $false
+    $msg = ''
+    try { New-BatPlan -Os kylin -Iso 'D:\iso\k.iso' -HostsCsv $csvTplBad -Profile '' -OutputDir $tmp | Out-Null } catch { $threw = $true; $msg = $_.Exception.Message }
+    Assert-True $threw 'hosts.csv 行非法模板应抛错'
+    Assert-True ($msg -match '第 3 行') '行非法模板报错应含行号'
+    Assert-True ($msg -match '192\.168\.1\.32') '行非法模板报错应含 IP'
+
+    # Windows 计划默认模板
+    $planWinDefault = New-BatPlan -Os windows -Iso 'D:\iso\win.iso' -HostsCsv $csv -Profile '' -OutputDir $tmp
+    Assert-Equal 'windows-server2022' $planWinDefault.template 'Windows 计划默认模板应为 windows-server2022'
+    Assert-True ([string]$planWinDefault.templateFile -like '*windows-server2022.template') 'Windows plan templateFile 应指向 server2022 模板'
+    Assert-True (Test-Path -LiteralPath $planWinDefault.templateFile -PathType Leaf) 'Windows 默认模板文件应存在'
 
     # ISO 必须位于 share.path 目录内
     $shareA = Join-Path $tmp 'shareA'

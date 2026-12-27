@@ -163,7 +163,7 @@ try {
     }
 
     # 打包前必需条目校验
-    foreach ($required in @('vendor/H3C-Redfish-Lib.ps1', 'vendor/H3C-Brand-Lib.ps1', 'vendor/brands/h3c.brand.json', 'vendor/brands/_default.brand.json', 'components/HdmDiscovery/Invoke-HdmDiscovery.ps1')) {
+    foreach ($required in @('vendor/H3C-Redfish-Lib.ps1', 'vendor/H3C-Brand-Lib.ps1', 'vendor/brands/h3c.brand.json', 'vendor/brands/_default.brand.json', 'components/HdmDiscovery/Invoke-HdmDiscovery.ps1', 'templates/kylin-v10sp3-desktop.template', 'templates/kylin-v10sp3-minimal.template', 'templates/windows-server2022.template')) {
         if (-not (Test-Path -LiteralPath (Join-Path $staging $required) -PathType Leaf)) {
             throw "发布包缺少必需文件：$required"
         }

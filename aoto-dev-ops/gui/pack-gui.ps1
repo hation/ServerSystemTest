@@ -1,4 +1,4 @@
-# pack-gui.ps1
+﻿# pack-gui.ps1
 # Build and package the Aoto DevOps GUI (self-contained win-x64) together with
 # the CLI runtime files.
 # Outputs: dist/aoto-dev-ops-gui.zip and dist/aoto-dev-ops-gui-v<version>.zip
@@ -252,8 +252,9 @@ try {
             'Batch-OSDeploy.ps1',
             'docs/operation-manual.md',
             'scripts/Bat-Common.ps1',
-            'templates/kylin-ks.template',
-            'templates/windows-autounattend.template',
+            'templates/kylin-v10sp3-desktop.template',
+            'templates/kylin-v10sp3-minimal.template',
+            'templates/windows-server2022.template',
             'config/deploy.sample.json',
             'config/hosts.sample.csv',
             'vendor/H3C-Redfish-Lib.ps1',

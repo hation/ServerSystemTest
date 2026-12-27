@@ -192,6 +192,7 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 - 中科可控：接口差异大，先探测 `Storage` 结构与 `Volumes` 可用动作；不支持则按“已有卷可用/否则人工”处理并明确报错。
 - 创建卷后必须等待任务完成并复核 `VolumeState=OK` 才进入下一步；不做“提交即认为成功”。
 - 目标盘选择必须落在“去掉应答盘（HD 虚拟盘）后的逻辑盘”上；Kylin 用 `ignoredisk --only-use=<盘>`，Windows 用 `DiskID`，两者都由预检采集到的盘信息生成，不允许“猜第一块盘”。
+  （Kylin 目标盘选择已由 2026-12-27 Xorcore 适配改为安装期 `%pre` 动态选盘：排除 OEMDRV 应答盘，优先 `diskIndex` 对应盘否则最大候选盘，见 `2026-12-27-xorcore-install-adaptation-design.md` §3.3。）
 
 ### 5.5 介质托管（SMB）
 
@@ -326,7 +327,7 @@ aoto-dev-ops/
 | 风险 | 回退 |
 |---|---|
 | HD 槽不认 FAT 原始镜像 | 把应答文件注入 ISO（Windows 需 ADK/oscdimg 或第三方 ISO 工具；Kylin 用 Linux 侧 xorriso），或验证 H3C `CD` 资源 `MediaIndex=1` 是否能同时挂第二个应答 ISO（需真机确认） |
-| Kylin 不自动加载 OEMDRV | 生成定制 ISO 注入 `inst.ks=cdrom:/ks.cfg`；或在 HDM HTML5 控制台一次性设置引导参数（半自动，需人工确认） |
+| Kylin 不自动加载 OEMDRV | 2026-12-27 Xorcore 适配真机已确认该风险发生（`XorcoreBMC` 3.30，安装停在语言选择页），采用补丁 ISO 副本注入 `inst.ks=hd:LABEL=OEMDRV:/ks.cfg`，见 `2026-12-27-xorcore-install-adaptation-design.md` §3.7。原回退：生成定制 ISO 注入 `inst.ks=cdrom:/ks.cfg`；或在 HDM HTML5 控制台一次性设置引导参数（半自动，需人工确认） |
 | SMB 不可用 | 控制机装 NFS 服务，或用现有 NAS 提供 CIFS 共享 |
 | 中科可控能力不足 | 该品牌先只做发现/预检/账号管理，装系统标记为“需人工确认” |
 | Windows 索引名不匹配 | `prepare` 阶段读取 wim 索引并让用户选择，不猜 |

@@ -57,10 +57,11 @@ public sealed class BatchCliClient
         string? profile,
         string? credentialsFile,
         ProcessRunnerOptions? options = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? template = null)
         => ExecuteAsync(
             "prepare",
-            _argBuilder.BuildPrepare(os, iso, hostsCsv, outputDir, profile, credentialsFile),
+            _argBuilder.BuildPrepare(os, iso, hostsCsv, outputDir, profile, credentialsFile, template),
             secret: null,
             newSecret: null,
             options,
@@ -74,10 +75,11 @@ public sealed class BatchCliClient
         bool onlyFailed,
         bool stopOnError,
         ProcessRunnerOptions? options = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? nfsHostExe = null)
         => ExecuteAsync(
             "install",
-            _argBuilder.BuildInstall(plan, concurrency, timeoutSec, yes, onlyFailed, stopOnError),
+            _argBuilder.BuildInstall(plan, concurrency, timeoutSec, yes, onlyFailed, stopOnError, nfsHostExe),
             secret: null,
             newSecret: null,
             options,
@@ -102,10 +104,11 @@ public sealed class BatchCliClient
         bool yes,
         bool stopOnError,
         ProcessRunnerOptions? options = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? nfsHostExe = null)
         => ExecuteAsync(
             "retry",
-            _argBuilder.BuildRetry(plan, concurrency, timeoutSec, yes, stopOnError),
+            _argBuilder.BuildRetry(plan, concurrency, timeoutSec, yes, stopOnError, nfsHostExe),
             secret: null,
             newSecret: null,
             options,

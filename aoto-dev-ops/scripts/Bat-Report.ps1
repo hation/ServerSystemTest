@@ -19,7 +19,8 @@ function ConvertTo-BatCsvField {
 function ConvertTo-BatMarkdownCell {
     param([AllowNull()][string]$Value)
     if ($null -eq $Value) { return '' }
-    $text = $Value -replace '\|', '\|'
+    $text = $Value -replace '<', '&lt;' -replace '>', '&gt;'
+    $text = $text -replace '\|', '\|'
     $text = $text -replace '\r?\n', '<br>'
     return $text
 }
@@ -64,7 +65,9 @@ function Get-BatFailureAction {
         'FAILED(CREDENTIAL_MISSING)' { return '检查 credentialsFile 中 bmcCredRef 对应的条目是否完整、能否解密。' }
         'FAILED(FIRMWARE_TOO_OLD)' { return '先升级 HDM/BMC 固件到计划要求版本，再重新执行。' }
         'FAILED(TIMEOUT)' { return '检查 BMC 电源状态、引导项与现场 PXE/ISO 启动；超时后介质和引导设置会保留，便于排查。' }
-        'FAILED(MEDIA_MOUNT_FAILED)' { return '检查 SMB 共享、445 端口、共享账号口令以及 cifs URI 可达性。' }
+        'FAILED(MEDIA_MOUNT_FAILED)' { return 'H3C（SMB）：检查 SMB 共享、445 端口、共享账号口令以及 cifs URI 可达性。XorcoreBMC（NFS）：检查控制机防火墙是否放行 TCP/UDP 端口 111/2049/20048；导出名取 share.unc 末段（缺省 OSDEPLOY），绑定 IP 应为与 BMC 同网段的控制机 IP，share.unc 应填写控制机 IP；文件名仅允许字母、数字、点、下划线、短横线，空格/中文会挂载失败。' }
+        'FAILED(NFS_HOST_MISSING)' { return '未找到 NFS 宿主程序：请通过 -NfsHostExe 传入 Aoto-DevOps-Gui.exe 绝对路径，或确保 Aoto-DevOps-Gui.exe 与 Batch-OSDeploy.ps1 位于同一目录。' }
+        'FAILED(NFS_HOST_START_FAILED)' { return 'NFS 宿主启动失败：检查 TCP/UDP 端口 111/2049/20048 是否被其他程序占用或被防火墙拦截，查看计划目录下 nfs-<ip>.log 与 nfs-ready-<ip>.json；确认 share.path 导出根存在且导出名合法。' }
         'FAILED(SHARE_NOT_CONFIGURED)' { return '检查计划中的 share.path / share.unc 配置。' }
         'FAILED(RAID_*)' { return '检查服务器磁盘槽位、RAID 配置和存储控制器状态。' }
         'FAILED*' { return '查看日志与 journal.jsonl 定位失败原因后单独重跑。' }

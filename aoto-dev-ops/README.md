@@ -7,12 +7,12 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.4.1）
+  VERSION                   # 版本号（1.5.0）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
   scripts/                  # 编排、预检、RAID、介质、应答盘、监控、汇总、BMC 账号
-  templates/                # kylin-ks.template / windows-autounattend.template
+  templates/                # 内置模板（自动发现）：kylin-v10sp3-desktop.template(默认) / kylin-v10sp3-minimal.template / windows-server2022.template；自定义按 <os>-<名称>.template 命名放入即被发现
   config/                   # deploy.sample.json / hosts.sample.csv
   vendor/                   # H3C-Redfish-Lib.ps1 + H3C-Brand-Lib.ps1（不修改）
   tests/                    # 离线测试
@@ -22,10 +22,11 @@ aoto-dev-ops/
 ## 前置条件
 
 - Windows PowerShell 5.1，使用管理员权限运行。
-- 控制机可访问 H3C/中科可控 BMC 管理网；需要时开放 SMB/TCP 445。
-- HDM 固件不低于 `3.31`（HD 虚拟介质要求，可在 `deploy.json` 中通过 `firmware.minHdm` 调整）。
+- 控制机可访问 H3C/中科可控 BMC 管理网；H3C 需要时开放 SMB/TCP 445；中科可控（`XorcoreBMC`）使用内置只读 NFSv3 服务端（复用 `Aoto-DevOps-Gui.exe --nfs-server`），需在控制机防火墙放行 **TCP/UDP 111、2049、20048**，无需安装 NFS 服务。
+- HDM 固件不低于 `3.31`（HD 虚拟介质要求，可在 `deploy.json` 中通过 `firmware.minHdm` 调整）；中科可控（`XorcoreBMC`）自动识别后不套用该门槛，仅记录实际固件版本。
+- 中科可控（`XorcoreBMC`）需先在 BIOS 预配 RAID（当前 RAID 阶段识别为 `UseExisting`，工具不远程建卷）；`share.unc` 主机段应填控制机 IP（导出名取末段，缺省 `OSDEPLOY`）；NFS 文件名/导出名仅允许 `[A-Za-z0-9._-]`，空格/中文会挂载失败。
 - 准备 ISO、`hosts.csv` 白名单、可选 `deploy.json` 与 `credentials.json`。
-- ISO 必须放在 `share.path` 目录内，并保持原文件名（部署时只按文件名拼 `cifs://` URI）；不在共享目录内会在 `prepare` 阶段直接报错。
+- ISO 必须放在 `share.path` 目录内，并保持原文件名（H3C 部署时拼 `cifs://` URI，`XorcoreBMC` 拼 `nfs://` URI）；不在共享目录内会在 `prepare` 阶段直接报错。
 - Windows 应答文件如需密码哈希，需在控制机准备 `mkpasswd`/ADK 等工具；口令只写入运行时内存与加密凭据，不进入计划、日志和汇总。
 - Windows 安装的 `prepare` 会挂载 ISO 读取 `sources\install.wim` 索引，校验 `deploy.json` 的 `windows.imageName`（默认 `Windows Server 2022 SERVERSTANDARD`，可配 Standard/Datacenter/桌面体验全名）；该步骤需管理员权限与可用的 `dism.exe`。
 - 凭据文件建议使用 DPAPI 加密；工具只读取文件路径，计划中不保存明文口令。
@@ -73,7 +74,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 - 获取：解压 `dist/aoto-dev-ops-gui-v<version>.zip`，以管理员身份运行 `Aoto-DevOps-Gui.exe`。exe 与 `Batch-OSDeploy.ps1` 同目录，品牌清单位于 `gui/brands/`。
 - 精简模式：「主机与计划」页默认只显示必填项：主机名、操作系统、ISO、主机 BMC 账号/口令、系统口令（新系统用户名默认 `kylin`，可改）；共享目录/共享地址/输出目录/共享账号由工具自动推导或自动准备；展开「高级设置」即回到手工优先的高级模式。
-- 发现页：H3C 与中科可控（XorcoreBMC）候选默认勾选，其他品牌需手动勾选；安装链路当前支持 H3C 与中科可控（XorcoreBMC，待真机安装验证），其他品牌仅能发现。
+- 发现页：H3C 与中科可控（XorcoreBMC）候选默认勾选，其他品牌需手动勾选；安装链路支持 H3C 与中科可控（XorcoreBMC，自动走 NFS 介质后端、动态槽位 CD1/HD1、不套用 H3C 固件门槛），其他品牌仅能发现。
 - 首次启动：自动向上探测 `Batch-OSDeploy.ps1` 与品牌目录；失败时在“连接”页手动选择脚本与 `powershell.exe`。
 - 环境检查：“连接”页的“环境检查”校验 PowerShell、CLI 脚本、输出目录写权限与 Windows/DPAPI 环境，未通过项以红色列出。
 - 配置：默认读取 CLI 根目录 `config/hosts.csv`、`deploy.json`、`credentials.json`；界面设置保存在 `%AppData%\AotoDevOpsGui\settings.json`，日志在 `%AppData%\AotoDevOpsGui\app.log`。
@@ -88,7 +89,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | --- | --- | --- |
 | `help` | 无 | 显示帮助，退出码恒为 0 |
 | `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用共享发现组件（由 `shared/` 物化到 `components/HdmDiscovery/`）扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，候选带品牌字段（如 H3C、中科可控 `XorcoreBMC`），勾选规则在 GUI 侧 |
-| `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；不生成应答盘、不创建共享 |
+| `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Template` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；`-Template` 可选，传模板 id 或模板文件路径（默认 kylin=`kylin-v10sp3-desktop`、windows=`windows-server2022`）；不生成应答盘、不创建共享 |
 | `install` | `-Plan` `-Concurrency` `-InstallTimeoutSec` `-Yes` `-OnlyFailed` `-StopOnError` `-Json` | 按计划安装；每台结果写入计划与 journal |
 | `status` | `-Plan` `-Json` | 读取计划与 `journal.jsonl` 汇总状态，不连 BMC |
 | `retry` | `-Plan` `-Concurrency` `-Yes` `-StopOnError` `-Json` | 等价 `install -OnlyFailed`，只跑 `FAILED*` 主机 |
@@ -115,6 +116,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 
 `DONE_UNVERIFIED` 表示“BMC 侧证据显示安装已完成”，控制机无法访问业务网，必须现场抽查（登录系统、检查驱动与业务配置）。新系统 IP 请到 DHCP 服务器或交换机查询，不要沿用 BMC 地址。
 
+中科可控（`XorcoreBMC`）补充：虚拟介质挂载成功判据为 `Connected=true` 或 `Inserted=true` 且 `Image` 匹配（真机 `Connected` 可能持续为 `false`）；NFS 宿主固定端口通过命名互斥串行化，多台并发安装时后一台等待前一台完成；`cleanup` 支持逐槽 Eject（允许部分槽位缺失）；共享层 GET 在连接失败/超时时最多 3 次尝试（间隔 500ms，最坏时延约 91s）。
+
 常见 FATAL 码与处置：
 
 | 码 | 含义 | 处置 |
@@ -123,8 +126,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | `NEEDS_CONFIRMATION` | 重装已完成的机器但未带 `-Yes` | 确认后加 `-Yes` 重跑 |
 | `FIRMWARE_TOO_OLD` | HDM 固件低于门槛 | 升级 HDM/BMC 固件或调整 `firmware.minHdm` |
 | `RAID_*` | 建卷参数、槽位或 RAID 卡异常 | 检查磁盘槽位、RAID 卡与建卷字段 |
-| `MEDIA_MOUNT_FAILED` | 虚拟介质挂载失败 | 检查 SMB 共享、445 端口、账号口令与 `cifs://` 转义 |
-| `TIMEOUT` | 等待安装完成超时 | 检查电源、BootProgress、引导项与现场 ISO/PXE；介质默认保留 |
+| `MEDIA_MOUNT_FAILED` | 虚拟介质挂载失败 | H3C：检查 SMB 共享、445 端口、账号口令与 `cifs://` 转义；XorcoreBMC：检查控制机防火墙 TCP/UDP 111/2049/20048、导出名（`share.unc` 末段，缺省 `OSDEPLOY`）、绑定 IP、`share.unc` 是否为控制机 IP、文件名是否仅含 `[A-Za-z0-9._-]` |
+| `NFS_HOST_MISSING` | 未找到 NFS 宿主程序 | 传 `-NfsHostExe` 指向 `Aoto-DevOps-Gui.exe`，或确保其与 `Batch-OSDeploy.ps1` 同目录 |
+| `NFS_HOST_START_FAILED` | NFS 宿主启动失败 | 检查 TCP/UDP 111/2049/20048 占用/防火墙，查看计划目录 `nfs-<ip>.log` 与 `nfs-ready-<ip>.json` |
+| `TIMEOUT` | 等待安装完成超时 | 检查电源、BootProgress、引导项与现场 ISO/PXE；介质默认保留（XorcoreBMC 的 NFS 宿主已停止；重试挂载会无条件先 Eject 复位，cleanup 按槽位状态 Connected 或 Inserted 决定是否 Eject） |
 
 ## 离线测试与打包
 

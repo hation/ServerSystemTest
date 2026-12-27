@@ -90,6 +90,11 @@ try {
     Assert-True ($r.Storage.Controllers.Count -ge 1) '预检应发现存储控制器'
     Assert-Equal @($r.Storage.Controllers[0].Drives).Count 2 '预检结果应带 2 个硬盘'
     Assert-True ($r.PSObject.Properties.Name -contains 'PowerState') '预检结果应含 PowerState'
+    Assert-True ($r.PSObject.Properties.Name -contains 'Brand') '预检结果应含 Brand'
+    Assert-Equal 'smb' $r.MediaBackend '非 Xorcore 品牌默认 MediaBackend=smb'
+    Assert-Equal 'id' $r.SlotMatch '非 Xorcore 品牌默认 SlotMatch=id'
+    Assert-True (@($r.Slots | Where-Object { $_.Role -eq 'CD' }).Count -eq 1) '预检槽位应带 Role=CD'
+    Assert-True (@($r.Slots | Where-Object { $_.Role -eq 'HD' }).Count -eq 1) '预检槽位应带 Role=HD'
 
     # 固件门槛：低于门槛时 gate 拦截 / fallback 继续
     $gate = Invoke-BatPrecheck -HostEntry ([pscustomobject]@{ ip = $mockBase; brand = 'H3C' }) `

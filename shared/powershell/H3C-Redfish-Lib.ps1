@@ -29,7 +29,7 @@
 # 传输层：两种实现，由环境变量 H3C_HTTP_TRANSPORT 选择（大小写不敏感）：
 #   http（默认，T3.4 起）= 进程内 .NET HttpClient（自签证书放行 / 不跟随重定向 / 不用 cookie / 不走代理 / 超时 30s，
 #                 与 curl 分支逐项对齐，见 Invoke-HttpRaw；客户端进程内单例复用连接）；
-#   curl（兜底，保留一个发布周期）= curl.exe 子进程，参数固定 -sk --http1.1 --noproxy *，超时 connect 10 / max 30。
+#   curl（兜底，保留一个发布周期）= curl.exe 子进程，参数固定 -sk --http1.1 --noproxy * --ssl-no-revoke，超时 connect 10 / max 30。
 #   未设置/空 → http；显式 H3C_HTTP_TRANSPORT=curl 即可一行回退到 curl.exe（出问题时的紧急开关）；
 #   无法识别的取值一律按 curl 处理（安全兜底，与改造前行为一致）；
 #   每次请求都重新读环境变量，同一进程内切换即时生效（取值变化时写一条 step=transport 的 timing 埋点）。
@@ -153,7 +153,7 @@ function Invoke-CurlRawLegacy {
     $tmpIn = $null
     $tmpReqHdr = $null
     try {
-        $curlArgs = @('-sk', '--http1.1', '--noproxy', '*',
+        $curlArgs = @('-sk', '--http1.1', '--noproxy', '*', '--ssl-no-revoke',
                       '--connect-timeout', '10', '--max-time', '30',
                       '-X', $Method, '-o', $tmpBody, '-D', $tmpHdr, '-w', '%{http_code}',
                       '--stderr', $tmpErr)
@@ -2350,6 +2350,8 @@ function Connect-HDM {
 # 通用请求：返回解析后对象或 $null；>=400 时 throw（含响应体）。
 # -Headers：可选附加请求头（如 If-Match），经 Invoke-CurlRaw 的临时头文件下发（PS5.1 -H 会吞内嵌双引号）。
 # -NoMemo：跳过进程内 GET 缓存，强制发真实请求（等待设备侧异步变化后重读时用）。
+# 连接失败（Status=-1）重试：仅 GET（幂等读）最多共尝试 3 次（初始 + 2 次重试，每次前等 500ms）；
+# 非 GET 与其它状态码一律不重试，避免重复建卷/重启等写操作被重复下发。
 function Invoke-Rf {
     param(
         [Parameter(Mandatory = $true)][string]$Method,
@@ -2358,7 +2360,16 @@ function Invoke-Rf {
         [string[]]$Headers = @(),
         [switch]$NoMemo
     )
-    $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json -Headers $Headers -NoMemo:$NoMemo
+    $maxAttempts = 3
+    $resp = $null
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $resp = Invoke-CurlRaw -Method $Method -Path $Path -Json $Json -Headers $Headers -NoMemo:$NoMemo
+        if ($Method -ieq 'GET' -and $resp.Status -eq -1 -and $attempt -lt $maxAttempts) {
+            Start-Sleep -Milliseconds 500
+            continue
+        }
+        break
+    }
     if ($resp.Status -eq -1) {
         throw "无法连接 $($script:Base)$Path：$($resp.Body)"
     }

@@ -50,6 +50,10 @@ public sealed class DeployProfileService
         var windows = EnsureObject(root, "windows");
         windows["imageName"] = profile.WindowsImageName;
 
+        var templates = EnsureObject(root, "templates");
+        templates["kylin"] = profile.KylinTemplate;
+        templates["windows"] = profile.WindowsTemplate;
+
         if (profile.CallbackJson is not null)
         {
             if (string.IsNullOrWhiteSpace(profile.CallbackJson))
@@ -181,6 +185,7 @@ public sealed class DeployProfileService
         var raid = root["raid"] as JsonObject;
         var firmware = root["firmware"] as JsonObject;
         var windows = root["windows"] as JsonObject;
+        var templates = root["templates"] as JsonObject;
 
         return new DeployProfile
         {
@@ -193,6 +198,8 @@ public sealed class DeployProfileService
             FirmwareMinHdm = GetString(firmware, "minHdm", "3.31"),
             FirmwareOnUnsupported = GetString(firmware, "onUnsupported", "gate"),
             WindowsImageName = GetString(windows, "imageName", "Windows Server 2022 SERVERSTANDARD"),
+            KylinTemplate = GetString(templates, "kylin", TemplateCatalog.DefaultFor("kylin")),
+            WindowsTemplate = GetString(templates, "windows", TemplateCatalog.DefaultFor("windows")),
             CallbackJson = root["callback"]?.ToJsonString(WriteOptions),
             Raw = root,
         };

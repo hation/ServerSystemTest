@@ -171,4 +171,95 @@ public sealed class CliArgBuilderTests
         Assert.Throws<CliValidationException>(
             () => _builder.BuildInstall("p.json", 1, 59, false, false, false));
     }
+
+    [Fact]
+    public void BuildInstall_WithNfsHostExe_AddsAbsolutePathBeforeJson()
+    {
+        var args = _builder.BuildInstall(
+            "plan.json", 2, 3600, yes: true, onlyFailed: true, stopOnError: true, nfsHostExe: "bin/Aoto-DevOps-Gui.exe");
+
+        var flagIndex = args.ToList().IndexOf("-NfsHostExe");
+        Assert.True(flagIndex >= 0, "应包含 -NfsHostExe");
+        Assert.Equal(Path.GetFullPath("bin/Aoto-DevOps-Gui.exe"), args[flagIndex + 1]);
+        Assert.Equal("-Json", args[^1]);
+        Assert.True(flagIndex + 1 < args.Count - 1, "-NfsHostExe 及其值必须位于 -Json 之前");
+    }
+
+    [Fact]
+    public void BuildInstall_WithoutNfsHostExe_KeepsExistingArgumentSequence()
+    {
+        var args = _builder.BuildInstall(@"C:\p\plan.json", 4, 1800, yes: true, onlyFailed: true, stopOnError: true);
+
+        Assert.Equal(
+            new[]
+            {
+                "-Plan", @"C:\p\plan.json", "-Concurrency", "4", "-InstallTimeoutSec", "1800",
+                "-Yes", "-StopOnError", "-OnlyFailed", "-Json",
+            },
+            args);
+        Assert.DoesNotContain("-NfsHostExe", args);
+    }
+
+    [Fact]
+    public void BuildInstall_BlankNfsHostExe_OmitsArg()
+    {
+        var args = _builder.BuildInstall("plan.json", 1, 60, yes: false, onlyFailed: false, stopOnError: false, nfsHostExe: "  ");
+
+        Assert.DoesNotContain("-NfsHostExe", args);
+    }
+
+    [Fact]
+    public void BuildRetry_WithNfsHostExe_AddsAbsolutePathBeforeJson()
+    {
+        var args = _builder.BuildRetry(
+            @"C:\p\plan.json", 4, 1800, yes: true, stopOnError: true, nfsHostExe: @"C:\aoto-dev-ops-gui\Aoto-DevOps-Gui.exe");
+
+        var flagIndex = args.ToList().IndexOf("-NfsHostExe");
+        Assert.True(flagIndex >= 0, "应包含 -NfsHostExe");
+        Assert.Equal(@"C:\aoto-dev-ops-gui\Aoto-DevOps-Gui.exe", args[flagIndex + 1]);
+        Assert.Equal("-Json", args[^1]);
+        Assert.True(flagIndex + 1 < args.Count - 1, "-NfsHostExe 及其值必须位于 -Json 之前");
+        Assert.Contains("-OnlyFailed", args);
+        Assert.True(args.ToList().IndexOf("-OnlyFailed") < args.Count - 1);
+    }
+
+    [Fact]
+    public void BuildRetry_WithoutNfsHostExe_KeepsExistingArgumentSequence()
+    {
+        var args = _builder.BuildRetry(@"C:\p\plan.json", 4, 1800, yes: true, stopOnError: false);
+
+        Assert.Equal(
+            new[]
+            {
+                "-Plan", @"C:\p\plan.json", "-Concurrency", "4", "-InstallTimeoutSec", "1800",
+                "-Yes", "-OnlyFailed", "-Json",
+            },
+            args);
+        Assert.DoesNotContain("-NfsHostExe", args);
+    }
+
+    [Fact]
+    public void PrepareWithTemplateAddsFlag()
+    {
+        var args = _builder.BuildPrepare(
+            "kylin", "iso/a.iso", "hosts.csv", "out", null, null, "kylin-v10sp3-minimal");
+
+        var flagIndex = args.ToList().IndexOf("-Template");
+        Assert.True(flagIndex >= 0, "应包含 -Template");
+        Assert.Equal("kylin-v10sp3-minimal", args[flagIndex + 1]);
+        Assert.Equal("-Json", args[^1]);
+        Assert.True(flagIndex + 1 < args.Count - 1, "-Template 及其值必须位于 -Json 之前");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void PrepareOmitsTemplateWhenBlank(string? template)
+    {
+        var args = _builder.BuildPrepare("kylin", "iso/a.iso", "hosts.csv", "out", null, null, template);
+
+        Assert.DoesNotContain("-Template", args);
+        Assert.Equal("-Json", args[^1]);
+    }
 }

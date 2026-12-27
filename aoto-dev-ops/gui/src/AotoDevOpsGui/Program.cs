@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using AotoDevOpsGui.Core.Nfs;
 
 namespace AotoDevOpsGui;
 
@@ -23,13 +24,19 @@ public static class Program
     private static readonly IntPtr PerMonitorV2 = new(-4);
 
     [STAThread]
-    public static void Main()
+    public static int Main(string[] args)
     {
+        // 脚本以 --nfs-server 启动子进程提供只读 NFSv3 导出，不初始化 WPF。
+        if (args.Any(a => a.Equals("--nfs-server", StringComparison.OrdinalIgnoreCase)))
+        {
+            return NfsServerHost.Run(args);
+        }
+
         SetProcessDpiAwarenessContext(PerMonitorV2);
         RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;   // 避免硬件加速白屏
 
         var app = new App();
         app.InitializeComponent();
-        app.Run();
+        return app.Run();
     }
 }

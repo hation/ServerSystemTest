@@ -4,6 +4,43 @@
 
 $script:BatDeployProjectRoot = Split-Path -Parent $PSScriptRoot
 
+# 查找 NFS 宿主 exe（Aoto-DevOps-Gui.exe，兼容旧名 AotoDevOpsGui.exe）：
+# 显式传入且存在则用；否则依次在脚本目录（Batch-OSDeploy.ps1 所在目录）、scripts 目录、当前目录查找。
+function Resolve-BatNfsHostExe {
+    param(
+        [string]$ExplicitPath = '',
+        [string]$ProjectRoot = ''
+    )
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (Test-Path -LiteralPath $ExplicitPath -PathType Leaf) {
+            return [System.IO.Path]::GetFullPath($ExplicitPath)
+        }
+    }
+
+    $root = $ProjectRoot
+    if ([string]::IsNullOrWhiteSpace($root)) { $root = $script:BatDeployProjectRoot }
+    $searchDirs = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($root)) {
+        $searchDirs.Add($root)
+        $searchDirs.Add((Join-Path $root 'scripts'))
+    }
+    try {
+        $cwd = (Get-Location).Path
+        if (-not [string]::IsNullOrWhiteSpace($cwd)) { $searchDirs.Add($cwd) }
+    } catch { }
+
+    foreach ($dir in $searchDirs) {
+        if ([string]::IsNullOrWhiteSpace($dir)) { continue }
+        foreach ($name in @('Aoto-DevOps-Gui.exe', 'AotoDevOpsGui.exe')) {
+            $candidate = Join-Path $dir $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return [System.IO.Path]::GetFullPath($candidate)
+            }
+        }
+    }
+    return ''
+}
+
 function Get-BatDeployProperty {
     param(
         $Object,
@@ -347,7 +384,8 @@ function Invoke-BatHostPipeline {
         [Parameter(Mandatory = $true)]$HostEntry,
         [string]$PlanDir = '',
         [switch]$Yes,
-        [int]$InstallTimeoutSec = 3600
+        [int]$InstallTimeoutSec = 3600,
+        [string]$NfsHostExe = ''
     )
 
     $dir = Get-BatPlanDirectory -Plan $Plan -PlanDir $PlanDir
@@ -417,84 +455,246 @@ function Invoke-BatHostPipeline {
         $answerName = 'answer-{0}-{1}.img' -f ([string](Get-BatDeployProperty -Object $Plan -Name 'planId' -Default 'plan')), $ip
         $answerPath = Join-Path $sharePath $answerName
         $secrets = Read-BatSystemSecrets -Path ([string]$Plan.credentialsFile)
-        New-BatAnswerImage -Os ([string]$Plan.os) -Path $answerPath -HostConfig $HostEntry -Secrets $secrets
+        # 单台生效模板：host.templateFile > plan.templateFile > 按 plan.os 解析 OS 默认模板（兼容缺模板字段旧计划）。
+        # 模板解析/渲染异常由流水线外层 try/catch 转该主机 FAILED，不改变错误处理结构。
+        $hostTemplateFile = [string](Get-BatDeployProperty -Object $HostEntry -Name 'templateFile' -Default '')
+        if ([string]::IsNullOrWhiteSpace($hostTemplateFile)) {
+            $hostTemplateFile = [string](Get-BatDeployProperty -Object $Plan -Name 'templateFile' -Default '')
+        }
+        if ([string]::IsNullOrWhiteSpace($hostTemplateFile) -and (Get-Command Resolve-BatTemplate -ErrorAction SilentlyContinue)) {
+            $hostTemplateFile = [string](Resolve-BatTemplate -Os ([string]$Plan.os) -Name '').Path
+        }
+        if (-not [string]::IsNullOrWhiteSpace($hostTemplateFile)) {
+            New-BatAnswerImage -Os ([string]$Plan.os) -Path $answerPath -HostConfig $HostEntry -Secrets $secrets -TemplatePath $hostTemplateFile
+        } else {
+            # 模板系统未加载（如仅 dot-source 本模块的测试上下文）时保持旧调用形态，不传模板参数。
+            New-BatAnswerImage -Os ([string]$Plan.os) -Path $answerPath -HostConfig $HostEntry -Secrets $secrets
+        }
         Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'ANSWER' -Attempt $attempt -Evidence ('answer={0}' -f $answerName)
 
-        # 6) 虚拟介质
+        # 6) 虚拟介质（按品牌能力选择 SMB 或 NFS 后端）
         $unc = [string](Get-BatDeployProperty -Object $share -Name 'unc' -Default '')
-        $shareName = Get-BatShareNameFromUnc -Unc $unc
-        $serverIp = Get-BatShareServerFromUnc -Unc $unc
-        $shareCred = $null
-        if ($credentials -is [System.Collections.IDictionary]) { $shareCred = $credentials['share'] }
-        if ($null -eq $shareCred) {
-            return New-BatFailedResult -Ip $ip -Code 'CREDENTIAL_MISSING' -Reason '缺少 share 凭据条目' -StartedAt $started
-        }
-        $shareUser = [string](Get-BatDeployProperty -Object $shareCred -Name 'user' -Default '')
-        $sharePass = [string](Get-BatDeployProperty -Object $shareCred -Name 'pass' -Default '')
-        # Initialize-BatShare 返回的 UNC 才反映真实共享主机；share.unc 为空时用它兜底，
-        # 仍解析不出主机则回退本机默认地址，最后仍为空才判 SHARE_NOT_CONFIGURED。
-        $resolvedUnc = [string](Initialize-BatShare -Path $sharePath -ShareName $shareName -User $shareUser -Password $sharePass -ServerIp $serverIp)
-        if (-not [string]::IsNullOrWhiteSpace($resolvedUnc)) { $unc = $resolvedUnc }
-        $shareName = Get-BatShareNameFromUnc -Unc $unc
-        $serverIp = Get-BatShareServerFromUnc -Unc $unc
-        if ([string]::IsNullOrWhiteSpace($serverIp)) {
-            if (Get-Command Get-BatShareServerAddress -ErrorAction SilentlyContinue) {
-                $serverIp = [string](Get-BatShareServerAddress)
-            }
-        }
-        if ([string]::IsNullOrWhiteSpace($serverIp)) {
-            return New-BatFailedResult -Ip $ip -Code 'SHARE_NOT_CONFIGURED' -Reason '无法确定共享主机地址' -StartedAt $started
-        }
+        $mediaBackend = [string](Get-BatDeployProperty -Object $precheck -Name 'MediaBackend' -Default '')
+        if ([string]::IsNullOrWhiteSpace($mediaBackend)) { $mediaBackend = 'smb' }
+        $mediaBackend = $mediaBackend.Trim().ToLowerInvariant()
+        Write-BatLog -Message ("介质后端：{0}（品牌 {1}）" -f $mediaBackend, [string](Get-BatDeployProperty -Object $precheck -Name 'Brand' -Default ''))
 
         $cdName = Split-Path -Leaf ([string]$Plan.iso)
-        $cdUri = New-BatCifsUri -User $shareUser -Password $sharePass -Server $serverIp -Share $shareName -FileName $cdName
-        $hdUri = New-BatCifsUri -User $shareUser -Password $sharePass -Server $serverIp -Share $shareName -FileName $answerName
-
         $mounted = New-Object System.Collections.Generic.List[string]
+        $nfsHostProcess = $null
+        $nfsCdSlot = $null
+        $nfsHdSlot = $null
+        $nfsMountedSlots = New-Object System.Collections.Generic.List[object]
+        $nfsPreserveMedia = $false
         try {
-            Mount-BatVirtualMedia -Slot 'CD' -ImageUri $cdUri
-            $mounted.Add('CD')
-            Mount-BatVirtualMedia -Slot 'HD' -ImageUri $hdUri
-            $mounted.Add('HD')
-        } catch {
-            $msg = ConvertTo-BatRedactedMessage $_.Exception.Message
-            for ($i = $mounted.Count - 1; $i -ge 0; $i--) {
-                try { Dismount-BatVirtualMedia -Slot $mounted[$i] } catch {
-                    Write-BatLog -Level 'WARN' -Message ("挂载失败后卸载 {0} 失败：{1}" -f $mounted[$i], (ConvertTo-BatRedactedMessage $_.Exception.Message))
+            if ($mediaBackend -eq 'nfs') {
+                $resolvedNfsHostExe = Resolve-BatNfsHostExe -ExplicitPath $NfsHostExe
+                if ([string]::IsNullOrWhiteSpace($resolvedNfsHostExe)) {
+                    return New-BatFailedResult -Ip $ip -Code 'NFS_HOST_MISSING' -Reason '未找到 NFS 宿主程序（请传 -NfsHostExe 或确保 Aoto-DevOps-Gui.exe 位于脚本目录）' -StartedAt $started
+                }
+                $shareName = Get-BatShareNameFromUnc -Unc $unc
+                $serverIp = Get-BatShareServerFromUnc -Unc $unc
+                if ([string]::IsNullOrWhiteSpace($serverIp)) {
+                    if (Get-Command Get-BatShareServerAddress -ErrorAction SilentlyContinue) {
+                        $serverIp = [string](Get-BatShareServerAddress)
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($serverIp)) {
+                    return New-BatFailedResult -Ip $ip -Code 'SHARE_NOT_CONFIGURED' -Reason '无法确定共享主机地址' -StartedAt $started
+                }
+                $nfsCdSlot = @(@($precheck.Slots) | Where-Object { $null -ne $_ -and [string](Get-BatDeployProperty -Object $_ -Name 'Role' -Default '') -ieq 'CD' } | Select-Object -First 1)
+                $nfsHdSlot = @(@($precheck.Slots) | Where-Object { $null -ne $_ -and [string](Get-BatDeployProperty -Object $_ -Name 'Role' -Default '') -ieq 'HD' } | Select-Object -First 1)
+                if ($nfsCdSlot.Count -eq 0 -or $nfsHdSlot.Count -eq 0) {
+                    return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason '缺少 CD/HD 虚拟介质槽位' -StartedAt $started
+                }
+                $nfsCdSlot = $nfsCdSlot[0]
+                $nfsHdSlot = $nfsHdSlot[0]
+                $readyFile = Join-Path $dir ("nfs-ready-{0}.json" -f $ip)
+                $logFile = Join-Path $dir ("nfs-{0}.log" -f $ip)
+                Write-BatLog -Message ("启动 NFS 宿主：根={0}，导出={1}，允许来源={2}，绑定={3}" -f $sharePath, $shareName, $ip, $serverIp)
+                $nfsHost = $null
+                try {
+                    $nfsHost = Start-BatNfsHost -ExePath $resolvedNfsHostExe -Root $sharePath -Export $shareName -AllowIp $ip -BindIp $serverIp -ReadyFile $readyFile -LogFile $logFile
+                } catch {
+                    return New-BatFailedResult -Ip $ip -Code 'NFS_HOST_START_FAILED' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt $started
+                }
+                $nfsHostProcess = $nfsHost.Process
+                Write-BatLog -Message ("NFS 宿主已就绪：槽位 CD={0}，HD={1}" -f `
+                        [string](Get-BatDeployProperty -Object $nfsCdSlot -Name 'Id' -Default ''), `
+                        [string](Get-BatDeployProperty -Object $nfsHdSlot -Name 'Id' -Default ''))
+                try {
+                    $cdUri = New-BatNfsUri -Server $serverIp -Export $shareName -FileName $cdName
+                    $hdUri = New-BatNfsUri -Server $serverIp -Export $shareName -FileName $answerName
+                } catch {
+                    return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt $started
+                }
+                try {
+                    Mount-BatVirtualMedia -Slot 'CD' -ImageUri $cdUri `
+                        -SlotId ([string](Get-BatDeployProperty -Object $nfsCdSlot -Name 'Id' -Default '')) `
+                        -SlotPath ([string](Get-BatDeployProperty -Object $nfsCdSlot -Name 'Path' -Default '')) `
+                        -ActionPath ([string](Get-BatDeployProperty -Object $nfsCdSlot -Name 'InsertAction' -Default '')) `
+                        -EjectActionPath ([string](Get-BatDeployProperty -Object $nfsCdSlot -Name 'EjectAction' -Default '')) `
+                        -Backend 'nfs'
+                    $mounted.Add('CD')
+                    $nfsMountedSlots.Add([pscustomobject]@{ Role = 'CD'; Slot = $nfsCdSlot })
+                    Mount-BatVirtualMedia -Slot 'HD' -ImageUri $hdUri `
+                        -SlotId ([string](Get-BatDeployProperty -Object $nfsHdSlot -Name 'Id' -Default '')) `
+                        -SlotPath ([string](Get-BatDeployProperty -Object $nfsHdSlot -Name 'Path' -Default '')) `
+                        -ActionPath ([string](Get-BatDeployProperty -Object $nfsHdSlot -Name 'InsertAction' -Default '')) `
+                        -EjectActionPath ([string](Get-BatDeployProperty -Object $nfsHdSlot -Name 'EjectAction' -Default '')) `
+                        -Backend 'nfs'
+                    $mounted.Add('HD')
+                    $nfsMountedSlots.Add([pscustomobject]@{ Role = 'HD'; Slot = $nfsHdSlot })
+                } catch {
+                    $msg = ConvertTo-BatRedactedMessage $_.Exception.Message
+                    for ($i = $nfsMountedSlots.Count - 1; $i -ge 0; $i--) {
+                        $entry = $nfsMountedSlots[$i]
+                        $role = [string]$entry.Role
+                        $slotInfo = $entry.Slot
+                        try {
+                            Dismount-BatVirtualMedia -Slot $role `
+                                -SlotId ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Id' -Default '')) `
+                                -SlotPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Path' -Default '')) `
+                                -ActionPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'EjectAction' -Default '')) `
+                                -Backend 'nfs'
+                        } catch {
+                            Write-BatLog -Level 'WARN' -Message ("挂载失败后卸载 {0} 失败：{1}" -f $role, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                        }
+                    }
+                    $nfsMountedSlots.Clear()
+                    return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason $msg -StartedAt $started
+                }
+            } else {
+                $shareName = Get-BatShareNameFromUnc -Unc $unc
+                $serverIp = Get-BatShareServerFromUnc -Unc $unc
+                $shareCred = $null
+                if ($credentials -is [System.Collections.IDictionary]) { $shareCred = $credentials['share'] }
+                if ($null -eq $shareCred) {
+                    return New-BatFailedResult -Ip $ip -Code 'CREDENTIAL_MISSING' -Reason '缺少 share 凭据条目' -StartedAt $started
+                }
+                $shareUser = [string](Get-BatDeployProperty -Object $shareCred -Name 'user' -Default '')
+                $sharePass = [string](Get-BatDeployProperty -Object $shareCred -Name 'pass' -Default '')
+                # Initialize-BatShare 返回的 UNC 才反映真实共享主机；share.unc 为空时用它兜底，
+                # 仍解析不出主机则回退本机默认地址，最后仍为空才判 SHARE_NOT_CONFIGURED。
+                $resolvedUnc = [string](Initialize-BatShare -Path $sharePath -ShareName $shareName -User $shareUser -Password $sharePass -ServerIp $serverIp)
+                if (-not [string]::IsNullOrWhiteSpace($resolvedUnc)) { $unc = $resolvedUnc }
+                $shareName = Get-BatShareNameFromUnc -Unc $unc
+                $serverIp = Get-BatShareServerFromUnc -Unc $unc
+                if ([string]::IsNullOrWhiteSpace($serverIp)) {
+                    if (Get-Command Get-BatShareServerAddress -ErrorAction SilentlyContinue) {
+                        $serverIp = [string](Get-BatShareServerAddress)
+                    }
+                }
+                if ([string]::IsNullOrWhiteSpace($serverIp)) {
+                    return New-BatFailedResult -Ip $ip -Code 'SHARE_NOT_CONFIGURED' -Reason '无法确定共享主机地址' -StartedAt $started
+                }
+
+                $cdUri = New-BatCifsUri -User $shareUser -Password $sharePass -Server $serverIp -Share $shareName -FileName $cdName
+                $hdUri = New-BatCifsUri -User $shareUser -Password $sharePass -Server $serverIp -Share $shareName -FileName $answerName
+
+                try {
+                    Mount-BatVirtualMedia -Slot 'CD' -ImageUri $cdUri
+                    $mounted.Add('CD')
+                    Mount-BatVirtualMedia -Slot 'HD' -ImageUri $hdUri
+                    $mounted.Add('HD')
+                } catch {
+                    $msg = ConvertTo-BatRedactedMessage $_.Exception.Message
+                    for ($i = $mounted.Count - 1; $i -ge 0; $i--) {
+                        try { Dismount-BatVirtualMedia -Slot $mounted[$i] } catch {
+                            Write-BatLog -Level 'WARN' -Message ("挂载失败后卸载 {0} 失败：{1}" -f $mounted[$i], (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                        }
+                    }
+                    return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason $msg -StartedAt $started
                 }
             }
-            return New-BatFailedResult -Ip $ip -Code 'MEDIA_MOUNT_FAILED' -Reason $msg -StartedAt $started
-        }
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'MEDIA' -Attempt $attempt -Evidence ('mounted={0};iso={1}' -f ((@($mounted)) -join ','), [string]$Plan.iso)
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'MEDIA' -Attempt $attempt -Evidence ('mounted={0};iso={1}' -f ((@($mounted)) -join ','), [string]$Plan.iso)
 
-        # 7) 启动与等待
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'START' -Attempt $attempt
-        Start-BatInstall -BootMode 'UEFI'
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'WAIT' -Attempt $attempt
-        $wait = Wait-BatInstallComplete -TimeoutSec $InstallTimeoutSec
-        if (-not $wait.Ok) {
-            # 超时保留介质与引导设置，便于现场排查（不自动卸载）。
-            $code = [string]$wait.Reason
-            if ([string]::IsNullOrWhiteSpace($code)) { $code = 'TIMEOUT' }
-            return New-BatFailedResult -Ip $ip -Code $code -Reason '等待安装完成超时' -StartedAt $started -Evidence $wait.Evidence
-        }
+            # 7) 启动与等待
+            $precheckBrand = [string](Get-BatDeployProperty -Object $precheck -Name 'Brand' -Default '')
+            # XorcoreBMC 无 BootProgress：必须在 Start-BatInstall 启动主机之前预读 AuditLog 建立基线，
+            # 否则第 1 次启动的 BIOS POST complete 会被并入基线，之后最多只计到 1 条新事件导致误 TIMEOUT。
+            # 非 Xorcore 品牌不预读（保持既有行为与请求次数）。
+            $auditBaseline = $null
+            if ($precheckBrand.Trim() -ieq 'XorcoreBMC') {
+                $preStartSnapshot = Get-BatAuditLogSnapshot -MaxEntries 20
+                if ($preStartSnapshot.Ok) {
+                    $auditBaseline = New-BatAuditLogBaseline -Snapshot $preStartSnapshot
+                    Write-BatLog -Message ("安装启动前 AuditLog 基线已建立：{0} 条，最大 EventTimestamp={1}" -f @($preStartSnapshot.Entries).Count, [string]$auditBaseline.MaxTimestamp)
+                } else {
+                    Write-BatLog -Level 'WARN' -Message '安装启动前读取 AuditLog 建立基线失败（等待阶段将继续重试建立基线；若第 1 次启动的 BIOS POST complete 在基线建立前产生可能漏计导致超时）'
+                }
+            }
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'START' -Attempt $attempt
+            Start-BatInstall -BootMode 'UEFI'
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'WAIT' -Attempt $attempt
+            $wait = Wait-BatInstallComplete -TimeoutSec $InstallTimeoutSec -Brand $precheckBrand -AuditBaseline $auditBaseline
+            if (-not $wait.Ok) {
+                # 超时保留介质与引导设置，便于现场排查（不自动卸载）。
+                if ($mediaBackend -eq 'nfs') { $nfsPreserveMedia = $true }
+                $code = [string]$wait.Reason
+                if ([string]::IsNullOrWhiteSpace($code)) { $code = 'TIMEOUT' }
+                return New-BatFailedResult -Ip $ip -Code $code -Reason '等待安装完成超时' -StartedAt $started -Evidence $wait.Evidence
+            }
 
-        # 8) 收尾（失败仅告警，记录卸载结果作为证据）
-        $dismounted = New-Object System.Collections.Generic.List[string]
-        $dismountFailed = New-Object System.Collections.Generic.List[string]
-        foreach ($slot in @('CD', 'HD')) {
-            try { Dismount-BatVirtualMedia -Slot $slot; $dismounted.Add($slot) } catch {
-                $dismountFailed.Add($slot)
-                Write-BatLog -Level 'WARN' -Message ("收尾卸载 {0} 失败：{1}" -f $slot, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+            # 8) 收尾（失败仅告警，记录卸载结果作为证据）
+            $dismounted = New-Object System.Collections.Generic.List[string]
+            $dismountFailed = New-Object System.Collections.Generic.List[string]
+            foreach ($slot in @('CD', 'HD')) {
+                if ($mediaBackend -eq 'nfs') {
+                    $slotInfo = $nfsHdSlot
+                    if ($slot -eq 'CD') { $slotInfo = $nfsCdSlot }
+                    try {
+                        Dismount-BatVirtualMedia -Slot $slot `
+                            -SlotId ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Id' -Default '')) `
+                            -SlotPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Path' -Default '')) `
+                            -ActionPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'EjectAction' -Default '')) `
+                            -Backend 'nfs'
+                        $dismounted.Add($slot)
+                    } catch {
+                        $dismountFailed.Add($slot)
+                        Write-BatLog -Level 'WARN' -Message ("收尾卸载 {0} 失败：{1}" -f $slot, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                    }
+                } else {
+                    try { Dismount-BatVirtualMedia -Slot $slot; $dismounted.Add($slot) } catch {
+                        $dismountFailed.Add($slot)
+                        Write-BatLog -Level 'WARN' -Message ("收尾卸载 {0} 失败：{1}" -f $slot, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                    }
+                }
+            }
+            # 收尾已尝试卸载所有槽位（无论成功失败），finally 不再重复回滚。
+            $nfsMountedSlots.Clear()
+            $null = Invoke-BatBootOverrideReset
+            Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'CLEANUP' -Attempt $attempt -Evidence ('dismounted={0};failed={1}' -f ($dismounted -join ','), ($dismountFailed -join ','))
+
+            $result.State = 'DONE_UNVERIFIED'
+            $result.Evidence = $wait.Evidence
+            $result.FinishedAt = (Get-Date).ToString('o')
+            return $result
+        } finally {
+            # NFS 挂载成功后若后续步骤异常，先尽量回滚已挂载槽位（等待超时保留介质的语义除外）。
+            if ($mediaBackend -eq 'nfs' -and -not $nfsPreserveMedia -and $nfsMountedSlots.Count -gt 0) {
+                for ($i = $nfsMountedSlots.Count - 1; $i -ge 0; $i--) {
+                    $entry = $nfsMountedSlots[$i]
+                    $role = [string]$entry.Role
+                    $slotInfo = $entry.Slot
+                    try {
+                        Dismount-BatVirtualMedia -Slot $role `
+                            -SlotId ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Id' -Default '')) `
+                            -SlotPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Path' -Default '')) `
+                            -ActionPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'EjectAction' -Default '')) `
+                            -Backend 'nfs'
+                        Write-BatLog -Level 'WARN' -Message ("异常收尾已回滚虚拟介质：槽位 {0}" -f $role)
+                    } catch {
+                        Write-BatLog -Level 'WARN' -Message ("异常收尾回滚 {0} 失败：{1}" -f $role, (ConvertTo-BatRedactedMessage $_.Exception.Message))
+                    }
+                }
+                $nfsMountedSlots.Clear()
+            }
+            if ($null -ne $nfsHostProcess) {
+                Stop-BatNfsHost -Process $nfsHostProcess
+                Write-BatLog -Message ("NFS 宿主已停止：PID={0}" -f [string](Get-BatDeployProperty -Object $nfsHostProcess -Name 'Id' -Default ''))
             }
         }
-        $null = Invoke-BatBootOverrideReset
-        Write-BatDeployJournal -PlanDir $dir -Ip $ip -State 'CLEANUP' -Attempt $attempt -Evidence ('dismounted={0};failed={1}' -f ($dismounted -join ','), ($dismountFailed -join ','))
-
-        $result.State = 'DONE_UNVERIFIED'
-        $result.Evidence = $wait.Evidence
-        $result.FinishedAt = (Get-Date).ToString('o')
-        return $result
     } catch {
         $message = ConvertTo-BatRedactedMessage $_.Exception.Message
         if ($message -match '^([A-Z][A-Z0-9_]+):\s*(.*)$') {
@@ -534,9 +734,10 @@ function Invoke-BatHostWorker {
         [Parameter(Mandatory = $true)]$HostEntry,
         [string]$PlanDir = '',
         [switch]$Yes,
-        [int]$InstallTimeoutSec = 3600
+        [int]$InstallTimeoutSec = 3600,
+        [string]$NfsHostExe = ''
     )
-    return Invoke-BatHostPipeline -Plan $Plan -HostEntry $HostEntry -PlanDir $PlanDir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec
+    return Invoke-BatHostPipeline -Plan $Plan -HostEntry $HostEntry -PlanDir $PlanDir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec -NfsHostExe $NfsHostExe
 }
 
 # 空输出槽位的哨兵：worker 未返回任何对象时仍占位，保证结果长度等于输入长度。
@@ -662,6 +863,7 @@ function Invoke-BatInstall {
         [switch]$Yes,
         [int]$InstallTimeoutSec = 3600,
         [string]$PlanDir = '',
+        [string]$NfsHostExe = '',
         [scriptblock]$HostRunner = $null
     )
 
@@ -695,7 +897,7 @@ function Invoke-BatInstall {
                         $output = @(& $HostRunner $hostEntry)
                         $result = ConvertTo-BatRunnerResult -Output $output -Ip $ip -StartedAt $started
                     } else {
-                        $result = Invoke-BatHostWorker -Plan $Plan -HostEntry $hostEntry -PlanDir $dir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec
+                        $result = Invoke-BatHostWorker -Plan $Plan -HostEntry $hostEntry -PlanDir $dir -Yes:$Yes -InstallTimeoutSec $InstallTimeoutSec -NfsHostExe $NfsHostExe
                     }
                 } catch {
                     $result = New-BatFailedResult -Ip $ip -Code '' -Reason (ConvertTo-BatRedactedMessage $_.Exception.Message) -StartedAt $started
@@ -728,20 +930,20 @@ function Invoke-BatInstall {
         if ($toRun.Count -gt 0) {
             $projectRoot = $script:BatDeployProjectRoot
             $worker = {
-                param($ProjectRoot, $PlanObject, $PlanDirectory, $YesFlag, $TimeoutSec, $HostObject)
+                param($ProjectRoot, $PlanObject, $PlanDirectory, $YesFlag, $TimeoutSec, $NfsHostExePath, $HostObject)
                 . (Join-Path $ProjectRoot 'scripts/Bat-Common.ps1')
                 Import-BatCommon -Root $ProjectRoot | Out-Null
                 if (Get-Command Import-BatVendorLib -ErrorAction SilentlyContinue) {
                     try { Import-BatVendorLib -Root $ProjectRoot | Out-Null } catch { }
                 }
-                Invoke-BatHostWorker -Plan $PlanObject -HostEntry $HostObject -PlanDir $PlanDirectory -Yes:$YesFlag -InstallTimeoutSec $TimeoutSec
+                Invoke-BatHostWorker -Plan $PlanObject -HostEntry $HostObject -PlanDir $PlanDirectory -Yes:$YesFlag -InstallTimeoutSec $TimeoutSec -NfsHostExe $NfsHostExePath
             }
 
             $runItems = @($toRun | ForEach-Object { $_.Host })
             $outputs = @()
             $parallelError = ''
             try {
-                $outputs = @(Invoke-BatParallelWork -Items $runItems -WorkerScript $worker -WorkerArgs @($projectRoot, $Plan, $dir, [bool]$Yes, $InstallTimeoutSec) -Concurrency $Concurrency)
+                $outputs = @(Invoke-BatParallelWork -Items $runItems -WorkerScript $worker -WorkerArgs @($projectRoot, $Plan, $dir, [bool]$Yes, $InstallTimeoutSec, $NfsHostExe) -Concurrency $Concurrency)
             } catch {
                 $parallelError = ConvertTo-BatRedactedMessage $_.Exception.Message
             }
@@ -862,9 +1064,46 @@ function Invoke-BatCleanup {
                 $pass = [string](Get-BatDeployProperty -Object $cred -Name 'pass' -Default '')
                 try {
                     Connect-HDM -Base $ip -User $user -Pass $pass -NoSessionCache -NonInteractive -Quiet
-                    Dismount-BatVirtualMedia -Slot 'CD'
-                    Dismount-BatVirtualMedia -Slot 'HD'
-                    $null = Invoke-BatBootOverrideReset
+                    $brandName = ''
+                    if (Get-Command Get-RfCurrentBrandName -ErrorAction SilentlyContinue) {
+                        try { $brandName = [string](Get-RfCurrentBrandName) } catch { $brandName = '' }
+                    }
+                    $mediaBackend = 'smb'
+                    $slotMatch = 'id'
+                    if (Get-Command Get-BatBrandCapabilities -ErrorAction SilentlyContinue) {
+                        $capabilities = Get-BatBrandCapabilities -BrandName $brandName
+                        $mediaBackend = [string]$capabilities.MediaBackend
+                        $slotMatch = [string]$capabilities.SlotMatch
+                    }
+                    if ($mediaBackend -ieq 'nfs') {
+                        # 清理容错：只枚举实际存在的 CD/USBStick 槽位逐个 Eject，缺一个角色不影响已存在槽位卸载。
+                        $slots = @(Get-BatVirtualMediaSlots -SlotMatch $slotMatch -AllowPartial)
+                        $slotErrors = New-Object System.Collections.Generic.List[string]
+                        if ($slots.Count -eq 0) {
+                            $slotErrors.Add('未发现 CD/HD 虚拟介质槽位')
+                        }
+                        foreach ($slotInfo in $slots) {
+                            $role = [string](Get-BatDeployProperty -Object $slotInfo -Name 'Role' -Default '')
+                            try {
+                                Dismount-BatVirtualMedia -Slot $role `
+                                    -SlotId ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Id' -Default '')) `
+                                    -SlotPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'Path' -Default '')) `
+                                    -ActionPath ([string](Get-BatDeployProperty -Object $slotInfo -Name 'EjectAction' -Default '')) `
+                                    -Backend 'nfs'
+                            } catch {
+                                $slotErrors.Add(("{0}: {1}" -f $role, (ConvertTo-BatRedactedMessage $_.Exception.Message)))
+                            }
+                        }
+                        # 单槽失败不阻断后续槽位与引导回落清理；全部尝试后再汇总失败。
+                        $null = Invoke-BatBootOverrideReset
+                        if ($slotErrors.Count -gt 0) {
+                            throw ('收尾卸载失败：{0}' -f ($slotErrors -join '；'))
+                        }
+                    } else {
+                        Dismount-BatVirtualMedia -Slot 'CD'
+                        Dismount-BatVirtualMedia -Slot 'HD'
+                        $null = Invoke-BatBootOverrideReset
+                    }
                 } finally {
                     Disconnect-BatSession
                 }

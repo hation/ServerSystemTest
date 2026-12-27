@@ -343,6 +343,76 @@ public sealed class DeployProfileServiceTests
         Assert.Contains(errors, e => e.Contains("callback", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public void LoadAppliesTemplateDefaultsWhenMissing()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", "{}");
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.Equal("kylin-v10sp3-desktop", profile.KylinTemplate);
+        Assert.Equal("windows-server2022", profile.WindowsTemplate);
+    }
+
+    [Fact]
+    public void LoadReadsTemplatesObjectAndFallsBackOnBlank()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText(
+            "deploy.json",
+            """
+            {
+              "templates": { "kylin": "kylin-v10sp3-minimal", "windows": "   " }
+            }
+            """);
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.Equal("kylin-v10sp3-minimal", profile.KylinTemplate);
+        Assert.Equal("windows-server2022", profile.WindowsTemplate);
+    }
+
+    [Fact]
+    public void LoadSampleWithoutTemplatesKeepsDefaults()
+    {
+        using var temp = new TempDirectory();
+        var path = temp.WriteText("deploy.json", SampleJson);
+
+        var profile = new DeployProfileService().Load(path);
+
+        Assert.Equal("kylin-v10sp3-desktop", profile.KylinTemplate);
+        Assert.Equal("windows-server2022", profile.WindowsTemplate);
+    }
+
+    [Fact]
+    public void SaveWritesTemplatesObjectAndPreservesUnknownKeys()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "deploy.json",
+            """
+            {
+              "templates": { "kylin": "kylin-v10sp3-minimal", "future": "keep-me" },
+              "customRoot": { "keep": true }
+            }
+            """);
+        var target = Path.Combine(temp.Path, "saved.json");
+        var service = new DeployProfileService();
+        var profile = service.Load(source);
+        profile.KylinTemplate = "kylin-custom";
+        profile.WindowsTemplate = "windows-server2022";
+
+        service.Save(target, profile);
+
+        var root = JsonNode.Parse(File.ReadAllText(target))!.AsObject();
+        var templates = root["templates"]!.AsObject();
+        Assert.Equal("kylin-custom", templates["kylin"]!.GetValue<string>());
+        Assert.Equal("windows-server2022", templates["windows"]!.GetValue<string>());
+        Assert.Equal("keep-me", templates["future"]!.GetValue<string>());
+        Assert.True(root["customRoot"]!["keep"]!.GetValue<bool>());
+    }
+
     private sealed class TempDirectory : IDisposable
     {
         public TempDirectory()

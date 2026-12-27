@@ -109,8 +109,48 @@ function Get-BatLinkedObjects {
     return $items
 }
 
-# 虚拟介质槽位：集合成员逐个读取；缺少 CD 或 HD 时返回空数组。
+# 品牌能力：按品牌决定介质后端、固件门槛与虚拟介质槽位匹配方式。
+# XorcoreBMC 走只读 NFS 介质且不设固件门槛；其余品牌保持 H3C 的 SMB/3.31/Id 逻辑。
+function Get-BatBrandCapabilities {
+    param([AllowEmptyString()][string]$BrandName = '')
+    $brand = ''
+    if (-not [string]::IsNullOrWhiteSpace($BrandName)) { $brand = $BrandName.Trim() }
+    if ($brand -ieq 'XorcoreBMC') {
+        return [pscustomobject]@{
+            Brand        = 'XorcoreBMC'
+            MediaBackend = 'nfs'
+            MinHdm       = ''
+            SlotMatch    = 'mediaTypes'
+        }
+    }
+    return [pscustomobject]@{
+        Brand        = $brand
+        MediaBackend = 'smb'
+        MinHdm       = '3.31'
+        SlotMatch    = 'id'
+    }
+}
+
+# 虚拟介质槽位：集合成员逐个读取；按 SlotMatch（id/mediaTypes）映射 CD/HD 角色，
+# 返回 Role/Id/Path/Connected/Inserted/MediaTypes/InsertAction/EjectAction；缺少 CD 或 HD 时返回空数组。
+# -AllowPartial：清理场景容错，只返回实际存在的 CD/HD 角色槽位（缺一不返回空数组）。
 function Get-BatVirtualMediaSlots {
+    param(
+        [string]$SlotMatch = 'id',
+        [switch]$AllowPartial
+    )
+    $mode = 'id'
+    if (-not [string]::IsNullOrWhiteSpace($SlotMatch)) {
+        $trimmed = $SlotMatch.Trim()
+        if ($trimmed -ieq 'mediaTypes') {
+            $mode = 'mediaTypes'
+        } elseif ($trimmed -ieq 'id') {
+            $mode = 'id'
+        } else {
+            throw ("不支持的虚拟介质槽位匹配方式：{0}（应为 id 或 mediaTypes）" -f $SlotMatch)
+        }
+    }
+
     $collection = $null
     try {
         $collection = Get-Rf -Path '/redfish/v1/Managers/1/VirtualMedia'
@@ -132,17 +172,62 @@ function Get-BatVirtualMediaSlots {
             continue
         }
         if ($null -eq $doc) { continue }
+
+        $id = [string](Get-BatSettingValue -Config $doc -Name 'Id' -Default '')
+        if ([string]::IsNullOrWhiteSpace($id)) {
+            $segments = @($memberPath.TrimEnd('/') -split '/')
+            if ($segments.Count -gt 0) { $id = [string]$segments[$segments.Count - 1] }
+        }
+        $rawMediaTypes = Get-BatSettingValue -Config $doc -Name 'MediaTypes' -Default $null
+        $mediaTypes = @()
+        if ($null -ne $rawMediaTypes) { $mediaTypes = @($rawMediaTypes) }
+
+        $role = ''
+        if ($mode -eq 'mediaTypes') {
+            if ($mediaTypes -contains 'CD') { $role = 'CD' }
+            elseif ($mediaTypes -contains 'USBStick') { $role = 'HD' }
+        } else {
+            if ($id -ieq 'CD') { $role = 'CD' }
+            elseif ($id -ieq 'HD') { $role = 'HD' }
+        }
+        if ([string]::IsNullOrWhiteSpace($role)) { continue }
+
+        $insertAction = ''
+        $ejectAction = ''
+        $actions = Get-BatSettingValue -Config $doc -Name 'Actions' -Default $null
+        if ($null -ne $actions) {
+            $insertEntry = Get-BatSettingValue -Config $actions -Name '#VirtualMedia.InsertMedia' -Default $null
+            if ($null -ne $insertEntry) {
+                $target = [string](Get-BatSettingValue -Config $insertEntry -Name 'target' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($target)) { $insertAction = $target }
+            }
+            $ejectEntry = Get-BatSettingValue -Config $actions -Name '#VirtualMedia.EjectMedia' -Default $null
+            if ($null -ne $ejectEntry) {
+                $target = [string](Get-BatSettingValue -Config $ejectEntry -Name 'target' -Default '')
+                if (-not [string]::IsNullOrWhiteSpace($target)) { $ejectAction = $target }
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($insertAction)) { $insertAction = "$memberPath/Actions/VirtualMedia.InsertMedia" }
+        if ([string]::IsNullOrWhiteSpace($ejectAction)) { $ejectAction = "$memberPath/Actions/VirtualMedia.EjectMedia" }
+
         $slots += [pscustomobject]@{
-            Id         = [string]$doc.Id
-            Connected  = [bool]$doc.Connected
-            MediaTypes = @($doc.MediaTypes)
+            Role         = $role
+            Id           = $id
+            Path         = $memberPath
+            Connected    = [bool](Get-BatSettingValue -Config $doc -Name 'Connected' -Default $false)
+            Inserted     = [bool](Get-BatSettingValue -Config $doc -Name 'Inserted' -Default $false)
+            MediaTypes   = $mediaTypes
+            InsertAction = $insertAction
+            EjectAction  = $ejectAction
         }
     }
 
-    foreach ($required in @('CD', 'HD')) {
-        if (@($slots | Where-Object { $_.Id -eq $required }).Count -eq 0) {
-            Write-BatLog -Message ("缺少虚拟介质槽位：{0}" -f $required) -Level WARN
-            return @()
+    if (-not $AllowPartial) {
+        foreach ($required in @('CD', 'HD')) {
+            if (@($slots | Where-Object { $_.Role -eq $required }).Count -eq 0) {
+                Write-BatLog -Message ("缺少虚拟介质槽位：{0}" -f $required) -Level WARN
+                return @()
+            }
         }
     }
     return $slots
@@ -202,12 +287,15 @@ function Invoke-BatPrecheck {
         $FirmwareConfig = $null
     )
     $result = [pscustomobject]@{
-        Ok         = $false
-        Reason     = ''
-        Firmware   = ''
-        Slots      = @()
-        Storage    = [pscustomobject]@{ Controllers = @() }
-        PowerState = $null
+        Ok           = $false
+        Reason       = ''
+        Firmware     = ''
+        Brand        = ''
+        MediaBackend = 'smb'
+        SlotMatch    = 'id'
+        Slots        = @()
+        Storage      = [pscustomobject]@{ Controllers = @() }
+        PowerState   = $null
     }
 
     $ip = [string](Get-BatSettingValue -Config $HostEntry -Name 'ip' -Default '')
@@ -226,6 +314,15 @@ function Invoke-BatPrecheck {
         return $result
     }
 
+    $brandName = ''
+    if (Get-Command Get-RfCurrentBrandName -ErrorAction SilentlyContinue) {
+        try { $brandName = [string](Get-RfCurrentBrandName) } catch { $brandName = '' }
+    }
+    $capabilities = Get-BatBrandCapabilities -BrandName $brandName
+    $result.Brand = [string]$capabilities.Brand
+    $result.MediaBackend = [string]$capabilities.MediaBackend
+    $result.SlotMatch = [string]$capabilities.SlotMatch
+
     $minHdm = [string](Get-BatSettingValue -Config $FirmwareConfig -Name 'minHdm' -Default '3.31')
     if ([string]::IsNullOrWhiteSpace($minHdm)) { $minHdm = '3.31' }
     $onUnsupported = [string](Get-BatSettingValue -Config $FirmwareConfig -Name 'onUnsupported' -Default 'gate')
@@ -237,7 +334,9 @@ function Invoke-BatPrecheck {
         Write-BatLog -Message ("读取固件版本失败：{0}" -f $_.Exception.Message) -Level WARN
     }
 
-    if (-not (Test-BatFirmwareGate -Version $result.Firmware -Min $minHdm)) {
+    if ([string]::IsNullOrWhiteSpace([string]$capabilities.MinHdm)) {
+        Write-BatLog -Message ("品牌 {0} 跳过固件门槛校验（实际固件 {1}）" -f $result.Brand, $result.Firmware) -Level INFO
+    } elseif (-not (Test-BatFirmwareGate -Version $result.Firmware -Min $minHdm)) {
         if ($onUnsupported -eq 'fallback') {
             Write-BatLog -Message ("固件版本 {0} 低于门槛 {1}，按 fallback 策略继续" -f $result.Firmware, $minHdm) -Level WARN
         } else {
@@ -245,7 +344,7 @@ function Invoke-BatPrecheck {
         }
     }
 
-    $result.Slots = @(Get-BatVirtualMediaSlots)
+    $result.Slots = @(Get-BatVirtualMediaSlots -SlotMatch $result.SlotMatch)
     try {
         $result.Storage = Get-BatStorageInventory
     } catch {

@@ -15,5 +15,9 @@
   },
   "windows": {
     "imageName": "Windows Server 2022 SERVERSTANDARD"
+  },
+  "templates": {
+    "kylin": "kylin-v10sp3-desktop",
+    "windows": "windows-server2022"
   }
 }

@@ -15,6 +15,7 @@ public sealed class HostsCsvService
         "diskIndex",
         "allowReinstall",
         "note",
+        "template",
     };
 
     public IReadOnlyList<HostEntry> Load(string path)
@@ -196,6 +197,7 @@ public sealed class HostsCsvService
                 DiskIndexRaw = GetCell(row, columnIndex, "diskIndex").Trim(),
                 AllowReinstall = ParseBool(GetCell(row, columnIndex, "allowReinstall")),
                 Note = GetCell(row, columnIndex, "note").Trim(),
+                Template = GetCell(row, columnIndex, "template").Trim(),
             };
 
             for (var i = 0; i < header.Count && i < row.Count; i++)
@@ -241,6 +243,7 @@ public sealed class HostsCsvService
             entry.DiskIndexRaw ?? string.Empty,
             entry.AllowReinstall ? "true" : "false",
             entry.Note ?? string.Empty,
+            entry.Template ?? string.Empty,
         };
 
         foreach (var name in extraColumns)

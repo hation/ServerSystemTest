@@ -36,9 +36,10 @@ function Invoke-CurlRaw {
         [Parameter(Mandatory = $true)][string]$Method,
         [Parameter(Mandatory = $true)][string]$Path,
         [string]$Json = '',
-        [string[]]$Headers = @()
+        [string[]]$Headers = @(),
+        [switch]$NoMemo
     )
-    $script:CurlCalls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Json = $Json; Headers = $Headers })
+    $script:CurlCalls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Json = $Json; Headers = $Headers; NoMemo = [bool]$NoMemo })
     return (& $script:CurlHandler -Method $Method -Path $Path -Json $Json -Headers $Headers)
 }
 
@@ -49,7 +50,7 @@ function Post-Rf {
 }
 
 function Get-Rf {
-    param([string]$Path)
+    param([string]$Path, [switch]$NoMemo)
     $script:LastGetPath = $Path
     return (& $script:GetHandler $Path)
 }
@@ -251,6 +252,7 @@ Assert-Equal 'OSRunning' $ev.BootProgress 'BootProgress 应取 LastState'
 Assert-Equal 'Disabled' $ev.BootOverrideEnabled 'BootOverrideEnabled 应取自 Boot'
 Assert-Equal 'Cd' $ev.BootOverrideTarget 'BootSourceOverrideTarget 应取自 Boot'
 Assert-Equal 'OSRunning' $ev.BootProgressLastState 'BootProgressLastState 应取自 BootProgress.LastState'
+Assert-True ([bool]$ev.HasBootProgress) 'BootProgress 存在且非空时 HasBootProgress 应为 true'
 
 # 4b) BootProgress 为字符串：BootProgress/BootProgressLastState 都取该值
 $script:GetHandler = {
@@ -264,6 +266,7 @@ $script:GetHandler = {
 $evString = Get-BatInstallEvidence
 Assert-Equal 'OSRunning' $evString.BootProgress '字符串 BootProgress 应原样保留'
 Assert-Equal 'OSRunning' $evString.BootProgressLastState '字符串 BootProgress 应同时作为 LastState'
+Assert-True ([bool]$evString.HasBootProgress) '字符串 BootProgress 非空时 HasBootProgress 应为 true'
 
 $script:GetHandler = { param([string]$Path) [pscustomobject]@{ Id = '1' } }
 $evEmpty = Get-BatInstallEvidence
@@ -272,6 +275,7 @@ Assert-Equal '' $evEmpty.BootProgress '缺字段时 BootProgress 为空'
 Assert-Equal '' $evEmpty.BootOverrideEnabled '缺字段时 BootOverrideEnabled 为空'
 Assert-Equal '' $evEmpty.BootOverrideTarget '缺字段时 BootOverrideTarget 为空'
 Assert-Equal '' $evEmpty.BootProgressLastState '缺字段时 BootProgressLastState 为空'
+Assert-True (-not [bool]$evEmpty.HasBootProgress) '缺 BootProgress 字段时 HasBootProgress 应为 false'
 
 # ===== 5) 台账 Add-BatJournal / Read-BatJournal =====
 $journalDir = Join-Path $env:TEMP ('bat-journal-' + [guid]::NewGuid().ToString('N'))

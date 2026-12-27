@@ -65,7 +65,8 @@ public sealed class CliArgBuilder
         string hostsCsv,
         string outputDir,
         string? profile,
-        string? credentialsFile)
+        string? credentialsFile,
+        string? template = null)
     {
         if (string.IsNullOrWhiteSpace(os))
         {
@@ -92,6 +93,13 @@ public sealed class CliArgBuilder
             args.Add(Path.GetFullPath(credentialsFile));
         }
 
+        if (!string.IsNullOrWhiteSpace(template))
+        {
+            // 模板支持 id 或路径，不强制 GetFullPath（CLI 侧解析）。
+            args.Add("-Template");
+            args.Add(template.Trim());
+        }
+
         args.Add("-Json");
         return args;
     }
@@ -102,9 +110,10 @@ public sealed class CliArgBuilder
         int timeoutSec,
         bool yes,
         bool onlyFailed,
-        bool stopOnError)
+        bool stopOnError,
+        string? nfsHostExe = null)
     {
-        var args = BuildInstallCore(plan, concurrency, timeoutSec, yes, stopOnError);
+        var args = BuildInstallCore(plan, concurrency, timeoutSec, yes, stopOnError, nfsHostExe);
         if (onlyFailed)
         {
             args.Insert(args.Count - 1, "-OnlyFailed");
@@ -121,10 +130,11 @@ public sealed class CliArgBuilder
         int concurrency,
         int timeoutSec,
         bool yes,
-        bool stopOnError)
+        bool stopOnError,
+        string? nfsHostExe = null)
     {
         // retry 永远只处理失败主机：强制携带 -OnlyFailed。
-        var args = BuildInstallCore(plan, concurrency, timeoutSec, yes, stopOnError);
+        var args = BuildInstallCore(plan, concurrency, timeoutSec, yes, stopOnError, nfsHostExe);
         args.Insert(args.Count - 1, "-OnlyFailed");
         return args;
     }
@@ -226,7 +236,13 @@ public sealed class CliArgBuilder
         args.Add(RequireRootedPath(outputDir, "-OutputDir"));
     }
 
-    private static List<string> BuildInstallCore(string plan, int concurrency, int timeoutSec, bool yes, bool stopOnError)
+    private static List<string> BuildInstallCore(
+        string plan,
+        int concurrency,
+        int timeoutSec,
+        bool yes,
+        bool stopOnError,
+        string? nfsHostExe)
     {
         if (concurrency <= 0)
         {
@@ -253,6 +269,12 @@ public sealed class CliArgBuilder
         if (stopOnError)
         {
             args.Add("-StopOnError");
+        }
+
+        if (!string.IsNullOrWhiteSpace(nfsHostExe))
+        {
+            args.Add("-NfsHostExe");
+            args.Add(Path.GetFullPath(nfsHostExe));
         }
 
         args.Add("-Json");

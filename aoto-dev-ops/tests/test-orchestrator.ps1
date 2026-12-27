@@ -5,10 +5,12 @@
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Bat-TestHelpers.ps1"
 . "$PSScriptRoot/../scripts/Bat-Common.ps1"
+. "$PSScriptRoot/../scripts/Bat-Precheck.ps1"
 . "$PSScriptRoot/../scripts/Bat-Monitor.ps1"
 . "$PSScriptRoot/../scripts/Bat-Media.ps1"
 . "$PSScriptRoot/../scripts/Bat-Deploy-Lib.ps1"
 . "$PSScriptRoot/../scripts/Bat-Report.ps1"
+. "$PSScriptRoot/../scripts/Bat-AnswerMedia.ps1"
 
 $tmp = Join-Path $env:TEMP ('batorch-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tmp -Force | Out-Null
@@ -402,7 +404,11 @@ try {
     }
     function Invoke-BatRaidPrepare { param($Inventory, $Config, [int]$DiskIndex = 0) return $null }
     function Read-BatSystemSecrets { param([string]$Path) return [pscustomobject]@{ sysUser = 'root'; sysPassword = 'x'; rootPassword = 'x'; sshPublicKey = '' } }
-    function New-BatAnswerImage { param($Os, $Path, $HostConfig, $Secrets) return $null }
+    function New-BatAnswerImage {
+        param($Os, $Path, $HostConfig, $Secrets, [string]$TemplatePath = '')
+        $script:answerTemplatePath = $TemplatePath
+        return $null
+    }
     $script:mediaUris = New-Object System.Collections.Generic.List[string]
     function Mount-BatVirtualMedia {
         param([string]$Slot, [string]$ImageUri)
@@ -436,10 +442,36 @@ try {
     $r11c = Invoke-BatHostPipeline -Plan $plan11 -HostEntry $plan11.hosts[0] -PlanDir $tmp
     Assert-Equal $r11c.State 'FAILED(SHARE_NOT_CONFIGURED)' 'UNC 与本机地址都为空时应标记 FAILED(SHARE_NOT_CONFIGURED)'
 
+    # ===== 13b) 应答镜像模板：host.templateFile > plan.templateFile > OS 默认模板（旧计划兜底）=====
+    $planTplFile = Join-Path $tmp 'plan-template.template'
+    $hostTplFile = Join-Path $tmp 'host-template.template'
+
+    # 计划带 templateFile、host 无 → mock 收到计划级模板文件
+    $plan11t = New-TestPlan -Hosts @((New-TestHost '10.0.0.111'))
+    $plan11t.share.path = $tmp
+    $plan11t | Add-Member -MemberType NoteProperty -Name 'templateFile' -Value $planTplFile -Force
+    $r11t = Invoke-BatHostPipeline -Plan $plan11t -HostEntry $plan11t.hosts[0] -PlanDir $tmp
+    Assert-Equal $script:answerTemplatePath $planTplFile 'host 无 templateFile 时应使用计划级模板文件'
+
+    # host 带 templateFile → mock 收到 host 级模板文件（覆盖计划级）
+    $plan11h = New-TestPlan -Hosts @((New-TestHost '10.0.0.111'))
+    $plan11h.share.path = $tmp
+    $plan11h | Add-Member -MemberType NoteProperty -Name 'templateFile' -Value $planTplFile -Force
+    $plan11h.hosts[0] | Add-Member -MemberType NoteProperty -Name 'templateFile' -Value $hostTplFile -Force
+    $r11h = Invoke-BatHostPipeline -Plan $plan11h -HostEntry $plan11h.hosts[0] -PlanDir $tmp
+    Assert-Equal $script:answerTemplatePath $hostTplFile 'host 带 templateFile 时应覆盖计划级模板文件'
+
+    # 计划与 host 都无 templateFile（旧计划）→ 按 plan.os 解析 OS 默认模板
+    $plan11d = New-TestPlan -Hosts @((New-TestHost '10.0.0.111'))
+    $plan11d.share.path = $tmp
+    $r11d = Invoke-BatHostPipeline -Plan $plan11d -HostEntry $plan11d.hosts[0] -PlanDir $tmp
+    Assert-True ($script:answerTemplatePath -like '*kylin-v10sp3-desktop.template') ("旧计划应回退 OS 默认模板（实际：{0}）" -f $script:answerTemplatePath)
+
+
     # ===== 14) worker 转发 -Yes；并行辅助保持顺序且确实并发 =====
     $script:workerYes = $null
     function Invoke-BatHostPipeline {
-        param($Plan, $HostEntry, $PlanDir, [switch]$Yes, [int]$InstallTimeoutSec = 3600)
+        param($Plan, $HostEntry, $PlanDir, [switch]$Yes, [int]$InstallTimeoutSec = 3600, [string]$NfsHostExe = '')
         $script:workerYes = [bool]$Yes
         return [pscustomobject]@{ Ip = [string]$HostEntry.ip; State = 'DONE_UNVERIFIED'; Reason = ''; Evidence = $null }
     }

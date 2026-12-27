@@ -30,6 +30,8 @@ public partial class PlanView : UserControl
     private CancellationTokenSource? _cts;
     private bool _loading;
     private bool _hostsDirty;
+    private readonly Dictionary<string, string> _templateByOs = new(StringComparer.OrdinalIgnoreCase);
+    private string _currentTemplateOs = string.Empty;
 
     public PlanView()
     {
@@ -68,6 +70,23 @@ public partial class PlanView : UserControl
         ConfigFields.AddHandler(CheckBox.CheckedEvent, new RoutedEventHandler(OnConfigCheckedChanged));
         ConfigFields.AddHandler(CheckBox.UncheckedEvent, new RoutedEventHandler(OnConfigCheckedChanged));
         OsCombo.SelectionChanged += OnOsSelectionChanged;
+        TemplateCombo.SelectionChanged += (_, _) =>
+        {
+            if (_loading)
+            {
+                return;
+            }
+
+            if (_currentTemplateOs.Length > 0)
+            {
+                _templateByOs[_currentTemplateOs] = TemplateCombo.Text.Trim();
+            }
+
+            MarkEdited();
+        };
+        TemplateCombo.AddHandler(
+            System.Windows.Controls.Primitives.TextBoxBase.TextChangedEvent,
+            new TextChangedEventHandler(OnConfigTextChanged));
         IsoBox.TextChanged += OnIsoTextChanged;
         AdvancedExpander.Expanded += OnAdvancedExpanderToggled;
         AdvancedExpander.Collapsed += OnAdvancedExpanderToggled;
@@ -136,7 +155,7 @@ public partial class PlanView : UserControl
         return string.Empty;
     }
 
-    /// <summary>精简模式（高级设置收起）隐藏主机表的品牌/磁盘序号/允许重装/备注列，展开后恢复 6 列。</summary>
+    /// <summary>精简模式（高级设置收起）隐藏主机表的品牌/磁盘序号/允许重装/备注/模板列，展开后恢复 7 列。</summary>
     private void ApplyModeLayout()
     {
         var visibility = AdvancedExpander.IsExpanded ? Visibility.Visible : Visibility.Collapsed;
@@ -144,6 +163,7 @@ public partial class PlanView : UserControl
         DiskIndexColumn.Visibility = visibility;
         AllowReinstallColumn.Visibility = visibility;
         NoteColumn.Visibility = visibility;
+        TemplateColumn.Visibility = visibility;
     }
 
     private void OnAdvancedExpanderToggled(object sender, RoutedEventArgs e)
@@ -248,6 +268,15 @@ public partial class PlanView : UserControl
         FirmwareUnsupportedBox.Text = profile.FirmwareOnUnsupported;
         WindowsImageBox.Text = profile.WindowsImageName;
         CallbackBox.Text = profile.CallbackJson ?? string.Empty;
+
+        _templateByOs["kylin"] = string.IsNullOrWhiteSpace(profile.KylinTemplate)
+            ? TemplateCatalog.DefaultFor("kylin")
+            : profile.KylinTemplate;
+        _templateByOs["windows"] = string.IsNullOrWhiteSpace(profile.WindowsTemplate)
+            ? TemplateCatalog.DefaultFor("windows")
+            : profile.WindowsTemplate;
+        _currentTemplateOs = OsCombo.Text.Trim().ToLowerInvariant();
+        RefreshTemplateOptions();
     }
 
     private DeployProfile CollectProfile()
@@ -263,6 +292,28 @@ public partial class PlanView : UserControl
         profile.FirmwareOnUnsupported = FirmwareUnsupportedBox.Text.Trim();
         profile.WindowsImageName = WindowsImageBox.Text.Trim();
         profile.CallbackJson = CallbackBox.Text.Trim();
+
+        // 先按各 OS 的会话记忆写回（非空白才覆盖），再按当前 OS 用下拉当前值覆盖对应属性。
+        if (_templateByOs.TryGetValue("kylin", out var kylinTemplate) && !string.IsNullOrWhiteSpace(kylinTemplate))
+        {
+            profile.KylinTemplate = kylinTemplate;
+        }
+
+        if (_templateByOs.TryGetValue("windows", out var windowsTemplate) && !string.IsNullOrWhiteSpace(windowsTemplate))
+        {
+            profile.WindowsTemplate = windowsTemplate;
+        }
+
+        var currentTemplate = TemplateCombo.Text.Trim();
+        if (string.Equals(OsCombo.Text.Trim(), "kylin", StringComparison.OrdinalIgnoreCase))
+        {
+            profile.KylinTemplate = currentTemplate;
+        }
+        else if (string.Equals(OsCombo.Text.Trim(), "windows", StringComparison.OrdinalIgnoreCase))
+        {
+            profile.WindowsTemplate = currentTemplate;
+        }
+
         return profile;
     }
 
@@ -270,7 +321,62 @@ public partial class PlanView : UserControl
 
     private void OnConfigCheckedChanged(object sender, RoutedEventArgs e) => MarkEdited();
 
-    private void OnOsSelectionChanged(object sender, SelectionChangedEventArgs e) => MarkEdited();
+    private void OnOsSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading)
+        {
+            return;
+        }
+
+        var currentTemplate = TemplateCombo.Text.Trim();
+        if (_currentTemplateOs.Length > 0)
+        {
+            _templateByOs[_currentTemplateOs] = currentTemplate;
+        }
+
+        _currentTemplateOs = OsCombo.Text.Trim().ToLowerInvariant();
+        RefreshTemplateOptions();
+        MarkEdited();
+    }
+
+    /// <summary>CLI 同目录下的 templates 目录；CLI 路径未配置时返回 null。</summary>
+    private string? ResolveTemplatesDir()
+    {
+        if (_state is null || string.IsNullOrWhiteSpace(_state.Settings.CliPath))
+        {
+            return null;
+        }
+
+        return Path.Combine(Path.GetDirectoryName(_state.Settings.CliPath) ?? string.Empty, "templates");
+    }
+
+    /// <summary>
+    /// 按当前操作系统刷新「系统模板」下拉：选项来自模板目录自动发现（目录不可用/无匹配时回退该 OS 默认模板），
+    /// 回显该 OS 在本次会话中的记忆值（含未保存的选择），无记忆值时用 OS 默认模板。
+    /// 刷新过程包在 <see cref="_loading"/> 内，避免程序化赋值触发编辑事件写入错误记忆条目。
+    /// </summary>
+    private void RefreshTemplateOptions()
+    {
+        var os = OsCombo.Text.Trim().ToLowerInvariant();
+        var options = TemplateCatalog.List(ResolveTemplatesDir(), os);
+        if (options.Count == 0)
+        {
+            var fallback = TemplateCatalog.DefaultFor(os);
+            options = fallback.Length > 0 ? new[] { fallback } : Array.Empty<string>();
+        }
+
+        _loading = true;
+        try
+        {
+            TemplateCombo.ItemsSource = options;
+            var remembered = _templateByOs.TryGetValue(os, out var value) ? value : string.Empty;
+            TemplateCombo.Text = remembered.Length > 0 ? remembered : TemplateCatalog.DefaultFor(os);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
 
     private void MarkEdited()
     {
@@ -700,7 +806,7 @@ public partial class PlanView : UserControl
             return;
         }
 
-        await RunPrepareAsync(client, os, iso, hostsPath, outputDir, profilePath, credentialsArg);
+        await RunPrepareAsync(client, os, iso, hostsPath, outputDir, profilePath, credentialsArg, TemplateCombo.Text.Trim());
     }
 
     /// <summary>
@@ -1072,6 +1178,7 @@ public partial class PlanView : UserControl
                 outputDir,
                 profilePath,
                 credPath,
+                TemplateCombo.Text.Trim(),
                 acquireBusy: false);
 
             // 13. 成功后写回设置并清空口令框（失败/取消时不把新目录持久化为当前设置）。
@@ -1107,6 +1214,7 @@ public partial class PlanView : UserControl
         string outputDir,
         string profilePath,
         string? credentialsArg,
+        string template,
         bool acquireBusy = true)
     {
         if (_state is null)
@@ -1134,7 +1242,8 @@ public partial class PlanView : UserControl
                 profilePath,
                 credentialsArg,
                 options: null,
-                ct: _cts.Token);
+                ct: _cts.Token,
+                template: template);
 
             if (result.Canceled)
             {

@@ -202,10 +202,14 @@ public partial class ExecuteView : UserControl
                 onlyFailed: false,
                 stopOnError: StopOnErrorBox.IsChecked == true,
                 options,
-                ct),
+                ct,
+                nfsHostExe: NfsHostExe),
             ApplyInstallResult,
             guardSleep: true);
     }
+
+    private static string? NfsHostExe =>
+        string.IsNullOrWhiteSpace(Environment.ProcessPath) ? null : Environment.ProcessPath;
 
     private async void OnRetryClick(object sender, RoutedEventArgs e)
     {
@@ -247,7 +251,8 @@ public partial class ExecuteView : UserControl
                 yes: true,
                 stopOnError: StopOnErrorBox.IsChecked == true,
                 options,
-                ct),
+                ct,
+                nfsHostExe: NfsHostExe),
             ApplyInstallResult,
             guardSleep: true);
     }

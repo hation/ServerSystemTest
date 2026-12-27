@@ -1,6 +1,6 @@
 # Aoto DevOps GUI 使用手册（批量装系统）
 
-适用版本：`v1.4.1`（窗口标题会显示 `v<版本号>`）
+适用版本：`v1.5.0`（窗口标题会显示 `v<版本号>`）
 适用对象：第一次打开界面、被一堆配置项劝退的现场实施人员。
 
 先记住一句话：**界面只是 `Batch-OSDeploy.ps1` 的图形外壳，「主机与计划」页默认是精简模式，真正每次都要你填的只有 5 项：主机名、操作系统、ISO、主机 BMC 账号/口令、系统口令。** 其余由工具自动推导或自动准备；展开「高级设置」即高级模式，按老办法手工填全部 8 类信息（见 0.1）。
@@ -32,7 +32,7 @@
 | --- | --- | --- | --- |
 | 每台主机条目（键 = 主机 IP） | 精简区填「BMC 账号」「BMC 口令」，对主机表全部 IP 生效 | 在“编辑凭据…”里逐台填 `user`、`pass` | 登录该主机 BMC/HDM |
 | `share` | **自动**：凭据文件已有 `share` 条目则复用；本机没有同名账号时自动创建普通用户 `osdeploy` 并生成随机口令（DPAPI 存入 `credentials.json`） | 在“编辑凭据…”里手工填 `user`、`pass` | 控制机 SMB 共享的 Windows 账号 |
-| `system` | 精简区填「新系统用户名」「系统口令」；用户名默认 `kylin`，口令同时写入 `sysPassword` 与 `rootPassword` | 在“编辑凭据…”里手工填 `sysUser`、`sysPassword`；Kylin 还要 `rootPassword`；`sshPublicKey` 可选 | 安装后系统的账号与口令 |
+| `system` | 精简区填「新系统用户名」「系统口令」；用户名默认 `kylin`，口令同时写入 `sysPassword` 与 `rootPassword` | 在“编辑凭据…”里手工填 `sysUser`、`sysPassword`；Kylin 还要 `rootPassword`；`sshPublicKey` 可选 | 安装后系统的账号与口令。Kylin 的 `sysUser` 不能为 `root`（root 口令由 `rootPassword` 单独设置，应答生成会报错），请填普通用户（默认 `kylin`） |
 
 > 顺序很重要：**主机清单 → 凭据 → 安装配置 → 生成计划 → 安装**。
 > 精简模式下，点“生成计划”时会自动合并保存 `hosts.csv`、`deploy.json` 与 `credentials.json`（含自动准备的 `share` 账号），不需要再手工点“保存主机”“保存安装配置”或“编辑凭据…”。
@@ -43,7 +43,7 @@
 | 字段 | 默认值 | 什么时候才需要改 |
 | --- | --- | --- |
 | PowerShell 路径 | `powershell.exe` | 只有你明确知道要用另一个 PowerShell 时才改 |
-| 品牌 | `H3C`（下拉显示 `H3C（HDM）`）；中科可控为 `XorcoreBMC` | 安装链路当前支持 H3C 与中科可控（`XorcoreBMC`，待真机安装验证），其他品牌仅能发现 |
+| 品牌 | `H3C`（下拉显示 `H3C（HDM）`）；中科可控为 `XorcoreBMC` | 安装链路支持 H3C 与中科可控（`XorcoreBMC`，自动走 NFS 介质后端，见 5.7），其他品牌仅能发现 |
 | `share.credentialRef` | `share` | **不要改**。安装时按 `share` 这个条目取共享账号，改成别的名字不会被使用 |
 | `raid.mode` | `auto` | 需要手工指定建卷时才改 `manual` |
 | `raid.level` | `RAID1` | 按服务器实际盘数、RAID 卡能力调整 |
@@ -51,6 +51,7 @@
 | `firmware.minHdm` | `3.31` | 现场 HDM 固件门槛不同才改 |
 | `firmware.onUnsupported` | `gate` | 低固件希望“告警但继续”才改 `fallback` |
 | `windows.imageName` | `Windows Server 2022 SERVERSTANDARD` | 换 Windows 版本/版本名时才改 |
+| 系统模板 | `kylin-v10sp3-desktop`（Kylin）/ `windows-server2022`（Windows） | 换应答模板时才改；如装无图形 Kylin 可改为 `kylin-v10sp3-minimal` |
 | `callback` | 空 | 只有对接外部回调时才填，日常留空 |
 | 并发数 / 安装超时 | `4` / `3600` 秒 | 机器多可适当加并发；Windows 安装慢可改 `5400` |
 
@@ -72,9 +73,9 @@
 2. 预检：固件版本、虚拟介质槽位、存储、电源状态。
 3. RAID：已有可用卷则直接用，否则按 `raid.*` 建卷。
 4. 在 `share.path` 下生成该主机的应答镜像 `answer-<planId>-<ip>.img`。
-5. 在控制机建/复用只读 SMB 共享，把 ISO（CD）和应答盘（HD）挂到 BMC。
+5. 在控制机建/复用只读 SMB 共享（H3C）或启动内置只读 NFSv3 服务端（`XorcoreBMC`），把 ISO（CD）和应答盘（HD）挂到 BMC。
 6. 设置 UEFI 引导并等待安装完成。
-7. 卸载介质、恢复引导项。
+7. 卸载介质、恢复引导项（`XorcoreBMC` 逐槽 Eject）。
 8. 成功结果为 `DONE_UNVERIFIED`：BMC 侧证据显示装完了，但控制机访问不到业务网，需要人工登录新系统复核。
 
 ---
@@ -83,7 +84,7 @@
 
 ### 2.1 解压与启动
 
-1. 解压 `dist/aoto-dev-ops-gui-v1.4.1.zip` 到本地目录，**不要只拷贝 exe**，exe 需要和 `Batch-OSDeploy.ps1`、`scripts/`、`vendor/` 在同一套目录里。
+1. 解压 `dist/aoto-dev-ops-gui-v1.5.0.zip` 到本地目录，**不要只拷贝 exe**，exe 需要和 `Batch-OSDeploy.ps1`、`scripts/`、`vendor/` 在同一套目录里。
 2. 双击 `Aoto-DevOps-Gui.exe`，系统会弹 UAC，选择“是”（必须以管理员身份运行）。
 3. 窗口标题显示版本号，说明程序正常。
 
@@ -105,7 +106,7 @@
 1. “范围”默认已填本机物理网段；也可以填 `10.20.30.0/24,192.168.1.12` 这种 CIDR/IP，逗号分隔。
 2. “端口”保持 `443,80`，“超时”留空或填 `90`。
 3. 点“扫描”。结果表只展示嗅探成功的 BMC 候选（`IP:端口`、品牌、状态、说明）；关闭/未响应/端口开放但非 BMC 的设备不显示，看状态栏汇总（目标/开放/候选）判断扫描情况。
-4. 识别为 H3C 或中科可控（`XorcoreBMC`）的候选默认勾选；其他品牌需手动勾选。安装链路当前支持 H3C 与中科可控（`XorcoreBMC`，待真机安装验证），其他品牌仅能发现。
+4. 识别为 H3C 或中科可控（`XorcoreBMC`）的候选默认勾选；其他品牌需手动勾选。安装链路支持 H3C 与中科可控（`XorcoreBMC`，自动走 NFS 介质后端，见 5.7），其他品牌仅能发现。
 5. 勾选后点“加入 hosts.csv”。这一步会自动创建/更新 CLI 根目录下的 `config/hosts.csv`。
 
 > 旧版本写入的 `hosts.csv` 记录不会被自动改写：如果里面还有 `Huawei` 等旧品牌（例如旧版本把中科可控写成 `Huawei` 的那行），请到“主机与计划”页删除该行后重新扫描加入，或在高级模式（展开“高级设置”）里把品牌改为 `XorcoreBMC`。精简模式下品牌为空或不在清单（`H3C`、`XorcoreBMC`）时会阻断生成计划并提示。
@@ -128,7 +129,7 @@
 | IP | 已自动带出 |
 | 品牌 | `H3C` 或 `XorcoreBMC`（由发现结果自动带出） |
 | 主机名 | **必填**，例如 `node-012`；会成为新系统的主机名 |
-| 磁盘序号 | 默认 `0`，表示装到第 1 块盘（`sda`）；`1` 表示第 2 块，以此类推 |
+| 磁盘序号 | 默认 `0`，对应第 1 块盘（`sda`）；`1` 对应第 2 块，以此类推（只映射 `sd*`，NVMe 等非 `sd*` 盘无法用 diskIndex 指定；默认优先 `sda`，仅当 `sda` 不在候选盘时才由回退逻辑选最大候选盘）。Kylin 安装时作为**优先盘**提示（由 ks 的 `%pre` 动态确认实际目标盘：应答盘/可移动盘/光驱/只读/`iso9660`/小于 1GiB 设备自动排除；默认 `0` 时 `sda` 不可用会改用最大候选盘；显式指定非 `sda` 盘（序号 >0）不可用时会报错中止，不会改选其他盘）。多盘环境请核对盘符/容量后再执行（会清盘） |
 | 允许重装 | 建议先不勾；在 GUI 里它主要是提醒标记，真正点“开始安装”时仍会再确认 |
 | 备注 | 随意，例如机房位置 |
 
@@ -146,9 +147,10 @@
 | --- | --- | --- |
 | 主机表 | `IP` + `主机名` | 发现页“加入 hosts.csv”后 IP 已带出，只需补主机名 |
 | 操作系统 | 保持 `kylin` | 也保留了 `windows` 选项 |
-| ISO 路径 | 点“浏览…”选麒麟 ISO | 例如 `Kylin-Server-V10-SP3-...x86_64.iso`；ISO 不必事先放进共享目录 |
+| 系统模板 | 默认不动 | 保持 `kylin-v10sp3-desktop`（Kylin）或 `windows-server2022`（Windows）；要装无图形版 Kylin 时改为 `kylin-v10sp3-minimal`。下拉按当前操作系统过滤可选项，也可手输；保存到 `deploy.json` 的 `templates.<os>`，生成计划时传 `-Template` |
+| ISO 路径 | 点“浏览…”选麒麟 ISO | 例如 `Kylin-Server-V10-SP3-...x86_64.iso`；ISO 不必事先放进共享目录。**中科可控（`XorcoreBMC`）需选择补丁 ISO 副本（`...-ks.iso`）**，见 5.7 与 operation-manual §15.5 |
 | BMC 账号 / BMC 口令 | 对主机表全部 IP 生效 | 口令框留空表示沿用 `credentials.json` 里已存口令；新主机必须填 |
-| 新系统用户名 | 默认 `kylin`，可改 | 安装后新系统的账号 |
+| 新系统用户名 | 默认 `kylin`，可改 | 安装后新系统的账号。Kylin 的 `sysUser` 不能为 `root`（root 口令由 `rootPassword` 单独设置，应答生成会报错），请填普通用户（默认 `kylin`） |
 | 系统口令 | 一个框 | 同时用于普通用户与 root；需要拆成两个不同口令时，展开“高级设置”用“编辑凭据…” |
 
 **以下由工具自动推导 / 自动准备，精简模式不用管：**
@@ -186,6 +188,7 @@
 | 字段 | 示例 | 说明 |
 | --- | --- | --- |
 | 操作系统 | `kylin` 或 `windows` | 决定用哪套应答文件 |
+| 系统模板 | `kylin-v10sp3-desktop`（Kylin）或 `windows-server2022`（Windows） | 按当前操作系统过滤的可选模板 id（如 `kylin-v10sp3-minimal`），也可手输；保存到 `deploy.json` 的 `templates.<os>`，生成计划时传 `-Template` |
 | ISO 路径 | `D:\osdeploy\share\Kylin-Server.iso` | **必须直接放在 `share.path` 目录下**，不能放子目录 |
 | `share.path` | `D:\osdeploy\share` | 控制机上的共享目录，必须已存在、绝对路径 |
 | `share.unc` | `\\192.168.1.50\OSDEPLOY` | 主机部分填 **BMC 能访问到的控制机 IP**（多网卡时尤其要手填） |
@@ -212,6 +215,7 @@
    - 建议在控制机建一个专用本地账号（如 `osdeploy`），给它共享目录的读取权限。
 3. **system**：安装后系统的账号。
    - `sysUser`、`sysPassword` 必填；
+   - Kylin 的 `sysUser` 不能为 `root`（root 口令由 `rootPassword` 单独设置，应答生成会报错），请填普通用户（默认 `kylin`）；
    - Kylin 还要求 `rootPassword`；
    - `sshPublicKey` 可选。
 
@@ -249,7 +253,7 @@
 
 安装结束后点“清理收尾”：
 
-- 卸载 BMC 上的 CD/HD 虚拟介质；
+- 卸载 BMC 上的 CD/HD 虚拟介质（`XorcoreBMC` 按实际存在的 CD1/HD1 逐槽 Eject，缺一个槽位不影响另一个）；
 - 恢复引导项；
 - 删除本次生成的 `answer-<planId>-<ip>.img`；
 - **不会**回滚已经写入磁盘的系统。
@@ -299,11 +303,12 @@
 | 列 | 说明 |
 | --- | --- |
 | IP | 唯一操作白名单；不能为空、不能重复 |
-| 品牌 | `H3C` 或 `XorcoreBMC`；安装链路当前支持 H3C 与中科可控（`XorcoreBMC`，待真机安装验证），其他品牌仅能发现 |
+| 品牌 | `H3C` 或 `XorcoreBMC`；安装链路支持 H3C 与中科可控（`XorcoreBMC`，自动走 NFS 介质后端，见 5.7），其他品牌仅能发现 |
 | 主机名 | 安装应答文件必需 |
-| 磁盘序号 | 0 基序号，`0=sda`、`1=sdb`…；RAID 选盘和应答盘都按它 |
+| 磁盘序号 | 0 基序号，`0=sda`、`1=sdb`…（仅映射 `sd*`）；RAID 选盘按它；Kylin 安装时作为 `%pre` 选盘的**优先盘**提示（应答盘/可移动盘/光驱/只读/`iso9660`/小于 1GiB 设备自动排除；默认 `0` 时 `sda` 不可用改用最大候选盘；显式非 `sda` 优先盘不可用时报错中止，不改选其他盘；NVMe 等非 `sd*` 盘无法用 `diskIndex` 指定，默认优先 `sda`，仅当 `sda` 不在候选盘时才由回退逻辑选最大候选盘） |
 | 允许重装 | 命令行里不带 `-Yes` 时会阻止重装；GUI 安装固定带 `-Yes`，只在确认框里提示 |
 | 备注 | 自由文本 |
+| 模板 | 高级模式才显示（精简模式隐藏但保留已填值）；留空跟随计划级模板；填模板 id（如 `kylin-v10sp3-minimal`）让该主机单独使用，保存到 `hosts.csv` 的 `template` 列 |
 
 按钮：
 
@@ -371,15 +376,16 @@ GUI 会自动读写，通常不需要手工编辑；出问题时可以用来核�
 默认位置：CLI 根目录 `config/hosts.csv`。
 
 ```csv
-ip,brand,hostname,diskIndex,allowReinstall,note
-192.168.1.12,H3C,node-012,0,true,机房A-01
-192.168.1.13,H3C,node-013,0,true,机房A-02
+ip,brand,hostname,diskIndex,allowReinstall,note,template
+192.168.1.12,H3C,node-012,0,true,机房A-01,kylin-v10sp3-minimal
+192.168.1.13,H3C,node-013,0,true,机房A-02,
 ```
 
 - `ip` 必填、唯一；
 - `hostname` 安装时必填；
-- `diskIndex` 留空按 `0`；
-- `allowReinstall` 支持 `true/1/yes`。
+- `diskIndex` 留空按 `0`；只映射 `sd*`（`0=sda`、`1=sdb`…，NVMe 等非 `sd*` 盘无法用 `diskIndex` 指定；默认优先 `sda`，仅当 `sda` 不在候选盘时才由回退逻辑选最大候选盘）；Kylin 安装时作为**优先盘**提示：默认/`0` 时 `sda` 不可用（如 OEMDRV 应答盘）自动选最大候选盘，显式指定非 `sda` 盘（`diskIndex>0`）不可用时报错中止、不会改选其他盘（见 5.7）；
+- `allowReinstall` 支持 `true/1/yes`；
+- `template` 可选：填模板 id（如 `kylin-v10sp3-minimal`）让该主机覆盖计划级模板，留空跟随计划级模板；旧 CSV 没有该列照样读取（视为空）。
 
 ### 4.2 deploy.json
 
@@ -403,9 +409,15 @@ ip,brand,hostname,diskIndex,allowReinstall,note
   },
   "windows": {
     "imageName": "Windows Server 2022 SERVERSTANDARD"
+  },
+  "templates": {
+    "kylin": "kylin-v10sp3-desktop",
+    "windows": "windows-server2022"
   }
 }
 ```
+
+- `templates` 可选：保存各 OS 上次选择的模板 id（界面「系统模板」下拉的保存位置），缺失/为空时生成计划使用该 OS 默认模板（kylin=`kylin-v10sp3-desktop`、windows=`windows-server2022`）；`templates` 内其他未知键与根级未知字段原样保留。
 
 ### 4.3 credentials.json
 
@@ -476,6 +488,25 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 - 只点“扫描”，不要点“加入 hosts.csv”，更不要生成计划和安装。
 - `discover` 只探测，不修改任何主机。
 
+### 5.7 中科可控（XorcoreBMC）安装
+
+中科可控 BMC 与 H3C 的差异由工具自动适配，界面操作流程不变，注意以下前提与行为：
+
+- **品牌自动识别**：预检按 BMC 品牌自动选择能力；`XorcoreBMC` 自动走 NFS 介质后端、不套用 H3C 固件门槛（仅记录实际固件版本）。
+- **虚拟介质动态槽位**：按 `MediaTypes` 匹配，真机命中 `CD1`（CD）与 `HD1`（USBStick），动作路径取槽位资源内的 Insert/Eject 动作，无需手工配置。
+- **内置只读 NFSv3 服务端**：复用 `Aoto-DevOps-Gui.exe --nfs-server` 子进程，无需在控制机安装 NFS 服务；控制机防火墙需放行 **TCP/UDP 111、2049、20048**。
+- **`share.unc` 与控制机 IP**：`share.unc` 主机段必须是**控制机 IP**（如 `\\10.0.0.110\OSDEPLOY`）；导出名取 `share.unc` 末段（缺省 `OSDEPLOY`）；文件名与导出名仅允许 `[A-Za-z0-9._-]`，空格/中文会返回 `MEDIA_MOUNT_FAILED`。
+- **RAID 需先在 BIOS 预配**：工具不远程建 RAID；已有可用卷时 RAID 阶段识别为 `UseExisting`，未预配会以 `RAID_*` 明确失败。
+- **Kylin 补丁 ISO（真机必需）**：`XorcoreBMC` 3.30 真机上安装器不会自动加载 `OEMDRV` 上的 `ks.cfg`（停在语言选择页），需在 ISO 路径选择补丁 ISO 副本（`...-ks.iso`，原 ISO 不改）；补丁说明、路径与验证方式见 [operation-manual.md](operation-manual.md) §15.5。
+- **Kylin 目标盘动态选择**：应答盘（卷标 `OEMDRV` 的虚拟 USB，真机在安装器中占 `/dev/sda`）不再被 ks 写死为目标盘；ks 的 `%pre`（bash，`--erroronfail`）在解析主 ks 前排除应答盘、可移动盘、光驱、只读设备（`RO=1`）、`iso9660` 设备与小于 1GiB 的设备（`OEMDRV` 卷标匹配大小写不敏感），分区命令写入 `/tmp/bat-disk.ks` 后由 `%include` 引入。`diskIndex` 是**优先盘**提示（`0`→`sda`、`1`→`sdb`…，只映射 `sd*`）：默认/`0` 时若 `sda` 不可用（例如就是 OEMDRV 应答盘）自动选最大候选盘（如真机 `/dev/sdb` 1.1T RAID 逻辑盘）；显式指定非 `sda` 的盘（`diskIndex>0`）不可用时会输出中文错误并中止安装，**不会改选其他盘**；NVMe 等非 `sd*` 盘无法用 `diskIndex` 指定；默认优先 `sda`，仅当 `sda` 不在候选盘时才由回退逻辑选最大候选盘。多盘环境请先核对盘符/容量再执行（安装会清盘，属破坏性操作）；找不到目标盘时安装器中止并输出中文错误（检测日志 `/tmp/bat-disk-detect.log`）。
+- **Kylin 图形界面**：应答模板 `%packages` 安装 `@^kylin-desktop-environment`（Server with UKUI GUI）并保留 `openssh-server`，`%post` 执行 `systemctl set-default graphical.target`；安装完成后默认进入 UKUI 图形登录界面（需要文本控制台时按 `Ctrl+Alt+F2` 切换）。
+- **挂载成功判据**：`Connected=true`，或 `Inserted=true` 且槽位 `Image` 为空/与请求 URI 匹配（真机 `Connected` 可能持续为 `false`）；命中时日志记 INFO 说明判据。
+- **完成判定回退（无 `BootProgress`）**：`XorcoreBMC` 的 `Systems/1` 不返回 `BootProgress`，自动回退到 AuditLog 判据：`XorcoreBMC` 在 `Start-BatInstall` 启动主机**之前**预读最新 20 条建立基线（流水线采集并通过 `-AuditBaseline` 传入等待函数），其它品牌在首次发现 `BootProgress` 缺失时建立基线；之后按 `EventTimestamp` 去重统计新增的 `BIOS POST complete`（`Message` Trim 后精确匹配），新增 >= 2 且 `PowerState=On`、`BootSourceOverrideEnabled=Disabled`（字段缺失/为空视为满足）判完成；只使用稳定的 `EventTimestamp`（`Created` 每次读取都会变，严禁使用），不与本地时间直接比较。证据/日志说明“XorcoreBMC 无 BootProgress，按 AuditLog BIOS POST complete 新增 2 次判定”。已知限制：依赖 AuditLog `Members` 最新在前且只读前 20 条；BMC 时钟回拨导致新事件 `EventTimestamp` 不晚于基线最大值时可能漏计；该判据是 BMC 侧启发式证据，`DONE_UNVERIFIED` 仍需人工核对。H3C 等返回 `BootProgress` 的品牌保持原判据不变。
+- **超时语义**：等待超时会保留槽位与引导设置便于排查，但 NFS 宿主进程已停止；重试挂载会无条件先 Eject 复位，清理收尾按槽位状态（Connected 或 Inserted）决定是否 Eject。`XorcoreBMC` 超时证据/日志含 `PowerState`、`BootOverrideEnabled`、`BootProgressLastState`（空）、新增 `BIOS POST complete` 次数、最新 `EventTimestamp`、`BootProgress` 是否返回。
+- **多台串行**：NFS 固定端口通过命名互斥串行化，多台 `XorcoreBMC` 并发安装时后一台会等待前一台完成。
+- **清理收尾**：支持 `XorcoreBMC` 按实际存在的槽位逐槽 Eject；单槽失败不阻断其他槽位与引导回落。
+- **GET 重试**：共享层 `Invoke-Rf` 仅对 GET 且连接失败/超时重试，共 3 次尝试（间隔 500ms）；最坏时延约 3 次请求超时 + 1s 间隔（按 30s 超时约 91s）。
+
 ---
 
 ## 6. 状态与结果判定
@@ -493,7 +524,7 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 ### DONE_UNVERIFIED 复核步骤
 
 1. 到 DHCP 服务器或交换机查新系统的 IP，**不要沿用 BMC 地址**。
-2. 登录系统核对：版本、主机名、磁盘布局。
+2. 登录系统核对：版本、主机名、磁盘布局；Kylin 默认应看到 UKUI 图形登录界面（需要文本控制台时按 `Ctrl+Alt+F2` 切换）。
 3. 检查网卡、驱动、RAID/存储、业务配置。
 4. 抽查通过后在台账标注；需要重装时再执行安装。
 
@@ -510,6 +541,7 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 | “安装前凭据校验未通过：share 凭据缺少 user 或 pass” | `share` 段没填 | 在“编辑凭据…”里填控制机 SMB 账号 |
 | “system.sysUser 不能为空 / sysPassword 不能为空” | `system` 段没填 | 补系统账号与口令 |
 | “Kylin 系统要求 system.rootPassword 不能为空” | Kylin 缺少 root 口令 | 补 `rootPassword` |
+| “系统用户名 sysUser 不能为 root（root 口令由 rootPassword 设置）…” | Kylin 的 `system.sysUser` 填了 `root`（root 口令只由 `rootPassword` 设置） | 改用普通用户（默认 `kylin`） |
 | “以下主机缺少凭据：…” | 主机条目没按 IP 建 | 在“编辑凭据…”里逐台补 |
 | “请填写 BMC 账号和口令” | 精简模式下 BMC 账号为空，或新主机既没填口令也没有已存口令 | 填 BMC 账号与口令后重新生成计划 |
 | “请填写系统口令” | 精简模式下系统口令为空且凭据文件里没有已存系统口令 | 填系统口令后重新生成计划 |
@@ -521,10 +553,12 @@ ip,brand,hostname,diskIndex,allowReinstall,note
 | `CREDENTIAL_MISSING` | 凭据缺失、条目名不对、`dpapi:` 跨机器/跨账号解密失败 | 核对条目名；换机/换账号后重新录入口令 |
 | `NEEDS_CONFIRMATION` | 命令行未带 `-Yes`（GUI 固定带 `-Yes`，一般不会出现） | 确认后重跑；GUI 里直接确认 |
 | `FIRMWARE_TOO_OLD` | HDM 固件低于 `minHdm` | 升级固件，或把 `firmware.onUnsupported` 改为 `fallback` |
-| `MEDIA_MOUNT_FAILED` | SMB 共享不可达、445 被拦、共享账号/口令错、UNC 地址错 | 检查 `share.unc`、防火墙 445、`share` 账号权限 |
+| `MEDIA_MOUNT_FAILED` | H3C：SMB 共享不可达、445 被拦、共享账号/口令错、UNC 地址错；XorcoreBMC：控制机未放行 TCP/UDP 111/2049/20048、导出名/绑定 IP 不对、`share.unc` 不是控制机 IP、文件名含空格/中文 | H3C 检查 `share.unc`、防火墙 445、`share` 账号权限；XorcoreBMC 检查防火墙 111/2049/20048、`share.unc` 主机段为控制机 IP、导出名取 `share.unc` 末段（缺省 `OSDEPLOY`）、文件名仅用 `[A-Za-z0-9._-]` |
+| `NFS_HOST_MISSING` | 未找到 NFS 宿主程序（`Aoto-DevOps-Gui.exe`） | 确认 exe 与 `Batch-OSDeploy.ps1` 同目录，或命令行传 `-NfsHostExe` |
+| `NFS_HOST_START_FAILED` | NFS 宿主启动失败：端口 111/2049/20048 被占用或被防火墙拦截、导出根/导出名不合法 | 检查端口占用与防火墙，查看计划目录 `nfs-<ip>.log`、`nfs-ready-<ip>.json`，确认 `share.path` 存在 |
 | `SHARE_NOT_CONFIGURED` | `share.path` 为空、目录不存在、无法确定共享主机地址 | 填绝对路径并确保目录存在；多网卡时手填 `share.unc` |
 | “缺少主机名” | `hosts.csv` 的 `hostname` 为空 | 补主机名后重新生成计划 |
-| `TIMEOUT` | 等待安装完成超时 | 检查电源、引导项、ISO/应答盘；介质默认保留，排查后再 cleanup |
+| `TIMEOUT` | 等待安装完成超时 | 检查电源、引导项、ISO/应答盘；XorcoreBMC 查看日志/证据中的新增 `BIOS POST complete` 次数、最新 `EventTimestamp`、`PowerState` 与 `BootOverrideEnabled`（判定回退见 5.7）；介质默认保留（XorcoreBMC 的 NFS 宿主已停止；重试挂载会无条件先 Eject 复位，cleanup 按槽位状态 Connected 或 Inserted 决定是否 Eject），排查后再 cleanup |
 | `RAID_*` | 建卷参数、槽位、RAID 卡异常 | 检查磁盘槽位、RAID 卡和 `raid.*` 配置 |
 | “已存在同名共享…路径不一致” | 控制机已有同名 SMB 共享指向别处 | 改 `share.unc` 的共享名，或处理旧共享 |
 | “未发现候选 BMC” | 网段/端口/防火墙/凭据问题 | 按 2.3 节排查 |

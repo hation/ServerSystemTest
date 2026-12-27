@@ -128,7 +128,7 @@ public sealed class HostsCsvServiceTests
         var bytes = File.ReadAllBytes(path);
         Assert.Equal(new byte[] { 0xEF, 0xBB, 0xBF }, bytes.Take(3).ToArray());
         Assert.Equal(
-            "ip,brand,hostname,diskIndex,allowReinstall,note",
+            "ip,brand,hostname,diskIndex,allowReinstall,note,template",
             File.ReadAllText(path, Encoding.UTF8).Trim());
         Assert.Empty(new HostsCsvService().Load(path));
     }
@@ -249,7 +249,7 @@ public sealed class HostsCsvServiceTests
         Assert.Equal(string.Empty, reloaded[1].Extra["owner"]);
         Assert.Equal(string.Empty, reloaded[1].Extra["ticket"]);
         Assert.Equal(
-            new[] { "ip", "brand", "hostname", "diskIndex", "allowReinstall", "note", "owner", "ticket" },
+            new[] { "ip", "brand", "hostname", "diskIndex", "allowReinstall", "note", "template", "owner", "ticket" },
             File.ReadAllText(target, Encoding.UTF8).Split('\n')[0].Trim().Split(','));
     }
 
@@ -260,6 +260,63 @@ public sealed class HostsCsvServiceTests
 
         Assert.Throws<FileNotFoundException>(
             () => new HostsCsvService().Load(Path.Combine(temp.Path, "missing.csv")));
+    }
+
+    [Fact]
+    public void LoadParsesTemplateColumn()
+    {
+        using var temp = new TempDirectory();
+        const string csv =
+            "ip,brand,hostname,diskIndex,allowReinstall,note,template\r\n" +
+            "10.0.0.1,H3C,n1,0,true,备注1,kylin-v10sp3-minimal\r\n" +
+            "10.0.0.2,H3C,n2,1,false,,\r\n";
+        var path = temp.WriteText("hosts.csv", csv, Utf8WithBom);
+
+        var hosts = new HostsCsvService().Load(path);
+
+        Assert.Equal(2, hosts.Count);
+        Assert.Equal("kylin-v10sp3-minimal", hosts[0].Template);
+        Assert.Equal(string.Empty, hosts[1].Template);
+    }
+
+    [Fact]
+    public void LoadOldCsvWithoutTemplateColumnLeavesEmptyAndSaveEmitsColumn()
+    {
+        using var temp = new TempDirectory();
+        var source = temp.WriteText(
+            "source.csv",
+            "ip,brand,hostname,diskIndex,allowReinstall,note\n10.0.0.1,H3C,n1,0,true,\n",
+            Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+
+        var service = new HostsCsvService();
+        var hosts = service.Load(source);
+        Assert.Equal(string.Empty, Assert.Single(hosts).Template);
+
+        service.Save(target, hosts);
+
+        var text = File.ReadAllText(target, Encoding.UTF8);
+        Assert.Contains("ip,brand,hostname,diskIndex,allowReinstall,note,template", text);
+        Assert.Contains("10.0.0.1,H3C,n1,0,true,,", text);
+    }
+
+    [Fact]
+    public void SaveThenLoadRoundTripsTemplateValue()
+    {
+        using var temp = new TempDirectory();
+        const string csv =
+            "ip,brand,hostname,diskIndex,allowReinstall,note,template\r\n" +
+            "10.0.0.1,H3C,n1,0,true,备注,kylin-v10sp3-minimal\r\n";
+        var source = temp.WriteText("source.csv", csv, Utf8WithBom);
+        var target = Path.Combine(temp.Path, "hosts.csv");
+        var service = new HostsCsvService();
+
+        var loaded = service.Load(source);
+        service.Save(target, loaded);
+
+        var reloaded = Assert.Single(service.Load(target));
+        Assert.Equal("kylin-v10sp3-minimal", reloaded.Template);
+        Assert.Contains("kylin-v10sp3-minimal", File.ReadAllText(target, Encoding.UTF8));
     }
 
     private sealed class TempDirectory : IDisposable

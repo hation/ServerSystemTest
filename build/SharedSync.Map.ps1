@@ -7,7 +7,6 @@
 #   shared/powershell/H3C-Redfish-Lib.ps1          -> h3c-bios-config/scripts/*、aoto-dev-ops/vendor/*
 #   shared/powershell/H3C-Brand-Lib.ps1            -> h3c-bios-config/scripts/*、aoto-dev-ops/vendor/*
 #   shared/powershell/brands/*                     -> h3c-bios-config/scripts/brands/、aoto-dev-ops/vendor/brands/
-#                                                     aoto-dev-ops/gui/brands/h3c.brand.json（仅该文件）
 #   shared/powershell/discovery/Invoke-HdmDiscovery.ps1   -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
 #   shared/powershell/discovery/HdmDiscovery.contract.md  -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
 #   shared/powershell/discovery/Invoke-HdmDhcpDiscovery.ps1 -> h3c-bios-config/scripts/discovery/*、aoto-dev-ops/components/HdmDiscovery/*
@@ -17,6 +16,8 @@
 #   shared/powershell/bios-targets.json            -> h3c-bios-config/scripts/bios-targets.json、aoto-dev-ops/vendor/bios-targets.json
 #   shared/powershell/bios-profiles/*              -> h3c-bios-config/scripts/bios-profiles/、aoto-dev-ops/vendor/bios-profiles/
 # 不物化：无（bios-targets.json 与 bios-profiles/** 已提升为 shared canonical）
+# 注意：aoto-dev-ops/gui/brands/*.brand.json 是 GUI 层自有清单（GUI schema：id/displayName/aliases/...，
+#       与 shared/powershell/brands/* 的 vendor profile 格式不同），由 GUI 侧手工维护，禁止再加回本映射。
 
 # canonical 源根（相对仓库根）
 $SharedSync_SharedRel = 'shared\powershell'
@@ -45,7 +46,7 @@ $SharedSync_SingleFileMap = @(
     @{ Name = 'batch\Invoke-HdmBatchApply.ps1'; Label = 'aoto-dev-ops/components/HdmBatch'; TargetRel = 'aoto-dev-ops\components\HdmBatch\Invoke-HdmBatchApply.ps1' }
 )
 
-# 品牌目录映射：canonical <SharedSync_BrandDirRel>/* 展开到整目录目标 / 单文件目标
+# 品牌目录映射：canonical <SharedSync_BrandDirRel>/* 展开到整目录目标
 $SharedSync_BrandDirRel = 'brands'
 
 # 品牌整目录目标：canonical brands/* -> 目标目录（保持原文件名）
@@ -53,9 +54,6 @@ $SharedSync_BrandTargetDirs = @(
     @{ Label = 'h3c-bios-config/scripts/brands'; Rel = 'h3c-bios-config\scripts\brands' }
     @{ Label = 'aoto-dev-ops/vendor/brands';     Rel = 'aoto-dev-ops\vendor\brands' }
 )
-
-# 品牌单文件目标：canonical brands/<Only> -> 单个目标文件
-$SharedSync_BrandSingleTarget = @{ Label = 'aoto-dev-ops/gui/brands'; Rel = 'aoto-dev-ops\gui\brands\h3c.brand.json'; Only = 'h3c.brand.json' }
 
 # 其它整目录映射：canonical <DirRel>/* -> 目标目录（保持原文件名，仅顶层文件）
 $SharedSync_DirMap = @(

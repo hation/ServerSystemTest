@@ -7,7 +7,7 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.2.8）
+  VERSION                   # 版本号（1.4.0）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）
@@ -22,7 +22,7 @@ aoto-dev-ops/
 ## 前置条件
 
 - Windows PowerShell 5.1，使用管理员权限运行。
-- 控制机可访问 H3C HDM/BMC 管理网；需要时开放 SMB/TCP 445。
+- 控制机可访问 H3C/中科可控 BMC 管理网；需要时开放 SMB/TCP 445。
 - HDM 固件不低于 `3.31`（HD 虚拟介质要求，可在 `deploy.json` 中通过 `firmware.minHdm` 调整）。
 - 准备 ISO、`hosts.csv` 白名单、可选 `deploy.json` 与 `credentials.json`。
 - ISO 必须放在 `share.path` 目录内，并保持原文件名（部署时只按文件名拼 `cifs://` URI）；不在共享目录内会在 `prepare` 阶段直接报错。
@@ -72,6 +72,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 `gui/` 提供 WPF 图形界面（连接、发现、主机与计划、执行、账号、日志 6 个页签），最终仍调用同一个 `Batch-OSDeploy.ps1`；安装逻辑、白名单与安全约束全部保留在 CLI。
 
 - 获取：解压 `dist/aoto-dev-ops-gui-v<version>.zip`，以管理员身份运行 `Aoto-DevOps-Gui.exe`。exe 与 `Batch-OSDeploy.ps1` 同目录，品牌清单位于 `gui/brands/`。
+- 精简模式：「主机与计划」页默认只显示必填项：主机名、操作系统、ISO、主机 BMC 账号/口令、系统口令（新系统用户名默认 `kylin`，可改）；共享目录/共享地址/输出目录/共享账号由工具自动推导或自动准备；展开「高级设置」即回到手工优先的高级模式。
+- 发现页：H3C 与中科可控（XorcoreBMC）候选默认勾选，其他品牌需手动勾选；安装链路当前支持 H3C 与中科可控（XorcoreBMC，待真机安装验证），其他品牌仅能发现。
 - 首次启动：自动向上探测 `Batch-OSDeploy.ps1` 与品牌目录；失败时在“连接”页手动选择脚本与 `powershell.exe`。
 - 环境检查：“连接”页的“环境检查”校验 PowerShell、CLI 脚本、输出目录写权限与 Windows/DPAPI 环境，未通过项以红色列出。
 - 配置：默认读取 CLI 根目录 `config/hosts.csv`、`deploy.json`、`credentials.json`；界面设置保存在 `%AppData%\AotoDevOpsGui\settings.json`，日志在 `%AppData%\AotoDevOpsGui\app.log`。
@@ -85,7 +87,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Batch-OSDeploy.ps1 `
 | 子命令 | 主要参数 | 说明 |
 | --- | --- | --- |
 | `help` | 无 | 显示帮助，退出码恒为 0 |
-| `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用共享发现组件（由 `shared/` 物化到 `components/HdmDiscovery/`）扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，结果仅 H3C 默认勾选 |
+| `discover` | `-User` `-Pass` `-Subnets` `-Ports` `-TimeoutSec` `-Brands` `-Json` | 复用共享发现组件（由 `shared/` 物化到 `components/HdmDiscovery/`）扫描本机网段或指定 CIDR/IP；默认不按品牌过滤，候选带品牌字段（如 H3C、中科可控 `XorcoreBMC`），勾选规则在 GUI 侧 |
 | `prepare` | `-Os` `-Iso` `-Hosts` `-OutputDir` `-Profile` `-CredentialsFile` `-Json` | 只校验并生成计划；ISO 须在 `share.path` 内，Windows 会挂载 ISO 校验 `install.wim` 索引；不生成应答盘、不创建共享 |
 | `install` | `-Plan` `-Concurrency` `-InstallTimeoutSec` `-Yes` `-OnlyFailed` `-StopOnError` `-Json` | 按计划安装；每台结果写入计划与 journal |
 | `status` | `-Plan` `-Json` | 读取计划与 `journal.jsonl` 汇总状态，不连 BMC |
@@ -147,9 +149,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\gui\pack-gui.ps1
 - `dist/aoto-dev-ops-gui.zip`
 - `dist/aoto-dev-ops-gui-v<version>.zip`
 
-zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`（含 `brands/` 品牌 profile）、`components/HdmDiscovery/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/h3c.brand.json`。
+zip 根目录为 `Batch-OSDeploy.ps1`，包含 `scripts/`、`templates/`、`config/*.sample.*`、`vendor/`（含 `brands/` 品牌 profile）、`components/HdmDiscovery/`、`docs/operation-manual.md`、`README.md`、`VERSION`；不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/` 与任何真实凭据。GUI 包在此基础上增加 `Aoto-DevOps-Gui.exe` 与 `gui/brands/`（`h3c.brand.json`、`xorcore.brand.json` 两份 GUI 品牌清单）。
 
-- `vendor/`、`components/HdmDiscovery/{Invoke-HdmDiscovery.ps1,HdmDiscovery.contract.md}` 与 `gui/brands/h3c.brand.json` 均为由 `build/Sync-Shared.ps1` 从仓库根 `shared/` 物化的**生成物**，请勿手工修改；如需改动请修改 `shared/` 后重新运行 `build/Sync-Shared.ps1` 物化。
+- `vendor/`、`components/HdmDiscovery/` 下的共享件均由 `build/Sync-Shared.ps1` 从仓库根 `shared/` 物化而来，是**生成物**，请勿手工修改；如需改动请修改 `shared/` 后重新运行 `build/Sync-Shared.ps1` 物化。仓库内共享物化合计 78 项（h3c 与 aoto 两侧全部目标）：10 个单文件 canonical × 2 个目标（20 项）+ `brands/` 12 个文件 × 2 个目标（24 项）+ `bios-profiles/` 17 个文件 × 2 个目标（34 项），本工具只占其中一部分。
+- `gui/brands/*.brand.json`（`h3c.brand.json`、`xorcore.brand.json`）是 **GUI 层自有清单**（GUI 清单格式 `id/displayName/aliases/...`，与 `shared/powershell/brands/` 的 vendor profile 格式不同），由 GUI 侧手工维护，不由 `Sync-Shared` 物化。
 
 ## 安全说明
 

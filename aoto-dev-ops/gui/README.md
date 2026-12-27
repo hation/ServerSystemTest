@@ -9,7 +9,7 @@
 - Windows 10/11 x64 或 Windows Server 2019+，管理员权限运行（应用清单声明了 `requireAdministrator`）。
 - 开发/构建：.NET 8 SDK（含 Windows Desktop 运行时）。
 - 运行发布包：无需安装 .NET（self-contained win-x64 单文件）。
-- 控制机需满足 CLI 的前置条件：可访问 H3C HDM/BMC 管理网、HDM 固件 ≥ `3.31`、需要时开放 SMB/TCP 445 等，详见上级目录 [README](../README.md) 与 [操作手册](../docs/operation-manual.md)。
+- 控制机需满足 CLI 的前置条件：可访问 H3C/中科可控 BMC 管理网、HDM 固件 ≥ `3.31`、需要时开放 SMB/TCP 445 等，详见上级目录 [README](../README.md) 与 [操作手册](../docs/operation-manual.md)。
 
 ## 源码目录
 
@@ -18,7 +18,8 @@ gui/
   AotoDevOpsGui.sln            # 解决方案
   run-gui-tests.ps1            # 测试入口（默认单元测试，-Integration 只跑集成测试）
   pack-gui.ps1                 # 发布并打包 dist/aoto-dev-ops-gui*.zip
-  brands/h3c.brand.json        # 品牌清单（运行时按主机品牌校验/生成字段）
+  brands/h3c.brand.json        # H3C 品牌清单（GUI 自有清单，手工维护）
+  brands/xorcore.brand.json    # 中科可控（XorcoreBMC）品牌清单（GUI 自有清单，手工维护）
   src/AotoDevOpsGui/           # WPF 应用（视图、对话框、AppState）
   src/AotoDevOpsGui.Core/      # CLI 调用、配置、解析、凭据、日志等核心逻辑
   tests/AotoDevOpsGui.Tests/   # 单元测试与标记为 Integration 的集成测试
@@ -87,8 +88,11 @@ config/hosts.sample.csv
 vendor/H3C-Redfish-Lib.ps1
 vendor/H3C-Brand-Lib.ps1
 docs/operation-manual.md
-gui/brands/h3c.brand.json        # 对应 gui/brands 候选路径
+gui/brands/h3c.brand.json        # H3C 品牌清单（GUI 自有清单，手工维护）
+gui/brands/xorcore.brand.json    # 中科可控（XorcoreBMC）品牌清单（GUI 自有清单，手工维护）
 ```
+
+> `gui/brands/*.brand.json` 是 GUI 层自有清单（`id/displayName/aliases/...` 格式），与 `shared/powershell/brands/` 的 vendor profile 不同，不由 `build/Sync-Shared.ps1` 物化；改品牌下拉请直接维护本目录。
 
 不包含 `tests/`、`docs/superpowers/`、`.superpowers/`、`dist/`、`outputs/`、`*.bak*`、`credentials.json`、真实 `hosts.csv`/`plan-*.json`/`journal.jsonl`，也不包含带本机路径的 `appsettings.json`。
 
@@ -97,7 +101,7 @@ gui/brands/h3c.brand.json        # 对应 gui/brands 候选路径
 - 应用设置：`%AppData%\AotoDevOpsGui\settings.json`（含 CLI/PowerShell 路径、输出目录、最近计划等，不保存口令）。
 - 运行日志：`%AppData%\AotoDevOpsGui\app.log`（5 MB 滚动，保留 3 份，写入前脱敏）。
 - 默认配置目录：CLI 根目录下的 `config/`，即 `hosts.csv`、`deploy.json`、`credentials.json`；也可在界面中显式指定。
-- 计划输出：在“主机与计划”页选择输出目录，生成 `plan-<planId>.json`、`journal.jsonl`、`summary.csv`、`summary.md`。
+- 计划输出：精简模式下每次生成计划自动新建 `outputs\run-<时间戳>`；高级模式在“主机与计划”页手工选择输出目录。生成 `plan-<planId>.json`、`journal.jsonl`、`summary.csv`、`summary.md`。
 - 连接页的 BMC 口令只保存在内存，关闭应用即失效，不写入设置、日志或计划。
 
 ### 凭据与 DPAPI

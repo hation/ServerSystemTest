@@ -349,7 +349,7 @@ public partial class DiscoverView : UserControl
 
         _rows.Clear();
 
-        // 候选行：复用既有 DiscoverRowBuilder（仅 H3C 默认勾选）。
+        // 候选行：复用既有 DiscoverRowBuilder（H3C 与 XorcoreBMC 默认勾选）。
         foreach (var row in DiscoverRowBuilder.Build(outcome.Result))
         {
             _rows.Add(row);

@@ -262,7 +262,8 @@ try {
             'vendor/brands/_default.brand.json',
             'vendor/brands/dell.brand.ps1',
             'components/HdmDiscovery/Invoke-HdmDiscovery.ps1',
-            'gui/brands/h3c.brand.json'
+            'gui/brands/h3c.brand.json',
+            'gui/brands/xorcore.brand.json'
         )
         foreach ($requiredEntry in $required) {
             if ($entries -notcontains $requiredEntry) {

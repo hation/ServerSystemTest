@@ -4,7 +4,7 @@ namespace AotoDevOpsGui.Core.Models;
 
 /// <summary>
 /// 把 <see cref="DiscoverResult"/> 转成结果表行：<c>scanned</c> 为空时由候选合成行（兼容旧 CLI），
-/// 否则按 <c>ip+port</c> 关联候选；只有候选行可选，默认仅勾选 H3C。
+/// 否则按 <c>ip+port</c> 关联候选；只有候选行可选，默认勾选 H3C 与 XorcoreBMC。
 /// </summary>
 public static class DiscoverRowBuilder
 {
@@ -46,7 +46,7 @@ public static class DiscoverRowBuilder
             StatusText = MapStatus("open"),
             IsCandidate = true,
             CanSelect = true,
-            IsSelected = IsH3C(candidate.Brand),
+            IsSelected = IsAutoSelectedBrand(candidate.Brand),
         };
 
     private static DiscoverRow FromScan(DiscoverScan scan, DiscoverCandidate? candidate)
@@ -63,7 +63,7 @@ public static class DiscoverRowBuilder
             StatusText = MapStatus(scan.State),
             IsCandidate = candidate is not null,
             CanSelect = candidate is not null,
-            IsSelected = candidate is not null && IsH3C(candidate.Brand),
+            IsSelected = candidate is not null && IsAutoSelectedBrand(candidate.Brand),
         };
 
     private static string MapStatus(string state)
@@ -75,6 +75,8 @@ public static class DiscoverRowBuilder
             _ => "异常",
         };
 
-    private static bool IsH3C(string brand)
-        => brand.Equals("H3C", StringComparison.OrdinalIgnoreCase);
+    /// <summary>可默认勾选的品牌：H3C 与中科可控（XorcoreBMC）。</summary>
+    private static bool IsAutoSelectedBrand(string brand)
+        => string.Equals(brand, "H3C", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(brand, "XorcoreBMC", StringComparison.OrdinalIgnoreCase);
 }

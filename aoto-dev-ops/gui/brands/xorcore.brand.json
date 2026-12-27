@@ -1,0 +1,8 @@
+{
+  "id": "XorcoreBMC",
+  "displayName": "中科可控（XorcoreBMC）",
+  "aliases": ["XorcoreBMC", "Xorcore", "中科可控", "Sugon", "GreatWall"],
+  "discover": true,
+  "defaultFirmwareMin": "",
+  "vendorLib": "vendor/H3C-Redfish-Lib.ps1"
+}

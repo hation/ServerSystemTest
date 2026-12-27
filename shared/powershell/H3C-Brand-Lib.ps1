@@ -169,7 +169,7 @@ function Test-RfOemSubPath {
     return $true
 }
 
-# 品牌识别。优先级：Override → OEM 键 → Manufacturer 正则 → Model/Product 正则 → System Id 正则 → Unknown。
+# 品牌识别。优先级：Override → 强证据 OEM 子路径（requiresOemSubPath）→ Manufacturer 正则 → Model/Product 正则 → OEM 键兜底 → System Id 正则 → Unknown。
 # 完全由 brands/*.brand.json 的 identity 驱动：新增品牌只需加 profile，不改本函数。
 # 参数允许为 $null；文档可以是 PSCustomObject 或字典。
 function Resolve-RfBrand {
@@ -187,52 +187,47 @@ function Resolve-RfBrand {
     }
 
     $entries = @(Get-RfBrandProfileEntries)
+    $docs = @($RootDoc, $SystemDoc, $ManagerDoc)
 
-    # 1) OEM 键：Root → System → Manager；命中 identity.oemKeys，并用 requiresOemSubPath /
-    #    excludesOemSubPath 消歧（H3C 与 XorcoreBMC 同用 BMC 键：含 Fru → XorcoreBMC，否则 H3C）。
-    foreach ($doc in @($RootDoc, $SystemDoc, $ManagerDoc)) {
-        if ($null -eq $doc) { continue }
-        $oem = Get-JsonPropertyValue -Object $doc -Name 'Oem'
-        if ($null -eq $oem) { continue }
-        $names = New-Object System.Collections.Generic.List[string]
-        $values = @{}
-        if ($oem -is [System.Collections.IDictionary]) {
-            foreach ($k in $oem.Keys) {
-                $n = [string]$k
-                [void]$names.Add($n)
-                $values[$n.ToLowerInvariant()] = $oem[$k]
+    # 1) 强证据 OEM 子路径：遍历 requiresOemSubPath 非空的 profile，任一文档的 Oem 键命中
+    #    identity.oemKeys 且子路径满足（如 Oem.BMC.Fru）即直接判该品牌，优先于文本与 OEM 键兜底；
+    #    避免中科可控（Oem.BMC 无 Fru）先被 H3C 的 Oem.BMC 抢先。
+    foreach ($entry in $entries) {
+        $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
+        if ($null -eq $identity) { continue }
+        $requires = [string](Get-JsonPropertyValue -Object $identity -Name 'requiresOemSubPath')
+        if ([string]::IsNullOrWhiteSpace($requires)) { continue }
+        $keys = @(Get-JsonPropertyValue -Object $identity -Name 'oemKeys')
+        foreach ($doc in $docs) {
+            if ($null -eq $doc) { continue }
+            $oem = Get-JsonPropertyValue -Object $doc -Name 'Oem'
+            if ($null -eq $oem) { continue }
+            $names = New-Object System.Collections.Generic.List[string]
+            $values = @{}
+            if ($oem -is [System.Collections.IDictionary]) {
+                foreach ($k in $oem.Keys) {
+                    $n = [string]$k
+                    [void]$names.Add($n)
+                    $values[$n.ToLowerInvariant()] = $oem[$k]
+                }
+            } else {
+                foreach ($p in $oem.PSObject.Properties) {
+                    [void]$names.Add($p.Name)
+                    $values[$p.Name.ToLowerInvariant()] = $p.Value
+                }
             }
-        } else {
-            foreach ($p in $oem.PSObject.Properties) {
-                [void]$names.Add($p.Name)
-                $values[$p.Name.ToLowerInvariant()] = $p.Value
-            }
-        }
-        foreach ($n in $names) {
-            $oemValue = $values[$n.ToLowerInvariant()]
-            foreach ($entry in $entries) {
-                $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
-                if ($null -eq $identity) { continue }
-                $keys = @(Get-JsonPropertyValue -Object $identity -Name 'oemKeys')
+            foreach ($n in $names) {
                 $keyHit = $false
                 foreach ($k in $keys) {
                     if ($null -ne $k -and ([string]$k) -ieq $n) { $keyHit = $true; break }
                 }
                 if (-not $keyHit) { continue }
-                $requires = [string](Get-JsonPropertyValue -Object $identity -Name 'requiresOemSubPath')
-                if (-not [string]::IsNullOrWhiteSpace($requires)) {
-                    if (-not (Test-RfOemSubPath -Object $oemValue -Path $requires)) { continue }
-                }
-                $excludes = [string](Get-JsonPropertyValue -Object $identity -Name 'excludesOemSubPath')
-                if (-not [string]::IsNullOrWhiteSpace($excludes)) {
-                    if (Test-RfOemSubPath -Object $oemValue -Path $excludes) { continue }
-                }
-                return $entry.Brand
+                if (Test-RfOemSubPath -Object $values[$n.ToLowerInvariant()] -Path $requires) { return $entry.Brand }
             }
         }
     }
 
-    # 2) 制造商/型号文本正则，两阶段：
+    # 2) 厂商/型号文本正则，两阶段：
     #    第一轮只用制造商文本（Manager.Manufacturer、System.Manufacturer、Root.Vendor）匹配各 profile 的
     #    manufacturerPatterns，全部未命中再进入第二轮用全部型号文本（System.Model、System.Product、
     #    Root.Product、Manager.Model）匹配 modelPatterns。
@@ -272,7 +267,50 @@ function Resolve-RfBrand {
         }
     }
 
-    # 3) System Id 正则（profile identity.systemIdPatterns；resource 的 idPattern 只用于选资源）
+    # 3) OEM 键兜底：Root → System → Manager；命中 identity.oemKeys 即判该品牌。
+    #    跳过 requiresOemSubPath 非空的 profile（已在步骤 1 处理）；excludesOemSubPath 仍生效
+    #    （H3C 与 XorcoreBMC 同用 BMC 键：无 Fru 时判 H3C）。
+    foreach ($doc in $docs) {
+        if ($null -eq $doc) { continue }
+        $oem = Get-JsonPropertyValue -Object $doc -Name 'Oem'
+        if ($null -eq $oem) { continue }
+        $names = New-Object System.Collections.Generic.List[string]
+        $values = @{}
+        if ($oem -is [System.Collections.IDictionary]) {
+            foreach ($k in $oem.Keys) {
+                $n = [string]$k
+                [void]$names.Add($n)
+                $values[$n.ToLowerInvariant()] = $oem[$k]
+            }
+        } else {
+            foreach ($p in $oem.PSObject.Properties) {
+                [void]$names.Add($p.Name)
+                $values[$p.Name.ToLowerInvariant()] = $p.Value
+            }
+        }
+        foreach ($n in $names) {
+            $oemValue = $values[$n.ToLowerInvariant()]
+            foreach ($entry in $entries) {
+                $identity = Get-JsonPropertyValue -Object $entry.Profile -Name 'identity'
+                if ($null -eq $identity) { continue }
+                $requires = [string](Get-JsonPropertyValue -Object $identity -Name 'requiresOemSubPath')
+                if (-not [string]::IsNullOrWhiteSpace($requires)) { continue }
+                $keys = @(Get-JsonPropertyValue -Object $identity -Name 'oemKeys')
+                $keyHit = $false
+                foreach ($k in $keys) {
+                    if ($null -ne $k -and ([string]$k) -ieq $n) { $keyHit = $true; break }
+                }
+                if (-not $keyHit) { continue }
+                $excludes = [string](Get-JsonPropertyValue -Object $identity -Name 'excludesOemSubPath')
+                if (-not [string]::IsNullOrWhiteSpace($excludes)) {
+                    if (Test-RfOemSubPath -Object $oemValue -Path $excludes) { continue }
+                }
+                return $entry.Brand
+            }
+        }
+    }
+
+    # 4) System Id 正则（profile identity.systemIdPatterns；resource 的 idPattern 只用于选资源）
     $sysId = ''
     if ($null -ne $SystemDoc) {
         $idVal = Get-JsonPropertyValue -Object $SystemDoc -Name 'Id'

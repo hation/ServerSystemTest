@@ -34,6 +34,106 @@ public sealed class DiscoverRowBuilderTests
     }
 
     [Fact]
+    public void Build_DefaultSelectsH3CAndXorcoreBMC()
+    {
+        var result = new DiscoverResult
+        {
+            Candidates = new[]
+            {
+                Candidate("10.9.9.25", "H3C"),
+                Candidate("10.9.9.26", "XorcoreBMC"),
+                Candidate("10.9.9.27", "Dell"),
+            },
+            Scanned = new[]
+            {
+                Scan("10.9.9.25", 443, "open", "H3C"),
+                Scan("10.9.9.26", 443, "open", "XorcoreBMC"),
+                Scan("10.9.9.27", 443, "open", "Dell"),
+            },
+        };
+
+        var rows = DiscoverRowBuilder.Build(result);
+
+        var h3c = Assert.Single(rows, r => r.Ip == "10.9.9.25");
+        Assert.True(h3c.IsSelected);
+
+        var xorcore = Assert.Single(rows, r => r.Ip == "10.9.9.26");
+        Assert.True(xorcore.IsSelected);
+
+        var dell = Assert.Single(rows, r => r.Ip == "10.9.9.27");
+        Assert.False(dell.IsSelected);
+    }
+
+    [Fact]
+    public void Build_DefaultSelectsXorcoreBMCInLegacyResult()
+    {
+        var result = new DiscoverResult
+        {
+            Candidates = new[]
+            {
+                Candidate("10.9.9.26", "xorcorebmc"),
+                Candidate("10.9.9.27", "Dell"),
+            },
+        };
+
+        var rows = DiscoverRowBuilder.Build(result);
+
+        Assert.True(Assert.Single(rows, r => r.Ip == "10.9.9.26").IsSelected);
+        Assert.False(Assert.Single(rows, r => r.Ip == "10.9.9.27").IsSelected);
+    }
+
+    [Fact]
+    public void Build_NullOrEmptyBrandDoesNotThrowAndNotSelected()
+    {
+        // 旧 CLI 兼容路径（由候选合成行）。
+        var legacy = new DiscoverResult
+        {
+            Candidates = new[]
+            {
+                Candidate("10.9.9.28", null!),
+                Candidate("10.9.9.29", string.Empty),
+            },
+        };
+
+        var legacyRows = DiscoverRowBuilder.Build(legacy);
+        Assert.Equal(2, legacyRows.Count);
+        Assert.All(legacyRows, r =>
+        {
+            Assert.False(r.IsSelected);
+            Assert.True(r.CanSelect);
+        });
+
+        // 正常路径（候选与扫描行的品牌均为 null / 空串）。
+        var result = new DiscoverResult
+        {
+            Candidates = new[]
+            {
+                Candidate("10.9.9.28", null!),
+                Candidate("10.9.9.29", string.Empty),
+                Candidate("10.9.9.30", "H3C"),
+            },
+            Scanned = new[]
+            {
+                Scan("10.9.9.28", 443, "open", null!),
+                Scan("10.9.9.29", 443, "open", string.Empty),
+                Scan("10.9.9.30", 443, "open", "H3C"),
+            },
+        };
+
+        var rows = DiscoverRowBuilder.Build(result);
+
+        var nullBrand = Assert.Single(rows, r => r.Ip == "10.9.9.28");
+        Assert.False(nullBrand.IsSelected);
+        Assert.True(nullBrand.CanSelect);
+
+        var emptyBrand = Assert.Single(rows, r => r.Ip == "10.9.9.29");
+        Assert.False(emptyBrand.IsSelected);
+        Assert.True(emptyBrand.CanSelect);
+
+        Assert.True(Assert.Single(rows, r => r.Ip == "10.9.9.30").IsSelected);
+    }
+
+    [Fact]
     public void Build_ClosedAndFilteredRowsCannotSelect()
     {
         var result = new DiscoverResult

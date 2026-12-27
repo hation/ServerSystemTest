@@ -1,0 +1,8 @@
+{
+  "id": "H3C",
+  "displayName": "H3C（HDM）",
+  "aliases": ["H3C", "HDM"],
+  "discover": true,
+  "defaultFirmwareMin": "3.31",
+  "vendorLib": "vendor/H3C-Redfish-Lib.ps1"
+}

@@ -31,7 +31,13 @@ $cases = @(
     @{ Name = 'Lenovo via ThinkSystem';  Root = $null; System = @{ Id = '1'; Manufacturer = 'Lenovo'; Product = 'ThinkSystem SR650' }; Manager = $null; Expected = 'Lenovo' },
     @{ Name = 'Dell via System Id';      Root = $null; System = @{ Id = 'System.Embedded.1' }; Manager = $null; Expected = 'Dell' },
     @{ Name = 'Inspur via System Id';    Root = $null; System = @{ Id = 'System1' }; Manager = $null; Expected = 'Inspur' },
-    @{ Name = 'Unknown';                 Root = @{ RedfishVersion = '1.0.0' }; System = @{ Id = 'XYZ'; Manufacturer = 'ACME'; Product = 'Box' }; Manager = $null; Expected = 'Unknown' }
+    @{ Name = 'Unknown';                 Root = @{ RedfishVersion = '1.0.0' }; System = @{ Id = 'XYZ'; Manufacturer = 'ACME'; Product = 'Box' }; Manager = $null; Expected = 'Unknown' },
+    @{ Name = 'Xorcore via Root Oem.BMC + 中科可控 Manufacturer'; Root = @{ Oem = @{ BMC = @{} } }; System = @{ Id = '1'; Manufacturer = '中科可控' }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Xorcore via Root Oem.BMC + GreatWall Manufacturer'; Root = @{ Oem = @{ BMC = @{} } }; System = @{ Id = '1'; Manufacturer = 'GreatWall' }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Xorcore via Root Oem.BMC + Sugon Manufacturer'; Root = @{ Oem = @{ BMC = @{} } }; System = @{ Id = '1'; Manufacturer = 'Sugon' }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Xorcore via 中科可控 text only'; Root = $null; System = @{ Id = '1'; Manufacturer = '中科可控'; Product = 'R6240H0' }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'Xorcore via Root-side Oem.BMC.Fru'; Root = @{ Oem = @{ BMC = @{ Fru = @{ '@odata.id' = '/redfish/v1/Systems/1/FruInfo' } } } }; System = @{ Id = '1'; Manufacturer = 'H3C' }; Manager = $null; Expected = 'XorcoreBMC' },
+    @{ Name = 'H3C via Oem.BMC no text'; Root = @{ Oem = @{ BMC = @{} } }; System = @{ Id = '1' }; Manager = $null; Expected = 'H3C' }
 )
 foreach ($c in $cases) {
     $actual = Resolve-RfBrand -RootDoc (New-Doc $c.Root) -SystemDoc (New-Doc $c.System) -ManagerDoc (New-Doc $c.Manager)

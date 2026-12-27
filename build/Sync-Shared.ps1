@@ -14,7 +14,6 @@
                                                        aoto-dev-ops/vendor/H3C-Brand-Lib.ps1
       shared/powershell/brands/*                     -> h3c-bios-config/scripts/brands/
                                                        aoto-dev-ops/vendor/brands/
-                                                       aoto-dev-ops/gui/brands/h3c.brand.json（仅该文件）
       shared/powershell/discovery/Invoke-HdmDiscovery.ps1
                                                      -> h3c-bios-config/scripts/discovery/Invoke-HdmDiscovery.ps1
                                                         aoto-dev-ops/components/HdmDiscovery/Invoke-HdmDiscovery.ps1
@@ -60,7 +59,6 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $shared           = Join-Path $repoRoot $SharedSync_SharedRel
 $singleFileMap    = $SharedSync_SingleFileMap
 $brandTargetDirs  = $SharedSync_BrandTargetDirs
-$brandSingleTarget = $SharedSync_BrandSingleTarget
 
 function New-Op {
     param([string]$Label, [string]$Source, [string]$TargetRel)
@@ -98,9 +96,6 @@ if ($brandFiles.Count -eq 0) {
 foreach ($bf in $brandFiles) {
     foreach ($t in $brandTargetDirs) {
         [void]$operations.Add((New-Op -Label $t.Label -Source $bf.FullName -TargetRel (Join-Path $t.Rel $bf.Name)))
-    }
-    if ($bf.Name -eq $brandSingleTarget.Only) {
-        [void]$operations.Add((New-Op -Label $brandSingleTarget.Label -Source $bf.FullName -TargetRel $brandSingleTarget.Rel))
     }
 }
 

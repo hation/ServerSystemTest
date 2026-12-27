@@ -68,12 +68,6 @@ foreach ($bf in $brandFiles) {
             Target = (Join-Path $repoRoot (Join-Path $t.Rel $bf.Name))
         })
     }
-    if ($bf.Name -eq $SharedSync_BrandSingleTarget.Only) {
-        [void]$operations.Add([pscustomobject]@{
-            Source = $bf.FullName
-            Target = (Join-Path $repoRoot $SharedSync_BrandSingleTarget.Rel)
-        })
-    }
 }
 
 # 3) 其它目录映射

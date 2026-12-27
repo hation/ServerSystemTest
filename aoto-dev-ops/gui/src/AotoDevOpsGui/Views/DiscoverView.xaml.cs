@@ -47,6 +47,14 @@ public partial class DiscoverView : UserControl
         state.BusyChanged += OnBusyChanged;
         CandidatesGrid.ItemsSource = _rows;
 
+        // 品牌筛选：默认「所有品牌」，仅当已存品牌命中时才预选该品牌。
+        BrandCombo.ItemsSource = new[] { new BrandOption { Id = "", DisplayName = "所有品牌" } }
+            .Concat(state.Brands.All.Select(brand => new BrandOption { Id = brand.Id, DisplayName = brand.DisplayName }))
+            .ToList();
+        BrandCombo.SelectedValue = state.Brands.Find(state.Settings.LastSelectedBrand) is null
+            ? string.Empty
+            : state.Settings.LastSelectedBrand;
+
         if (string.IsNullOrWhiteSpace(RangesBox.Text))
         {
             var subnets = LocalSubnetProvider.GetLocalSubnets();
@@ -55,6 +63,25 @@ public partial class DiscoverView : UserControl
                 RangesBox.Text = string.Join(",", subnets);
             }
         }
+    }
+
+    /// <summary>品牌变化即改即存（仅写 settings.json，无口令风险）。</summary>
+    private void OnBrandSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_state is null)
+        {
+            return;
+        }
+
+        _state.Settings.LastSelectedBrand = BrandCombo.SelectedValue as string ?? string.Empty;
+        _state.SaveSettings();
+    }
+
+    /// <summary>解析品牌筛选：空=所有品牌（不传 -Brands）；否则只探测选中的单个品牌。</summary>
+    private string[]? ResolveBrands()
+    {
+        var id = BrandCombo.SelectedValue as string;
+        return string.IsNullOrEmpty(id) ? null : new[] { id };
     }
 
     private async void OnDiscoverClick(object sender, RoutedEventArgs e)
@@ -118,7 +145,7 @@ public partial class DiscoverView : UserControl
             var options = new ProcessRunnerOptions { Timeout = TimeSpan.FromMinutes(10) };
             var result = await client.DiscoverAsync(
                 user,
-                brands: null,
+                brands: ResolveBrands(),
                 _state.Secret,
                 options,
                 _cts.Token,
@@ -473,6 +500,7 @@ public partial class DiscoverView : UserControl
     private void SetBusy(bool busy)
     {
         var enabled = !busy && _state?.IsBusy != true;
+        BrandCombo.IsEnabled = enabled;
         DiscoverButton.IsEnabled = enabled;
         FillLocalButton.IsEnabled = enabled;
         AddButton.IsEnabled = enabled;
@@ -505,5 +533,13 @@ public partial class DiscoverView : UserControl
     {
         StatusText.Text = message;
         Growl.Error("发现失败，详情见下方提示与日志。");
+    }
+
+    /// <summary>品牌下拉条目；Id="" 代表「所有品牌」（discover 不传 -Brands）。</summary>
+    private sealed class BrandOption
+    {
+        public string Id { get; set; } = string.Empty;
+
+        public string DisplayName { get; set; } = string.Empty;
     }
 }

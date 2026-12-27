@@ -21,7 +21,7 @@
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"
                  TextWrapping="Wrap"/>
-      <TextBlock Text="提示：H3C 与中科可控（XorcoreBMC）候选默认勾选；其他品牌需手动勾选，安装链路尚未验证。"
+      <TextBlock Text="品牌筛选默认「所有品牌」。H3C 与中科可控（XorcoreBMC）候选默认勾选；其他品牌需手动勾选，安装链路尚未验证。"
                  Foreground="{DynamicResource SecondaryTextBrush}"
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"
@@ -29,6 +29,13 @@
     </StackPanel>
 
     <WrapPanel Grid.Row="1" Margin="0,8,0,0">
+      <TextBlock Text="品牌" VerticalAlignment="Center" Margin="0,0,6,6"/>
+      <ComboBox x:Name="BrandCombo" Width="140" Margin="0,0,12,6"
+                VerticalContentAlignment="Center"
+                DisplayMemberPath="DisplayName" SelectedValuePath="Id"
+                SelectionChanged="OnBrandSelectionChanged"
+                ToolTip="所有品牌=完整探测；指定品牌=只探测该品牌，更快"/>
+
       <TextBlock Text="范围" VerticalAlignment="Center" Margin="0,0,6,6"/>
       <TextBox x:Name="RangesBox" Width="320" Margin="0,0,12,6"
                VerticalContentAlignment="Center"

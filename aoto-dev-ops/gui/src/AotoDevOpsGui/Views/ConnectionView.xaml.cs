@@ -46,14 +46,6 @@ public partial class ConnectionView : UserControl
             OutputDirBox.Text = state.Settings.OutputDirectory;
             UserNameBox.Text = state.Settings.BmcUserName;
             CredentialsBox.Text = state.Settings.CredentialsFile;
-
-            BrandCombo.ItemsSource = state.Brands.All;
-            var selectedBrand = state.Brands.Find(state.Settings.LastSelectedBrand) ?? state.Brands.All.FirstOrDefault();
-            BrandCombo.SelectedItem = selectedBrand;
-            if (selectedBrand is not null)
-            {
-                state.Settings.LastSelectedBrand = selectedBrand.Id;
-            }
         }
         finally
         {
@@ -218,17 +210,6 @@ public partial class ConnectionView : UserControl
         }
     }
 
-    private void OnBrandSelectionChanged(object sender, SelectionChangedEventArgs e)
-    {
-        if (_loading || _state is null)
-        {
-            return;
-        }
-
-        SyncSettingsFromInputs();
-        PersistSettings();
-    }
-
     private void SyncSettingsFromInputs()
     {
         if (_loading || _state is null)
@@ -241,7 +222,6 @@ public partial class ConnectionView : UserControl
         _state.Settings.OutputDirectory = OutputDirBox.Text.Trim();
         _state.Settings.BmcUserName = UserNameBox.Text.Trim();
         _state.Settings.CredentialsFile = CredentialsBox.Text.Trim();
-        _state.Settings.LastSelectedBrand = BrandCombo.SelectedValue as string ?? string.Empty;
     }
 
     private void OnBrowseCliClick(object sender, RoutedEventArgs e)

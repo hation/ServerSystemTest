@@ -7,7 +7,7 @@
 ```
 aoto-dev-ops/
   Batch-OSDeploy.ps1        # 单入口：参数解析与子命令分发
-  VERSION                   # 版本号（1.4.0）
+  VERSION                   # 版本号（1.4.1）
   pack.ps1                  # 打包 dist/*.zip
   README.md
   gui/                      # WPF 图形界面（解决方案、测试、打包脚本、品牌清单）

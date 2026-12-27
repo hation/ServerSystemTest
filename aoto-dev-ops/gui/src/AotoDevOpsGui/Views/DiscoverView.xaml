@@ -16,7 +16,7 @@
       <TextBlock Text="发现"
                  FontSize="{StaticResource FontSize.Subtitle}"
                  FontWeight="SemiBold"/>
-      <TextBlock Text="输入扫描范围、端口与超时后执行 discover；勾选候选主机后可加入 hosts.csv。"
+      <TextBlock Text="输入扫描范围、端口与超时后执行 discover；勾选候选主机后可加入 hosts.csv。结果只展示嗅探成功的 BMC 候选；未响应、端口开放但非 BMC/认证失败的设备不显示。"
                  Foreground="{DynamicResource SecondaryTextBrush}"
                  FontSize="{StaticResource FontSize.Caption}"
                  Margin="{StaticResource Spacing.XS}"

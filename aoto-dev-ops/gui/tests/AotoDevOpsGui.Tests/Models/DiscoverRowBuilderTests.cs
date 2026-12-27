@@ -134,7 +134,7 @@ public sealed class DiscoverRowBuilderTests
     }
 
     [Fact]
-    public void Build_ClosedAndFilteredRowsCannotSelect()
+    public void Build_HidesRowsThatAreNotCandidates()
     {
         var result = new DiscoverResult
         {
@@ -142,18 +142,74 @@ public sealed class DiscoverRowBuilderTests
             {
                 Scan("10.9.9.23", 443, "closed", string.Empty),
                 Scan("10.9.9.24", 443, "filtered", string.Empty),
+                Scan("10.9.9.25", 443, "open", string.Empty),
             },
         };
 
         var rows = DiscoverRowBuilder.Build(result);
 
-        var closed = Assert.Single(rows, r => r.Ip == "10.9.9.23");
-        Assert.False(closed.CanSelect);
-        Assert.Equal("关闭", closed.StatusText);
+        Assert.Empty(rows);
+    }
 
-        var filtered = Assert.Single(rows, r => r.Ip == "10.9.9.24");
-        Assert.False(filtered.CanSelect);
-        Assert.Equal("已过滤", filtered.StatusText);
+    [Fact]
+    public void Build_ReturnsOnlyCandidateRowsWhenMixedWithNonCandidates()
+    {
+        var result = new DiscoverResult
+        {
+            Candidates = new[]
+            {
+                Candidate("10.9.9.21", "H3C"),
+                Candidate("10.9.9.26", "XorcoreBMC"),
+                Candidate("10.9.9.27", "Dell"),
+            },
+            Scanned = new[]
+            {
+                Scan("10.9.9.23", 443, "closed", string.Empty),
+                Scan("10.9.9.21", 443, "open", "H3C"),
+                Scan("10.9.9.24", 443, "filtered", string.Empty),
+                Scan("10.9.9.26", 443, "open", "XorcoreBMC"),
+                Scan("10.9.9.25", 443, "open", string.Empty),
+                Scan("10.9.9.27", 443, "open", "Dell"),
+            },
+        };
+
+        var rows = DiscoverRowBuilder.Build(result);
+
+        Assert.Equal(3, rows.Count);
+        Assert.All(rows, r =>
+        {
+            Assert.True(r.IsCandidate);
+            Assert.True(r.CanSelect);
+            Assert.Equal("开放", r.StatusText);
+        });
+
+        Assert.DoesNotContain(rows, r => r.Ip == "10.9.9.23");
+        Assert.DoesNotContain(rows, r => r.Ip == "10.9.9.24");
+        Assert.DoesNotContain(rows, r => r.Ip == "10.9.9.25");
+
+        Assert.True(Assert.Single(rows, r => r.Ip == "10.9.9.21").IsSelected);
+        Assert.True(Assert.Single(rows, r => r.Ip == "10.9.9.26").IsSelected);
+        Assert.False(Assert.Single(rows, r => r.Ip == "10.9.9.27").IsSelected);
+    }
+
+    [Fact]
+    public void Build_ReturnsEmptyWhenAllScannedRowsAreNotCandidates()
+    {
+        var result = new DiscoverResult
+        {
+            Candidates = Array.Empty<DiscoverCandidate>(),
+            Scanned = new[]
+            {
+                Scan("10.9.9.23", 443, "closed", string.Empty),
+                Scan("10.9.9.24", 443, "filtered", string.Empty),
+                Scan("10.9.9.25", 443, "open", string.Empty),
+                Scan("10.9.9.26", 80, "open", string.Empty),
+            },
+        };
+
+        var rows = DiscoverRowBuilder.Build(result);
+
+        Assert.Empty(rows);
     }
 
     [Fact]

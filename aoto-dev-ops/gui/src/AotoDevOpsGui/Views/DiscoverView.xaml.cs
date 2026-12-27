@@ -21,7 +21,7 @@ public partial class DiscoverView : UserControl
     private const string DefaultPorts = "443,80";
 
     private const string NoCandidateHint =
-        "未发现候选 BMC。请检查：扫描范围是否正确、BMC 管理口是否在同网段、443/80 是否被防火墙拦截、BMC 凭据是否匹配。";
+        "未发现候选 BMC（结果仅展示嗅探成功的候选）。请检查：扫描范围是否正确、BMC 管理口是否在同网段、443/80 是否被防火墙拦截、BMC 凭据是否匹配。";
 
     private readonly ObservableCollection<DiscoverRow> _rows = new();
     private readonly DispatcherTimer _timer;
@@ -214,7 +214,8 @@ public partial class DiscoverView : UserControl
         }
         else
         {
-            AppLogger.Info($"发现完成：扫描 {rows.Count} 个目标，候选 {candidateCount} 台。");
+            var targetCount = parsed.Summary?.Targets ?? (parsed.Scanned.Count > 0 ? parsed.Scanned.Count : rows.Count);
+            AppLogger.Info($"发现完成：扫描 {targetCount} 个目标，候选 {candidateCount} 台。");
         }
 
         StatusText.Text = message;

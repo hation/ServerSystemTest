@@ -61,6 +61,20 @@
 4. 确认控制机防火墙放行 TCP 445（SMB）；验证 `osdeploy` 可 SMB 登录并读到共享根与硬链接 ISO（`net use \\10.0.0.110\OSDEPLOY /user:osdeploy <口令>`）。
 5. 复用已有非 `osdeploy` share 账号时，确认 `TryGrantRead` 授权成功（失败会给出编辑凭据指引）。
 
+## 4.1 v1.4.1 补充：发现页只展示候选 + 探测重试（2026-12-27）
+
+- 现象：10.0.0.10 扫描显示「开放 2，候选 0」，发现页列出 508 行（多数"关闭"）且无勾选。根因：发现探测 curl `--max-time 3`、无重试、无 `--ssl-no-revoke`，该 BMC 的 TLS 重协商/schannel 吊销检查偶发超时 → 请求判失败 → 整台不成候选；GUI 又把 scanned 全部行展开。
+- 改动：
+  - `Core/Models/DiscoverRowBuilder.cs`：只保留 `IsCandidate == true` 的候选行（CLI `scanned` 契约不变）；`DiscoverView` 副标题/`NoCandidateHint` 文案更新，日志目标数兜底改为 `Summary?.Targets ?? (Scanned.Count>0 ? Scanned.Count : rows.Count)`。
+  - `shared/powershell/H3C-Redfish-Lib.ps1` `Invoke-HdmDiscoverRequest`：加 `--ssl-no-revoke`、`--max-time 4`，对退出码 28/7/56 最多重试 3 次（间隔 400ms），其它退出码不重试；仅影响发现探测。
+  - 测试：`DiscoverRowBuilderTests` 8 条（混合候选/非候选、全非候选、默认勾选等）；文档 `gui-manual.md`/`operation-manual.md`/`README.md` 与 `VERSION` 升 1.4.1。
+- 验证：
+  - `build\Sync-Shared.ps1` + `Test-SharedSync.ps1` 78 项 0 漂移；`test-discover-cli.ps1`、`test-hdm-discovery.ps1` 通过。
+  - 全量 `build.ps1 -Target all -Test`：15/15 工程成功，Core.Tests 387 / FRU 221 / Config 94 / Aoto 292 / Restore 260 / Barcode 472 全通过、0 警告 0 错误。
+  - 真机稳定性：仓库物化组件连跑 5 次 5/5 为 `XorcoreBMC` 候选；部署后的 `C:\aoto-dev-ops-gui` 组件再连跑 5 次 5/5 为 `XorcoreBMC` 候选（run1/2 各经历一次超时重试约 8s，run3-5 约 3.4-4s）。
+  - 打包：`aoto-dev-ops-gui.zip` / `aoto-dev-ops-gui-v1.4.1.zip`（66,942,554 字节、40 entries）；部署 `C:\aoto-dev-ops-gui` VERSION=1.4.1，40 文件与 zip 哈希一致；GUI 已重新启动。
+- 复查：独立 reviewer 判定通过（无 Critical/Important）；建议的 4 处 Minor（`--max-time 4` 注释、`Find-HdmScan` 注释、`DiscoverRow` 类注释、日志目标数兜底）已顺手修正并重跑 Sync/aoto 测试通过。
+
 ## 5. 后续可选项（deferred minors）
 
 - `Resolve-RfBrand` OEM 枚举重复代码、步骤 1 未应用 excludes；`H3C-Redfish-Lib.ps1:1715` 注释与 `h3c-bios-config/docs/使用手册-详细讲解版.md:800` 旧顺序文案。

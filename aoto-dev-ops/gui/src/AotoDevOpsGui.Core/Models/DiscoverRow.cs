@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 
 namespace AotoDevOpsGui.Core.Models;
 
-/// <summary>发现页结果表的一行：按 <c>scanned</c> 展开，<c>candidates</c> 补齐品牌与来源。</summary>
+/// <summary>发现页结果表的一行：<c>scanned</c> 与 <c>candidates</c> 关联后仅保留候选行，<c>candidates</c> 补齐品牌与来源。</summary>
 public sealed class DiscoverRow : INotifyPropertyChanged
 {
     private bool _isSelected;

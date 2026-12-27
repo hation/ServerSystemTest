@@ -1529,25 +1529,42 @@ function Get-HdmOpenTarget {
     return $open.ToArray()
 }
 
-# （内部）发现阶段的一次 curl 请求（短超时）；返回 { Status; Body }，Status=-1 表示连接失败。
+# （内部）发现阶段的一次 curl 请求（短超时 + 有限重试）；返回 { Status; Body }，Status=-1 表示连接失败。
+# 重试原因：部分 BMC（如 10.0.0.10）的 TLS 会触发 schannel 重协商/吊销检查偶发卡顿，
+# 单次请求容易超时误判失败；因此加 --ssl-no-revoke 规避吊销检查，--max-time 3→4 给偶发慢响应留余量，
+# 并对超时(28)/连接失败(7)/接收失败(56) 最多共尝试 3 次（间隔 400ms），其它退出码不重试。
 function Invoke-HdmDiscoverRequest {
     param([string]$Url, [string]$BasicCred = '')
-    $tmpBody = [IO.Path]::GetTempFileName()
-    try {
-        $curlArgs = @('-sk', '--http1.1', '--noproxy', '*',
-                      '--connect-timeout', '2', '--max-time', '3',
-                      '-o', $tmpBody, '-w', '%{http_code}')
-        if ($BasicCred) { $curlArgs += @('-H', "Authorization: Basic $BasicCred") }
-        $curlArgs += $Url
-        $statusText = (& curl.exe @curlArgs) 2>$null
-        if ($LASTEXITCODE -ne 0) { return [pscustomobject]@{ Status = -1; Body = '' } }
-        $status = 0
-        [void][int]::TryParse(([string]($statusText -join '')).Trim(), [ref]$status)
-        $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
-        return [pscustomobject]@{ Status = $status; Body = $body }
-    } finally {
-        Remove-Item -Force $tmpBody -ErrorAction SilentlyContinue
+    $maxAttempts = 3
+    for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+        $tmpBody = [IO.Path]::GetTempFileName()
+        try {
+            $curlArgs = @('-sk', '--http1.1', '--noproxy', '*', '--ssl-no-revoke',
+                          '--connect-timeout', '2', '--max-time', '4',
+                          '-o', $tmpBody, '-w', '%{http_code}')
+            if ($BasicCred) { $curlArgs += @('-H', "Authorization: Basic $BasicCred") }
+            $curlArgs += $Url
+            $statusText = (& curl.exe @curlArgs) 2>$null
+            $exitCode = $LASTEXITCODE
+            if ($exitCode -ne 0) {
+                # 仅超时/连接失败/接收失败可重试；其它退出码立即返回失败
+                if ($exitCode -eq 28 -or $exitCode -eq 7 -or $exitCode -eq 56) {
+                    if ($attempt -lt $maxAttempts) {
+                        Start-Sleep -Milliseconds 400
+                        continue
+                    }
+                }
+                return [pscustomobject]@{ Status = -1; Body = '' }
+            }
+            $status = 0
+            [void][int]::TryParse(([string]($statusText -join '')).Trim(), [ref]$status)
+            $body = if (Test-Path $tmpBody) { [IO.File]::ReadAllText($tmpBody, [Text.Encoding]::UTF8) } else { '' }
+            return [pscustomobject]@{ Status = $status; Body = $body }
+        } finally {
+            Remove-Item -Force $tmpBody -ErrorAction SilentlyContinue
+        }
     }
+    return [pscustomobject]@{ Status = -1; Body = '' }
 }
 
 # （内部）JSON 文本解析：空串或非法 JSON 返回 $null（不抛）。
@@ -1820,7 +1837,7 @@ function Find-HdmCandidatesInGroup {
 
     # 真实探测：IPv4 字面量目标先并发 TCP 预扫；历史里的主机名不做预扫
     # （BeginConnect 会对主机名做无超时的同步 DNS 解析，可能长时间卡住），直接交给 curl 探测
-    # （curl 自带 --connect-timeout 2 --max-time 3）。随后按目标原顺序做 Redfish 校验。
+    # （curl 自带 --connect-timeout 2 --max-time 4，超时/连接/接收失败最多重试 3 次）。随后按目标原顺序做 Redfish 校验。
     $ipv4Targets = @($list | Where-Object { Test-HdmIPv4 ([string]$_.Ip) })
     $openKeys = @{}
     if ($ipv4Targets.Count -gt 0) {
@@ -1881,7 +1898,7 @@ function Find-HdmCandidates {
     return @(Find-HdmCandidatesInGroup -Targets $subnetTargets @groupArgs)
 }
 
-# 扫描并返回候选 + 每个目标的扫描状态（供 GUI 展示“扫过但失败”的 IP）。
+# 扫描并返回候选 + 每个目标的扫描状态（供调用方输出 scanned/summary 汇总；GUI 结果表只展示候选行）。
 # 与 Find-HdmCandidates 的差异：显式传入 -Subnets 时，即使 priority 命中也会继续扫描网段，保证状态完整。
 function Find-HdmScan {
     param(

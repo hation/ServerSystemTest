@@ -4,7 +4,7 @@ namespace AotoDevOpsGui.Core.Models;
 
 /// <summary>
 /// 把 <see cref="DiscoverResult"/> 转成结果表行：<c>scanned</c> 为空时由候选合成行（兼容旧 CLI），
-/// 否则按 <c>ip+port</c> 关联候选；只有候选行可选，默认勾选 H3C 与 XorcoreBMC。
+/// 否则按 <c>ip+port</c> 关联候选后只保留候选行；默认勾选 H3C 与 XorcoreBMC。
 /// </summary>
 public static class DiscoverRowBuilder
 {
@@ -29,7 +29,7 @@ public static class DiscoverRowBuilder
                 c => c.Ip == scan.Ip && c.Port == scan.Port);
 
             return FromScan(scan, candidate);
-        }).ToArray();
+        }).Where(row => row.IsCandidate).ToArray();
     }
 
     private static DiscoverRow FromCandidate(DiscoverCandidate candidate)
